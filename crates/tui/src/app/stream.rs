@@ -213,7 +213,9 @@ fn breaks(source: &str) -> Vec<Cut> {
         source,
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
     );
+    let mut under = crate::markdown::Under::default();
     for (event, range) in parser.into_offset_iter() {
+        under.see(source, &event, &range);
         match event {
             Event::Start(tag) => {
                 match tag {
@@ -294,6 +296,7 @@ fn breaks(source: &str) -> Vec<Cut> {
     let table = table_span(source);
     cuts.retain(|cut| {
         cut.at > 0
+            && !under.contains(&cut.at)
             && !table.as_ref().is_some_and(|table| inside(cut.at, table))
             && !crate::markdown::undecided(source, cut.at)
     });
@@ -660,7 +663,11 @@ impl App {
         self.retain(Cell::Assistant { markdown: slice });
         self.answer.wrote(before, self.history.len());
         self.live_drawn |= !lines.is_empty();
-        self.pending_commit.extend(lines);
+        if self.answer_start.is_some() {
+            self.answer_commit.extend(lines);
+        } else {
+            self.pending_commit.extend(lines);
+        }
         self.live_cut = cut;
         self.live_spaced = spaced;
         self.scheduler.request();
@@ -795,27 +802,20 @@ impl App {
                     self.commit_cell(&crate::callout::said("provider", text));
                 }
             }
-            // `display: false` is the model's alone; the todo prelude leaked as a dozen callouts.
             AgentMessage::Custom {
                 custom_type,
                 content,
-                display: true,
+                display,
                 details,
                 ..
-            } => self.commit_cell(&super::asks::custom_cell(
+            } => super::projection::custom_message(
+                self,
                 custom_type,
                 content,
+                *display,
                 details.as_ref(),
-            )),
+            ),
             _ => {}
-        }
-    }
-
-    /// Incident: the runtime appends an accepted draft as its own message, so the prose it repeats
-    /// printed the reply twice; that prose leaves scrollback when the copy starts.
-    pub(crate) fn take_back(&mut self, cells: &[usize]) {
-        if self.history.blank_prose(cells) {
-            self.pending_repaint = true;
         }
     }
 
@@ -967,7 +967,6 @@ impl App {
             result.details.clone(),
             result.terminate == Some(true),
         );
-        self.commit_finished_tasks();
     }
 
     pub(crate) fn settle_tool(
@@ -981,7 +980,6 @@ impl App {
         let text = &text_of(content);
         cell.pictures = crate::cell::pictures(content);
         let is_error = yi_types::event::shown_failed(is_error, &details);
-        self.projection.settled_calls.insert(cell.call_id.clone());
         cell.status = if is_error {
             ToolStatus::Failed
         } else {

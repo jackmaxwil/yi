@@ -14,9 +14,11 @@ use yd_core::row::Row;
 use yd_sources::browser::{self, Missing, Page};
 use yd_sources::cdp::{Element, Scripted};
 use yd_ui::grid_view::picker;
+use yd_ui::grid_view::view::show_pane;
 use yd_ui::menu::command_box;
 use yd_ui::win::dispatch;
 
+use super::phone::phone_in;
 use super::*;
 
 /// What a window asked of its sources, in order.
@@ -102,7 +104,7 @@ fn answered<P: Page>(runtime: &mut Runtime<Win>, asks: &Asked, made: fn() -> P) 
         page.navigate(url);
         Ok::<_, Missing>(page)
     };
-    browser::serve(launch, |_| Ok(()), sender.feed(WEB), rx)?;
+    browser::serve(launch, |_, _| Ok(()), || 0, sender.feed(WEB), rx)?;
     runtime.update(move |win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
             inbox.drain(&mut hub.model);
@@ -198,7 +200,7 @@ fn a_handle_drag_changes_the_size_the_page_reports_and_the_size_row() -> Check {
 }
 
 #[test]
-fn pressing_an_element_of_a_page_yis_link_cannot_ask_says_why_and_what_to_do() -> Check {
+fn pressing_where_the_page_has_no_element_says_so_and_what_to_do() -> Check {
     let mut runtime = unframed("shell/everything")?;
     rest(&mut runtime);
     let asks = asked(&runtime)?;
@@ -208,13 +210,79 @@ fn pressing_an_element_of_a_page_yis_link_cannot_ask_says_why_and_what_to_do() -
     run(&mut runtime, Run::new(START));
     let web = opened(&mut runtime)?;
     tap(&mut runtime, &format!("{web}.page"))?;
-    answered(&mut runtime, &asks, Scripted::unlinked)?;
+    answered(&mut runtime, &asks, Scripted::default)?;
     let said = words(&runtime, &format!("{design}.state"))?;
-    assert!(said.contains("Yi's link sends no Runtime call"), "{said}");
+    assert!(said.contains("Nothing on the page is there"), "{said}");
     assert!(
         said.contains("Attach to Chat"),
         "what to do instead: {said}"
     );
     assert!(!said.contains("Press an element"), "{said}");
+    Ok(())
+}
+
+/// Dies with a phone's page not laid out at the phone's width from the start, a dead Pick, a drag
+/// that picks, a picked element's values unseen, or no keyboard for a page's text field.
+#[test]
+fn a_phones_page_is_as_wide_as_the_phone_and_a_tap_picks_from_it() -> Check {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let turn = include_str!("../../../../../../fixtures/wire/turn.jsonl");
+    let mut runtime = phone_in(turn, usize::MAX, (402.0, 874.0))?;
+    let asks = asked(&runtime)?;
+    runtime.update(|win, tx| {
+        show_pane(win, tx, PaneKind::Web);
+    });
+    rest(&mut runtime);
+    let phones = || {
+        let asks = asks.borrow();
+        let mut wide = asks.iter().rev().filter_map(|(feed, ask)| match ask {
+            SourceCmd::Resize { cols, .. } if *feed == WEB => Some(*cols),
+            _ => None,
+        });
+        wide.next().is_some_and(|wide| wide.abs_diff(402) <= 1)
+    };
+    assert!(
+        phones(),
+        "told before a page opens, so none opens at a guess"
+    );
+    let web = opened(&mut runtime)?;
+    assert!(phones(), "the page is as wide as the phone");
+
+    let caret = format!("{web}.typing");
+    assert!(!live(&runtime, &caret), "a page alone raises no keyboard");
+    let page = Row::new("page:0").text("url", "http://localhost:5173/upload");
+    let page = page.text("typing", "yes");
+    runtime.update(move |win, _| dispatch(win, Msg::Feed(WEB, FeedEvent::Upsert(page.clone()))));
+    rest(&mut runtime);
+    assert!(live(&runtime, &caret), "a page's text field raises it");
+
+    tap(&mut runtime, &format!("{web}.pick"))?;
+    assert!(!live(&runtime, &caret), "picking types nothing");
+    let (x, y) = centre(&runtime, &format!("{web}.page"))?;
+    let page = runtime.elements();
+    let top = by_key(&page, &format!("{web}.page")).ok_or("no page")?.rect[1];
+    // The scripted alert, whose page of 572 points is shown across the phone's width.
+    let y = y.min(top + 55.0 * x * 2.0 / 572.0);
+    let mut finger = |id, to: f32| {
+        for (at, (phase, y)) in [(Started, y), (Moved, to), (Ended, to)].iter().enumerate() {
+            runtime.touch(id, *phase, x, *y, id as f64 + at as f64 * 0.02);
+            runtime.frame(1.0 / 60.0);
+        }
+    };
+    let picks = || {
+        let asks = asks.borrow();
+        let at = asks.iter().filter(|(_, ask)| match ask {
+            SourceCmd::Run(run) => run.command.0 == "design.at",
+            _ => false,
+        });
+        at.count()
+    };
+    finger(1, y + 40.0);
+    assert_eq!(picks(), 0, "a scroll picks nothing");
+    finger(2, y);
+    assert_eq!(picks(), 1, "a tap picks");
+    answered(&mut runtime, &asks, alert)?;
+    let under = words(&runtime, &format!("{web}.design-under"))?;
+    assert!(under.contains("div.alert"), "{under}");
     Ok(())
 }

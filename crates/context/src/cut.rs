@@ -44,6 +44,11 @@ pub fn select_cut(messages: &[AgentMessage], keep_recent: Tokens) -> Cut {
                 .iter()
                 .position(is_cut_point)
                 .map(|offset| index.saturating_add(offset))
+                .or_else(|| {
+                    messages
+                        .get(..=index)
+                        .and_then(|head| head.iter().rposition(is_cut_point))
+                })
                 .unwrap_or(first_cut);
             break;
         }

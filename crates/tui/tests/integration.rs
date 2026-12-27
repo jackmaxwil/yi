@@ -2,6 +2,8 @@
 //! binary here, not sixteen. Cargo.toml sets `autotests = false`, so a new file here runs only
 //! once it has a line below.
 mod common;
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
 #[path = "../../types/tests/support/model.rs"]
 mod fixture_model;
 #[path = "../../types/tests/support/repo.rs"]
@@ -24,6 +26,7 @@ mod diffview;
 mod highlight;
 mod hud_todos;
 mod input;
+mod linked_paths;
 mod logos;
 mod markdown_render;
 mod mcp;
@@ -37,6 +40,7 @@ mod plantree;
 mod pycell;
 mod question_card;
 mod quota;
+mod recap;
 mod result_paint;
 mod resume;
 mod reveal;

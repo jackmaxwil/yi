@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "graph"))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
+import blocker_census  # noqa: E402
 import orient_census  # noqa: E402
 import prefix_capture  # noqa: E402
 import rule_fires  # noqa: E402
@@ -54,7 +55,6 @@ import test_kill  # noqa: E402
 import test_s5_kc_ab  # noqa: E402
 import test_stops_on_fail  # noqa: E402
 import test_improve  # noqa: E402
-import test_skill_labels  # noqa: E402
 import test_checker_screen  # noqa: E402
 import test_worker_mode  # noqa: E402
 
@@ -917,6 +917,11 @@ def check_weekly():
         assert "| w1 | economy | better | costUsd |" in text, text
 
 
+def check_blocker_census():
+    """Blocker census: refusal kinds, blocks by cause, the window, no leak."""
+    blocker_census.selftest()
+
+
 def check_orient_census():
     """P4/P13 census: row counts, escalation labels, the layer parse, no leak."""
     orient_census.selftest()
@@ -1208,14 +1213,6 @@ def check_levers():
     assert yi_usage.levers_label({}) == "" and len(yi_usage.levers_label(environ)) == len("+levers") + 12
 
 
-def check_skill_labels():
-    """#779: only typed messages enter the classifier's corpus, scrubbed and once; the teacher
-    run resumes and stops at its budget; the frozen sample is stratified for the owner."""
-    report = io.StringIO()
-    suite = unittest.defaultTestLoader.loadTestsFromModule(test_skill_labels)
-    result = unittest.TextTestRunner(stream=report).run(suite)
-    assert result.testsRun >= 4 and result.wasSuccessful(), report.getvalue()
-
 
 def check_memory_inject():
     """The memory judge keeps hand labels intact, counts cost and produces a replayable arm."""
@@ -1352,12 +1349,12 @@ CHECKS = (
     check_plugin_upload,
     check_inner,
     check_mutate,
-    check_skill_labels,
     check_improve,
     check_trials,
     check_watch_prune,
     check_pin_probe,
     check_cost_cap,
+    check_blocker_census,
     check_orient_census,
     check_prefix_capture,
     check_rule_fires,

@@ -359,6 +359,7 @@ fn wired(root: &Scratch) -> Result<(AgentSession, Arc<ProviderStream>), Box<dyn 
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             home: home.into(),
             ..crate::wiring::root_wiring(Arc::clone(&provider), root)
         },
@@ -544,5 +545,30 @@ async fn every_address_a_finish_line_prints_opens_in_read_grep_and_fetch() -> Te
     if let Some(kernel) = session.kernel_service() {
         kernel.dispose().await;
     }
+    Ok(())
+}
+
+/// Incident: forge job 88075. A child's turn-end line reached its session file while its check
+/// ran, with the session store inside the project, and its refused verdict was thrown away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_file_written_while_the_check_runs_leaves_its_verdict_standing() -> TestResult {
+    let root = Scratch::new("yi-plan-ending-session-write")?;
+    let (session, provider) = wired(&root)?;
+    let late = root.join("rlm/late.jsonl");
+    let check = format!("echo turn-end >> {}; echo broken; exit 1", late.display());
+    let init = json!({"op": "init", "goal": "check the seam", "todos": [delegated("check the seam", &check)]});
+    let line = ended(
+        &session,
+        &provider,
+        init,
+        "check the seam",
+        reply("the seam check found a gap"),
+    )
+    .await?;
+    assert!(late.is_file(), "the check wrote beside the sessions");
+    assert!(
+        line.contains("refused") && !line.contains("stale"),
+        "{line}"
+    );
     Ok(())
 }

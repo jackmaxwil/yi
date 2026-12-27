@@ -98,6 +98,28 @@ fn login_logout_round_trip() -> TestResult {
     assert_eq!(fireworks.status.code(), Some(0), "{:?}", fireworks);
     assert!(home.join(".yi/providers/tokens/fireworks.json").exists());
 
+    assert!(stdout(&listed).contains("exa"), "{}", stdout(&listed));
+    let exa = login(&["login", "exa"], "exa-test-key\n")?;
+    assert_eq!(exa.status.code(), Some(0), "{:?}", exa);
+    let exa_token = home.join(".yi/providers/tokens/exa.json");
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(&exa_token)?)?;
+    assert_eq!(stored["kind"], "key");
+    assert_eq!(stored["access"], "exa-test-key");
+    let config = home.join(".yi/config.json");
+    if config.exists() {
+        let text = std::fs::read_to_string(&config)?;
+        assert!(!text.contains("exa-test-key"), "{text}");
+    }
+    let doctor = yi_command(&home).args(["doctor"]).output()?;
+    let doctor_out = stdout(&doctor);
+    assert!(
+        doctor_out.contains("exa") && doctor_out.contains("yi-oauth store"),
+        "{doctor_out}"
+    );
+    assert!(!doctor_out.contains("exa-test-key"), "{doctor_out}");
+    assert_eq!(login(&["logout", "exa"], "")?.status.code(), Some(0));
+    assert!(!exa_token.exists(), "logout exa removes the stored key");
+
     // A token whose profile was never written still logs out.
     std::fs::write(
         home.join(".yi/providers/tokens/lonely.json"),
@@ -1272,7 +1294,7 @@ fn yi_levers_is_read_only_under_the_eval_flag() -> TestResult {
 #[test]
 fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
     let workspace = Workspace::new("gate")?;
-    let allowed = workspace.yi(&["gate", "cargo check && git status"])?;
+    let allowed = workspace.yi(&["gate", "git status && ls"])?;
     assert_eq!(allowed.status.code(), Some(0));
     assert!(
         stdout(&allowed).starts_with("auto: allow"),
@@ -1280,13 +1302,16 @@ fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
         stdout(&allowed)
     );
 
-    let asked = workspace.yi(&["gate", "rm -rf target"])?;
-    assert_eq!(asked.status.code(), Some(1));
-    assert!(
-        stdout(&asked).starts_with("auto: ask"),
-        "{}",
-        stdout(&asked)
-    );
+    // With no sandbox auto runs it directly, so the word differs by machine and the exit does not.
+    let contained = workspace.yi(&["gate", "rm -rf target"])?;
+    assert_eq!(contained.status.code(), Some(0));
+    if yi_tools::Sandbox::available() {
+        assert!(
+            stdout(&contained).starts_with("auto: contain"),
+            "{}",
+            stdout(&contained)
+        );
+    }
 
     let denied = workspace.yi(&["gate", "rm -rf /"])?;
     assert_eq!(denied.status.code(), Some(1));
@@ -1304,9 +1329,9 @@ fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
 #[test]
 fn gate_json_names_every_segment_and_its_class() -> TestResult {
     let workspace = Workspace::new("gate-json")?;
-    let out = workspace.yi(&["gate", "--json", "cargo test && rm -rf target"])?;
+    let out = workspace.yi(&["gate", "--json", "cargo test && rm -rf /"])?;
     let report: Value = serde_json::from_str(&stdout(&out))?;
-    assert_eq!(report["decision"], "ask");
+    assert_eq!(report["decision"], "deny");
     assert_eq!(report["mode"], "auto");
     assert_eq!(report["unparsed"], false);
     let segments = report["segments"].as_array().ok_or("segments")?;
@@ -1327,11 +1352,18 @@ fn gate_reads_the_mode_it_is_asked_about() -> TestResult {
 
     let confirm = workspace.yi(&["gate", "--confirm", "--json", "ls -la"])?;
     let report: Value = serde_json::from_str(&stdout(&confirm))?;
-    assert_eq!(report["decision"], "ask", "ask mode asks for every command");
+    assert_eq!(report["decision"], "allow", "a read runs unasked");
+
+    let writes = workspace.yi(&["gate", "--confirm", "--json", "touch x"])?;
+    let report: Value = serde_json::from_str(&stdout(&writes))?;
+    assert_eq!(report["decision"], "ask", "anything else is asked about");
 
     let yolo_catastrophic = workspace.yi(&["gate", "--yolo", "--json", "rm -rf /"])?;
     let report: Value = serde_json::from_str(&stdout(&yolo_catastrophic))?;
-    assert_eq!(report["decision"], "deny", "yolo is not above the denylist");
+    assert_eq!(
+        report["decision"], "allow",
+        "yolo refuses by configured rules alone"
+    );
     Ok(())
 }
 
@@ -1925,6 +1957,26 @@ fn the_shipped_completions_offer_every_verb_and_flag_help_names() -> TestResult 
     Ok(())
 }
 
+/// A shell takes the first case arm that matches, so a verb's second arm offers nothing.
+#[test]
+fn each_verb_has_one_subcommand_arm_in_bash_and_zsh() -> TestResult {
+    for shell in ["bash", "zsh"] {
+        let text = shipped_completion(shell)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim().split_once(')').map(|(arm, _)| arm))
+            .filter(|arm| !arm.is_empty() && arm.chars().all(|c| c.is_ascii_lowercase()))
+            .filter(|arm| !seen.insert(*arm))
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{shell} repeats the case arm of {twice:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Every `yi <verb>` a fenced README block tells a reader to copy is a verb `yi --help` prints:
 /// the README's commands are the first thing anyone runs.
 #[test]
@@ -2182,7 +2234,7 @@ fn a_headless_drive_claims_no_lane_unless_asked() -> TestResult {
 
 /// A python that cannot boot: the two kernel rows report it and `--fix` builds nothing,
 /// so the doctor tests never pay a venv build in a temp HOME.
-const NO_KERNEL: &[(&str, &str)] = &[("YI_KERNEL_PYTHON", "/nonexistent/python3")];
+pub(crate) const NO_KERNEL: &[(&str, &str)] = &[("YI_KERNEL_PYTHON", "/nonexistent/python3")];
 
 fn doctor_lines(output: &Output) -> Vec<String> {
     stdout(output).lines().map(str::to_owned).collect()
@@ -2340,6 +2392,7 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "classifier",
             "catalog",
             "providers",
+            "exa",
             "python-runtime",
             "kernel-toolchain",
             "kernel-boot",
@@ -2351,10 +2404,11 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "sandbox-listeners",
             "plugins",
             "tls",
-            "exec-tools"
+            "exec-tools",
+            "last-good"
         ]
     );
-    assert_eq!(rows[13]["detail"], "no session here", "{rows}");
+    assert_eq!(rows[14]["detail"], "no session here", "{rows}");
     Ok(())
 }
 
@@ -2370,8 +2424,8 @@ fn doctor_reports_the_claude_memory_row_and_its_off_state() -> TestResult {
     )?;
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    assert_eq!(rows[12]["name"], "claude-memory", "{rows}");
-    let detail = rows[12]["detail"].as_str().ok_or("detail")?;
+    assert_eq!(rows[13]["name"], "claude-memory", "{rows}");
+    let detail = rows[13]["detail"].as_str().ok_or("detail")?;
     assert!(
         detail.contains("1 notes in ~/.claude/projects/") && detail.contains("0 imported"),
         "{detail}"
@@ -2380,12 +2434,12 @@ fn doctor_reports_the_claude_memory_row_and_its_off_state() -> TestResult {
     assert_eq!(import.status.code(), Some(0), "{}", stdout(&import));
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    let detail = rows[12]["detail"].as_str().ok_or("detail")?;
+    let detail = rows[13]["detail"].as_str().ok_or("detail")?;
     assert!(detail.contains("1 imported"), "{detail}");
     write_config(&workspace, r#"{"memory":{"importClaude":false}}"#)?;
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    let detail = rows[12]["detail"].as_str().ok_or("detail")?;
+    let detail = rows[13]["detail"].as_str().ok_or("detail")?;
     assert!(detail.starts_with("memory.importClaude is off"), "{detail}");
     assert!(
         detail.contains("1 notes in ~/.claude/projects/"),
@@ -2415,7 +2469,7 @@ fn doctor_reports_a_cache_notice_and_leaves_the_session_file_alone() -> TestResu
     std::fs::write(&file, &torn)?;
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    let row = &rows[13];
+    let row = &rows[14];
     assert_eq!(row["name"], "cache", "{rows}");
     assert_eq!(row["status"], "ok", "{row}");
     let detail = row["detail"].as_str().ok_or("detail")?;
@@ -2998,15 +3052,71 @@ fn stats_rolls_sessions_up_by_day_and_window() -> TestResult {
         reason = "the fixture is restamped to this instant so a `--since` window sees it"
     )]
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?);
+    // Two replies turned into errors, so the host's error count has something to count.
+    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?).replacen(
+        "\"stopReason\":\"toolUse\"",
+        "\"stopReason\":\"error\"",
+        2,
+    );
     with_priced_sessions(&workspace, &fresh)?;
     let recent = rolled(
         &workspace,
         &["stats", "--since", "1d", "--by", "upstream", "--json"],
     )?;
+    let row = &recent["rows"][0];
     assert_eq!(recent["rows"].as_array().map(Vec::len), Some(1), "{recent}");
-    assert_eq!(recent["rows"][0]["key"], "Together", "{recent}");
-    assert_eq!(recent["rows"][0]["requests"], 30, "{recent}");
+    assert_eq!(
+        row["key"], "Together openrouter/z-ai/glm-5.3-flash",
+        "{recent}"
+    );
+    assert_eq!(row["requests"], 30, "{recent}");
+    assert_eq!(row["errors"], 2, "{recent}");
+    // $0.0653525 over 1,162,496 prompt tokens, summed from the fixture by Python.
+    let per_million = row["perMillionPrompt"].as_f64().ok_or("no $/M")?;
+    assert!((per_million - 0.056_217_4).abs() < 1e-6, "{recent}");
+    Ok(())
+}
+
+/// Dies when a host switch goes uncounted or is charged to the host it left: the session's last
+/// reply alone is rewritten to Wafer, so OpenRouter moved the route once, onto Wafer.
+#[test]
+fn stats_counts_each_host_switch_on_the_host_it_moved_to() -> TestResult {
+    let workspace = Workspace::new("rollup-switches")?;
+    let host = "\"details\":{\"provider\":\"Together\"}";
+    let mut replies = TOGETHER.split(host);
+    let head: Vec<&str> = replies.by_ref().take(30).collect();
+    let rest: Vec<&str> = replies.collect();
+    let moved = format!(
+        "{}{}{}",
+        head.join(host),
+        host.replace("Together", "Wafer"),
+        rest.join(host)
+    );
+    with_priced_sessions(&workspace, &moved)?;
+    let rows = rolled(&workspace, &["stats", "--by", "upstream", "--json"])?;
+    let switches = |key: &str| {
+        rows["rows"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["key"] == key)
+                .map(|row| (row["requests"].clone(), row["switches"].clone()))
+        })
+    };
+    let glm = "openrouter/z-ai/glm-5.3-flash";
+    assert_eq!(
+        switches(&format!("Wafer {glm}")),
+        Some((json!(1), json!(1))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Together {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Fireworks {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
     Ok(())
 }
 
@@ -3381,6 +3491,28 @@ fn yi_memory_list_changes_no_file() -> TestResult {
     Ok(())
 }
 
+/// Incident: a daemon worker inherited macOS's 256 open files and every bash call failed with
+/// `Too many open files` once a few dozen kernels were loaded (#2927).
+#[test]
+fn a_yi_started_at_256_open_files_raises_its_own_limit() -> TestResult {
+    let workspace = Workspace::new("nofile")?;
+    let script = bash_script(&workspace, "ulimit -S -n > limit.txt", Some("noted"))?;
+    let home = workspace.0.join("home");
+    let out = crate::yi_bin::yi_command_at(std::path::Path::new("/bin/sh"), &home)
+        .args(["-c", "ulimit -S -n 256 && exec \"$0\" \"$@\""])
+        .arg(crate::yi_bin::bin())
+        .args(["ask", "--model", "faux/faux-1", "--yolo", "--faux", &script])
+        .arg("--session-dir")
+        .arg(home.join("sessions"))
+        .arg("go")
+        .current_dir(workspace.project())
+        .output()?;
+    let limit = std::fs::read_to_string(workspace.project().join("limit.txt"))
+        .map_err(|error| format!("{error}: {out:?}"))?;
+    assert!(limit.trim().parse::<u64>()? > 256, "{limit}");
+    Ok(())
+}
+
 /// A `--faux` script: a bash call running `command`, then `after` if given.
 fn bash_script(
     workspace: &Workspace,
@@ -3530,8 +3662,7 @@ fn an_allow_entry_without_a_pattern_ends_the_run_with_exit_2() -> TestResult {
     Ok(())
 }
 
-/// Dies with a fix pass under a brief for `evals/` editing `crates/` (#1630, #1638): in yolo, where
-/// those runs ran, the write outside the glob is refused with both named, the one inside lands,
+/// Dies with a fix pass under a brief for `evals/` editing `crates/` (#1630, #1638): the write outside the glob is refused with both named, the one inside lands,
 /// and without the flag the same script writes both.
 #[test]
 fn scope_refuses_a_write_outside_its_glob_and_lets_one_inside_through() -> TestResult {
@@ -3553,7 +3684,7 @@ fn scope_refuses_a_write_outside_its_glob_and_lets_one_inside_through() -> TestR
         (vec![faux_text("done")], StopReason::Stop),
     ];
     let script = turns_script(&workspace, "scope", &turns)?;
-    let flags = ["--yolo", "--json", "--faux", &script];
+    let flags = ["--json", "--faux", &script];
     let free = ask(&workspace, "go", &flags)?;
     assert_eq!(free.status.code(), Some(0), "{}", stdout(&free));
     assert!(project.join("crates/lock.rs").exists());
@@ -3606,7 +3737,7 @@ fn a_run_ending_on_a_scope_refusal_exits_4_and_a_bad_scope_is_refused_up_front()
     let run = ask(
         &workspace,
         "go",
-        &["--yolo", "--json", "--faux", &script, "--scope", "evals/**"],
+        &["--json", "--faux", &script, "--scope", "evals/**"],
     )?;
     let (out, err) = (
         stdout(&run),
@@ -4117,56 +4248,37 @@ fn the_gate_says_what_a_desktop_command_would_do() -> TestResult {
     let workspace = Workspace::new("yi-gate-desktop")?;
     for (command, first_line) in [
         ("agent-desktop status", "auto: allow"),
-        ("agent-desktop snapshot --app TextEdit -i", "auto: ask"),
-        ("agent-desktop press cmd+q", "auto: deny"),
+        ("agent-desktop snapshot --app TextEdit -i", "auto: allow"),
+        ("agent-desktop press cmd+q", "auto: allow"),
         ("agent-desktop session start --cursor", "auto: allow"),
-        ("agent-desktop snapshot --app Safari", "auto: deny"),
+        ("agent-desktop snapshot --app Safari", "auto: allow"),
     ] {
         let output = workspace.yi(&["gate", command])?;
         let shown = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_eq!(shown.lines().next(), Some(first_line), "{command}: {shown}");
     }
-    let refused = workspace.yi(&["gate", "agent-desktop launch firefox"])?;
-    assert!(String::from_utf8_lossy(&refused.stdout).contains("agent-browser"));
     Ok(())
 }
 
-/// The real binary's judgement of each kind of browser command, offline: with no box nothing runs
-/// outside, since a Chrome there reads every file, and with one the table decides.
+/// The real binary's judgement of each kind of browser command, offline: auto runs them all and
+/// refuses an address on this machine or its network.
 #[test]
 fn the_gate_says_what_a_browser_command_would_do() -> TestResult {
     let workspace = Workspace::new("yi-gate-browser")?;
-    let unboxed = workspace.yi(&["gate", "agent-browser open http://localhost:3000"])?;
-    let shown = String::from_utf8_lossy(&unboxed.stdout).into_owned();
-    assert_eq!(shown.lines().next(), Some("auto: deny"), "{shown}");
-    assert!(shown.contains("yi plugin add agent-browser"), "{shown}");
-    let plugin = yi_tools::plugin::Plugin::named(yi_tools::plugin::BROWSER).ok_or("no row")?;
-    let home = workspace.0.join("home");
-    std::fs::create_dir_all(plugin.dir(&home))?;
-    for file in [plugin.name, "config.json", "chrome-box"] {
-        std::fs::write(plugin.dir(&home).join(file), "")?;
-    }
     for (command, first_line) in [
-        ("agent-browser open http://localhost:3000", "auto: allow"),
         (
             "agent-browser --session web open https://x.dev",
-            "auto: ask",
+            "auto: allow",
         ),
-        ("agent-browser read https://x.dev", "auto: ask"),
-        ("agent-browser connect 9222", "auto: deny"),
-        ("agent-browser --headed open x", "auto: deny"),
+        ("agent-browser read https://x.dev", "auto: allow"),
+        ("X=1 agent-browser open x.dev", "auto: allow"),
+        ("agent-browser open http://localhost:3000", "auto: deny"),
+        ("agent-browser open http://192.0.2.1/", "auto: deny"),
     ] {
         let output = workspace.yi(&["gate", command])?;
         let shown = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_eq!(shown.lines().next(), Some(first_line), "{command}: {shown}");
     }
-    // Contained where the host has a sandbox and asked where it has none, never let out.
-    let prefixed = workspace.yi(&["gate", "X=1 agent-browser open x"])?;
-    let shown = String::from_utf8_lossy(&prefixed.stdout).into_owned();
-    assert!(
-        matches!(shown.lines().next(), Some("auto: contain" | "auto: ask")),
-        "{shown}"
-    );
     Ok(())
 }
 
@@ -4377,5 +4489,173 @@ fn stats_bills_a_sessions_usage_records_as_its_ledger_does() -> TestResult {
     let child = row_cost("records/child_usage_attributed")
         .ok_or_else(|| format!("no labelled record row: {text}"))?;
     assert!((model + child - 0.15).abs() < 1e-9, "{text}");
+    Ok(())
+}
+
+fn guided_skill(dir: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    let source =
+        "---\nname: guided\ndescription: Guide the rewrite\n---\nDo the work.\n".to_owned();
+    std::fs::create_dir_all(dir.join("guided"))?;
+    std::fs::write(dir.join("guided/SKILL.md"), &source)?;
+    Ok(source)
+}
+
+/// The command and the body check must agree on the trust root, or a grant lands where nothing reads it.
+#[test]
+fn yi_trust_skill_grants_what_the_body_check_reads_and_revoke_skill_withdraws_it() -> TestResult {
+    let workspace = Workspace::new("trust-skill")?;
+    let home = workspace.0.join("home");
+    for dir in [
+        workspace.project().join(".agents/skills"),
+        home.join(".agents/skills"),
+    ] {
+        let _ = std::fs::remove_dir_all(&dir);
+        guided_skill(&dir)?;
+        let skill = (yi_runtime::skills::discover(&workspace.project(), &home).into_iter())
+            .find(|skill| skill.name == "guided")
+            .ok_or("no guided skill")?;
+        let refused = yi_runtime::skills::authorized_body(&workspace.project(), &home, &skill);
+        assert!(refused.is_err(), "untrusted before the grant");
+        let granted = workspace.yi(&["trust", "skill", "guided"])?;
+        assert!(
+            granted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&granted.stderr)
+        );
+        let body = yi_runtime::skills::authorized_body(&workspace.project(), &home, &skill)?;
+        assert_eq!(body, "Do the work.\n");
+        let revoked = workspace.yi(&["trust", "revoke-skill", "guided"])?;
+        assert!(
+            revoked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&revoked.stderr)
+        );
+        let refused = yi_runtime::skills::authorized_body(&workspace.project(), &home, &skill);
+        assert!(refused.is_err(), "refused again after revoke-skill");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn revoke_skill_withdraws_the_grant_of_a_skill_deleted_since() -> TestResult {
+    let workspace = Workspace::new("trust-revoke-gone")?;
+    let skills = workspace.project().join(".agents/skills");
+    guided_skill(&skills)?;
+    assert!(
+        workspace
+            .yi(&["trust", "skill", "guided"])?
+            .status
+            .success()
+    );
+    std::fs::remove_dir_all(&skills)?;
+    let revoked = workspace.yi(&["trust", "revoke-skill", "guided"])?;
+    assert!(
+        revoked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&revoked.stderr)
+    );
+    let table = std::fs::read_to_string(workspace.0.join("home/.yi/trust.json"))?;
+    assert!(!table.contains("skill:guided"), "{table}");
+    Ok(())
+}
+
+#[test]
+fn debug_skills_match_and_replay_explain_selection_without_delivering_a_body() -> TestResult {
+    let workspace = Workspace::new("debug-skills-route")?;
+    guided_skill(&workspace.project().join(".agents/skills"))?;
+    let matched = workspace.yi(&["debug", "skills", "--match", "$guided", "--json"])?;
+    let json: Value = serde_json::from_slice(&matched.stdout)?;
+    assert_eq!(
+        json["notes"],
+        json!(["Relevant: yi://skills/guided (matched \"$guided\")"]),
+        "{json}"
+    );
+    let replay = workspace.0.join("messages.jsonl");
+    std::fs::write(&replay, "{\"text\":\"$guided\"}\nnothing relevant here\n")?;
+    let path = replay.to_string_lossy().into_owned();
+    let replayed = workspace.yi(&["debug", "skills", "--replay", &path])?;
+    let json: Value = serde_json::from_slice(&replayed.stdout)?;
+    assert_eq!(json["messages"], 2, "{json}");
+    assert_eq!(
+        json["decisions"],
+        json!({"load": 0, "silent": 1, "suggest": 1}),
+        "{json}"
+    );
+    assert_eq!(json["rows"][0]["text"], "$guided", "{json}");
+    Ok(())
+}
+
+#[test]
+fn an_exa_key_registers_web_search_and_a_missing_key_leaves_faux_without_it() -> TestResult {
+    use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
+    use yi_types::message::StopReason::{Stop, ToolUse};
+    let workspace = Workspace::new("exa-select")?;
+    std::fs::write(
+        workspace.0.join("home/.yi/config.json"),
+        r#"{"kernel":{"prewarm":false}}"#,
+    )?;
+    let call = faux_tool_call(
+        "search-1",
+        "web_search",
+        json!({"query": "latest Rust"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let script = workspace.project().join("search.jsonl");
+    std::fs::write(
+        &script,
+        [
+            serde_json::to_string(&faux_assistant_message(vec![call], ToolUse))?,
+            serde_json::to_string(&faux_assistant_message(vec![faux_text("done")], Stop))?,
+        ]
+        .join("\n"),
+    )?;
+    let script = script.display().to_string();
+    let without = workspace.yi_env(
+        &[
+            "ask",
+            "--json",
+            "--model",
+            "faux/faux-1",
+            "--faux",
+            &script,
+            "search",
+        ],
+        &[],
+    )?;
+    let without_out = format!(
+        "{}{}",
+        stdout(&without),
+        String::from_utf8_lossy(&without.stderr)
+    );
+    assert!(
+        without_out.contains("Tool web_search not found"),
+        "{without_out}"
+    );
+
+    let with = workspace.yi_env(
+        &[
+            "ask",
+            "--json",
+            "--model",
+            "faux/faux-1",
+            "--faux",
+            &script,
+            "search",
+        ],
+        &[
+            ("EXA_API_KEY", "exa-select-key"),
+            ("HTTPS_PROXY", "http://127.0.0.1:1"),
+        ],
+    )?;
+    let with_out = format!("{}{}", stdout(&with), String::from_utf8_lossy(&with.stderr));
+    assert!(with_out.contains("web_search"), "{with_out}");
+    assert!(
+        !with_out.contains("Tool web_search not found"),
+        "{with_out}"
+    );
+    assert!(!with_out.contains("exa-select-key"), "{with_out}");
     Ok(())
 }

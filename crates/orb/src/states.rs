@@ -1,6 +1,9 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::OnceLock;
 
+use yi_types::event::Wait;
+use yi_types::todo::TodoList;
+
 use crate::core::fib_dir;
 
 pub const POINTS: usize = 540;
@@ -62,6 +65,88 @@ impl OrbState {
             Self::KernelBoot => "Starting the kernel…",
         }
     }
+
+    /// The state a wait the session reports puts the orb in.
+    pub fn of_wait(wait: &Wait) -> Self {
+        match wait {
+            Wait::Retry { .. } => Self::Stalled,
+            Wait::Compaction { .. } => Self::Condensing,
+            Wait::KernelBoot { .. } => Self::KernelBoot,
+        }
+    }
+
+    /// The state a running tool puts the orb in; `answer`, `ask_user` and `annotate` are
+    /// bookkeeping, not work.
+    fn of_tool(name: &str, todos: Option<&TodoList>) -> Self {
+        match name {
+            "read" | "get_context" => Self::Reading,
+            "grep" | "web_search" => Self::Searching,
+            "edit" | "write" => Self::Editing,
+            "bash" => Self::Executing,
+            "ipython" => Self::Computing,
+            "todo" | "plan" => {
+                let progress = todos.map(TodoList::progress);
+                let (done, total) = progress.map_or((0, 0), |p| (p.done, p.total));
+                let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+                Self::Planning {
+                    done: count(done),
+                    total: count(total),
+                }
+            }
+            _ => Self::Working,
+        }
+    }
+
+    /// The one order every client reads a session in; `None` rests the orb as the `Yi` mark.
+    pub fn of_turn(turn: &Turn<'_>) -> Option<Self> {
+        if turn.asked {
+            return Some(Self::Listening);
+        }
+        let wait = turn.wait.map(Self::of_wait);
+        if wait == Some(Self::Condensing) {
+            return Some(Self::Condensing);
+        }
+        if !turn.running {
+            return turn.armed.then_some(Self::Awaiting);
+        }
+        if wait.is_some() {
+            return wait;
+        }
+        let tool = |name: &str| Self::of_tool(name, turn.todos);
+        if let Some(name) = turn.running_tool.or(turn.writing_tool) {
+            return Some(tool(name));
+        }
+        if turn.children > 0 {
+            let children = u8::try_from(turn.children).unwrap_or(u8::MAX);
+            return Some(Self::Delegating { children });
+        }
+        if turn.composing {
+            return Some(Self::Composing);
+        }
+        if turn.thinking {
+            return Some(Self::Thinking);
+        }
+        // Incident: a read ends in milliseconds, far inside one exit's lead, so its state never
+        // showed; the last tool holds the orb until the model streams again.
+        Some(turn.last_tool.map_or(Self::Awaiting, tool))
+    }
+}
+
+/// What a client reads of a session's newest turn, for [`OrbState::of_turn`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Turn<'a> {
+    pub asked: bool,
+    pub running: bool,
+    pub wait: Option<&'a Wait>,
+    /// A wait the last turn armed before it ended, which the orb shows as `Awaiting`.
+    pub armed: bool,
+    pub running_tool: Option<&'a str>,
+    pub writing_tool: Option<&'a str>,
+    pub children: usize,
+    pub composing: bool,
+    pub thinking: bool,
+    pub last_tool: Option<&'a str>,
+    pub todos: Option<&'a TodoList>,
 }
 
 /// Seconds per loop and the phases a state may be left from; the still mark leaves at once.

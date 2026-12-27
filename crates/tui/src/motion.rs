@@ -57,22 +57,21 @@ const BAND: f64 = 5.0;
 const PAD: f64 = 10.0;
 const FULL: u16 = 255;
 
-pub fn pulse_frame(elapsed_ms: u128) -> char {
+/// The frame showing after `elapsed_ms`, one step per pulse period.
+fn frame_at<T: Copy>(frames: &[T], elapsed_ms: u128) -> Option<T> {
     let step = usize::try_from(elapsed_ms / PULSE_PERIOD_MS).unwrap_or(0);
-    PULSE_FRAMES
-        .get(step % PULSE_FRAMES.len())
-        .copied()
-        .unwrap_or('◆')
+    frames.get(step.checked_rem(frames.len())?).copied()
 }
+
+pub fn pulse_frame(elapsed_ms: u128) -> char {
+    frame_at(&PULSE_FRAMES, elapsed_ms).unwrap_or('◆')
+}
+
+pub const TAB_MARK_FRAMES: [&str; 4] = ["○", "◎", "◉", "◎"];
 
 /// Invariant: OSC 2 stays text-only; its four-frame pulse stays distinct from the kitty orb.
 pub fn tab_title_pulse(elapsed: Duration) -> &'static str {
-    match elapsed.as_millis() / PULSE_PERIOD_MS % 4 {
-        0 => "◌",
-        1 => "◍",
-        2 => "◉",
-        _ => "◍",
-    }
+    frame_at(&TAB_MARK_FRAMES, elapsed.as_millis()).unwrap_or("◎")
 }
 
 /// What a terminal tab says about the foreground run; the one table the solo TUI and the
@@ -84,7 +83,7 @@ pub enum TabMark {
     Ready,
 }
 
-/// `Yi > label` ready, `Yi ! label` waiting on you, `Yi ◌ label` working; no label keeps the mark.
+/// `Yi > label` ready, `Yi ! label` waiting on you, `Yi ○ label` working; no label keeps the mark.
 pub fn tab_title(label: &str, mark: TabMark, elapsed: Duration) -> String {
     let glyph = match mark {
         TabMark::Working => tab_title_pulse(elapsed),
@@ -160,6 +159,23 @@ pub fn shimmer(text: &str, elapsed_ms: u128, theme: &Theme) -> Vec<Span<'static>
     out
 }
 
+/// Rows that land at once roll in one a frame, as the owner chose, faster only when far behind:
+/// past this many rows behind the step grows, so 200 rows land in under 70 frames, not 200.
+const ROLL_ROWS: usize = 24;
+/// Rows a follower lets through this frame: half the window for a page, never past the cap.
+pub(crate) fn follow_step(
+    mode: yi_types::config::FollowMode,
+    behind: usize,
+    height: usize,
+    cap: usize,
+) -> usize {
+    match mode {
+        yi_types::config::FollowMode::Slide => behind.div_ceil(ROLL_ROWS),
+        yi_types::config::FollowMode::Page => (height / 2).max(1).min(cap).min(behind),
+        yi_types::config::FollowMode::Still => behind,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TabMark, tab_title, tab_title_pulse};
@@ -168,15 +184,26 @@ mod tests {
     #[test]
     fn tab_title_pulse_changes_at_250ms_boundaries() {
         for (millis, frame) in [
-            (0, "◌"),
-            (249, "◌"),
-            (250, "◍"),
-            (499, "◍"),
+            (0, "○"),
+            (249, "○"),
+            (250, "◎"),
+            (499, "◎"),
             (500, "◉"),
-            (750, "◍"),
-            (1_000, "◌"),
+            (750, "◎"),
+            (1_000, "○"),
         ] {
             assert_eq!(tab_title_pulse(Duration::from_millis(millis)), frame);
+        }
+    }
+
+    #[test]
+    fn every_working_frame_is_one_cell_wide() {
+        for frame in super::TAB_MARK_FRAMES {
+            assert_eq!(
+                unicode_width::UnicodeWidthStr::width(frame),
+                1,
+                "a wide frame shifts the label: {frame:?}"
+            );
         }
     }
 
@@ -191,7 +218,7 @@ mod tests {
         );
         assert_eq!(
             at("Fix the gauge", TabMark::Working, 250),
-            "Yi ◍ Fix the gauge"
+            "Yi ◎ Fix the gauge"
         );
     }
 }

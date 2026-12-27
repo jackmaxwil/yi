@@ -74,6 +74,7 @@ pub fn thing(desc: &ListDesc, row: &Row) -> Result<Thing, AddressError> {
         label: name.and_then(words).unwrap_or(row.id.as_str()).to_owned(),
         address: Address::new(desc.kind, row.id.as_str())?,
         excerpt: (!said.is_empty()).then(|| said.join(" · ")),
+        image: None,
     })
 }
 
@@ -298,7 +299,7 @@ fn line(frame: &Rc<Frame>, tokens: &Tokens, item: &Row, depth: u8, slot: usize) 
         .cursor(Cursor::Pointer)
         // Invariant: a row kept by memo keeps this handler and its frame: the handler reads
         // the list's state when it runs, and `slot` is only a hint, checked by id.
-        .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_background_press(move |win: &mut Win, tx: &mut Tx| {
             keys::press(&frame, win, &id, slot, tx);
         });
     // Record 5.5: an error line carries its tint.

@@ -6,6 +6,7 @@ use yi_types::subagent::{
 
 use yi_types::agent_row::Run;
 pub use yi_types::agent_row::{Facts, ROWS, Standing, sentence, split};
+use yi_types::message::{AgentMessage, Attribution, HostSource};
 use yi_types::status_mark::StatusMark;
 
 use crate::ids::{AgentId, Millis};
@@ -72,6 +73,7 @@ impl Agent {
         let said = &self.update;
         let run = match (&said.exit, &said.status) {
             (Some(ChildExit::Completed), _) | (None, ChildStatus::Completed) => Run::Done,
+            (None, ChildStatus::Running) if self.gone => Run::Failed,
             (None, ChildStatus::Running) => Run::Running,
             (Some(_), _) | (None, ChildStatus::Error | ChildStatus::Other(_)) => Run::Failed,
         };
@@ -79,7 +81,8 @@ impl Agent {
             Some(ChildExit::Interrupted) => Some("stopped"),
             Some(ChildExit::Reaped) => Some("reaped"),
             Some(ChildExit::Repossessed) => Some("revoked"),
-            Some(ChildExit::Completed | ChildExit::Failed { .. } | ChildExit::Other) | None => None,
+            Some(ChildExit::Completed | ChildExit::Failed { .. } | ChildExit::Other) => None,
+            None => self.gone.then_some("ended"),
         };
         Facts {
             name: &said.name,
@@ -107,7 +110,7 @@ impl Agent {
     pub fn ended(&self) -> Option<&'static str> {
         let exit = match &self.update.exit {
             Some(exit) => exit,
-            None if self.update.status == ChildStatus::Running => return None,
+            None if self.update.status == ChildStatus::Running && !self.gone => return None,
             None => return Some("ended"),
         };
         Some(match exit {
@@ -135,6 +138,50 @@ impl Agent {
             ChildFlag::Other => Flag::Other,
         })
     }
+}
+
+/// A child's ending as the host tells its parent: `[subagent <name> (<id>) <verb>…]`, the
+/// verb as the host's exit reading words it.
+pub fn told(message: &AgentMessage) -> Option<(String, AgentId, ChildExit)> {
+    let AgentMessage::User {
+        attribution: Attribution::Host(HostSource::Lifecycle),
+        ..
+    } = message
+    else {
+        return None;
+    };
+    let text = message.plain_text();
+    let head = text.lines().next()?.strip_prefix("[subagent ")?;
+    let (name, rest) = head.strip_suffix(']')?.split_once(" (")?;
+    let (id, verb) = rest.split_once(") ")?;
+    let exit = match verb.split(';').next()? {
+        "finished" => ChildExit::Completed,
+        "interrupted" => ChildExit::Interrupted,
+        "reaped" => ChildExit::Reaped,
+        "repossessed" => ChildExit::Repossessed,
+        "failed" | "ended" => ChildExit::Other,
+        _ => return None,
+    };
+    Some((name.to_owned(), AgentId::new(id), exit))
+}
+
+/// Takes a child's ending from its notice where no update said it.
+/// Incident: a child whose update never came read "Starting", its clock running, a day on.
+pub(crate) fn ended(agents: &mut [Agent], (name, id, exit): (String, AgentId, ChildExit)) {
+    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else {
+        return;
+    };
+    if agent.update.exit.is_some() {
+        return;
+    }
+    if agent.update.name == id.as_str() {
+        agent.update.name = name;
+    }
+    agent.update.status = match exit {
+        ChildExit::Completed => ChildStatus::Completed,
+        _ => ChildStatus::Error,
+    };
+    agent.update.exit = Some(exit);
 }
 
 /// What is known of a child before the server has said anything about it but its name.

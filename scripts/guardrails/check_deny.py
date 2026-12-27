@@ -9,6 +9,9 @@ import re
 import subprocess
 import sys
 
+# Invariant: deny's advisory clone is the one remote this gate reaches, and it has no timeout of its own, so a stalled
+# fetch held the whole guardrails lane silent until the job's 20-minute kill; past this it reads as unreachable.
+DENY_SECS = 300
 UNREACHABLE = re.compile(r"failed to (?:acquire advisory database lock|fetch advisory database)", re.I)
 
 
@@ -18,6 +21,15 @@ def judge(rc, out, strict):
         return rc, ""
     reason = next(line.strip() for line in out.splitlines() if UNREACHABLE.search(line))
     return 0, f"skip deny (advisory database unreachable: {reason})"
+
+
+def deny(secs, env):
+    """(exit code, output) of `cargo deny check`; one that outlives `secs` is an advisory fetch that did not answer."""
+    try:
+        p = subprocess.run(["cargo", "deny", "check", "-s"], capture_output=True, text=True, env=env, timeout=secs)
+    except subprocess.TimeoutExpired:
+        return 1, f"[ERROR] failed to fetch advisory database: cargo deny ran past {secs} s\n"
+    return p.returncode, p.stdout + p.stderr
 
 
 def selfcheck():
@@ -51,6 +63,9 @@ def selfcheck():
         env["CI"] = "1"
         p = subprocess.run([sys.executable, __file__], capture_output=True, text=True, env=env)
         assert p.returncode == 1 and p.stdout == lock
+        cargo.write_text(f"#!/bin/sh\nexec {sys.executable} -c 'import time; time.sleep(5)'\n")
+        rc, out = deny(1, {**os.environ, "PATH": tmp})
+        assert rc == 1 and judge(rc, out, False)[0] == 0 and judge(rc, out, True)[0] == 1, (rc, out)
     print("deny selfcheck ok")
 
 
@@ -59,9 +74,8 @@ if "--selfcheck" in sys.argv:
     sys.exit(0)
 # Incident: the gates' git is held to local paths, and deny's own clone of the public advisory database was refused
 # with it ("transport 'https' not allowed"); this one call reaches a remote on purpose, so it runs without the hold.
-p = subprocess.run(["cargo", "deny", "check", "-s"], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "GIT_ALLOW_PROTOCOL"})
-out = p.stdout + p.stderr
-rc, row = judge(p.returncode, out, bool(os.environ.get("CI")))
+code, out = deny(DENY_SECS, {k: v for k, v in os.environ.items() if k != "GIT_ALLOW_PROTOCOL"})
+rc, row = judge(code, out, bool(os.environ.get("CI")))
 if row:
     print(row)
 print(out, end="")

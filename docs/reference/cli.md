@@ -10,7 +10,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi rpc` | speak the Pi JSON-RPC protocol on stdio |
 | `yi acp` | speak ACP v2 on stdio |
 | `yi undo` | restore the files the last turn changed |
-| `yi lanes` | list the lane slots, or reap one |
+| `yi lanes` | list the lane slots, reap one, or unlock this work tree's git index |
 | `yi trust` | trust this repository, or list or revoke |
 | `yi gate` | say whether a command would run, and why |
 | `yi fetch` | resolve one URL through the wall |
@@ -26,15 +26,21 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi memory` | list, search, import or forget memories |
 | `yi secret` | add, list or remove a stored secret |
 | `yi sessions` | list, show, or remove stored sessions |
+| `yi kill` | stop a session, or the daemon when no session is named |
+| `yi stop` | the same as yi kill |
+| `yi ps` | what yi is running, and the command that stops each row |
+| `yi status` | the same as yi ps |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
+| `yi attach` | carry stdin and stdout to the daemon on this machine, for ssh |
 | `yi host` | pair with a host by its code, forget it, connect to it, or write its yi-host file |
-| `yi daemon` | show a pairing code or the relay status on this host, or unpair a client |
 | `yi relay` | join paired hosts and laptops by rendezvous id; holds no keys |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
+| `yi bind` | bind this checkout to the machine its sessions live on |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
+| `yi daemon` | put a daemon on a machine over ssh, upgrade, show or remove it; on a host, show a pairing code or the relay status, or unpair a client |
 | `yi update` | replace this install from the latest release |
 | `yi plugin` | list, add, remove or sync pinned programs |
 | `yi local` | install, start, stop or remove a local inference engine |
@@ -55,6 +61,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--no-deltas` | with ask --json: drop the per-token message_update lines |
 | `--no-tools` | with ask: offer the model no tools |
 | `--yolo` | run without permission prompts |
+| `--noclip` | no prompts, no sandbox; stops mistakes like deleting home, not a security boundary |
 | `--auto` | let the policy judge each call (the default) |
 | `--confirm` | ask before every write or command |
 | `--allow-write <dir>` | let the sandbox write dir too; repeatable |
@@ -64,6 +71,8 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--deny-url <prefix>` | with ask or acp: wall off fetches of this URL prefix; repeatable |
 | `--allow <rule>` | with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable |
 | `--name <title>` | with ask or acp: store a new session under this title |
+| `--force` | with kill or stop: stop the daemon's workers at once, without the settle |
+| `--turn <session>` | with kill or stop: cancel that session's turn alone, keeping it loaded |
 | `--tokens <n>` | with ask or acp: run no tool call or model request past n fresh tokens |
 | `--session-dir <dir>` | session storage root |
 | `--cwd <dir>` | working directory |
@@ -74,6 +83,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--accept-kernel-loss` | with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
+| `--on <host>` | console: join the daemon on this ssh host, or local; needs --cwd there |
 | `--relay` | with serve: wait at the relay so paired laptops reach this daemon |
 | `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
@@ -92,7 +102,10 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--session <id>` | resume this session |
 | `--schema <schema>` | answer JSON valid against this schema |
 | `--check <command>` | after ask: probe, then re-prompt until this command exits 0 |
+| `--match <text>` | with debug skills: explain local skill selection |
+| `--replay <file>` | with debug skills: replay distinct messages without loading bodies |
 | `--since <span>` | after stats: fold the sessions of this window |
 | `--by <axis>` | after stats: group by model, upstream, day, prices, plan or skills |
 | `--top <n>` | after stats: list the n costliest sessions |
+| `--show` | with bind: print the workspace id and home of this checkout |
 | `--role <role>` | after models recommend: only this role |

@@ -19,15 +19,21 @@ macro_rules! panes {
                 match slug { $($slug => Some(PaneKind::$name),)+ _ => None }
             }
 
-            /// Whether the kind is about this Mac or the app, not a session: a pane of it
-            /// the person opens shows in every session of its window.
+            /// Whether the kind is about this Mac or the app, not a session: it shows the
+            /// same in each, so a phone names no session over it.
             pub const fn wide(self) -> bool {
                 match self { $(PaneKind::$name => $wide),+ }
             }
 
-            /// Whether a window opens a pane of the kind by itself, as a quiet tab, the first
-            /// time a session has something of it to show: the rules of what arrives.
-            pub const fn arrives(self) -> bool {
+            /// Whether the kind is about the app itself: open, it is in no session, so none it
+            /// is switched to hides it.
+            pub const fn app(self) -> bool {
+                matches!(self, PaneKind::Settings | PaneKind::Themes)
+            }
+
+            /// Whether something new of the kind is news: a phone's bar marks it with a dot
+            /// until it is looked at. It opens nothing.
+            pub const fn news(self) -> bool {
                 use PaneKind::{Agents, Changes, IPython, Web};
                 matches!(self, Changes | Agents | Web | IPython)
             }
@@ -48,8 +54,9 @@ macro_rules! panes {
                 match self {
                     Chat => Place::Chat,
                     Terminal | Logs | Trace | LanguageServers => Place::Shelf,
-                    Files | Agents | Findings | Assets | Containers | Vms | Daemons
-                    | Plugins => Place::Side,
+                    Files | Search | Agents | Findings | Containers | Daemons | Hosts | Plugins => {
+                        Place::Side
+                    }
                     Changes | Code | Web | Remote | Report | Design | Debugger | Settings
                     | Themes | PluginKit | Script | IPython => Place::Work,
                 }
@@ -96,31 +103,22 @@ impl Place {
     }
 }
 
-/// The person's word on a kind of pane opening by itself, over the kind's own rule.
+/// The person's word on a kind of pane opening by itself. With none, no pane does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opens {
-    /// No rule opens it.
-    Never,
     /// It is open in this place in every session, with something to show or not.
     Always(Place),
 }
 
 impl Opens {
-    const NEVER: &'static str = "never";
-
-    /// The words of a settings text, a line a kind: `<pane> never` or `<pane> <place>`. The
-    /// chat has no word, and a line that says neither is passed over.
+    /// The words of a settings text, a line a kind: `<pane> <place>`. The chat has no word,
+    /// and any other line is passed over, as the `<pane> never` an older build wrote is.
     pub fn read(text: &str) -> BTreeMap<PaneKind, Opens> {
         let word = |line: &str| {
             let (pane, word) = line.trim().split_once(' ')?;
             let kind = PaneKind::from_slug(pane)?;
             let place = Place::named(word.trim());
-            let word = match place {
-                Some(place) => Opens::Always(place),
-                None if word.trim() == Self::NEVER => Opens::Never,
-                None => return None,
-            };
-            (kind != PaneKind::Chat).then_some((kind, word))
+            (kind != PaneKind::Chat).then_some((kind, Opens::Always(place?)))
         };
         text.lines().filter_map(word).collect()
     }
@@ -128,11 +126,8 @@ impl Opens {
     /// The text [`Opens::read`] reads `words` back from.
     pub fn write(words: &BTreeMap<PaneKind, Opens>) -> String {
         let line = |(kind, word): (&PaneKind, &Opens)| {
-            let word = match word {
-                Opens::Never => Self::NEVER,
-                Opens::Always(place) => place.slug(),
-            };
-            format!("{} {word}", kind.slug())
+            let Opens::Always(place) = word;
+            format!("{} {}", kind.slug(), place.slug())
         };
         words.iter().map(line).collect::<Vec<_>>().join("\n")
     }
@@ -140,12 +135,30 @@ impl Opens {
 
 panes! {
     Chat "chat" "Chat" false, Files "files" "Files" false, Changes "changes" "Changes" false,
-    Code "code" "Code" false, Terminal "terminal" "Terminal" false, Web "web" "Web app" false,
+    Code "code" "Code" false, Terminal "terminal" "Terminal" false, Web "web" "Browser" false,
     Remote "remote" "Remote desktop" false, Report "report" "Report" false, Design "design" "Design" false,
     Agents "agents" "Agents" false, Trace "trace" "Trace" false, Logs "logs" "Logs" false,
-    Findings "findings" "Findings" false, Assets "assets" "Assets" true,
-    Containers "containers" "Containers" true, Vms "vms" "VMs" true, Daemons "daemons" "Daemons" true,
+    Findings "findings" "Findings" false,
+    Containers "containers" "Containers" true, Daemons "daemons" "Daemons" true,
+    Hosts "hosts" "Hosts" true,
     Debugger "debugger" "Debugger" false, LanguageServers "lsp" "Language servers" true,
     Plugins "plugins" "Plugins" true, Settings "settings" "Settings" true, Themes "themes" "Themes" true,
     PluginKit "plugin-kit" "Plugin kit" false, Script "script" "Script" false, IPython "ipython" "IPython" false,
+    Search "search" "Search" false,
+}
+
+impl PaneKind {
+    /// The panels any client fills by itself, whatever its host serves: its session's wire, its
+    /// own settings and themes, and a shell, which starts on the host from any session.
+    pub const WIRED: [PaneKind; 9] = [
+        PaneKind::Chat,
+        PaneKind::Agents,
+        PaneKind::Trace,
+        PaneKind::Findings,
+        PaneKind::IPython,
+        PaneKind::Settings,
+        PaneKind::Themes,
+        PaneKind::Terminal,
+        PaneKind::Search,
+    ];
 }

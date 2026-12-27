@@ -211,7 +211,7 @@ impl Transcript {
         };
         let mut over: Vec<(u64, Millis)> = self.tools.values().filter_map(ended).collect();
         let arrived = |message: &Message| Some((self.arrival(message)?.0.job?, message.at));
-        over.extend(self.messages.iter().filter_map(arrived));
+        over.extend(self.messages.iter().chain(&self.left).filter_map(arrived));
         let mut jobs: Vec<Job> = self
             .tools
             .values()

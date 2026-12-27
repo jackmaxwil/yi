@@ -8,6 +8,7 @@ use crate::address::uri::Address;
 use crate::grid::layout::{ChatSide, Edge, GridError, Layout, Line, Point, Rect, Size};
 use crate::grid::place::{line_at, place};
 use crate::grid::saved::{Own, OwnId, Slug};
+use crate::grid::step::shut;
 use crate::grid::swap::{Spot, Zone, toward, zone_at};
 use crate::ids::{PaneId, ThreadId, WindowId};
 use crate::pane::{Opens, PaneKind, Place};
@@ -20,8 +21,16 @@ const NOMINAL: Size = Size {
 /// The most sessions a pane remembers the person opened it in; the oldest is forgotten first.
 pub const MAX_SESSIONS: usize = 64;
 
-/// Where a pane the person has shows: in every session of its window, or only in the
-/// sessions they opened it in.
+/// New chat's name among a pane's sessions: a session that has no id yet.
+const NEW_CHAT: &str = "";
+
+/// The session a window shows as a pane names it: `thread`, or New chat.
+pub(crate) fn session(thread: Option<&ThreadId>) -> ThreadId {
+    thread.cloned().unwrap_or_else(|| ThreadId::new(NEW_CHAT))
+}
+
+/// Where a pane the person has shows: in the sessions they opened it in, or in every session
+/// of its window, which only the window's own chat and a pane kept across sessions are.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -39,24 +48,21 @@ impl Scope {
     pub fn holds(&self, thread: Option<&ThreadId>) -> bool {
         match self {
             Scope::Window => true,
-            Scope::Sessions(list) => thread.is_some_and(|thread| list.contains(thread)),
+            Scope::Sessions(list) => list.contains(&session(thread)),
         }
     }
 
-    /// A new pane's scope: the session shown, or the window for a kind that is not a
-    /// session's and where no session is shown.
-    pub(crate) fn new(kind: PaneKind, thread: Option<ThreadId>) -> Scope {
-        match thread {
-            Some(thread) if !kind.wide() => Scope::Sessions(vec![thread]),
-            _ => Scope::Window,
-        }
+    /// A new pane's scope: the session shown, New chat like any other.
+    pub(crate) fn new(thread: Option<&ThreadId>) -> Scope {
+        Scope::Sessions(vec![session(thread)])
     }
 
     /// Opens the pane in `thread` too, forgetting the oldest session past the most kept.
-    pub(crate) fn open(&mut self, thread: ThreadId) {
+    pub(crate) fn open(&mut self, thread: Option<&ThreadId>) {
         let Scope::Sessions(list) = self else {
             return;
         };
+        let thread = session(thread);
         if !list.contains(&thread) {
             list.push(thread);
         }
@@ -71,8 +77,8 @@ pub struct Pane {
     pub id: PaneId,
     #[serde(with = "crate::grid::layout::store::kind")]
     pub kind: PaneKind,
-    /// Whether a layout seated it and the person has not asked for it since: it is out
-    /// of the grid while its kind has nothing to show.
+    /// Whether a layout seated it and the person has not asked for it since: it is only a
+    /// place, out of the grid until asked for, unless they always open its kind.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub seated: bool,
     /// The sessions it shows in once it is the person's; a seated pane follows its kind.
@@ -87,8 +93,8 @@ pub struct Pane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "crate::grid::layout::store::place::deserialize")]
     pub at: Option<Place>,
-    /// A rule opened it as a tab behind another and it has not been drawn since: its tab
-    /// carries a dot. Not kept in the file.
+    /// The model pointed at it, or it opened by itself, behind another tab and it has not been
+    /// drawn since: its tab carries a dot. Not kept in the file.
     #[serde(skip)]
     pub unseen: bool,
 }
@@ -150,16 +156,20 @@ pub struct Windows {
     #[serde(default)]
     pub own: Vec<Own>,
     /// The kinds with something to show in each session of a window, as last told; none
-    /// before its first telling, when no pane rests or comes back.
+    /// before its first telling, when every pane of its layout is drawn.
     #[serde(default, with = "have")]
     pub have: BTreeMap<(WindowId, Option<ThreadId>), BTreeSet<PaneKind>>,
     /// The session each window shows, as last told; none while it shows New chat.
-    #[serde(skip)]
+    #[serde(default, with = "shows")]
     pub shows: BTreeMap<WindowId, ThreadId>,
     /// The tab in front of each stack when a window last showed a session, so it is in
-    /// front again when the window turns back. Not kept in the file.
-    #[serde(skip)]
+    /// front again when the window turns back.
+    #[serde(default, with = "fronts")]
     pub fronts: BTreeMap<(WindowId, Option<ThreadId>), Vec<PaneId>>,
+    /// The kinds with something new in each session of a window that it has not drawn since,
+    /// of those [`PaneKind::news`] names. Not kept.
+    #[serde(skip)]
+    pub news: BTreeMap<(WindowId, Option<ThreadId>), BTreeSet<PaneKind>>,
     /// The person's word on kinds opening by themselves, as the settings say it. Not kept.
     #[serde(skip)]
     pub rules: BTreeMap<PaneKind, Opens>,
@@ -168,37 +178,80 @@ pub struct Windows {
     pub filled: BTreeMap<WindowId, PaneId>,
 }
 
+/// A pane as a file gives it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Here(Pane),
+    /// Of a kind this build lacks, as VMs and Assets were until 2026-12.
+    Gone {
+        #[serde(with = "crate::grid::layout::store::pane")]
+        id: PaneId,
+        #[serde(
+            rename = "kind",
+            deserialize_with = "crate::grid::layout::store::kind::lacked"
+        )]
+        _kind: (),
+    },
+}
+
 /// A grid as a file gives it, before anything has looked at it.
 #[derive(Deserialize)]
 struct Unchecked {
     #[serde(default, rename = "chat")]
     side: ChatSide,
     #[serde(default)]
-    panes: Vec<Pane>,
+    panes: Vec<Kept>,
     #[serde(default)]
     windows: Vec<Window>,
     #[serde(default)]
     own: Vec<Own>,
     #[serde(default, with = "have")]
     have: BTreeMap<(WindowId, Option<ThreadId>), BTreeSet<PaneKind>>,
+    #[serde(default, with = "shows")]
+    shows: BTreeMap<WindowId, ThreadId>,
+    #[serde(default, with = "fronts")]
+    fronts: BTreeMap<(WindowId, Option<ThreadId>), Vec<PaneId>>,
 }
 
 impl TryFrom<Unchecked> for Windows {
     type Error = GridError;
 
     fn try_from(file: Unchecked) -> Result<Self, GridError> {
+        let mut gone = Vec::new();
+        let panes = file.panes.into_iter().map(|kept| match kept {
+            Kept::Here(pane) => pane,
+            Kept::Gone { id, .. } => {
+                gone.push(id);
+                Pane {
+                    id,
+                    // It only stands in until the pane is closed below.
+                    kind: PaneKind::Files,
+                    seated: false,
+                    scope: Scope::Window,
+                    thing: None,
+                    at: None,
+                    unseen: false,
+                }
+            }
+        });
+        let panes = panes.collect();
         let mut grid = Windows {
             side: file.side,
-            panes: file.panes,
+            panes,
             windows: file.windows,
             own: Vec::new(),
             have: file.have,
-            shows: BTreeMap::new(),
-            fronts: BTreeMap::new(),
+            shows: file.shows,
+            fronts: file.fronts,
+            news: BTreeMap::new(),
             rules: BTreeMap::new(),
             filled: BTreeMap::new(),
         };
         grid.check()?;
+        for pane in gone {
+            shut(&mut grid, pane)?;
+        }
         // A kept layout a file spoils reads as gone, as a saved one this build lacks does.
         for own in file.own.into_iter().filter(Own::fits) {
             if !grid.own.iter().any(|kept| kept.id == own.id) {
@@ -214,13 +267,59 @@ impl TryFrom<Unchecked> for Windows {
     }
 }
 
+mod shows {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::ids::{ThreadId, WindowId};
+
+    type Shows = BTreeMap<WindowId, ThreadId>;
+
+    pub fn serialize<S: Serializer>(shows: &Shows, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(shows.iter().map(|(window, thread)| (window.0, thread)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Shows, D::Error> {
+        let entries = Vec::<(u32, ThreadId)>::deserialize(from)?.into_iter();
+        Ok(entries.map(|(window, id)| (WindowId(window), id)).collect())
+    }
+}
+
+mod fronts {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::ids::{PaneId, ThreadId, WindowId};
+
+    type Fronts = BTreeMap<(WindowId, Option<ThreadId>), Vec<PaneId>>;
+
+    pub fn serialize<S: Serializer>(fronts: &Fronts, to: S) -> Result<S::Ok, S::Error> {
+        let ids = |panes: &Vec<PaneId>| panes.iter().map(|pane| pane.0).collect::<Vec<_>>();
+        to.collect_seq(
+            fronts
+                .iter()
+                .map(|((window, thread), panes)| (window.0, thread, ids(panes))),
+        )
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Fronts, D::Error> {
+        let entries = Vec::<(u32, Option<ThreadId>, Vec<u32>)>::deserialize(from)?;
+        let entry = |(window, thread, panes): (u32, Option<ThreadId>, Vec<u32>)| {
+            let panes = panes.into_iter().map(PaneId).collect();
+            ((WindowId(window), thread), panes)
+        };
+        Ok(entries.into_iter().map(entry).collect())
+    }
+}
+
 mod have {
     use std::collections::{BTreeMap, BTreeSet};
 
     use serde::de::Error;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    use crate::grid::layout::store::kind::read;
     use crate::ids::{ThreadId, WindowId};
     use crate::pane::PaneKind;
 
@@ -239,10 +338,8 @@ mod have {
         let entries = Vec::<(u32, Option<ThreadId>, Vec<String>)>::deserialize(from)?;
         let mut have = BTreeMap::new();
         for (window, thread, names) in entries {
-            let kinds = names
-                .iter()
-                .map(|name| read::<D::Error>(name))
-                .collect::<Result<BTreeSet<_>, _>>()?;
+            let kinds = names.iter().filter_map(|name| PaneKind::from_slug(name));
+            let kinds: BTreeSet<_> = kinds.collect();
             let key = (WindowId(window), thread);
             if have.insert(key, kinds).is_some() {
                 return Err(D::Error::custom("a window session told twice"));
@@ -280,7 +377,7 @@ impl Windows {
     pub fn place_of(&self, pane: &Pane) -> Place {
         match (pane.at, self.rules.get(&pane.kind).copied()) {
             (Some(place), _) | (None, Some(Opens::Always(place))) => place,
-            (None, Some(Opens::Never) | None) => pane.place(),
+            (None, None) => pane.place(),
         }
     }
 
@@ -322,14 +419,10 @@ impl Windows {
         others.filter(|other| !own(other)).collect()
     }
 
-    /// Whether a pane of `kind` opens by itself: the person's word, else the kind's rule.
+    /// Whether a pane of `kind` opens by itself: only where the person said always.
     #[must_use]
     pub fn opens_alone(&self, kind: PaneKind) -> bool {
-        match self.rules.get(&kind) {
-            Some(Opens::Never) => false,
-            Some(Opens::Always(_)) => true,
-            None => kind.arrives(),
-        }
+        self.rules.contains_key(&kind)
     }
 
     /// The thing `pane` is about, when it is about one.
@@ -351,8 +444,8 @@ impl Windows {
         self.window_where(|layout| layout.holds(pane) && !layout.pulled(pane))
     }
 
-    /// Whether `pane` has something to show in `window` now: a seated pane by its kind (the
-    /// chat always), the person's by the session shown. True before the window is told.
+    /// Whether `pane` shows in `window` now: its chat, one open in the session shown, and a
+    /// layout's seat only of a kind always opened. True before the window is told.
     #[must_use]
     pub fn showing(&self, window: WindowId, pane: PaneId) -> bool {
         let thread = self.shows.get(&window).cloned();
@@ -361,7 +454,10 @@ impl Windows {
             return true;
         };
         match pane.seated {
-            true => pane.kind == PaneKind::Chat || have.contains(&pane.kind),
+            true => {
+                let always = self.opens_alone(pane.kind) && have.contains(&pane.kind);
+                pane.kind == PaneKind::Chat || always
+            }
             false => pane.scope.holds(thread.as_ref()),
         }
     }

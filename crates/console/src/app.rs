@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use yi_tui::colors::Theme;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{Reply, UiEvent};
+use yi_types::entry::Entry;
 
 use crate::client::{ClientEvent, Outbound};
 use crate::keys::{self, Action};
@@ -37,11 +38,12 @@ struct Anim {
 }
 
 mod kind;
+pub(crate) use editor::MAX_EDITOR_LINES;
 pub use kind::RequestKind;
 
-struct Pending {
+pub(crate) struct Pending {
     kind: RequestKind,
-    deadline: Instant,
+    deadline: Option<Instant>,
     sent_us: u64,
 }
 
@@ -50,7 +52,7 @@ pub struct App {
     pub theme: Theme,
     pub kitty: bool,
     pub pointer: Option<(u16, u16)>,
-    pending: HashMap<RequestId, Pending>,
+    pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
     next_list_poll: Instant,
     pub dirty: bool,
@@ -64,12 +66,15 @@ pub struct App {
     pub animate: bool,
     pub cmd_hints: bool,
     pub autostart: bool,
-    next_disk_check: Instant,
+    pub(crate) version: String,
+    pub(crate) update_daemon: String,
+    drafts: draft::Drafts,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
+    pub chime: chat::Chime,
     pub hits: Option<crate::render::Hits>,
     /// The live drag over the frame, and the text the last draw read under it.
     pub selection: Option<crate::select::Drag>,
@@ -86,10 +91,13 @@ pub struct App {
     /// Invariant: a `replayedTo` offset is valid only while nothing later streamed for that
     /// session; any update clears it, keeping a skip-ahead resume equal to a full replay.
     resume_offsets: HashMap<SessionId, u64>,
+    pending_prompts: HashMap<SessionId, String>,
     /// The last `_yi/event` seen per session; `None` between a resume and its first event.
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
     pub(crate) replayed: std::collections::HashSet<SessionId>,
+    /// Chunks of a replay still streaming, per session and child; drawn at its last frame.
+    replay_parts: HashMap<(SessionId, Option<String>), (u64, Vec<Entry>)>,
     /// The first ctrl+c anywhere; a second inside the window quits and leaves the daemon running.
     quit_at: Option<Instant>,
     /// When `_yi/shutdown` went out; the daemon hanging up or two seconds ends the console.
@@ -98,7 +106,11 @@ pub struct App {
     pub(crate) auto_notebooks: HashMap<PaneId, Instant>,
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
+    pub(crate) launch_mode: Option<String>,
+    /// Sessions already given this run's started mode; a mode the user sets later sticks.
+    launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
+    handoff_panes: HashMap<PaneId, String>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -124,13 +136,16 @@ impl App {
             animations: Vec::new(),
             cmd_hints: false,
             autostart: false,
-            next_disk_check: Instant::now(),
+            version: String::new(),
+            update_daemon: "yi update".to_owned(),
+            drafts: draft::Drafts::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
             notes: NoteQueue::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
+            chime: chat::Chime::default(),
             selection: None,
             selected: String::new(),
             flash: None,
@@ -141,14 +156,19 @@ impl App {
             accents: HashMap::new(),
             drag: None,
             resume_offsets: HashMap::new(),
+            pending_prompts: HashMap::new(),
             seq: HashMap::new(),
             replayed: std::collections::HashSet::new(),
+            replay_parts: HashMap::new(),
             quit_at: None,
             shutdown_at: None,
             auto_notebooks: HashMap::new(),
             window_title: String::new(),
             wake: None,
+            launch_mode: None,
+            launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
+            handoff_panes: HashMap::new(),
         }
     }
 
@@ -165,7 +185,7 @@ impl App {
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         if outbound.send(&frame(Some(id), method, params)) {
-            let deadline = Instant::now() + rewrite::deadline_of(&kind);
+            let deadline = rewrite::deadline_of(&kind).map(|wait| Instant::now() + wait);
             self.pending.insert(
                 RequestId(id),
                 Pending {
@@ -180,7 +200,27 @@ impl App {
         self.dirty = true;
     }
 
-    fn note(&mut self, text: &str) {
+    pub(crate) fn apply_launch_mode(&mut self, outbound: &Outbound, session: &SessionId) {
+        let Some(mode) = self.launch_mode.clone() else {
+            return;
+        };
+        if !self.launch_mode_applied.insert(session.clone()) {
+            return;
+        }
+        self.send_request(
+            outbound,
+            RequestKind::SetConfig(session.clone()),
+            "session/set_config_option",
+            json!({
+                "sessionId": session.0,
+                "configId": "mode",
+                "type": "id",
+                "value": mode,
+            }),
+        );
+    }
+
+    pub(crate) fn note(&mut self, text: &str) {
         match self.focused_chat() {
             Some(chat) => chat.app.notice(text),
             None => self.state.banner = Some(text.to_owned()),
@@ -197,7 +237,7 @@ impl App {
         let expired: Vec<RequestId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -222,7 +262,8 @@ impl App {
         }
         self.close_idle_notebooks(now);
         self.tick_notes(now);
-        self.check_editors(now);
+        self.pump_drafts(outbound, now);
+        self.pump_searches(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -247,17 +288,17 @@ impl App {
     }
 
     fn tick_animations(&mut self, now: Instant) {
+        self.dirty |= self.state.tick_names(now);
         let mut index = 0;
         while index < self.animations.len() {
             let Some(anim) = self.animations.get(index) else {
                 break;
             };
-            let elapsed = now.saturating_duration_since(anim.start);
-            let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
+            let t =
+                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
             let inverse = 1.0 - t.clamp(0.0, 1.0);
             let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
-            let tab = anim.tab;
-            let path = anim.path.clone();
+            let (tab, path) = (anim.tab, anim.path.clone());
             if let Some(tab) = self.state.tabs.get_mut(tab) {
                 tab.layout.set_ratio_at(&path, ratio);
             }
@@ -289,14 +330,14 @@ impl App {
             if !still {
                 continue;
             }
+            let SessionStatus::Blocked = note.status else {
+                continue;
+            };
             let short = self.state.sessions.get(&note.session).map_or_else(
                 || note.session.0.chars().take(12).collect(),
                 SessionRow::label,
             );
-            let body = match note.status {
-                SessionStatus::Blocked => "needs your approval",
-                _ => "done while you were away",
-            };
+            let body = "needs your approval";
             self.note(&format!("{short} {body}"));
             if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
                 self.osc_out.push(seq);
@@ -308,13 +349,14 @@ impl App {
         match event {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
+                self.state.route = None;
                 self.state.banner = None;
-                self.pending.clear();
+                self.park_prompts();
                 self.send_request(
                     outbound,
                     RequestKind::Initialize,
                     "initialize",
-                    json!({"protocolVersion": 2, "clientInfo": {"name": "yi-console"}}),
+                    self.hello(),
                 );
             }
             ClientEvent::Disconnected { .. } if self.shutdown_at.is_some() => {
@@ -322,8 +364,8 @@ impl App {
             }
             ClientEvent::Disconnected { reason } => {
                 self.state.link = Link::Disconnected { reason };
-                // Cancel correctness: nothing in flight survives the socket.
-                self.pending.clear();
+                // Cancel correctness: nothing in flight survives the socket but a prompt.
+                self.park_prompts();
                 self.dirty = true;
             }
             ClientEvent::BadFrame => {
@@ -336,6 +378,10 @@ impl App {
                 self.handle_event(outbound, event);
             }
             ClientEvent::InputClosed(_) => self.state.quit = true,
+            ClientEvent::Route(route) => {
+                self.state.route = Some(route);
+                self.dirty = true;
+            }
             ClientEvent::Wake => {}
         }
     }
@@ -414,48 +460,14 @@ impl App {
         }
         let result = value.get("result").cloned().unwrap_or(Value::Null);
         match pending.kind {
-            RequestKind::Initialize => {
-                if std::mem::take(&mut self.autostart) {
-                    self.autostart_session(outbound);
-                }
-                let root = self.state.root.clone();
-                self.send_request(
-                    outbound,
-                    RequestKind::ListWorker,
-                    "session/list",
-                    json!({"cwd": root}),
-                );
-                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
-                // Invariant: one resume per session, not per pane. A replay update fans out
-                // to every bound pane, so a second resume renders the transcript twice.
-                let mut seen: Vec<SessionId> = Vec::new();
-                let visible: Vec<(PaneId, SessionId)> = self
-                    .state
-                    .panes
-                    .iter()
-                    .filter_map(|(pane_id, pane)| {
-                        pane.session().cloned().map(|session| (*pane_id, session))
-                    })
-                    .filter(|(_, session)| {
-                        !seen.contains(session) && {
-                            seen.push(session.clone());
-                            true
-                        }
-                    })
-                    .collect();
-                for (pane_id, session) in visible {
-                    self.resume_into(outbound, pane_id, &session);
-                }
-            }
+            RequestKind::Initialize => self.initialized(outbound, &result),
             RequestKind::ListWorker => {
                 self.merge_worker_list(&result);
                 if self.state.order.is_empty() {
                     self.note("no sessions for this root — alt+n starts one");
                 }
             }
-            RequestKind::ListDaemon => {
-                self.merge_daemon_list(&result);
-            }
+            RequestKind::ListDaemon => self.merge_daemon_list(&result),
             RequestKind::Tracked(session, paths, open) => {
                 self.absorb_tracked(&session, &paths, &result, open)
             }
@@ -465,18 +477,27 @@ impl App {
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
             | RequestKind::Fork(_)
-            | RequestKind::Steer
+            | RequestKind::Steer(..)
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
+            | RequestKind::Recap(..)
             | RequestKind::Watch(_)
-            | RequestKind::Handoff => {}
+            | RequestKind::Handoff
+            | RequestKind::Draft(_)
+            | RequestKind::History(_)
+            | RequestKind::WhoWrote(..)
+            | RequestKind::Search(..)
+            | RequestKind::Edits(_)
+            | RequestKind::SearchFile(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+                // A `/pin` the daemon answered moves the row now, not at the next poll.
+                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Secret(session) => {
                 let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -527,15 +548,16 @@ impl App {
                     });
                     self.bind_pane(pane_id, &session);
                     self.absorb_result(&session, &result);
+                    self.apply_launch_mode(outbound, &session);
                     self.mark_seen(outbound, &session);
                 }
             }
             RequestKind::Resume(session) => self.finish_resume(outbound, session, &result),
-            RequestKind::Prompt => {
+            RequestKind::Prompt(_) => {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
-            RequestKind::Cancel | RequestKind::Seen => {}
+            RequestKind::Cancel | RequestKind::Seen | RequestKind::SetRewriteLength(_) => {}
         }
         self.dirty = true;
     }
@@ -574,7 +596,7 @@ impl App {
                 row.last_ms = row.last_ms.max(now_ms());
             }
             match status {
-                SessionStatus::Blocked | SessionStatus::DoneUnseen => {
+                SessionStatus::Blocked => {
                     self.notes.arm(&id, status, Instant::now());
                 }
                 _ => self.notes.disarm(&id),
@@ -593,25 +615,22 @@ impl App {
 
     fn mark_seen(&mut self, outbound: &Outbound, session: &SessionId) {
         self.notes.disarm(session);
-        if let Some(row) = self.state.sessions.get_mut(session)
-            && row.status == SessionStatus::DoneUnseen
-        {
-            row.status = SessionStatus::Idle;
-        }
+        let unseen = self.state.sessions.get_mut(session).is_some_and(|row| {
+            let unseen = row.status == SessionStatus::DoneUnseen;
+            if unseen {
+                row.status = SessionStatus::Idle;
+            }
+            unseen
+        });
         self.send_request(
             outbound,
             RequestKind::Seen,
             "_yi/seen",
             json!({"sessionId": session.0}),
         );
-    }
-
-    fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
+        if unseen {
+            self.ask_recap(outbound, session, None, true);
+        }
     }
 
     fn on_notebook(&self) -> bool {
@@ -654,7 +673,7 @@ impl App {
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = json!({"cwd": root, "_meta": {"yi": {"shows": true}}});
+        let params = self.new_session_params(&root);
         self.send_request(
             outbound,
             RequestKind::NewSession(pane_id, root),
@@ -719,10 +738,9 @@ impl App {
             Action::PageUp => self.scroll_focused(20),
             Action::PageDown => self.scroll_focused(-20),
             Action::SelectSlot(n) => self.select_slot(outbound, n),
-            Action::Quit => self.state.quit = true,
-            Action::StopDaemon => self.stop_daemon_and_quit(outbound),
+            Action::Quit | Action::StopDaemon => self.leave(outbound, action),
             Action::Keys => self.open_settings(outbound, crate::settings::KEYS),
-            Action::Settings => self.open_settings(outbound, crate::settings::SESSION),
+            Action::Settings => self.open_settings(outbound, 0),
             Action::ToggleSidebar => {
                 self.state.cycle_sidebar();
                 let value = json!({"id": "console.sidebar", "value": self.state.sidebar.key()});
@@ -735,7 +753,10 @@ impl App {
             Action::OpenTerminal => self.open_terminal(),
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
+            Action::Search => self.open_search(),
             Action::Find => self.open_navigator("/"),
+            Action::Timeline => self.toggle_timeline(),
+            Action::WhoWrote => self.ask_who_wrote(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -824,20 +845,7 @@ impl App {
                 self.dirty = true;
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
+            CtEvent::Paste(text) => self.paste(text),
             _ => {}
         }
     }
@@ -880,6 +888,9 @@ impl App {
             if self.on_editor() {
                 return self.editor_key(key);
             }
+            if self.on_search() {
+                return self.found_key(outbound, key);
+            }
             return self.chat_event(CtEvent::Key(key));
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -891,8 +902,7 @@ impl App {
                 .quit_at
                 .is_some_and(|at| now.saturating_duration_since(at) < QUIT_WINDOW)
             {
-                self.state.quit = true;
-                return;
+                return self.leave(outbound, Action::Quit);
             }
             self.quit_at = Some(now);
             self.note("ctrl+c again quits and leaves the daemon running");
@@ -928,27 +938,51 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_search() => self.found_key(outbound, key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
-            Zone::Panes => self.chat_event(CtEvent::Key(key)),
+            Zone::Panes => {
+                let child = if key.code == KeyCode::Enter {
+                    self.take_pick_child()
+                } else {
+                    None
+                };
+                match child {
+                    Some(child) => {
+                        if let Some(pane) = self.state.focused_pane_id() {
+                            self.open(outbound, pane, &child);
+                        }
+                    }
+                    None => self.chat_event(CtEvent::Key(key)),
+                }
+            }
         }
     }
 }
 
+mod asks;
 pub(crate) mod browser;
 mod chat;
+mod child_pane;
 mod diffs;
+pub(crate) mod draft;
 mod editor;
 mod files;
 mod handoff;
+mod hello;
 pub(crate) mod ids;
 mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod past;
 pub mod port;
+mod recap;
+mod remote;
 mod review;
 mod rewrite;
 mod rows;
+mod search;
+mod session_open;
 mod settings;
 mod show;
 pub(crate) mod snap;
@@ -958,3 +992,4 @@ mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
+pub(crate) use remote::settings_title;

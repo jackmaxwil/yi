@@ -3,8 +3,8 @@
 
 use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
 use yd_core::feed::{
-    ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FeedEvent, FeedStatus, LSP, REMOTE,
-    REPORT, VMS, WEB,
+    CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FeedEvent, FeedStatus, HOSTS, LSP, REMOTE,
+    REPORT, WEB,
 };
 use yd_core::ids::{FeedId, Millis};
 use yd_core::msg::{Msg, step};
@@ -54,9 +54,8 @@ of!(changes, CHANGES);
 of!(web, WEB);
 of!(report, REPORT);
 of!(logs, LOGS);
-of!(assets, ASSETS);
 of!(containers, CONTAINERS);
-of!(vms, VMS);
+of!(hosts, HOSTS);
 of!(daemons, DAEMONS);
 of!(debugger, DEBUGGER);
 of!(lsp, LSP);
@@ -152,16 +151,10 @@ const PANES: [Pane; 24] = [
     ),
     server(PaneKind::Findings),
     pane(
-        PaneKind::Assets,
-        assets,
-        "no machines adapter is configured",
-    ),
-    pane(
         PaneKind::Containers,
         containers,
         "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
     ),
-    pane(PaneKind::Vms, vms, "the VM host did not answer within 10 s"),
     pane(
         PaneKind::Daemons,
         daemons,
@@ -180,14 +173,14 @@ const PANES: [Pane; 24] = [
     pane(
         PaneKind::Plugins,
         plugins,
-        "panes/queue.luau:12: attempt to index nil with 'state'",
+        "panes/queue.js:12: attempt to index nil with 'state'",
     ),
     server(PaneKind::Settings),
     server(PaneKind::PluginKit),
     pane(
         PaneKind::Script,
         plugins,
-        "panes/queue.luau:12: attempt to index nil with 'state'",
+        "panes/queue.js:12: attempt to index nil with 'state'",
     ),
     pane(
         PaneKind::Design,
@@ -200,6 +193,8 @@ const PANES: [Pane; 24] = [
         "the machine host did not answer within 10 s",
     ),
     server(PaneKind::IPython),
+    pane(PaneKind::Hosts, hosts, "HOME is not set"),
+    server(PaneKind::Search),
 ];
 
 /// Puts pane `P`'s sources and the link in status `S` of [`SHOWN`].
@@ -289,19 +284,19 @@ pub const SCENES: &[Scene] = states![
     8 "trace" [empty loading offline error],
     9 "logs" [loading offline error],
     10 "findings" [empty loading offline error],
-    11 "assets" [empty loading offline error],
-    12 "containers" [empty loading offline error],
-    13 "vms" [empty loading offline error],
-    14 "daemons" [empty loading offline error],
-    15 "debugger" [empty loading offline error],
-    16 "lsp" [empty loading offline error],
-    17 "plugins" [empty loading offline error],
-    18 "settings" [empty loading offline error],
-    19 "plugin-kit" [empty loading offline error],
-    20 "script" [empty loading offline],
-    21 "design" [loading offline error],
-    22 "remote" [empty loading offline error],
-    23 "ipython" [empty loading offline error],
+    11 "containers" [empty loading offline error],
+    12 "daemons" [empty loading offline error],
+    13 "debugger" [empty loading offline error],
+    14 "lsp" [empty loading offline error],
+    15 "plugins" [empty loading offline error],
+    16 "settings" [empty loading offline error],
+    17 "plugin-kit" [empty loading offline error],
+    18 "script" [empty loading offline],
+    19 "design" [loading offline error],
+    20 "remote" [empty loading offline error],
+    21 "ipython" [empty loading offline error],
+    22 "hosts" [empty loading offline error],
+    23 "search" [empty loading offline error],
 ];
 
 #[cfg(test)]

@@ -45,6 +45,10 @@ pub struct ModelRoles {
 pub struct UserConfig {
     pub model: Option<String>,
     pub thinking: Option<crate::model::Effort>,
+    pub prompt_cache_ttl: Option<String>,
+    pub reasoning_summary: Option<String>,
+    pub verbosity: Option<String>,
+    pub output_encrypted_content: Option<bool>,
     pub models: Option<ModelRoles>,
     pub web_search: Option<WebSearchConfig>,
     pub bash: Option<BashConfig>,
@@ -87,8 +91,18 @@ pub struct UserConfig {
     /// `providers`: endpoints the user declares, each speaking one API, addressed `<id>/<model>`.
     pub providers: Option<Providers>,
     pub rewrite: Option<RewriteConfig>,
+    pub recap: Option<RecapConfig>,
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
     pub local: Option<LocalConfig>,
+    /// `yi`: where Yi's own code is on this machine.
+    pub yi: Option<YiConfig>,
+}
+
+/// `yi.source`: a checkout of Yi's code; set, a session is told where a fault in Yi is fixed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct YiConfig {
+    pub source: Option<String>,
 }
 
 /// `local.autoStart` (on unless false) starts an engine when a session picks one of its models
@@ -150,6 +164,14 @@ pub struct RewriteConfig {
     pub thinking: Option<crate::model::Effort>,
 }
 
+/// `recap.auto`: recap finished work after a quiet spell and on return; unset is on, and
+/// `/recap` works either way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecapConfig {
+    pub auto: Option<bool>,
+}
+
 /// How much a rewrite may add to the draft and how long it may run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -172,20 +194,30 @@ pub fn not_a_provider_id(id: &str) -> String {
 /// Ids a custom provider may not take beside the catalog's: the classifier's bearer, the script.
 const RESERVED_PROVIDERS: [&str; 2] = ["laya", "faux"];
 
+/// A catalog provider's id or a reserved one: public names, never a user's value.
+pub fn is_builtin_provider(id: &str) -> bool {
+    crate::CATALOG_PROVIDERS
+        .iter()
+        .chain(&RESERVED_PROVIDERS)
+        .any(|known| *known == id)
+}
+
 /// Invariant: no id is a built-in provider's, empty, or holds `/`, which splits `provider/id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "std::collections::BTreeMap<String, CustomProvider>")]
 pub struct Providers(std::collections::BTreeMap<String, CustomProvider>);
 
+impl Providers {
+    pub fn get(&self, id: &str) -> Option<&CustomProvider> {
+        self.0.get(id)
+    }
+}
+
 impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
     type Error = String;
 
     fn try_from(map: std::collections::BTreeMap<String, CustomProvider>) -> Result<Self, String> {
-        let builtin = crate::CATALOG_PROVIDERS.iter().chain(&RESERVED_PROVIDERS);
-        if let Some(taken) = map
-            .keys()
-            .find(|id| builtin.clone().any(|known| known == id))
-        {
+        if let Some(taken) = map.keys().find(|id| is_builtin_provider(id)) {
             return Err(format!(
                 "providers: `{taken}` is a built-in provider id; name the custom one otherwise"
             ));
@@ -589,13 +621,11 @@ pub enum ModeName {
 }
 
 /// `classifier`: the endpoint's URL, one decision's deadline, and the confidence it points at
-/// (0.9 when unset). The bearer is the OpenRouter key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClassifierConfig {
     pub url: Option<String>,
     pub timeout_ms: Option<u64>,
-    pub threshold: Option<serde_json::Number>,
     /// Before `approval` existed: `false` is `wait-for-user`, `true` is `instant`.
     pub approve: Option<bool>,
     /// When the classifier answers an auto-mode approval; unset is `instant`.
@@ -630,20 +660,24 @@ pub struct NodeConfig {
     pub isolation: Option<Vec<String>>,
 }
 
-/// One entry of `hosts`: `ssh` is the destination `ssh` takes; `noiseKey` is the public key a
-/// `yi host pair` pinned, which every later connection through the relay must prove.
+/// One entry of `hosts`: `ssh` is the destination `ssh` takes (`user@machine` or a name from
+/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH; `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on; `noiseKey` is the public key a `yi host pair` pinned.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostConfig {
     pub ssh: Option<String>,
+    pub host_key: Option<String>,
+    pub remote_user: Option<String>,
     pub noise_key: Option<crate::pairing::NoiseKey>,
 }
 
 /// `relay.url`: the `host:port` of the `yi relay` both a paired host and its laptop dial.
+/// `relay.listen`: the `address:port` this machine's own server keeps a `yi relay` at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelayConfig {
     pub url: Option<String>,
+    pub listen: Option<String>,
 }
 
 /// `spend.alertTokens`, `spend.alertUsd` (a session and its children) and `spend.dayAlertUsd`
@@ -665,12 +699,12 @@ pub struct CheckConfig {
     pub gate_budget_s: Option<u64>,
 }
 
-/// `compaction.at`: compact once a request passes this many tokens, when that comes before the
-/// window's reserve; absent or 0, only the reserve decides.
+/// `compaction.at` and `.reserve`: where the ceiling sits and the window kept clear for the summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompactionConfig {
     pub at: Option<u64>,
+    pub reserve: Option<u64>,
 }
 
 /// Keys an older Yi read that this one does not, each with why it went: D182 deleted the
@@ -680,6 +714,10 @@ const REMOVED: &[(&str, &str)] = &[
     (
         "models.autoReview",
         "the model auto-reviewer was removed; an ask the classifier does not settle goes to you",
+    ),
+    (
+        "classifier.threshold",
+        "skill selection is local and uses no remote threshold",
     ),
 ];
 
@@ -770,6 +808,7 @@ pub struct TuiConfig {
     pub typos: Option<bool>,
     pub complete: Option<CompleteEngine>,
     pub autocorrect: Option<bool>,
+    pub subagent_linger_s: Option<u64>,
 }
 
 /// `tui.complete`: which word source fills the ghost suffix; `auto` blends both.
@@ -808,10 +847,20 @@ pub struct TelemetryConfig {
 
 /// `skills.global`: the skills under the home roots (`~/.yi`, `~/.agents`, `~/.pi`, `~/.claude`)
 /// that the root session's catalog lists; absent, it lists only the repository's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillRouting {
+    #[default]
+    Pointers,
+    Preview,
+    Auto,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillsConfig {
     pub global: Option<Vec<String>>,
+    pub routing: Option<SkillRouting>,
 }
 
 /// `catalog.refreshHours`: how old `~/.yi/catalog/<provider>.json` may be before a session
@@ -830,6 +879,7 @@ pub struct CatalogConfig {
 pub struct ConsoleConfig {
     pub auto_side: Option<bool>,
     pub auto_watch: Option<bool>,
+    pub sound: Option<bool>,
     pub title_intro: Option<bool>,
     pub title_weights: Option<std::collections::BTreeMap<String, u32>>,
     pub sidebar: Option<SidebarState>,

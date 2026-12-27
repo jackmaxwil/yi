@@ -1,4 +1,6 @@
 ---
+version: 0.1354.0
+decisions: D820, D821, D822
 issue: Closes #2758
 raise: tests +187, comments +12, crate ai +28, crate runtime +55
 shares: #2727 both edit crates/runtime/src/provider.rs: #2727 passes the session id to the Anthropic options, this branch passes the skipped hosts to the OpenAI options; whichever lands second merges main

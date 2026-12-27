@@ -417,3 +417,38 @@ fn watching_a_thread_does_not_move_it_above_one_the_server_says_moved_later() ->
     );
     Ok(())
 }
+
+/// Dies with a folder's list, which names no pin, unpinning each row it lists until the
+/// daemon's list comes back, so the Pinned group blinks out on every poll.
+#[test]
+fn a_folders_list_leaves_the_pin_the_daemons_list_gave() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 29)?)?;
+    let mut row = crate::settings::store::PROJECTS_ROW;
+    row.value = Some(crate::settings::store::projects_value(&[
+        "$PROJECT".to_owned()
+    ]));
+    model.settings.rows.push(row);
+    let frames = sent(&poll(&mut model, 1))?;
+    let asked = |folder: bool| {
+        let list = frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/list");
+        let mut list = list.filter(|frame| frame["params"].get("cwd").is_some() == folder);
+        list.next()
+            .map(|frame| frame["id"].clone())
+            .ok_or("that list was not asked")
+    };
+    let answer = |id: Value, yi: Value| {
+        let row = json!({"sessionId": LISTED[1], "cwd": "$PROJECT", "title": "warm up",
+            "_meta": {"yi": yi}});
+        let reply = json!({"jsonrpc": "2.0", "id": id, "result": {"sessions": [row]}});
+        Msg::Wire(WireEvent::Line(reply.to_string()))
+    };
+    step(&mut model, answer(asked(false)?, json!({"pinnedMs": 7})));
+    step(
+        &mut model,
+        answer(asked(true)?, json!({"attached": false, "createdAt": 1})),
+    );
+    assert_eq!(thread(&model, LISTED[1])?.pinned, Some(Millis(7)));
+    Ok(())
+}

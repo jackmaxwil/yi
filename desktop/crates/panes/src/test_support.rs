@@ -4,6 +4,12 @@ use std::error::Error;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use yd_ui::win::Win;
 
+pub(crate) fn settle(rt: &mut Runtime<Win>, frames: usize, seconds: f64) {
+    for _ in 0..frames {
+        rt.frame(seconds);
+    }
+}
+
 /// Presses and lets go at the middle of the live element keyed `key`, then settles as told.
 pub(crate) fn tap(
     rt: &mut Runtime<Win>,

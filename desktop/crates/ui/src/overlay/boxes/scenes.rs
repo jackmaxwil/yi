@@ -278,6 +278,7 @@ pub fn mockup(hub: &mut Hub) {
         label: WINDOW.1.to_owned(),
         address,
         excerpt: None,
+        image: None,
     });
     let at = |hub: &Hub, address: &str| Some(Thing::at(&hub.model, address.parse().ok()?));
     let things = [at(hub, LINES), at(hub, ALERT), window, at(hub, &thread)];

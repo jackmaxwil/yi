@@ -2,8 +2,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
+#[path = "../../types/tests/support/gzip.rs"]
+mod gzip_support;
+
 use yi_runtime::tarball;
 use yi_types::install::InstallReceipt;
+
+mod desktop;
 
 const FORGE: &str = "https://git.example.invalid";
 /// Invariant: spelled whole, so the mirror's replace rule makes a public build read GitHub's.
@@ -32,7 +38,42 @@ fn run() -> i32 {
             return 2;
         }
     };
-    report(installed(downgrade))
+    let (home, prefix, exe) = match places() {
+        Ok(places) => places,
+        Err(error) => return report(Err(error)),
+    };
+    let job = Apply {
+        home: &home,
+        prefix: &prefix,
+        exe: &exe,
+        current: env!("ARCHITECTURE_VERSION"),
+        target: env!("RELEASE_TRIPLE"),
+        signers: SIGNERS,
+        downgrade,
+        get: &http_get,
+    };
+    update(&job, &desktop::running)
+}
+
+fn places() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let home = absolute_home()?;
+    let prefix = prefix_dir(&home)?;
+    let exe = std::env::current_exe().map_err(|error| format!("current exe: {error}"))?;
+    Ok((home, prefix, exe))
+}
+
+fn update<F, R>(job: &Apply<'_, F>, running: &R) -> i32
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+    R: Fn(&Path) -> Result<bool, String>,
+{
+    let installed = installed(job);
+    let updated = installed.is_ok();
+    let code = report(installed);
+    if updated {
+        desktop::run(job, running);
+    }
+    code
 }
 
 fn report(installed: Result<(String, PathBuf), String>) -> i32 {
@@ -40,7 +81,8 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
         Ok((line, binary)) => {
             println!("{line}");
             let synced = sync(&binary);
-            if !line.starts_with("already ") {
+            // Invariant: run by a server's `/update`, the server moves itself once this exits.
+            if !line.starts_with("already ") && !yi_acp::daemon::served_worker() {
                 serve_from(&binary);
             }
             synced
@@ -52,21 +94,12 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
     }
 }
 
-fn installed(downgrade: bool) -> Result<(String, PathBuf), String> {
-    let home = absolute_home()?;
-    let prefix = prefix_dir(&home)?;
-    let exe = std::env::current_exe().map_err(|error| format!("current exe: {error}"))?;
-    let line = apply(Apply {
-        home: &home,
-        prefix: &prefix,
-        exe: &exe,
-        current: env!("ARCHITECTURE_VERSION"),
-        target: env!("RELEASE_TRIPLE"),
-        signers: SIGNERS,
-        downgrade,
-        get: &http_get,
-    })?;
-    let binary = installed_binary(&prefix, read_receipt(&home)?.as_ref());
+fn installed<F>(job: &Apply<'_, F>) -> Result<(String, PathBuf), String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
+    let line = apply(job)?;
+    let binary = installed_binary(job.prefix, read_receipt(job.home)?.as_ref());
     Ok((line, binary))
 }
 
@@ -135,7 +168,7 @@ struct Release {
     signature: String,
 }
 
-fn apply<F>(job: Apply<'_, F>) -> Result<String, String>
+fn apply<F>(job: &Apply<'_, F>) -> Result<String, String>
 where
     F: Fn(&str) -> Result<Vec<u8>, String>,
 {
@@ -155,16 +188,7 @@ where
             job.current, release.version
         ));
     }
-    let archive = (job.get)(&release.archive)?;
-    let digest = (job.get)(&release.digest)?;
-    let got = tarball::sha256_hex(&archive);
-    let want = digest_hex(&digest)?;
-    if !got.eq_ignore_ascii_case(&want) {
-        return Err("the release digest does not match".to_owned());
-    }
-    let signature = (job.get)(&release.signature)?;
-    verify_signature(job.home, &archive, &signature, job.signers)?;
-    let unpacked = unpack(&archive)?;
+    let unpacked = verified(&release, job.get, job.home, job.signers)?;
     let mut next = receipt.unwrap_or(InstallReceipt {
         prefix: String::new(),
         version: String::new(),
@@ -185,6 +209,43 @@ where
         release.version,
         prefix.display()
     ))
+}
+
+fn verified<F>(release: &Release, get: &F, home: &Path, signers: &str) -> Result<Unpacked, String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
+    unpack(&fetched(release, get, home, signers)?)
+}
+
+fn fetched<F>(release: &Release, get: &F, home: &Path, signers: &str) -> Result<Vec<u8>, String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
+    let archive = get(&release.archive)?;
+    let digest = get(&release.digest)?;
+    let got = tarball::sha256_hex(&archive);
+    let want = digest_hex(&digest)?;
+    if !got.eq_ignore_ascii_case(&want) {
+        return Err("the release digest does not match".to_owned());
+    }
+    let signature = get(&release.signature)?;
+    verify_signature(home, &archive, &signature, signers)?;
+    Ok(archive)
+}
+
+/// The verified `bin/yi` of release `version` for `target`: what `yi daemon send` copies to a
+/// host, so the host itself never reaches the forge.
+pub(crate) fn release_binary(version: &str, target: &str) -> Result<Vec<u8>, String> {
+    let home = absolute_home()?;
+    let base = LATEST
+        .strip_suffix("latest")
+        .ok_or("the release URL moved")?;
+    let body = http_get(&format!("{base}tags/v{version}"))?;
+    let tagged: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|error| error.to_string())?;
+    let release = release_from(&tagged, target)?;
+    Ok(verified(&release, &http_get, &home, SIGNERS)?.binary)
 }
 
 fn older(release: &str, current: &str) -> Result<bool, String> {
@@ -265,12 +326,16 @@ fn read_receipt(home: &Path) -> Result<Option<InstallReceipt>, String> {
 }
 
 fn release_from(body: &serde_json::Value, target: &str) -> Result<Release, String> {
+    release_asset(body, "yi", target)
+}
+
+fn release_asset(body: &serde_json::Value, prefix: &str, target: &str) -> Result<Release, String> {
     let tag = body
         .get("tag_name")
         .and_then(|value| value.as_str())
         .ok_or("the release names no version")?;
     let version = tag.strip_prefix('v').unwrap_or(tag);
-    let name = format!("yi-{version}-{target}.tar.gz");
+    let name = format!("{prefix}-{version}-{target}.tar.gz");
     let assets = body
         .get("assets")
         .and_then(|value| value.as_array())
@@ -570,25 +635,18 @@ fn publish(dest: &Path, release: &Unpacked, home: &Path, version: &str) -> Resul
 /// Invariant: the Mac binary is cross-linked on Linux and first runs here, so a release that
 /// cannot start stops before the swap instead of replacing a working yi.
 fn probe(new_bin: &Path, version: &str) -> Result<(), String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the new binary is a different program from this one"
-    )]
-    let output = std::process::Command::new(new_bin)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(io(new_bin))?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    if output.status.success() && said.trim() == format!("yi {version}") {
+    let want = format!("yi {version}");
+    let said = yi_runtime::image::version(new_bin).map_err(|why| {
+        format!(
+            "{} did not start: {why}; yi was left as it is",
+            new_bin.display()
+        )
+    })?;
+    if said == want {
         return Ok(());
     }
-    let error = String::from_utf8_lossy(&output.stderr);
     Err(format!(
-        "the release binary's --version ({}) said {:?}, not \"yi {version}\": {}; yi was left as it is",
-        output.status,
-        said.trim(),
-        error.trim()
+        "the release binary's --version said {said:?}, not \"{want}\"; yi was left as it is"
     ))
 }
 
@@ -711,6 +769,8 @@ mod tests {
     use super::*;
     use crate::plan::scratch::Scratch;
 
+    use super::gzip_support::gzip;
+
     #[test]
     fn the_fgj_token_for_this_forge_is_read() {
         let text =
@@ -761,7 +821,7 @@ mod tests {
         Ok(())
     }
 
-    const FAKE_YI: &[u8] = b"#!/bin/sh\necho yi 0.2.0\n";
+    pub(super) const FAKE_YI: &[u8] = b"#!/bin/sh\necho yi 0.2.0\n";
 
     fn fake(skills: &[(String, Vec<u8>)]) -> Unpacked {
         Unpacked {
@@ -806,7 +866,9 @@ mod tests {
         Ok(())
     }
 
-    fn layout(tmp: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    pub(super) fn layout(
+        tmp: &Path,
+    ) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
         let home = tmp.join("home");
         let prefix = tmp.join("prefix");
         std::fs::create_dir_all(home.join(".yi"))?;
@@ -816,7 +878,7 @@ mod tests {
         Ok((home, prefix, exe))
     }
 
-    fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8]) -> Result<(), String> {
+    pub(super) fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8]) -> Result<(), String> {
         if name.len() > 100 {
             return Err(format!("fixture name {name} exceeds the ustar field"));
         }
@@ -844,15 +906,7 @@ mod tests {
         Ok(())
     }
 
-    fn gzip(tar: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3];
-        out.extend_from_slice(b"yi.tar\0");
-        out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6));
-        out.extend_from_slice(&[0; 8]);
-        out
-    }
-
-    fn archive(binary: &[u8], skill: &[u8]) -> Result<Vec<u8>, String> {
+    pub(super) fn archive(binary: &[u8], skill: &[u8]) -> Result<Vec<u8>, String> {
         let mut tar = Vec::new();
         let root = "yi-0.2.0-aarch64-apple-darwin";
         tar_entry(&mut tar, &format!("{root}/bin/yi"), binary)?;
@@ -866,17 +920,17 @@ mod tests {
         Ok(gzip(&tar))
     }
 
-    struct Signed {
-        digest: Vec<u8>,
-        signature: Vec<u8>,
-        signers: String,
+    pub(super) struct Signed {
+        pub(super) digest: Vec<u8>,
+        pub(super) signature: Vec<u8>,
+        pub(super) signers: String,
     }
 
     #[expect(
         clippy::disallowed_methods,
         reason = "the fixture is signed with ssh-keygen, the same command a release uses"
     )]
-    fn sign(dir: &Path, bytes: &[u8]) -> Result<Signed, Box<dyn std::error::Error>> {
+    pub(super) fn sign(dir: &Path, bytes: &[u8]) -> Result<Signed, Box<dyn std::error::Error>> {
         let key = dir.join("key");
         let made = std::process::Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", "yi-test", "-f"])
@@ -904,6 +958,22 @@ mod tests {
             signature: std::fs::read(format!("{}.sig", file.display()))?,
             signers,
         })
+    }
+
+    pub(super) fn serving(
+        latest: &str,
+        files: &[(&str, &[u8])],
+    ) -> impl Fn(&str) -> Result<Vec<u8>, String> {
+        move |url| {
+            if url == LATEST {
+                return Ok(latest.as_bytes().to_vec());
+            }
+            files
+                .iter()
+                .find(|(name, _)| *name == url)
+                .map(|(_, bytes)| bytes.to_vec())
+                .ok_or_else(|| format!("downloaded {url}"))
+        }
     }
 
     fn run_job(
@@ -942,7 +1012,7 @@ mod tests {
             ],
         })
         .to_string();
-        apply(Apply {
+        apply(&Apply {
             home,
             prefix,
             exe,
@@ -950,16 +1020,7 @@ mod tests {
             target: "aarch64-apple-darwin",
             signers,
             downgrade,
-            get: &|url: &str| {
-                if url == LATEST {
-                    return Ok(latest.clone().into_bytes());
-                }
-                files
-                    .iter()
-                    .find(|(name, _)| *name == url)
-                    .map(|(_, bytes)| bytes.to_vec())
-                    .ok_or_else(|| format!("downloaded {url}"))
-            },
+            get: &serving(&latest, files),
         })
     }
 

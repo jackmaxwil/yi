@@ -14,10 +14,17 @@ const SUMMARY_CAP: usize = 600;
 /// A job this session started reports through its follow-up queue and wakes it when idle; the
 /// loop ends with the session, so a retired child's job starts no paid turn in it.
 pub(crate) fn wire_job_completions(session: &AgentSession) {
-    let (report, owner) = (session.job_report_hook(), session.job_owner());
+    let (report, owner, tasks) = (
+        session.job_report_hook(),
+        session.job_owner(),
+        session.tasks(),
+    );
     tokio::spawn(crate::session::until(job_settled(), move || {
-        let (ids, texts): (Vec<_>, Vec<_>) = yi_tools::jobs::registry()
-            .take_finished(owner)
+        let finished = yi_tools::jobs::registry().take_finished(owner);
+        for done in &finished {
+            let _settled_once = tasks.settle_job(done);
+        }
+        let (ids, texts): (Vec<_>, Vec<_>) = finished
             .into_iter()
             .map(|report| {
                 let (job, headline, body) = (report.id, report.headline(), report.view());

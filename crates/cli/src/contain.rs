@@ -1,8 +1,28 @@
 //! `yi __contain`: the process a contained command starts as on Linux. It restricts itself and
 //! execs, so no `pre_exec` and no `unsafe`: a ruleset outlives exec, and only tightens.
 
+/// Invariant: a soft limit is only ever raised, and `None` is unlimited, which nothing exceeds.
+fn open_files_raise(soft: Option<u64>, hard: Option<u64>) -> Option<u64> {
+    // ponytail: macOS's OPEN_MAX, past which it refuses a soft limit under an unlimited hard one.
+    const OPEN_FILES: u64 = 10_240;
+    let target = hard.map_or(OPEN_FILES, |hard| hard.min(OPEN_FILES));
+    soft.is_some_and(|soft| soft < target).then_some(target)
+}
+
+/// Incident: a daemon worker at macOS's 256 failed every bash call with `Too many open files`.
+fn raise_open_files() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    if let Some(target) = open_files_raise(limit.current, limit.maximum) {
+        let current = Some(target);
+        let raised = Rlimit { current, ..limit };
+        let _refused_leaves_it_as_it_was = setrlimit(Resource::Nofile, raised);
+    }
+}
+
 /// Before anything else in `main`: the hidden verbs, and the wrapper every later spawn names.
 pub fn early() {
+    raise_open_files();
     // Incident: a command the model ran read the provider key in this process's /proc environ;
     // undumpable, its environ and mem are root's until an exec, which a child's own resets.
     #[cfg(target_os = "linux")]
@@ -148,5 +168,18 @@ mod linux {
             assert!(enforced(RulesetStatus::PartiallyEnforced).is_err());
             assert!(enforced(RulesetStatus::NotEnforced).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod open_files_tests {
+    use super::open_files_raise;
+
+    #[test]
+    fn a_soft_limit_is_never_lowered() {
+        assert_eq!(open_files_raise(None, None), None);
+        assert_eq!(open_files_raise(Some(20_000), None), None);
+        assert_eq!(open_files_raise(Some(256), None), Some(10_240));
+        assert_eq!(open_files_raise(Some(256), Some(4_096)), Some(4_096));
     }
 }

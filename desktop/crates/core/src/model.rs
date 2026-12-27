@@ -33,6 +33,8 @@ pub struct Model {
     pub touched: Millis,
     /// Lines the model pointed at, each for its pane to scroll to once its file is read.
     pub reveals: Vec<(PaneId, u32)>,
+    /// Clocks read in the device's time zone; off, they read UTC, as scenes and tests draw.
+    pub local_time: bool,
 }
 
 /// The most lines kept for panes still reading their file.

@@ -22,6 +22,9 @@ pub fn handle_terminal_event(
     ct_event: CtEvent,
 ) {
     app.bind_reply();
+    if matches!(ct_event, CtEvent::Key(_) | CtEvent::Paste(_)) {
+        app.recap.touch(app.clock.now());
+    }
     match ct_event {
         CtEvent::Paste(text) => {
             if let Some(tree) = app.tree.as_mut() {
@@ -64,8 +67,49 @@ pub fn handle_terminal_event(
                 MouseEventKind::ScrollDown => Some(BottomMouse::ScrollDown),
                 _ => None,
             };
-            if let Some(event) = event {
-                app.handle_bottom_mouse(event);
+            if app.bottom_open() {
+                let _ = app.hover_at(None);
+                if let Some(event) = event {
+                    app.handle_bottom_mouse(event);
+                }
+                return;
+            }
+            let moved = (mouse.kind == MouseEventKind::Moved).then_some((mouse.column, mouse.row));
+            if let Some((x, y)) = moved {
+                let close = app.close_rect.is_some_and(|rect| {
+                    x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+                });
+                if close != app.hover_close {
+                    app.set_hover_close(close);
+                }
+            }
+            if app.hover_at(moved) {
+                app.scheduler.request();
+            }
+            if let Some(BottomMouse::Down(x, y)) = event
+                && app.close_rect.is_some_and(|rect| {
+                    x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+                })
+            {
+                app.dismiss_finished();
+                app.scheduler.request();
+            } else if let Some(BottomMouse::Down(x, y)) = event {
+                if let Some(action) = app.offer_action_at(x, y) {
+                    submit_line(
+                        app,
+                        cmd_tx,
+                        crate::hits::offer_choice_text(&action),
+                        Vec::new(),
+                    );
+                } else if let Some(action) = app.session_action_at(x, y) {
+                    app.pending_open_session = Some(action);
+                    app.scheduler.request();
+                } else if app.tree.is_none()
+                    && app.plan_tree.is_none()
+                    && let Some(cell) = app.pane_row(y).flatten().map(|row| row.0)
+                {
+                    app.toggle_open(cell);
+                }
             }
         }
         CtEvent::Key(key_event) if key_event.kind != KeyEventKind::Release => {
@@ -127,11 +171,16 @@ pub fn handle_terminal_event(
             match app.keymap.resolve(&KeyInput::Single(key), &ctx) {
                 Some(action) => handle_action(app, cmd_tx, action),
                 None => {
+                    if bare(&key) && refuses_marker(&key) {
+                        app.composer.refuse_marker();
+                    }
                     if key.code == KeyCodeValue::PageDown
                         && app.follow() != yi_types::config::FollowMode::Slide
                     {
                         app.advance_follow(20);
-                    } else if app.assist_key(&key) {
+                    } else if app.assist_key(&key)
+                        || (accepts_marker(&key) && app.composer.take_marker())
+                    {
                     } else if key.code == KeyCodeValue::Backspace
                         && !key.ctrl
                         && !key.alt
@@ -253,6 +302,7 @@ impl App {
                         if let Some(child) = popup.stop {
                             self.stop_child(&child);
                         }
+                        self.resume_finished(self.clock.now());
                     }
                     Bottom::Pick(pick) => self.act_on_pick(pick.act),
                     Bottom::Manage(page) if page.is_busy() => {
@@ -372,6 +422,18 @@ pub(crate) fn submit_line(
     send_message(app, cmd_tx, text, images);
 }
 
+/// Takes the newest queued message back out of the session's queue and into the box, where the
+/// person edits it instead of recalling an older prompt; false when nothing is queued.
+fn recall_queued(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) -> bool {
+    let Some(text) = app.steering.pop() else {
+        return false;
+    };
+    let _ = cmd_tx.send(Command::Unsteer(text.clone()));
+    app.composer.set_text(&text);
+    app.scheduler.request();
+    true
+}
+
 fn send_message(
     app: &mut App,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
@@ -409,13 +471,19 @@ pub(crate) fn handle_action(
                 let _ = app.composer.accept_search();
                 return;
             }
-            if app.composer.enter_assist() != Some(false) {
-                enter(app, cmd_tx);
+            match app.composer.enter_assist() {
+                Some(true) => enter(app, cmd_tx),
+                Some(false) => {}
+                None if app.composer.take_marker() => {}
+                None => enter(app, cmd_tx),
             }
         }
         Action::InsertNewline => app.composer.insert_newline(),
         Action::Abort => {
             if app.composer.dismiss_assist() {
+                return;
+            }
+            if app.composer.refuse_marker() {
                 return;
             }
             let held = app.composer.text();
@@ -449,18 +517,34 @@ pub(crate) fn handle_action(
             }
         }
         Action::HistoryPrev => {
-            if !app.composer.move_assist(false) {
-                app.composer.history_prev();
+            if app.composer.move_assist(false) || app.composer.move_row(true) {
+                return;
             }
+            if app.composer.is_empty() && recall_queued(app, cmd_tx) {
+                return;
+            }
+            app.composer.history_prev();
         }
         Action::HistoryNext => {
-            if !app.composer.move_assist(true) {
-                app.composer.history_next();
+            if app.composer.move_assist(true) || app.composer.move_row(false) {
+                return;
             }
+            app.composer.history_next();
         }
         Action::HistorySearch => app.composer.begin_search(),
         Action::PasteImage => attach_clipboard_image(app, true),
-        Action::CycleRewrite => app.composer.rewrite.cycle(),
+        Action::CycleRewrite => {
+            let before = app.composer.rewrite.position();
+            app.composer.rewrite.cycle();
+            if let Some(length) = app
+                .composer
+                .rewrite
+                .position()
+                .filter(|now| Some(*now) != before)
+            {
+                let _ = cmd_tx.send(Command::RewriteLength(length));
+            }
+        }
         Action::ToggleExpand => app.cycle_mode(),
         Action::ToggleHud => app.hud_hidden = !app.hud_hidden,
         Action::ExternalEditor => app.pending_editor = true,
@@ -490,16 +574,37 @@ enum Slash {
 /// Invariant: `/word` is a command, a typo'd one included, and `//word` sends `/word` as a
 /// prompt. A `/usr/...` path or a `/*` comment is no word, so it still prompts.
 fn slash_line(text: String) -> Slash {
+    fn head_of(rest: &str) -> &str {
+        rest.split(char::is_whitespace).next().unwrap_or_default()
+    }
     let word = |rest: &str| {
-        let head = rest.split(char::is_whitespace).next().unwrap_or_default();
+        let head = head_of(rest);
         !head.is_empty()
             && head
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
     };
+    let prompt_name = |rest: &str| {
+        let Some((server, name)) = head_of(rest).split_once(':') else {
+            return false;
+        };
+        let ok = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        ok(server) && ok(name)
+    };
     match text.trim().strip_prefix('/') {
-        Some(rest) if word(rest) => Slash::Command(rest.trim().to_owned()),
-        Some(rest) if rest.strip_prefix('/').is_some_and(word) => Slash::Prompt(rest.to_owned()),
+        Some(rest) if word(rest) || prompt_name(rest) => Slash::Command(rest.trim().to_owned()),
+        Some(rest)
+            if rest
+                .strip_prefix('/')
+                .is_some_and(|escaped| word(escaped) || prompt_name(escaped)) =>
+        {
+            Slash::Prompt(rest.to_owned())
+        }
         _ => Slash::Prompt(text),
     }
 }
@@ -520,7 +625,9 @@ pub(crate) fn handle_slash(
         "agents" => app.open_agents(),
         "mcp" | "plugins" if args.is_empty() => app.open_manage(command == "mcp"),
         "mcp" | "plugins" => app.pending_slash = Some(line.trim().to_owned()),
+        other if other.contains(':') => app.pending_slash = Some(line.trim().to_owned()),
         "quota" => app.open_quota(args),
+        "recap" => app.ask_recap(cmd_tx),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
         "secret" if args.is_empty() => app.commit_cell(&Cell::Notice {
@@ -531,14 +638,15 @@ pub(crate) fn handle_slash(
             Err(reason) => app.commit_cell(&Cell::Notice { text: reason }),
         },
         "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
-        | "todo" => {
+        | "todo" | "pin" => {
             app.pending_command = Some(if args.is_empty() {
                 command.to_owned()
             } else {
                 format!("{command} {args}")
             });
         }
-        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" => {
+        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" | "host"
+        | "update" | "reload" => {
             app.pending_slash = Some(line.trim().to_owned());
         }
         _ => app.commit_cell(&Cell::Notice {
@@ -592,6 +700,20 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
     }
 }
 
+fn accepts_marker(key: &SingleKey) -> bool {
+    bare(key) && matches!(key.code, KeyCodeValue::Tab | KeyCodeValue::Right)
+}
+
+fn refuses_marker(key: &SingleKey) -> bool {
+    matches!(
+        key.code,
+        KeyCodeValue::Left | KeyCodeValue::Backspace | KeyCodeValue::Delete
+    )
+}
+
+fn bare(key: &SingleKey) -> bool {
+    !key.ctrl && !key.alt && !key.shift
+}
 impl App {
     /// An open approval never takes it (closing it rejects the tool call); a closed box takes it
     /// when it holds any text, the one predicate [`Action::Quit`] clears on.
@@ -601,5 +723,46 @@ impl App {
             Some(_) => true,
             None => !self.composer.textarea.is_empty(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Slash, slash_line};
+
+    fn command(text: &str) -> Option<String> {
+        match slash_line(text.to_owned()) {
+            Slash::Command(command) => Some(command),
+            Slash::Prompt(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_server_prompt_line_is_a_command() {
+        assert_eq!(
+            command("/fixture:review path=src/app.ts"),
+            Some("fixture:review path=src/app.ts".to_owned())
+        );
+        assert_eq!(command("/mcp"), Some("mcp".to_owned()));
+    }
+
+    #[test]
+    fn an_escaped_server_prompt_is_sent_as_a_prompt() {
+        assert!(
+            matches!(slash_line("//fixture:review".to_owned()), Slash::Prompt(text) if text == "/fixture:review"),
+            "an escaped prompt is not a command"
+        );
+    }
+
+    #[test]
+    fn a_path_or_a_second_colon_is_not_a_server_prompt() {
+        assert!(matches!(
+            slash_line("/usr/local".to_owned()),
+            Slash::Prompt(_)
+        ));
+        assert!(matches!(
+            slash_line("/one:two:three".to_owned()),
+            Slash::Prompt(_)
+        ));
     }
 }

@@ -1,0 +1,132 @@
+{
+ "client": "antigravity",
+ "version": "1.5.20",
+ "source": "official agy 1.5.19 linux-arm64 with a fake ADC credential against a local plain mock, no upstream traffic",
+ "auth_method_seen": "adc",
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/token",
+   "http": "HTTP/1.1",
+   "headers": [
+    [
+     "Host",
+     "<host>"
+    ],
+    [
+     "User-Agent",
+     "Go-http-client/1.1"
+    ],
+    [
+     "Content-Length",
+     "<body-length>"
+    ],
+    [
+     "Content-Type",
+     "application/x-www-form-urlencoded"
+    ],
+    [
+     "Accept-Encoding",
+     "gzip"
+    ]
+   ],
+   "body": "client_id=fake.apps.googleusercontent.com&client_secret=fake&grant_type=refresh_token&refresh_token=1%2F%2FFAKE"
+  },
+  {
+   "method": "POST",
+   "path": "/v1internal:loadCodeAssist",
+   "http": "HTTP/1.1",
+   "headers": [
+    [
+     "Host",
+     "<host>"
+    ],
+    [
+     "User-Agent",
+     "antigravity/cli/1.5.20 (aidev_client; os_type=darwin; arch=arm64; cl=1031873201; auth_method=adc)"
+    ],
+    [
+     "Content-Length",
+     "<body-length>"
+    ],
+    [
+     "Authorization",
+     "<token>"
+    ],
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "Accept-Encoding",
+     "gzip"
+    ]
+   ],
+   "body": "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1internal:loadCodeAssist",
+   "http": "HTTP/1.1",
+   "headers": [
+    [
+     "Host",
+     "<host>"
+    ],
+    [
+     "User-Agent",
+     "antigravity/cli/1.5.20 (aidev_client; os_type=darwin; arch=arm64; cl=1031873201; auth_method=adc)"
+    ],
+    [
+     "Content-Length",
+     "<body-length>"
+    ],
+    [
+     "Authorization",
+     "<token>"
+    ],
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "Accept-Encoding",
+     "gzip"
+    ]
+   ],
+   "body": "{\"cloudaicompanionProject\":\"fake-project\", \"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1internal:fetchAdminControls",
+   "http": "HTTP/1.1",
+   "headers": [
+    [
+     "Host",
+     "<host>"
+    ],
+    [
+     "User-Agent",
+     "antigravity/cli/1.5.20 (aidev_client; os_type=darwin; arch=arm64; cl=1031873201; auth_method=adc)"
+    ],
+    [
+     "Content-Length",
+     "<body-length>"
+    ],
+    [
+     "Authorization",
+     "<token>"
+    ],
+    [
+     "Content-Type",
+     "application/json"
+    ],
+    [
+     "Accept-Encoding",
+     "gzip"
+    ]
+   ],
+   "body": "{\"project\":\"fake-project\"}"
+  }
+ ]
+}

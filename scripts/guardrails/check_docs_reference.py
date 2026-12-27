@@ -107,7 +107,9 @@ def config(settings, keymap):
     out += ["\n## Keys\n",
             "`keys` binds a keystroke in the chat composer to an action, such as "
             '`"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. '
-            "The actions:\n", ", ".join(f"`{a}`" for a in actions) + ".\n"]
+            "Up and down are bound to `history-prev` and `history-next` unless a config moves them: at the "
+            "edge row of the box they recall the last prompt, and up takes back a message still waiting to "
+            "be sent so it can be edited. The actions:\n", ", ".join(f"`{a}`" for a in actions) + ".\n"]
     return "\n".join(out)
 
 

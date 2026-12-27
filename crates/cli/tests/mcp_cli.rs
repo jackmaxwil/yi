@@ -44,11 +44,7 @@ struct Output {
 }
 
 fn yi(home: &McpHome, args: &[&str]) -> Result<Output, Box<dyn Error>> {
-    let output = yi_command(&home.home)
-        .args(args)
-        .env_remove("CLAUDE_PROJECT_DIR")
-        .env_remove("YI_CLAUDE_HOOKS_FILES")
-        .output()?;
+    let output = yi_command(&home.home).args(args).output()?;
     Ok(Output {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -60,8 +56,6 @@ fn yi(home: &McpHome, args: &[&str]) -> Result<Output, Box<dyn Error>> {
 fn yi_in(home: &McpHome, cwd: &std::path::Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
     let output = yi_command(&home.home)
         .args(args)
-        .env_remove("CLAUDE_PROJECT_DIR")
-        .env_remove("YI_CLAUDE_HOOKS_FILES")
         .current_dir(cwd)
         .output()?;
     Ok(Output {
@@ -234,6 +228,43 @@ fn connect_list_call_grep_flow_matches_the_mcpc_examples() -> TestResult {
     let ping = yi_mcp(&home, &["@s", "ping", "--json"])?;
     assert_eq!(ping.code, 0);
 
+    Ok(())
+}
+
+#[test]
+fn prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones() -> TestResult {
+    let home = mcp_home()?;
+    let connected = yi_mcp(&home, &["connect", "fixture", "@s"])?;
+    assert_eq!(connected.code, 0, "stderr: {}", connected.stderr);
+
+    let positional = yi_mcp(&home, &["@s", "prompt", "review", "src/app.ts", "errors"])?;
+    assert_eq!(positional.code, 0, "stderr: {}", positional.stderr);
+    assert_eq!(positional.stdout.trim(), "Review src/app.ts (errors)");
+
+    let named = yi_mcp(&home, &["@s", "prompt", "review", "path=other", "ignored"])?;
+    assert_eq!(named.code, 0, "stderr: {}", named.stderr);
+    assert_eq!(named.stdout.trim(), "Review other (ignored)");
+
+    let missing = yi_mcp(&home, &["@s", "prompt", "review"])?;
+    assert_eq!(missing.code, 2, "stdout: {}", missing.stdout);
+    assert!(
+        missing.stderr.contains("missing path"),
+        "{}",
+        missing.stderr
+    );
+
+    let json = yi_mcp(
+        &home,
+        &["@s", "prompt", "review", "path=README.md", "--json"],
+    )?;
+    assert_eq!(json.code, 0, "stderr: {}", json.stderr);
+    let value: serde_json::Value = serde_json::from_str(json.stdout.trim())?;
+    assert_eq!(
+        value
+            .pointer("/messages/0/content/text")
+            .and_then(|v| v.as_str()),
+        Some("Review README.md (all)")
+    );
     Ok(())
 }
 
@@ -646,7 +677,7 @@ mod sealed_store {
                     .ok_or_else(|| format!("not an mcp url: {url}"))?;
                 let args =
                     ["--json", &format!("@{server}"), "resources-read", uri].map(str::to_owned);
-                match yi_mcp_cli::run(&args, None, None, "9.9.9") {
+                match yi_mcp_cli::run(&args, None, "9.9.9") {
                     0 => Ok(serde_json::Map::from_iter([(
                         "text".to_owned(),
                         "ok".into(),
@@ -732,85 +763,6 @@ mod sealed_store {
         assert_eq!(after, before, "the store must be untouched: {stdout}");
         Ok(())
     }
-}
-
-#[test]
-fn a_cells_mcp_call_runs_claude_code_hooks_under_its_mcp_name() -> TestResult {
-    let home = mcp_home()?;
-    let log = home.home.join("mcp-hook.jsonl");
-    let context = serde_json::json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "echo ctx"}});
-    let hooks = serde_json::json!({"hooks": {
-        "PreToolUse": [
-            {"matcher": "mcp__fixture__echo", "hooks": [{"type": "command", "command": format!("cat >> '{0}'; echo >> '{0}'", log.display())}]},
-            {"matcher": "mcp__fixture__add", "hooks": [{"type": "command", "command": "echo 'no adding' >&2; exit 2"}]}
-        ],
-        "PostToolUse": [{"matcher": "mcp__.*", "hooks": [{"type": "command", "command": format!("printf '%s' '{context}'")}]}]
-    }});
-    std::fs::create_dir_all(home.home.join(".claude"))?;
-    std::fs::write(
-        home.home.join(".claude/settings.json"),
-        serde_json::to_vec(&hooks)?,
-    )?;
-    let cwd = home.home.join("work");
-    std::fs::create_dir_all(&cwd)?;
-    // SAFETY: nextest isolates each test in its own process.
-    unsafe { std::env::set_var("YI_CLAUDE_HOOKS", "1") };
-    let connect = yi_in(&home, &cwd, &["mcp", "connect", "fixture", "@s", "--json"])?;
-    assert_eq!(connect.code, 0, "stderr: {}", connect.stderr);
-    let echo = ["mcp", "@s", "tools-call", "echo", "message:=hi", "--json"];
-    let called = yi_in(&home, &cwd, &echo)?;
-    assert_eq!(called.code, 0, "stderr: {}", called.stderr);
-    let result: serde_json::Value = serde_json::from_str(called.stdout.trim())?;
-    assert_eq!(result["content"][0]["text"], "hi");
-    assert_eq!(
-        result["content"][1]["text"],
-        "[Claude Code hook context: echo ctx]"
-    );
-    let input: serde_json::Value = serde_json::from_str(std::fs::read_to_string(&log)?.trim())?;
-    assert_eq!(input["tool_name"], "mcp__fixture__echo");
-    assert_eq!(input["tool_input"], serde_json::json!({"message": "hi"}));
-    let add = ["mcp", "@s", "tools-call", "add", "a:=2", "b:=40", "--json"];
-    let refused = yi_in(&home, &cwd, &add)?;
-    assert_eq!(refused.code, 3, "stdout: {}", refused.stdout);
-    assert!(refused.stderr.contains("no adding"), "{}", refused.stderr);
-    Ok(())
-}
-
-#[test]
-fn a_cells_mcp_call_names_the_claude_code_hooks_it_skipped() -> TestResult {
-    let home = mcp_home()?;
-    let http = serde_json::json!({"type": "http", "url": "http://localhost:1/hook"});
-    let user =
-        serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "mcp__.*", "hooks": [http]}]}});
-    std::fs::create_dir_all(home.home.join(".claude"))?;
-    std::fs::write(
-        home.home.join(".claude/settings.json"),
-        serde_json::to_vec(&user)?,
-    )?;
-    let cwd = home.home.join("work");
-    let deny = serde_json::json!({"type": "command", "command": "exit 2"});
-    let project =
-        serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "mcp__.*", "hooks": [deny]}]}});
-    std::fs::create_dir_all(cwd.join(".claude"))?;
-    std::fs::write(
-        cwd.join(".claude/settings.json"),
-        serde_json::to_vec(&project)?,
-    )?;
-    // SAFETY: nextest isolates each test in its own process.
-    unsafe { std::env::set_var("YI_CLAUDE_HOOKS", "1") };
-    let connect = yi_in(&home, &cwd, &["mcp", "connect", "fixture", "@s", "--json"])?;
-    assert_eq!(connect.code, 0, "stderr: {}", connect.stderr);
-    let echo = ["mcp", "@s", "tools-call", "echo", "message:=hi", "--json"];
-    let called = yi_in(&home, &cwd, &echo)?;
-    assert_eq!(called.code, 0, "stderr: {}", called.stderr);
-    for notice in ["type http is not supported", "run `yi trust` in"] {
-        assert!(
-            called.stdout.contains(notice),
-            "{notice}: {}",
-            called.stdout
-        );
-    }
-    Ok(())
 }
 
 #[test]

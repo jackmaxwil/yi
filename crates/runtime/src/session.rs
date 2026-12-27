@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::broadcast;
 use yi_loop::ExecutionMode;
@@ -13,13 +12,15 @@ use yi_types::model::{Effort, Model};
 use crate::ext::Host;
 use crate::provider::ProviderStream;
 mod answer;
-mod deadline;
+pub(crate) mod deadline;
 mod hooks;
+mod projection;
 mod prompt;
 mod prompting;
 pub mod run;
 mod save;
 mod secrets;
+mod tasks;
 use save::{failed_save, persist_message};
 mod toolset;
 
@@ -95,8 +96,15 @@ struct Shared {
     on_turn_end: Mutex<Option<Arc<TurnHook>>>,
     coupling: Mutex<Option<TurnCoupling>>,
     answer: Mutex<answer::Answering>,
+    answer_write: Mutex<Option<Arc<dyn yi_tools::Tool>>>,
+    spills: Mutex<Option<std::path::PathBuf>>,
+    projection: Mutex<Option<projection::Candidate>>,
+    projection_dirty: Mutex<bool>,
+    projection_calls: Mutex<std::collections::HashMap<String, Option<String>>>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
+    /// Fenced MCP prompt text for the current turn's request tail only.
+    mcp_tail: Mutex<Option<String>>,
     reuse: Mutex<yi_types::model::Reuse>,
     reclaimed: Arc<Mutex<crate::reclaim::Cut>>,
     #[cfg(debug_assertions)]
@@ -104,16 +112,17 @@ struct Shared {
     lane: Mutex<Option<Arc<crate::lane::land::LaneHandle>>>,
     telemetry: Mutex<Option<Arc<crate::telemetry::Telemetry>>>,
     todos: Mutex<Option<Arc<crate::todo::TodoStore>>>,
+    tasks: Mutex<Option<Arc<crate::task::TaskStore>>>,
     spec: Mutex<Option<Arc<crate::spec::SpecStore>>>,
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
-    deadline: OnceLock<Deadline>,
+    deadline: Arc<Mutex<Option<Deadline>>>,
     turn_cap: Mutex<Option<u32>>,
     lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
-    turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
+    turn_time: Mutex<deadline::RunClock>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
-    /// A checked loop is open: nothing but its own tagged prompt starts a run.
+    /// A checked loop is open or the worker is being replaced: only a tagged prompt starts a run.
     paused: std::sync::atomic::AtomicBool,
     /// Invariant: an interrupt's ask that its run's end start the queued steers; that settle takes
     /// it, and a run start whose signal reset erased the interrupt drops it.
@@ -123,6 +132,9 @@ struct Shared {
     runs: std::sync::atomic::AtomicU64,
     job_owner: yi_tools::jobs::JobOwner,
     retired: std::sync::atomic::AtomicBool,
+    /// Invariant: true from a run's AgentEnd until its end capture is stored. The session is
+    /// idle across it, so a reader that must see every entry the run wrote waits it out.
+    settling: std::sync::atomic::AtomicBool,
     ended: Mutex<Vec<String>>,
     reactor: Mutex<Option<tokio::runtime::Handle>>,
 }
@@ -174,6 +186,7 @@ struct RunParts {
     compactor: Option<Arc<crate::compaction::Compactor>>,
     on_compacted: Option<Arc<dyn Fn() + Send + Sync>>,
     tool_cwd: Option<std::path::PathBuf>,
+    permission: Option<Arc<crate::permission::PermissionBroker>>,
     wall: crate::wall::Wall,
 }
 
@@ -186,12 +199,10 @@ pub struct AgentSession {
     schedule: Mutex<Option<Arc<crate::schedule::HeartbeatService>>>,
     advisor: Mutex<Option<Arc<crate::advisor::AdvisorRuntime>>>,
     permission: Mutex<Option<Arc<crate::permission::PermissionBroker>>>,
-    claude_hooks: OnceLock<Option<Arc<crate::claude_hooks::Hooks>>>,
     goal: Mutex<Option<Arc<crate::goal::GoalService>>>,
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
     memory: Mutex<Option<Arc<crate::memory::Activity>>>,
     wall: Mutex<crate::wall::Wall>,
-    spills: Mutex<Option<std::path::PathBuf>>,
     tool_cwd: Mutex<Option<std::path::PathBuf>>,
     pub(crate) selector: Mutex<Option<Arc<crate::select::Selector>>>,
     pub(crate) front: crate::show::FrontEnd,
@@ -243,6 +254,7 @@ impl AgentSession {
                 signal: InterruptSignal::default(),
                 on_turn_start: Mutex::new(None),
                 environment: Mutex::new(None),
+                mcp_tail: Mutex::new(None),
                 reuse: Mutex::new(yi_types::model::Reuse::Loop),
                 reclaimed: Arc::default(),
                 #[cfg(debug_assertions)]
@@ -250,17 +262,23 @@ impl AgentSession {
                 lane: Mutex::new(None),
                 telemetry: Mutex::new(None),
                 todos: Mutex::new(None),
+                tasks: Mutex::new(None),
                 spec: Mutex::new(None),
                 rules: Mutex::new(None),
-                on_turn_end: Mutex::new(None),
                 coupling: Mutex::new(None),
+                on_turn_end: Mutex::new(None),
                 answer: Mutex::default(),
+                answer_write: Mutex::new(None),
+                spills: Mutex::new(None),
+                projection: Mutex::new(None),
+                projection_dirty: Mutex::new(false),
+                projection_calls: Mutex::new(std::collections::HashMap::new()),
                 waits: Mutex::new(None),
-                deadline: OnceLock::new(),
+                deadline: Arc::default(),
                 turn_cap: Mutex::new(None),
                 lease: Mutex::default(),
                 shape: OnceLock::new(),
-                turn_time: Mutex::new((None, None)),
+                turn_time: Mutex::default(),
                 cancelled: false.into(),
                 held: false.into(),
                 paused: false.into(),
@@ -269,6 +287,7 @@ impl AgentSession {
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
                 retired: false.into(),
+                settling: false.into(),
                 ended: Mutex::new(Vec::new()),
                 reactor: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             }),
@@ -279,12 +298,10 @@ impl AgentSession {
             schedule: Mutex::new(None),
             advisor: Mutex::new(None),
             permission: Mutex::new(None),
-            claude_hooks: OnceLock::new(),
             goal: Mutex::new(None),
             plan: Mutex::new(None),
             memory: Mutex::new(None),
             wall: Mutex::new(crate::wall::Wall::default()),
-            spills: Mutex::new(None),
             tool_cwd: Mutex::new(None),
             selector: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
@@ -302,6 +319,7 @@ impl AgentSession {
     }
 
     pub fn set_kernel_service(&self, service: Arc<crate::kernel::KernelService>) {
+        crate::kernel::lifecycle::enroll(&service);
         fill(&self.kernel, service);
     }
 
@@ -327,6 +345,19 @@ impl AgentSession {
         assembled_prompt(&self.shared, &self.config.system_prompt, Host::peek_prompt)
     }
 
+    /// Why loading this session again would change it: its own system text (`--system`) lives
+    /// in memory alone, so a load from disk drops it (#2469).
+    pub fn reload_refused(&self) -> Option<&'static str> {
+        let own = crate::ext::Slot::new(crate::ext::Rank::User, "system");
+        let host = self.extensions()?;
+        let held = host
+            .lock()
+            .is_ok_and(|host| host.state().slot_text(&own).is_some());
+        held.then_some(
+            "this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead",
+        )
+    }
+
     fn prompt_source(&self) -> PromptSource {
         let shared = Arc::clone(&self.shared);
         let fallback = self.config.system_prompt.clone();
@@ -342,7 +373,13 @@ impl AgentSession {
     }
 
     pub(crate) fn deadline(&self) -> Option<Deadline> {
-        self.shared.deadline.get().copied()
+        self.shared.deadline.lock().ok().and_then(|slot| *slot)
+    }
+
+    /// This run's end, read live, so an extension reaches everyone who holds it.
+    pub(crate) fn run_ends(&self) -> deadline::RunEnds {
+        let slot = Arc::clone(&self.shared.deadline);
+        Arc::new(move || slot.lock().ok().and_then(|slot| *slot)?.ends())
     }
 
     pub fn reuse(&self) -> yi_types::model::Reuse {
@@ -457,7 +494,7 @@ impl AgentSession {
     }
 
     pub fn set_spills(&self, dir: std::path::PathBuf) {
-        if let Ok(mut slot) = self.spills.lock() {
+        if let Ok(mut slot) = self.shared.spills.lock() {
             *slot = Some(dir);
         }
     }
@@ -517,6 +554,14 @@ impl AgentSession {
         if let Ok(mut slot) = self.shared.coupling.lock() {
             *slot = Some(coupling);
         }
+    }
+
+    pub fn turn_coupling(&self) -> Option<TurnCoupling> {
+        self.shared
+            .coupling
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     pub fn set_waits(&self, count: Arc<dyn Fn() -> u64 + Send + Sync>) {
@@ -630,12 +675,21 @@ impl AgentSession {
                 &yi_session::BranchBounds::default(),
             )?
         };
+        let loaded: Vec<_> = yi_context::project(&entries)
+            .into_iter()
+            .filter(|message| {
+                !matches!(
+                    message,
+                    AgentMessage::Custom { custom_type, .. }
+                        if custom_type == projection::CUSTOM_TYPE
+                )
+            })
+            .collect();
+        let count = loaded.len();
         let launch = {
             let whole = yi_session::lock_session(&store);
             crate::wall::journal(&self.wall(), whole.entries())?
         };
-        let loaded = yi_context::project(&entries);
-        let count = loaded.len();
         *self
             .shared
             .reclaimed
@@ -668,9 +722,11 @@ impl AgentSession {
         }
         let id = yi_session::lock_session(&store).metadata().id.clone();
         if let Ok(mut slot) = self.shared.store.lock() {
-            *slot = Some(store);
+            *slot = Some(std::sync::Arc::clone(&store));
         }
+        projection::restore(&self.shared, &entries);
         self.todos().iter().for_each(|todos| todos.rehydrate());
+        self.attach_tasks();
         // Invariant: bound last, so a tick owed since the last process finds the ledger and list.
         if let Some(service) = self.heartbeat_service() {
             service.bind_session(id);
@@ -712,11 +768,7 @@ impl AgentSession {
     }
 
     pub fn context_window(&self) -> u64 {
-        self.shared
-            .model
-            .lock()
-            .map(|model| model.context_window)
-            .unwrap_or_else(|poisoned| poisoned.into_inner().context_window)
+        self.model().usable_context_window()
     }
 
     pub fn summarizer(&self) -> Model {
@@ -766,6 +818,11 @@ impl AgentSession {
         }
     }
 
+    pub(crate) fn clear_mcp_tail(&self) {
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = None;
+        }
+    }
     fn reserve_compaction(&self) -> Option<CompactionRun> {
         let mut status = self.shared.status.lock().ok()?;
         if *status == Status::Running {
@@ -878,6 +935,9 @@ pub fn user_input(text: &str) -> AgentMessage {
 }
 
 fn attribute_to_shared(shared: &Arc<Shared>, child: &Usage) {
+    if let Some(bill) = shared.bills_to() {
+        bill(child);
+    }
     if let Ok(mut messages) = shared.messages.lock()
         && let Some(AgentMessage::Assistant { usage, .. }) = messages
             .iter_mut()

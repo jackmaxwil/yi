@@ -137,7 +137,7 @@ impl Tool for IpythonTool {
         match shell_cell(code) {
             Some(command) => match yi_permission::verdict(&command) {
                 yi_permission::Verdict::Allow => false,
-                yi_permission::Verdict::Contain { .. } => !self.contained,
+                yi_permission::Verdict::Uncertain { .. } => !self.contained,
                 yi_permission::Verdict::Ask { .. } => true,
             },
             None => !self.contained,

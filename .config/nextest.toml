@@ -27,7 +27,7 @@ subprocess-wide = { max-threads = 8 }
 [[profile.default.overrides]]
 filter = '''
 binary(ready_check) + binary(request_budget)
-| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|mcp_cli|rpc_protocol|journeys)::/))
+| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|serve_handover|serve_signals|mcp_cli|rpc_protocol|journeys|host_pair|kill_ps|daemon_words|daemon_send|trial_load|bind_remote|console_drive|remote_attach|rewrite_drive|launch_wall|python_sdk)::/))
 | (package(yi-tools) & binary(integration) & test(/^(orient|tools)::/))
 '''
 test-group = 'subprocess'
@@ -52,7 +52,7 @@ inherits = "default"
 [[profile.local.overrides]]
 filter = '''
 binary(ready_check) + binary(request_budget)
-| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|mcp_cli|rpc_protocol|journeys)::/))
+| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|serve_handover|serve_signals|mcp_cli|rpc_protocol|journeys|host_pair|kill_ps|daemon_words|daemon_send|trial_load|bind_remote|console_drive|remote_attach|rewrite_drive|launch_wall|python_sdk)::/))
 | (package(yi-tools) & binary(integration) & test(/^(orient|tools)::/))
 '''
 test-group = 'subprocess-wide'
@@ -70,15 +70,10 @@ not (
   (binary_id(=yi-cli::integration) & test(=acp_protocol::a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close)) |
   (binary_id(=yi-cli::integration) & test(=cli_surfaces::a_run_past_its_deadline_answers_and_exits_inside_it)) |
   (binary_id(=yi-cli::integration) & test(=console_drive::a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_whole)) |
-  (binary_id(=yi-console::integration) & test(=drive::agent_edit_reloads_clean_editor_silently)) |
-  (binary_id(=yi-console::integration) & test(=drive::dirty_editor_shows_reload_bar_and_r_reloads)) |
   (binary_id(=yi-console::integration) & test(=drive::e_opens_a_relative_path_in_the_sessions_lane)) |
   (binary_id(=yi-kernel::kernel_e2e) & test(=an_aborted_internal_cell_clears_the_active_slot)) |
   (binary_id(=yi-orb::stage) & test(=an_exit_and_target_are_solved_once_however_many_avatars_ask)) |
-  (binary_id(=yi-permission::integration) & test(=decide::a_credential_read_is_named_before_it_happens)) |
   (binary_id(=yi-permission::integration) & test(=decide::a_credential_read_is_named_by_glob_parent_link_and_case)) |
-  (binary_id(=yi-permission::integration) & test(=decide::a_read_of_a_system_path_is_allowed_but_a_key_is_not)) |
-  (binary_id(=yi-permission::integration) & test(=decide::a_tilde_read_is_judged_under_home)) |
   (binary_id(=yi-runtime) & test(=memory::store::tests::concurrent_saves_keep_every_index_line)) |
   (binary_id(=yi-runtime) & test(=memory::store::tests::two_lanes_saving_at_once_keep_one_verified_chain)) |
   (binary_id(=yi-runtime) & test(=plan::store::tests::a_stale_lease_admits_one_taker_under_contention)) |
@@ -100,8 +95,6 @@ not (
   (binary_id(=yi-runtime::integration) & test(=kernel_data_surface::the_cell_a_cut_traceback_names_prints_the_exception_again)) |
   (binary_id(=yi-runtime::integration) & test(=lanes::a_red_check_on_a_child_that_changed_nothing_names_no_branch)) |
   (binary_id(=yi-runtime::integration) & test(=lanes::handing_a_worktree_back_leaves_the_executor_free)) |
-  (binary_id(=yi-runtime::integration) & test(=permission_scope::a_link_swapped_after_the_check_reads_no_key)) |
-  (binary_id(=yi-runtime::integration) & test(=permission_scope::a_parent_swapped_after_the_check_reads_no_key)) |
   (binary_id(=yi-runtime::integration) & test(=plan_capacity::two_acceptances_verify_at_once_and_a_third_waits)) |
   (binary_id(=yi-runtime::integration) & test(=plan_declare::every_dogfood_call_lands_or_says_where_it_goes)) |
   (binary_id(=yi-runtime::integration) & test(=plan_fuzz::random_op_sequences_hold_every_invariant)) |
@@ -150,15 +143,10 @@ not (
   (binary_id(=yi-cli::integration) & test(=acp_protocol::a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close)) |
   (binary_id(=yi-cli::integration) & test(=cli_surfaces::a_run_past_its_deadline_answers_and_exits_inside_it)) |
   (binary_id(=yi-cli::integration) & test(=console_drive::a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_whole)) |
-  (binary_id(=yi-console::integration) & test(=drive::agent_edit_reloads_clean_editor_silently)) |
-  (binary_id(=yi-console::integration) & test(=drive::dirty_editor_shows_reload_bar_and_r_reloads)) |
   (binary_id(=yi-console::integration) & test(=drive::e_opens_a_relative_path_in_the_sessions_lane)) |
   (binary_id(=yi-kernel::kernel_e2e) & test(=an_aborted_internal_cell_clears_the_active_slot)) |
   (binary_id(=yi-orb::stage) & test(=an_exit_and_target_are_solved_once_however_many_avatars_ask)) |
-  (binary_id(=yi-permission::integration) & test(=decide::a_credential_read_is_named_before_it_happens)) |
   (binary_id(=yi-permission::integration) & test(=decide::a_credential_read_is_named_by_glob_parent_link_and_case)) |
-  (binary_id(=yi-permission::integration) & test(=decide::a_read_of_a_system_path_is_allowed_but_a_key_is_not)) |
-  (binary_id(=yi-permission::integration) & test(=decide::a_tilde_read_is_judged_under_home)) |
   (binary_id(=yi-runtime) & test(=memory::store::tests::concurrent_saves_keep_every_index_line)) |
   (binary_id(=yi-runtime) & test(=memory::store::tests::two_lanes_saving_at_once_keep_one_verified_chain)) |
   (binary_id(=yi-runtime) & test(=plan::store::tests::a_stale_lease_admits_one_taker_under_contention)) |
@@ -180,8 +168,6 @@ not (
   (binary_id(=yi-runtime::integration) & test(=kernel_data_surface::the_cell_a_cut_traceback_names_prints_the_exception_again)) |
   (binary_id(=yi-runtime::integration) & test(=lanes::a_red_check_on_a_child_that_changed_nothing_names_no_branch)) |
   (binary_id(=yi-runtime::integration) & test(=lanes::handing_a_worktree_back_leaves_the_executor_free)) |
-  (binary_id(=yi-runtime::integration) & test(=permission_scope::a_link_swapped_after_the_check_reads_no_key)) |
-  (binary_id(=yi-runtime::integration) & test(=permission_scope::a_parent_swapped_after_the_check_reads_no_key)) |
   (binary_id(=yi-runtime::integration) & test(=plan_capacity::two_acceptances_verify_at_once_and_a_third_waits)) |
   (binary_id(=yi-runtime::integration) & test(=plan_declare::every_dogfood_call_lands_or_says_where_it_goes)) |
   (binary_id(=yi-runtime::integration) & test(=plan_fuzz::random_op_sequences_hold_every_invariant)) |

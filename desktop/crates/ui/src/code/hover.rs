@@ -90,7 +90,7 @@ fn link(tokens: &Tokens, key: &str, link: &Link) -> El {
         Some(press) => {
             let press = press.clone();
             word.cursor(Cursor::Pointer)
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| press(win, tx))
+                .on_press(move |win: &mut Win, tx: &mut Tx| press(win, tx))
         }
         None => word,
     }
@@ -112,8 +112,11 @@ pub fn card(tokens: &Tokens, key: &str, card: &Card<'_>) -> El {
                     .min_w(0.0),
             )
     });
-    let said = (!card.markdown.trim().is_empty())
-        .then(|| Markdown::new(card.markdown).render(&prose(tokens)));
+    let said = (!card.markdown.trim().is_empty()).then(|| {
+        Markdown::new(card.markdown)
+            .wrap_anywhere(true)
+            .render(&prose(tokens))
+    });
     let links = (!card.links.is_empty() || card.origin.is_some()).then(|| {
         row()
             .gap(11.0)

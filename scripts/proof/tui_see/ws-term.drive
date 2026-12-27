@@ -1,7 +1,7 @@
 #! console --size 120x34
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 snap fresh
 type hello from ghostty
 key enter

@@ -349,6 +349,9 @@ class Session:
     async def revoke(self, target, *, grace_s=30, reason=""):
         return await self.pipe.run(self._core.revoke(target, grace_s, reason))
 
+    async def extend(self, target, *, by_s):
+        return await self.pipe.run(self._core.extend(target, by_s))
+
     async def find_models(self, query="", limit=8):
         return await self.pipe.run(self._core.find_models(query, limit))
 
@@ -404,6 +407,9 @@ class Session:
         options = {"filter": filter, "batch": batch, "window": window, "min_interval": min_interval,
                    "retention": retention}
         return await self.pipe.run(self._core.subscribe(address, create, options))
+
+    async def heartbeat(self, command):
+        return await self.pipe.run(self._core.heartbeat(command))
 
     async def pause(self, job):
         return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))

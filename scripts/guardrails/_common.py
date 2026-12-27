@@ -18,18 +18,18 @@ BASE = ROOT / "scripts/guardrails/baselines"
 # Cargo builds under CARGO_TARGET_DIR when it is set; a fixed target/ path measured a stale binary.
 DIST_BIN = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "dist/yi"
 
-def dist_source_roots():
+def dist_remaps():
+    """The builder's homes, then the source roots inside them: rustc takes the last prefix that matches."""
     home = pathlib.Path.home()
     cargo = pathlib.Path(os.environ.get("CARGO_HOME") or home / ".cargo")
     rustup = pathlib.Path(os.environ.get("RUSTUP_HOME") or home / ".rustup")
-    return cargo / "registry" / "src", rustup / "toolchains"
-
-def dist_remaps():
-    return [f"--remap-path-prefix={path}={mapped}"
-            for root, mapped in zip(dist_source_roots(), ("/c", "/r")) for path in sorted(root.glob("*/"))]
+    pairs = [(home, "/h"), (cargo, "/h/.cargo"), (rustup, "/h/.rustup")]
+    for root, mapped in ((cargo / "registry/src", "/c"), (cargo / "git/checkouts", "/g"), (rustup / "toolchains", "/r")):
+        pairs += [(path, mapped) for path in sorted(root.glob("*/"))]
+    return [f"--remap-path-prefix={path}={mapped}" for path, mapped in pairs]
 
 if __name__ == "__main__":
-    print("\n".join(dist_remaps()))
+    print(" ".join(dist_remaps()))
 
 SRC = re.compile(r"^crates/[^/]+/src/.+\.rs$")
 TESTS = re.compile(r"^crates/[^/]+/tests/.+\.rs$")

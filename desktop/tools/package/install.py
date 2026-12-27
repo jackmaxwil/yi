@@ -18,15 +18,17 @@ from pathlib import Path
 from bundle import BUNDLE, EXE, NAME, ROOT, read_info
 
 PREVIOUS = ROOT / "target/package/previous"
+RUNNING = Path(__file__).with_name("running.sh")
 
 
 def running(app):
     """Whether a process command line names the executable inside `app`; raises when ps fails."""
-    exe = str(app / "Contents/MacOS" / EXE)
-    listed = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, check=False)
-    if listed.returncode:
-        raise RuntimeError(f"ps exited {listed.returncode}: {listed.stderr.strip()}")
-    return any(exe in line for line in listed.stdout.splitlines())
+    asked = subprocess.run(["sh", str(RUNNING), str(app)], capture_output=True, text=True, check=False)
+    if asked.returncode == 0:
+        return True
+    if asked.returncode == 1:
+        return False
+    raise RuntimeError(asked.stderr.strip() or f"running.sh exited {asked.returncode}")
 
 
 def install(bundle, to, previous, is_running=running):

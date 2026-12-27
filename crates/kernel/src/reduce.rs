@@ -1,5 +1,5 @@
 use serde_json::Value;
-use yi_types::image::{has_magic_number, strict_base64_head};
+use yi_types::image::base64_has_magic;
 use yi_types::kernel::{
     ExecuteResult, ExecuteStatus, JSON_MIME, JupyterMessage, KernelAttachment, KernelDisplay,
     KernelError, RESULT_MIMES,
@@ -131,8 +131,7 @@ fn check_attachment(attachment: KernelAttachment) -> AttachmentParse {
     }
     // Invariant (#817): `data` goes as is into a kitty escape and to the provider; a byte outside
     // base64 could end the escape. The body is checked where each request is built (#860).
-    let image = strict_base64_head(&attachment.data)
-        .is_some_and(|head| has_magic_number(&attachment.mime_type, &head));
+    let image = base64_has_magic(&attachment.mime_type, &attachment.data);
     if !image {
         return AttachmentParse::Rejected(
             "its data is not base64 of the image its mime_type names".to_owned(),

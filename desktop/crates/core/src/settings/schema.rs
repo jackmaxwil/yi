@@ -23,6 +23,13 @@ pub struct Choice {
     pub value: Words,
 }
 
+pub const fn choice(label: &'static str, value: &'static str) -> Choice {
+    Choice {
+        label: Cow::Borrowed(label),
+        value: Cow::Borrowed(value),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Control {
     Toggle,

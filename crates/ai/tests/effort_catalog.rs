@@ -30,7 +30,8 @@ fn a_non_reasoning_model_advertises_only_off() {
 
 #[test]
 fn fable_cannot_disable_thinking_and_reaches_max() -> TestResult {
-    let fable = Catalog::shared()
+    let catalog = Catalog::shared();
+    let fable = catalog
         .get("anthropic", "claude-fable-5")
         .ok_or("bundled catalog missing claude-fable-5")?;
     let supported = fable.supported_efforts();
@@ -42,7 +43,8 @@ fn fable_cannot_disable_thinking_and_reaches_max() -> TestResult {
 
 #[test]
 fn haiku_has_no_map_so_the_advanced_tiers_stay_hidden() -> TestResult {
-    let haiku = Catalog::shared()
+    let catalog = Catalog::shared();
+    let haiku = catalog
         .get("anthropic", "claude-haiku-4-5")
         .ok_or("bundled catalog missing claude-haiku-4-5")?;
     assert_eq!(

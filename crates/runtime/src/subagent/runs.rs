@@ -4,60 +4,10 @@ use std::sync::Arc;
 use yi_types::message::{AgentMessage, Attribution, Content, StopReason};
 use yi_types::subagent::{ChildExit, FailClass};
 
-use super::{INTERRUPTED, Standing, Step, SubagentHost, preview};
+use super::ending::{exit_of, failed};
+use super::{Standing, Step, SubagentHost, preview};
 use crate::family::Cause;
 use crate::session::AgentSession;
-
-/// How a settled run ended, read off its last assistant message.
-fn exit_of(session: &AgentSession) -> (ChildExit, Option<String>) {
-    if session
-        .kernel_service()
-        .is_some_and(|kernel| kernel.take_death())
-    {
-        let class = FailClass::KernelDeath;
-        return (
-            ChildExit::Failed { class },
-            Some("its kernel died under a cell".to_owned()),
-        );
-    }
-    let messages = session.messages();
-    let last = messages.iter().rev().find_map(|message| match message {
-        AgentMessage::Assistant {
-            stop_reason,
-            error_message,
-            ..
-        } => Some((stop_reason, error_message)),
-        _ => None,
-    });
-    let out_of_clock = session.deadline().is_some_and(|clock| clock.winding_down());
-    match last {
-        Some((StopReason::Error, message)) => (
-            ChildExit::Failed {
-                class: FailClass::Provider,
-            },
-            Some(
-                message
-                    .clone()
-                    .unwrap_or_else(|| "child run ended with an error".to_owned()),
-            ),
-        ),
-        Some((StopReason::Aborted, _)) => (ChildExit::Interrupted, Some(INTERRUPTED.to_owned())),
-        Some((StopReason::ToolUse, _)) if session.cancelled() => {
-            (ChildExit::Interrupted, Some("cancelled".to_owned()))
-        }
-        Some((StopReason::ToolUse, _)) if out_of_clock => (
-            ChildExit::Failed {
-                class: FailClass::Deadline,
-            },
-            Some("the deadline ended the run before its task did".to_owned()),
-        ),
-        _ => (ChildExit::Completed, None),
-    }
-}
-
-fn failed(class: FailClass, error: impl std::fmt::Display) -> (ChildExit, Option<String>) {
-    (ChildExit::Failed { class }, Some(error.to_string()))
-}
 
 pub(crate) fn schema_answer(messages: &[AgentMessage]) -> Option<&[AgentMessage]> {
     let start = messages.iter().rposition(|message| {
@@ -218,11 +168,11 @@ impl SubagentHost {
         prompt: String,
         context: Option<String>,
         session: Arc<AgentSession>,
-        requested: u64,
+        (requested, placement): (u64, Option<super::remote::Placement>),
     ) {
         // Incident: told only the doctrine, a child sent to find what its parent was told walked
         // the tree and gave up in two runs of three; a wall that denies history is never told it.
-        let walled = session.wall().denies_history();
+        let walled = session.wall().denies_history() || placement.is_some();
         let header = match walled {
             true => "[task from parent]",
             false => {
@@ -244,12 +194,23 @@ impl SubagentHost {
                 children.touch(&child_id, crate::family::Cause::Started);
             }
         }
-        let outcome = session.prompt_requested(crate::session::task(&content), Some(requested));
-        let ended = outcome
-            .err()
-            .map(|error| failed(FailClass::RefusedSpawn, error));
-        let family = self.family_of(&child_id);
-        let (exit, error) = complete(&session, ended, start, family).await;
+        let (exit, error) = match placement {
+            Some(placed) => {
+                let child = Arc::clone(&session);
+                placed
+                    .drive(child, &session_name, &content, requested)
+                    .await
+            }
+            None => {
+                let task = crate::session::task(&content);
+                let outcome = session.prompt_requested(task, Some(requested));
+                let ended = outcome
+                    .err()
+                    .map(|error| failed(FailClass::RefusedSpawn, error));
+                let family = self.family_of(&child_id);
+                complete(&session, ended, start, family).await
+            }
+        };
         self.conclude(&child_id, &session_name, &session, exit, error);
     }
 
@@ -264,6 +225,7 @@ impl SubagentHost {
     ) {
         let messages = session.messages();
         let (exit, error) = self.lease_ending(child_id, &messages, exit, error);
+        let (exit, error) = self.deadline_ending(child_id, exit, error);
         let Some((exit, error)) = self.respawn(child_id, exit, error) else {
             return;
         };
@@ -278,7 +240,6 @@ impl SubagentHost {
         {
             record.concluding = false;
             record.concluded_runs = session.runs().1;
-            let billed = std::mem::replace(&mut record.attributed, messages.len());
             if record.step(Step::Exit(exit, error.clone())) {
                 let service = matches!(record.standing, Standing::Service(_));
                 let (replied, cause) = (record.replied, Cause::ended(exit));
@@ -289,29 +250,20 @@ impl SubagentHost {
                 let journal = !(service && last == ChildExit::Completed);
                 record.rows.end_journaled = journal;
                 let ending = record.ended(child_id, last);
+                let next = record.next_call();
                 let epoch = children.touch(child_id, cause);
-                ended = Some((replied, service, billed, epoch, trail, last, ending));
+                ended = Some((replied, service, epoch, trail, last, ending, next));
             }
         }
-        let Some((replied, service, billed, epoch, trail, last, ending)) = ended else {
+        let Some((replied, service, epoch, trail, last, ending, next)) = ended else {
             return;
         };
+        let (said, cause) = (ending.answer_preview.clone(), ending.error.clone());
         let briefed = ending.report.as_ref();
         let briefed = briefed.map(|report| super::report::render(report, session_name));
         let briefed = briefed.map_or_else(String::new, |lines| format!("{lines}\n"));
         if !(service && last == ChildExit::Completed) {
             self.trail_ended(trail.as_ref(), ending);
-        }
-        if exit == ChildExit::Completed {
-            for message in messages.get(billed..).unwrap_or_default() {
-                if let AgentMessage::Assistant {
-                    stop_reason, usage, ..
-                } = message
-                    && !matches!(stop_reason, StopReason::Error | StopReason::Aborted)
-                {
-                    (self.options.attribute)(usage);
-                }
-            }
         }
         let steered = exit == ChildExit::Completed
             && self.chase_open_requests(session_name, session, &messages);
@@ -333,8 +285,9 @@ impl SubagentHost {
         if taken {
             return;
         }
-        let verb = crate::family::read_exit(Some(exit)).verb;
-        let notice = match exit {
+        // The record's ending, which holds a verdict the child sent before its run stopped.
+        let verb = crate::family::read_exit(Some(last)).verb;
+        let notice = match last {
             // An idle service has not ended: it waits on its inbox and there is nothing to reap.
             ChildExit::Completed if service => return,
             ChildExit::Completed => {
@@ -355,12 +308,17 @@ impl SubagentHost {
                     )
                 )
             }
-            ChildExit::Failed { .. } => format!(
-                "[subagent {session_name} ({child_id}) {verb}]\n{}\n{}",
-                error.unwrap_or_default(),
-                briefed.trim_end()
-            ),
-            _ => format!("[subagent {session_name} ({child_id}) {verb}]"),
+            _ => {
+                let cause = cause.filter(|cause| cause != super::INTERRUPTED);
+                let said = said.map(|said| format!("Last text: {said}"));
+                let head = format!("[subagent {session_name} ({child_id}) {verb}]");
+                let rows = [Some(head), cause, said, Some(briefed), next];
+                let rows: Vec<String> = rows.into_iter().flatten().collect();
+                let rows = rows.iter().map(|row| row.trim_end());
+                rows.filter(|row| !row.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
         };
         let (host, key) = (Arc::downgrade(self), child_id.to_owned());
         let news = Arc::new(move || host.upgrade().is_some_and(|host| host.unseen(&key, epoch)));
@@ -448,6 +406,28 @@ impl SubagentHost {
         );
         let class = FailClass::LeaseSpent;
         (ChildExit::Failed { class }, Some(why))
+    }
+
+    fn deadline_ending(
+        &self,
+        child_id: &str,
+        exit: ChildExit,
+        error: Option<String>,
+    ) -> (ChildExit, Option<String>) {
+        let hit = self.children.lock().ok().is_some_and(|children| {
+            children
+                .get(child_id)
+                .is_some_and(|record| record.deadline_hit)
+        });
+        if hit && matches!(exit, ChildExit::Interrupted) {
+            return (
+                ChildExit::Failed {
+                    class: FailClass::Deadline,
+                },
+                Some("the deadline ended the run before its task did".to_owned()),
+            );
+        }
+        (exit, error)
     }
 
     /// Another run on a concluded record reads running again, and one reader concludes it.

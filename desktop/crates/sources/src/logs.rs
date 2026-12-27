@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Map, Value as Json};
+use yd_core::address::uri::hidden;
 use yd_core::feed::{FeedEvent, SourceCmd};
 use yd_core::ids::{FeedId, Millis};
 use yd_core::inbox::{Closed, FeedTx};
@@ -99,11 +100,6 @@ pub fn clock_text(at: Millis) -> String {
         day % 1000,
     );
     format!("{h:02}:{m:02}:{s:02}.{ms:03}")
-}
-
-/// Marks that read as text direction or hidden ink, which another program's line may carry.
-fn hidden(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// `text` with controls and direction marks gone (a tab becomes a space), cut to `limit`
@@ -241,6 +237,22 @@ pub fn line_row(source: &str, raw: &str, read: Millis, seq: u64) -> Option<Row> 
     )
 }
 
+/// The finished lines of `held`, and the unfinished one left in it, unless it is past [`HELD`]
+/// bytes, which is taken as it stands.
+pub fn whole_lines(held: &mut Vec<u8>) -> Vec<String> {
+    let end = held.iter().rposition(|b| *b == b'\n');
+    let whole = end.map_or(0, |end| end.saturating_add(1));
+    let mut taken: Vec<u8> = held.drain(..whole).collect();
+    if held.len() > HELD {
+        taken.append(held);
+        taken.push(b'\n');
+    }
+    String::from_utf8_lossy(&taken)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// One file followed from where it was last read.
 struct Tail {
     path: PathBuf,
@@ -305,17 +317,7 @@ impl Tail {
 
     /// The finished lines held, and the unfinished one kept for the next look.
     fn lines(&mut self) -> Vec<String> {
-        let end = self.held.iter().rposition(|b| *b == b'\n');
-        let whole = end.map_or(0, |end| end.saturating_add(1));
-        let mut taken: Vec<u8> = self.held.drain(..whole).collect();
-        if self.held.len() > HELD {
-            taken.append(&mut self.held);
-            taken.push(b'\n');
-        }
-        String::from_utf8_lossy(&taken)
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        whole_lines(&mut self.held)
     }
 
     fn notice(&self, len: u64, at: Millis, seq: &mut u64) -> Row {
@@ -488,6 +490,10 @@ mod tests {
         let line = "ok\u{1b}[31m \u{202e}evil\u{7}\ttab";
         let row = line_row("yi", line, AT, 5).ok_or("no row")?;
         assert_eq!(words(&row, "message"), "ok[31m evil tab");
+        // A family joined by zero-width joiners is one picture, and reaches the row whole.
+        let joined = "deployed \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let row = line_row("yi", joined, AT, 7).ok_or("no row")?;
+        assert_eq!(words(&row, "message"), joined);
         let long = "é".repeat(LINE_CHARS + 41);
         let row = line_row("yi", &long, AT, 6).ok_or("no row")?;
         let message = words(&row, "message");

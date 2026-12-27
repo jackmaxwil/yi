@@ -12,6 +12,8 @@ use yd_ui::pane::SCENE_PANE;
 use super::Chat;
 
 pub(crate) mod agents;
+pub(crate) mod composer;
+pub(crate) mod work;
 
 /// The mockup's thread, by its address slug (record 3.9).
 pub(crate) const THREAD: &str = "rate-limit-uploads";
@@ -29,10 +31,27 @@ pub(crate) const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-
 const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
 /// A real server's two turns over one plan: made, asked, refused three times, finished, dropped.
 pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");
+const SWAMPED: &str = include_str!("../../../../../fixtures/wire/plan-swamped.jsonl");
 /// A real server's turn whose list holds two groups of its own before the plan's.
 const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
+/// A real server's goal, then a turn of three reads that ends on `ask_user`, then the answer.
+pub(crate) const ASK: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// A real server with no thread: it is up and lists none.
 const NONE: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl");
+
+/// [`ASK`] up to the answer: the turn ended on its two questions.
+pub(crate) fn asked(hub: &mut Hub) {
+    let prompts = ASK.split_inclusive('\n').enumerate();
+    let mut prompts = prompts.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let answer = prompts.nth(1).map_or(0, |(at, _)| at);
+    let part: String = ASK.split_inclusive('\n').take(answer).collect();
+    let _ = play(&mut hub.model, &part);
+}
+
+/// The whole of [`ASK`]: the question answered and the answer's turn done.
+pub(crate) fn answered(hub: &mut Hub) {
+    let _ = play(&mut hub.model, ASK);
+}
 
 /// Yi is up and has no thread, so the pane has none to show.
 pub fn empty(hub: &mut Hub) {
@@ -153,6 +172,20 @@ impl Script<'_> {
 /// The mockup's conversation (record 3.8) as the server sends it: turn 2's steps and answer,
 /// a child's ask with a second queued behind it, and the next answer streaming.
 pub(crate) fn mockup(hub: &mut Hub) {
+    offering(hub, "");
+}
+
+/// [`mockup`] whose asks offer Never too. Yi's server offers three answers today; this is the
+/// fourth the protocol has, so the card is seen with all four.
+pub(crate) fn four_answers(hub: &mut Hub) {
+    offering(
+        hub,
+        r#",{"optionId":"reject_always","name":"Never","kind":"reject_always"}"#,
+    );
+}
+
+/// The mockup's conversation, each ask offering allow once, always and reject, then `more`.
+fn offering(hub: &mut Hub, more: &str) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -239,7 +272,7 @@ pub(crate) fn mockup(hub: &mut Hub) {
             ASKED + 3_000,
             ["c3", "edit", NEW],
             "",
-            r#"{"added":48,"removed":0}"#,
+            r#"{"added":48,"removed":0,"patch":"--- /dev/null\n+++ b/src/middleware/rate_limit.rs\n"}"#,
         )
         .tool(
             ASKED + 3_100,
@@ -265,7 +298,7 @@ pub(crate) fn mockup(hub: &mut Hub) {
     let test = call("c5", "bash", r#"{"command":"cargo test -p api upload::"}"#);
     let ask = |id: &str| {
         recv(&format!(
-            r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"{THREAD}","title":"bash requires permission","description":"sandbox on · no network · writes nothing · about 20 s","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"allow_always","name":"Always allow","kind":"allow_always"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}]}}}}"#
+            r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"{THREAD}","title":"bash requires permission","description":"sandbox on · no network · writes nothing · about 20 s","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"allow_always","name":"Always allow","kind":"allow_always"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}{more}]}}}}"#
         ))
     };
     s.at(ASKED + 4_000)
@@ -377,13 +410,19 @@ pub(crate) fn plan_dropped(hub: &mut Hub) {
     let _ = play(&mut hub.model, LIFE);
 }
 
+/// [`LIFE`]'s thread, its list replaced by the one a phone showed: six done, five open, nine
+/// dropped.
+pub(crate) fn plan_swamped(hub: &mut Hub) {
+    let _ = play(&mut hub.model, LIFE);
+    let _ = play(&mut hub.model, SWAMPED);
+}
+
 /// Two finished groups of the session's own, then the plan's with its second step in hand.
 pub(crate) fn plan_groups(hub: &mut Hub) {
     let _ = play(&mut hub.model, GROUPS);
 }
 
 /// A thread of `turns` turns, each a prompt and its answer, as the server streams them.
-#[cfg(test)]
 pub(crate) fn long(hub: &mut Hub, turns: u64) {
     let mut s = Script {
         model: &mut hub.model,
@@ -547,6 +586,79 @@ pub(crate) fn commanding(hub: &mut Hub) {
         .at(ASKED + 20_000);
 }
 
+/// A turn a model ended with `answer`, its words also written beside the call: the host then
+/// appends the answer as a reply of its own. The messages are a real session file's.
+#[cfg(test)]
+pub(crate) fn answered_beside(hub: &mut Hub) {
+    answering(hub, "Four.", "Four.");
+}
+
+/// [`answered_beside`] with other words beside the call than the answer it gives.
+#[cfg(test)]
+pub(crate) fn answered_apart(hub: &mut Hub) {
+    answering(hub, "Adding the two.", "Four.");
+}
+
+/// The recorded answer turn, the call's text `beside` and its summary `summary`.
+#[cfg(test)]
+fn answering(hub: &mut Hub, beside: &str, summary: &str) {
+    let asked = r#""Reply with one short sentence: what is 2+2?""#;
+    asked_in(hub, asked, beside, summary);
+}
+
+/// [`answering`] a prompt stored as two text parts, as a prompt with a rule beside it is.
+#[cfg(test)]
+pub(crate) fn asked_in_parts(hub: &mut Hub) {
+    let parts = r#"[{"type":"text","text":"Only for this session"},{"type":"text","text":"Reply with one word: what is 1+1?"}]"#;
+    asked_in(hub, parts, "Two.", "Two.");
+}
+
+#[cfg(test)]
+fn asked_in(hub: &mut Hub, content: &str, beside: &str, summary: &str) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w/tally","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":{DOGFOOD_OPTIONS}}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#);
+    let asked =
+        format!(r#"{{"role":"user","content":{content},"timestamp":0,"attribution":"user"}}"#);
+    let call = r#"{"role":"assistant","content":[{"type":"text","text":"BESIDE"},{"type":"toolCall","id":"call_0","name":"answer","arguments":{"summary":"SUMMARY"}}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":32910,"output":39,"cacheRead":0,"cacheWrite":0,"reasoning":1,"totalTokens":32949,"cost":{"input":0.0006582,"output":7.8e-06,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0008658}},"stopReason":"toolUse","rawStopReason":"tool_calls","timestamp":1797192790829}"#;
+    let call = call.replace("BESIDE", beside).replace("SUMMARY", summary);
+    let result = r#"{"role":"toolResult","toolCallId":"call_0","toolName":"answer","content":[{"type":"text","text":"Answer delivered; the turn ends."}],"details":{"durationMs":0,"outBytes":32},"isError":false,"timestamp":0}"#;
+    let appended = r#"{"role":"assistant","content":[{"type":"text","text":"SUMMARY"}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"unknown":true},"stopReason":"stop","timestamp":1797192790829}"#;
+    let appended = appended.replace("SUMMARY", summary);
+    for message in [asked.as_str(), call.as_str()] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+    let args = format!(r#"{{"summary":"{summary}"}}"#);
+    s.ran(
+        ASKED + 12_000,
+        0,
+        ["call_0", "answer", args.as_str()],
+        "Answer delivered; the turn ends.",
+        "{}",
+    );
+    for message in [result, appended.as_str()] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+    s.event(r#"{"type":"agent_end","messages":[]}"#)
+        .line(&update(r#""sessionUpdate":"state_update","state":"idle""#));
+}
+
 /// [`dogfood`] with a prompt whose one word is longer than the pane is wide.
 #[cfg(test)]
 pub(crate) fn long_word(hub: &mut Hub) {
@@ -561,6 +673,25 @@ pub(crate) fn long_word(hub: &mut Hub) {
     s.at(ASKED + 10_000)
         .event(&format!(r#"{{"type":"message_start","message":{asked}}}"#))
         .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#));
+}
+
+/// [`dogfood`] answered with a bare number and its full stop, as a model answers a sum.
+#[cfg(test)]
+pub(crate) fn bare_number(hub: &mut Hub) {
+    dogfood(hub);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 12,
+    };
+    let asked = user(&quote("Reply with one short sentence: what is 3+3?"));
+    let said = assistant(r#"{"type":"text","text":"6."}"#, 4, "0.00001");
+    s.at(ASKED + 10_000);
+    for message in [asked, said] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
 }
 
 /// [`commanding`] stopped while its ask waits: the command ends as Yi ends one a stop caught.
@@ -583,10 +714,6 @@ pub(crate) fn stopped(hub: &mut Hub) {
 /// A turn that meets each kind of notice once: three host words to the model, a spend alert, an
 /// advisor's hold, a finished child and a start the lane pool refused, as the server sends them.
 pub(crate) fn notices(hub: &mut Hub) {
-    let mut s = Script {
-        model: &mut hub.model,
-        seq: 0,
-    };
     let custom = |kind: &str, text: &str, details: &str| {
         let content = quote(text);
         format!(
@@ -596,7 +723,7 @@ pub(crate) fn notices(hub: &mut Hub) {
     let child = quote(
         "[subagent scout (01a2f3c9) finished]\nLast answer: the parser is fixed and its three tests pass.",
     );
-    let said = [
+    let messages = [
         user(&quote("Ship the notice kinds")),
         custom("reminder", "Relevant: skill://plan (matched \"plan\")", ""),
         custom(
@@ -619,6 +746,46 @@ pub(crate) fn notices(hub: &mut Hub) {
             r#"{{"role":"user","content":{child},"timestamp":0,"attribution":{{"host":"lifecycle"}}}}"#
         ),
     ];
+    said(hub, &messages);
+    let refused = quote(
+        "the session could not start: lane: git worktree add -q --lock -B yi/01a22b49 exited 128: fatal: 'yi/01a22b49' is already used by worktree at '~/.yi/lanes/8/24'\n [refusal:lane]",
+    );
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 100,
+    };
+    s.at(ASKED + 4_000).line(&update(&format!(
+        r#""sessionUpdate":"_yi/notice","text":{refused}"#
+    )));
+}
+
+/// A person's message saying `words`, and a finished answer saying them.
+#[cfg(test)]
+pub(crate) fn asks(words: &str) -> String {
+    user(&quote(words))
+}
+
+#[cfg(test)]
+pub(crate) fn says(words: &str) -> String {
+    assistant(
+        &format!(r#"{{"type":"text","text":{}}}"#, quote(words)),
+        12,
+        "0.01",
+    )
+}
+
+/// An answer that is one call of the tool `name`.
+#[cfg(test)]
+pub(crate) fn calls(name: &str, args: &str) -> String {
+    assistant(&call("call_0", name, args), 12, "0.01")
+}
+
+/// A thread whose turn holds `messages`, each a message's JSON.
+pub(crate) fn said(hub: &mut Hub, messages: &[String]) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
     s.at(ASKED)
         .line(&recv(
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
@@ -628,18 +795,27 @@ pub(crate) fn notices(hub: &mut Hub) {
             r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
         )))
         .event(r#"{"type":"agent_start"}"#);
-    for message in &said {
+    for message in messages {
         s.event(&format!(
             r#"{{"type":"message_start","message":{message}}}"#
         ))
         .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
     }
-    let refused = quote(
-        "the session could not start: lane: git worktree add -q --lock -B yi/01a22b49 exited 128: fatal: 'yi/01a22b49' is already used by worktree at '~/.yi/lanes/8/24'\n [refusal:lane]",
+}
+
+/// The note a real session of 2026-12 began with, its names as they were.
+#[cfg(test)]
+const REVIVED: &str = "<ipython_state_restored>\nYour IPython kernel state was revived from your previous session. These names are available again: bad, c, cnt, collections, d, fs, glob, hits, i, idx, json, l, m, os, p, prompts, re, root, sid, t, titles, ts, txt, types, usermsgs.\nThese could not be restored and must be recreated if needed: rows, raw. Why each failed: _yi_restore_failures.\n</ipython_state_restored>";
+
+#[cfg(test)]
+pub(crate) fn revived(hub: &mut Hub) {
+    let note = quote(REVIVED);
+    said(
+        hub,
+        &[format!(
+            r#"{{"role":"user","content":{note},"timestamp":0,"attribution":{{"host":"restore"}}}}"#
+        )],
     );
-    s.at(ASKED + 4_000).line(&update(&format!(
-        r#""sessionUpdate":"_yi/notice","text":{refused}"#
-    )));
 }
 
 /// [`notices`] with the words to the model opened.
@@ -739,4 +915,223 @@ pub(crate) fn waits(hub: &mut Hub) {
 #[cfg(test)]
 pub(crate) fn idle() -> String {
     update(r#""sessionUpdate":"state_update","state":"idle","stopReason":"cancelled""#)
+}
+
+/// A scrubbed real session whose assistant entry opens with a 2,954-character thought.
+const THOUGHT: &str =
+    include_str!("../../../../../../crates/tui/tests/fixtures/sessions/01a0d6e4.jsonl");
+
+/// That session's long-thought answer, stepped in as Yi streams a message.
+pub(crate) fn thought(hub: &mut Hub) {
+    let entry = THOUGHT
+        .lines()
+        .find(|line| line.contains("The unwraps: 53 in runtime/src"));
+    let message = entry
+        .and_then(|line| line.split_once(r#""message":"#))
+        .and_then(|(_, rest)| rest.rsplit_once(r#","parentId""#))
+        .map_or("{}", |(message, _)| message);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{message}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+}
+
+/// That session's long thought while it is still reasoned: started, its words streamed over
+/// twelve seconds, and nothing after it yet.
+pub(crate) fn thinking(hub: &mut Hub) {
+    reasoned(hub, false);
+}
+
+/// [`thinking`] once the first words of the answer follow the thought.
+#[cfg(test)]
+pub(crate) fn thinking_over(hub: &mut Hub) {
+    reasoned(hub, true);
+}
+
+fn reasoned(hub: &mut Hub, answered: bool) {
+    let entry = THOUGHT
+        .lines()
+        .find(|line| line.contains("The unwraps: 53 in runtime/src"))
+        .and_then(|line| line.split_once(r#""thinking":""#))
+        .and_then(|(_, rest)| rest.split_once(r#"","thinkingSignature""#));
+    let words = format!(r#""{}""#, entry.map_or("", |(words, _)| words));
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    let part =
+        |event: &str| format!(r#"{{"type":"message_update","assistantMessageEvent":{event}}}"#);
+    let empty = assistant("", 1, "0");
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{empty}}}"#))
+        .event(&part(r#"{"type":"thinking_start","contentIndex":0}"#))
+        .at(ASKED.saturating_add(12_000))
+        .event(&part(&format!(
+            r#"{{"type":"thinking_delta","contentIndex":0,"delta":{words}}}"#
+        )));
+    if answered {
+        s.event(&part(r#"{"type":"text_start","contentIndex":1}"#))
+            .event(&part(
+                r#"{"type":"text_delta","contentIndex":1,"delta":"There are 53."}"#,
+            ));
+    }
+}
+
+/// [`thought`] with its turn ended and a second turn after it, so the thought is in a kept turn.
+#[cfg(test)]
+pub(crate) fn thought_earlier(hub: &mut Hub) {
+    let long = "The unwraps sit in three crates. ".repeat(8);
+    let thinking = format!(
+        r#"{{"type":"thinking","thinking":"{long}Write the answer now, mark todos done."}}"#
+    );
+    let message = assistant(&thinking, 1, "0");
+    let first = user(&quote("Count the unwraps."));
+    let asked = user(&quote("Did you finish?"));
+    let said = assistant(r#"{"type":"text","text":"Yes."}"#, 1, "0");
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{first}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{first}}}"#))
+        .event(&format!(r#"{{"type":"message_start","message":{message}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#))
+        .event(r#"{"type":"agent_end","messages":[]}"#)
+        .at(ASKED.saturating_add(40_000))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{asked}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#))
+        .event(&format!(r#"{{"type":"message_start","message":{said}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{said}}}"#))
+        .event(r#"{"type":"agent_end","messages":[]}"#);
+}
+
+/// [`thought`] with the thought opened in place.
+pub(crate) fn thought_open(hub: &mut Hub) {
+    thought(hub);
+    if let Some(chat) = hub.panes.get_mut::<Chat>(Some(SCENE_PANE)) {
+        chat.steps = vec![CallId::new("thought.0.0")];
+    }
+}
+
+/// [`mockup`] with `/p` written in the composer: the `/` menu lists the verbs it starts.
+pub(crate) fn slash_menu(hub: &mut Hub) {
+    drafted(hub, "/p");
+}
+
+/// [`mockup`] with `:th` written in the composer: the emoji list shows the names it starts.
+pub(crate) fn emoji_list(hub: &mut Hub) {
+    drafted(hub, "ship it :th");
+}
+
+/// [`mockup`] with its turn over and the next prompt Yi offers greyed in the empty composer.
+pub(crate) fn suggested(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.suggestion = yd_core::reduce::threads::Suggestion::Showing(
+            "Run the upload tests to check the 429 path".to_owned(),
+        );
+    }
+}
+
+/// [`mockup`] with its turn over and the recap Yi writes after five quiet minutes.
+pub(crate) fn recapped(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.recap = Some(yd_core::reduce::step::recap::Recap {
+            at: yd_core::ids::Millis(u64::MAX),
+            summary: "The upload client retries a 429 three times, then gives up. The unit tests \
+                pass; it has not been run against the real server."
+                .to_owned(),
+            next: Some("Run the upload tests against staging.".to_owned()),
+        });
+    }
+}
+
+/// [`mockup`] on a thread with a rewriter model, a draft written: the control under the box.
+pub(crate) fn rewrite(hub: &mut Hub) {
+    drafted(hub, "add a retry to the upload test");
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+}
+
+/// [`mockup`] with `words` written in the composer.
+pub(crate) fn drafted(hub: &mut Hub, words: &str) {
+    mockup(hub);
+    if let Some(draft) = hub
+        .panes
+        .get_mut::<crate::chat::composer::Draft>(Some(SCENE_PANE))
+    {
+        draft.0.replace_text(words.to_owned());
+    }
+}
+
+/// [`mockup`] after one Esc in its running turn: the composer says a second stops it.
+pub(crate) fn esc_once(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    let thread = hub.model.wire.threads.get(&id);
+    let turn = thread.map(|thread| thread.transcript.turns().len());
+    if let Some(kept) = hub
+        .panes
+        .get_mut::<crate::chat::composer::Stopping>(Some(SCENE_PANE))
+    {
+        kept.0 = turn;
+    }
+}
+
+/// A reply with every Markdown mark a model writes: four heading levels, a bold line over its
+/// section, nested lists, a quote, a table and code.
+pub(crate) fn page(hub: &mut Hub) {
+    long(hub, 0);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 12,
+    };
+    let asked = user(&quote("What changed?"));
+    let words = quote(include_str!("page.md"));
+    let said = assistant(
+        &format!(r#"{{"type":"text","text":{words}}}"#),
+        4,
+        "0.00001",
+    );
+    s.at(TURN_ONE);
+    for message in [asked, said] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
 }

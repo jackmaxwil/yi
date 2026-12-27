@@ -1,9 +1,11 @@
 //! Daemon-handled config, local engine and app-launch requests (`_yi/settings`,
-//! `_yi/set_default`, `_yi/local`, `_yi/open`).
+//! `_yi/set_default`, `_yi/local`, `_yi/open`, `_yi/workspaces`, `_yi/folders`).
 use std::process::Stdio;
 
 use serde_json::{Value, json};
 use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
+use yi_types::settings::SettingKind;
+use yi_types::workspace::{FoldersParams, WorkspacesParams, WorkspacesResult};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
 
@@ -39,12 +41,31 @@ impl Supervisor {
                 };
                 let line = match answer {
                     Ok(rows) => {
+                        // Asked before the list is read, so a list landing between is not missed.
+                        let asking = (!save).then(yi_runtime::unlisted_providers);
                         let models = if save {
                             Vec::new()
                         } else {
-                            yi_runtime::usable_routes()
+                            let mut routes = yi_runtime::usable_routes();
+                            let current = rows
+                                .iter()
+                                .filter(|row| matches!(row.kind, SettingKind::Model))
+                                .filter_map(|row| row.value.as_str());
+                            for current in current.filter(|current| !current.is_empty()) {
+                                if !routes.iter().any(|route| route == current) {
+                                    routes.push(current.to_owned());
+                                }
+                            }
+                            // The reply never waits on a provider; the next open sees what
+                            // this background pass cached.
+                            std::thread::spawn(yi_runtime::warm_routes);
+                            routes
                         };
-                        result_frame(id, crate::method::settings(rows, models))
+                        let mut reply = crate::method::settings(rows, models);
+                        if let (Some(reply), Some(asking)) = (reply.as_object_mut(), asking) {
+                            reply.insert("asking".to_owned(), json!(asking));
+                        }
+                        result_frame(id, reply)
                     }
                     Err(why) => error_frame(id, -32602, &why),
                 };
@@ -74,10 +95,56 @@ impl Supervisor {
         });
     }
 
+    /// `_yi/workspaces`: the checkouts this machine is home to, after recording one if asked.
+    pub(super) fn workspaces(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+        let Some(id) = id else { return };
+        let yi = self.options.home.join(".yi");
+        let params: WorkspacesParams = crate::method::parse(crate::method::params_of(frame));
+        let input = self.input.clone();
+        tokio::task::spawn_blocking(move || {
+            let listed = (params.record.as_ref())
+                .map_or(Ok(()), |row| yi_runtime::workspace::record(row, &yi))
+                .and_then(|()| yi_runtime::workspace::listing(&yi));
+            let line = match listed {
+                Ok(workspaces) => {
+                    let listed = serde_json::to_value(WorkspacesResult { workspaces });
+                    result_frame(id, listed.unwrap_or_default())
+                }
+                Err(why) => error_frame(id, -32603, &why),
+            };
+            let _ = input.send(Input::Answer(client, line));
+        });
+    }
+
+    /// `_yi/folders`: the folders in one folder of this machine, its home when none is named,
+    /// for a client choosing where a session starts before it has one.
+    pub(super) fn folders(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+        let Some(id) = id else { return };
+        let params: FoldersParams = crate::method::parse(crate::method::params_of(frame));
+        let at = params
+            .path
+            .map_or_else(|| self.options.home.clone(), Into::into);
+        let input = self.input.clone();
+        tokio::task::spawn_blocking(move || {
+            let line = match yi_runtime::workspace::folders(&at) {
+                Ok(listed) => result_frame(id, serde_json::to_value(listed).unwrap_or_default()),
+                Err(why) => error_frame(id, -32602, &why),
+            };
+            let _ = input.send(Input::Answer(client, line));
+        });
+    }
+
     /// A message opened in an app the person listed: the daemon runs it, since the console never
     /// spawns, and only an app named in config.json can run.
     pub(super) fn open(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
+        if let Some(refused) = self.refuse_peer(
+            client,
+            "_yi/open",
+            "starts an app on this host's own screen",
+        ) {
+            return self.send_client(client, error_frame(id, -32002, &refused));
+        }
         let home = self.options.home.clone();
         let AcpOpenParams { name, text, .. } =
             crate::method::parse(crate::method::params_of(frame));

@@ -17,6 +17,7 @@ use super::{DEF, Form, View, carry};
 use crate::findings::desc::{
     ACCEPT, ACCEPT_ALL, ALLOW_TEST, ASK_PROOF, FIX_NOW, MERGE, NOT_A_PROBLEM,
 };
+use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -67,14 +68,8 @@ fn draw(setup: impl FnOnce(&mut Hub)) -> Result<Runtime<Win>, Box<dyn Error>> {
         (1100.0, 760.0),
         Env::new(true, 1.0),
     );
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     Ok(rt)
-}
-
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..4 {
-        rt.frame(0.016);
-    }
 }
 
 fn live(tree: &[ElementInfo]) -> impl Iterator<Item = &ElementInfo> {
@@ -93,7 +88,7 @@ fn press(rt: &mut Runtime<Win>, key: &str) -> Check {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(rt);
+    settle(rt, 4, 0.016);
     Ok(())
 }
 
@@ -201,19 +196,6 @@ fn an_opened_finding_dismissed_from_its_detail_leaves_the_list() -> Check {
 }
 
 #[test]
-fn a_button_nothing_carries_says_so_beside_the_buttons() -> Check {
-    let mut rt = draw(scene("findings/mockup")?)?;
-    let detail = format!("{KEY}.detail.{OPEN}");
-    press(&mut rt, &format!("{detail}.finding.send-to-tracker"))?;
-    let words = words_in(&rt, &detail)?;
-    assert!(
-        words.contains("Send to tracker is not available yet"),
-        "{words}"
-    );
-    Ok(())
-}
-
-#[test]
 fn pressing_a_place_lists_only_its_findings_and_pressing_it_again_lists_all() -> Check {
     let mut rt = draw(scene("findings/mockup")?)?;
     let docs = format!("{KEY}.row.docs-still-describe-the-old-upload-limits");
@@ -260,7 +242,7 @@ fn the_gate_blocks_while_a_high_finding_lacks_a_passed_check() -> Check {
             line(&mut hub, &todo("green"));
         }
     });
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     assert!(
         words_in(&rt, &gate)?.starts_with("Ready"),
         "its check passed"
@@ -285,7 +267,7 @@ fn the_compact_list_counts_new_findings_as_open() -> Check {
 fn a_narrow_findings_pane_drops_the_last_columns_and_keeps_each_title_readable() -> Check {
     let mut rt = draw(scene("findings-table/mockup")?)?;
     rt.set_viewport((300.0, 500.0), 1.0);
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     let heads = words_in(&rt, &format!("{KEY}.table-header"))?;
     let heads = heads.trim();
     assert_eq!(

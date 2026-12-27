@@ -1,5 +1,6 @@
 //! Themes pane: the theme list and the editor for every value.
 
+use crate::copy::plural;
 use std::borrow::Cow;
 
 use rune::{Cursor, Cx, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -8,18 +9,20 @@ use yd_core::address::uri::Address;
 use yd_core::ids::{PaneId, SettingKey, ThemeId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
-use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
+use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store, choice};
 use yd_core::tokens::Tokens;
+use yd_ui::grid_view::view::narrow;
 use yd_ui::kit::bars::{footer, header, lead};
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::gallery;
-use yd_ui::kit::label::section;
 use yd_ui::line_icon;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::theme::files::{self, Library, Theme};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, white};
 use yd_ui::theme::scale::{LINE_PICKED, SEMIBOLD};
+use yd_ui::theme::wash::scene::Scene as Sky;
+use yd_ui::theme::wash::scenes;
 use yd_ui::win::{Hub, Win};
 
 use crate::themes::editor;
@@ -94,19 +97,33 @@ pub const DENSITY: &str = "appearance.density";
 /// How much of the desktop shows through the window: one less the window glass's strength.
 pub const GLASS: &str = "appearance.glass";
 
-const fn choice(label: &'static str, value: &'static str) -> Choice {
-    Choice {
-        label: Cow::Borrowed(label),
-        value: Cow::Borrowed(value),
-    }
+const fn sky(scene: Sky) -> Choice {
+    choice(scene.name, scene.id)
 }
 
+/// The built-in themes, then the skies, as the library lists them.
 const BUILT_IN: &[Choice] = &[
     choice("Yi Dark", "yi"),
     choice("Graphite", "graphite"),
     choice("Ink", "ink"),
     choice("Terminal", "terminal"),
     choice("High contrast", "contrast"),
+    sky(scenes::EMBER_SUN),
+    sky(scenes::PRISM_ARC),
+    sky(scenes::GLASS_ORB),
+    sky(scenes::EMBER_LIMB),
+    sky(scenes::BLUE_MOONRISE),
+    sky(scenes::AURORA_RING),
+    sky(scenes::ECLIPSE),
+    sky(scenes::DAWN),
+    sky(scenes::MIST),
+    sky(scenes::MEADOW_DAWN),
+    sky(scenes::AURORA_CURTAIN),
+    sky(scenes::AURORA_ARC),
+    sky(scenes::GREEN_SUN),
+    sky(scenes::OCEAN_SWIRL),
+    sky(scenes::NOIR_SWIRL),
+    sky(scenes::CORAL_SWIRL),
 ];
 const DENSITIES: &[Choice] = &[
     choice("Dense", "dense"),
@@ -202,6 +219,7 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: theme.file.name.clone(),
         address: Address::new(Kind::Theme, id).ok()?,
         excerpt: Some(theme.file.note.clone()),
+        image: None,
     })
 }
 
@@ -210,21 +228,29 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let fallback = Library::default();
     let library = pane.hub.panes.get::<Library>(None).unwrap_or(&fallback);
     let tokens = pane.tokens();
-    row()
+    // A phone's window has room for the gallery alone: a press picks, the editor is the Mac's.
+    let window = pane.hub.model.grid.home_of(pane.pane);
+    let narrow = window.is_some_and(|window| narrow::of(pane.hub, window).is_some());
+    let list = list(pane, &key, library, tokens);
+    let body = row()
         .key(key.clone())
         .w_full()
         .h_full()
-        .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
-        .child(list(pane, &key, library, tokens))
-        .child(editor::view(pane, cx, &key, library))
+        .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)));
+    match narrow {
+        true => body.child(list.w_full()),
+        false => body
+            .child(list)
+            .child(editor::view(pane, cx, &key, library)),
+    }
 }
 
 fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El {
     let id = pane.pane;
     let new = chip(tokens, Chip::Plain, "New", Some(&PLUS), false)
         .key(format!("{key}.new"))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id));
-    let count = format!("{} themes", library.themes.len());
+        .on_press(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id));
+    let count = plural(library.themes.len(), "theme", "themes");
     let head = header(
         tokens,
         vec![
@@ -238,21 +264,6 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
         .themes
         .iter()
         .map(|theme| theme_row(tokens, key, id, theme, *theme.id() == library.active));
-    let share = [
-        "Duplicate",
-        "Import a file",
-        "Export",
-        "Follow light and dark from the Mac",
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(n, words)| {
-        let chip = chip(tokens, Chip::Plain, words, None, false).key(format!("{key}.share.{n}"));
-        match n {
-            0 => chip.on_press_tx(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id)),
-            _ => chip.help("not built yet"),
-        }
-    });
     col()
         .key(format!("{key}.list"))
         .w(LIST_W)
@@ -266,18 +277,7 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
                 })
                 .grow(1.0)
                 .min_h(0.0)
-                .children(rows)
-                .child(section(tokens, "Share", None, None).pt(8.0))
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .gap(4.0)
-                        .px(8.0)
-                        .pb(4.0)
-                        .children(share),
-                ),
+                .children(rows),
         )
         .child(
             footer(
@@ -337,7 +337,7 @@ fn theme_row(tokens: &Tokens, key: &str, pane: PaneId, theme: &Theme, active: bo
         None => {
             let id = theme.id().clone();
             line.cursor(Cursor::Pointer)
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| pick(win, tx, pane, &id))
+                .on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, pane, &id))
         }
     }
 }
@@ -353,7 +353,7 @@ fn pick(win: &mut Win, tx: &mut Tx, pane: PaneId, id: &ThemeId) {
     files::apply(win, Some(tx));
 }
 
-/// New and Duplicate: a copy of the theme in use, put in use to be edited.
+/// New: a copy of the theme in use, put in use to be edited.
 fn copy(win: &mut Win, tx: &mut Tx, pane: PaneId) {
     let made = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
         let library = files::library(&mut hub)?;

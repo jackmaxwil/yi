@@ -119,8 +119,14 @@ yi lanes                  # the worktrees sessions are working in
 ```
 
 - **Modes.** `permissions.mode` is `ask`, `auto` (the default) or `yolo`. In `auto` commands run
-  in a sandbox, Seatbelt on macOS and Landlock on Linux.
-- **Never.** `.git` and credential stores stay denied in every mode, `yolo` included.
+  in a sandbox, Seatbelt on macOS and Landlock on Linux. `yi --noclip` runs commands unasked and
+  outside the sandbox. It reads each command's text to stop mistakes such as deleting your home
+  folder; it is not a security boundary, and a determined command can still read a key. Each session
+  you open in that run gets the mode, one already going too, and keeps it after you quit, until you
+  change it or Yi's server unloads the session (about ten idle minutes, or a restart). It then comes
+  back in the server's own mode.
+- **Never.** A call that names `.git` to destroy it, or a credential store, is refused in every mode
+  but `yolo`, which drops these checks.
 - **Lanes.** Each session edits its own git worktree, so two sessions on one repository never
   collide. `--here` works in your own checkout. Details: [docs/guide/lanes.md](docs/guide/lanes.md).
 
@@ -213,7 +219,7 @@ That is every default written out; an empty file does the same. `model` has no d
 |---|---|
 | `YI_PREFIX`, `YI_VERSION`, `YI_RELEASE_BASE` | install directory; the release it reads |
 | `YI_KERNEL_VENV`, `YI_KERNEL_PYTHON`, `YI_BIN` | the kernel's venv; the `yi` it calls |
-| `YI_TRACE`, `YI_CLAUDE_HOOKS`, `YI_CLAUDE_HOOKS_FILES` | a profiler trace; Claude Code tool hooks |
+| `YI_TRACE` | a profiler trace |
 
 [Every verb and flag](docs/reference/cli.md), [every config key](docs/reference/config.md) and
 [every slash command](docs/reference/slash-commands.md) are rendered from the code. In a session, `/`
@@ -225,8 +231,8 @@ opens the commands: `/model`, `/queue`, `/compact`, `/mcp`, `/theme`.
   [docs/guide/memory.md](docs/guide/memory.md)
 - **MCP servers.** Called from the shell or a cell, never held in the model's context; `/mcp`
   manages them. [docs/guide/mcp.md](docs/guide/mcp.md)
-- **Claude Code.** Yi reads `CLAUDE.md`, `.claude/skills`, Claude's memories and, behind a switch,
-  its tool hooks. [docs/guide/claude-code.md](docs/guide/claude-code.md)
+- **Claude Code.** Yi reads `CLAUDE.md`, `.claude/skills` and Claude's memories.
+  [docs/guide/claude-code.md](docs/guide/claude-code.md)
 - **Themes and helpers.** 104 themes, grey or coloured tool cards, the draft rewriter and the
   next-prompt suggester. [docs/guide/customize.md](docs/guide/customize.md)
 - **When it goes wrong.** [docs/guide/troubleshooting.md](docs/guide/troubleshooting.md)

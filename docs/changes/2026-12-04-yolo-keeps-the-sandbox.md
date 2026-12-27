@@ -1,4 +1,6 @@
 ---
+version: 0.1357.0
+decisions: D823, D824
 issue: #2686
 decision: yolo keeps the sandbox | containment travelled through the same decision the mode answered, so --yolo ran every child outside it and a credential store read returned the file, measured with the built binary | restore the early return in allowed_outcome and drop the store deny in decide
 decision: secrets live in a broker process | a value must not sit on disk where a yolo command can read it, nor in the agent's heap; the broker alone holds, masks and spends it | remove the __broker process and return to file-backed secrets

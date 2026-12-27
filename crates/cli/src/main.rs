@@ -11,12 +11,16 @@ mod debug;
 mod doctor;
 mod early;
 mod fetch;
+mod host;
+mod kill;
 mod lanes;
 mod local;
+mod mcp_child;
 mod memory;
 mod models;
 mod plan;
 mod plugin;
+mod ps;
 mod roles;
 mod rpc;
 mod secret_cmd;
@@ -25,26 +29,27 @@ mod setup;
 mod stats;
 mod todo;
 mod tool_import;
+mod trust;
 mod tty;
 mod update;
 mod user_config;
 mod watch;
 mod why;
 mod worker;
-
+use mcp_child::{run_yi_mcp, run_yi_mcp_child};
 use std::sync::Arc;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 
 use args::{Args, Resume, parse_args};
 use lanes::{SHUTDOWN_GRACE, claim_lane, configured_lanes, end_host, release_lane};
 use user_config::{
-    acp_session_kind, config, configured_auto_background, configured_roles, home, load_config,
-    refreshed, reload_config,
+    acp_session_kind, config, configured_auto_background, configured_roles, home, last_good_notice,
+    load_config, refreshed, reload_config,
 };
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
-use yi_types::model::Model;
+use yi_types::model::{Effort, Model};
 
 use yi_runtime::faux::faux_model;
 
@@ -56,6 +61,33 @@ fn resolve(spec: &str) -> Result<Model, String> {
         return Ok(faux_model());
     }
     yi_runtime::select_model(provider, id)
+}
+/// A provider whose models arrive from discovery later, so a miss now is not an unknown model.
+fn model_may_be_discovered(provider: &str) -> bool {
+    provider == "lyber"
+        || config()
+            .providers
+            .as_ref()
+            .and_then(|providers| providers.get(provider))
+            .is_some_and(|provider| provider.models.is_empty())
+}
+
+fn session_defaults(
+    spec: &str,
+    effort: Effort,
+    mode: yi_runtime::PermissionMode,
+) -> Result<Option<yi_acp::SessionDefaults>, String> {
+    let defaults = |model| yi_acp::SessionDefaults {
+        model,
+        effort,
+        mode,
+    };
+    match spec.split_once('/') {
+        Some((provider, id)) if model_may_be_discovered(provider) => {
+            Ok(yi_runtime::resolve_model(provider, id).map(defaults))
+        }
+        _ => resolve(spec).map(|model| Some(defaults(model))),
+    }
 }
 
 fn render_text(event: &AgentEvent) -> Option<String> {
@@ -117,7 +149,7 @@ fn build_session(
     reload_config();
     let args = &refreshed(args);
     drop(yi_runtime::retention::sweep_home_hourly(home()));
-    yi_runtime::node::configure(config().node.clone().unwrap_or_default());
+    yi_runtime::node::configure_from(&config());
     if args.model.is_empty() {
         return Err(Refused {
             code: 2,
@@ -161,6 +193,12 @@ fn build_session(
     let provider = Arc::new(
         yi_runtime::ProviderStream::new(session_id.map(str::to_owned))
             .with_long_cache(interactive)
+            .with_prompt_cache_ttl(config().prompt_cache_ttl.clone())
+            .with_reasoning_controls(
+                config().reasoning_summary.clone(),
+                config().verbosity.clone(),
+                config().output_encrypted_content.unwrap_or(false),
+            )
             .with_proxy(proxy.clone())
             .with_routing(config().routing.clone())
             .with_telemetry(telemetry.clone())
@@ -234,7 +272,10 @@ fn build_session(
             asker,
             session.events_sender(),
         )
-        .with_sandbox(yi_runtime::workspace_sandbox(&work, &home, None))
+        .with_sandbox(match args.mode {
+            yi_runtime::PermissionMode::Yolo => None,
+            _ => yi_runtime::workspace_sandbox(&work, &home, None),
+        })
         .with_wall(&wall)
         .with_session_store(&default_session_dir(args))
         .with_unattended(unattended)
@@ -288,7 +329,10 @@ fn build_session(
     session.set_selector(selector);
     session.set_rewriter(roles::rewriter(&provider, &work, &home));
     session.set_suggester(roles::suggester(&provider));
+    let recap = config().recap.as_ref().and_then(|recap| recap.auto);
+    session.set_auto_recap(recap.unwrap_or(true));
     session.set_shower(shower);
+    (session.trial_slot()).set_source(shells::yi_source());
     let search = roles::web_search_provider(proxy.clone()).map_err(|reason| Refused {
         code: 2,
         reason,
@@ -341,6 +385,7 @@ fn build_session(
                     .as_ref()
                     .and_then(|kernel| kernel.prewarm)
                     .unwrap_or(true),
+            compact: config().compaction.clone().unwrap_or_default(),
             kernels: yi_runtime::fetch::KernelServiceMap::new(),
         },
     );
@@ -348,11 +393,8 @@ fn build_session(
     if let Some(check) = &config().check
         && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
     {
-        host.gate_with(gate, check.gate_budget_s);
-    }
-    let at = config().compaction.as_ref().and_then(|at| at.at);
-    if let Some(why) = session.compactor().and_then(|c| c.set_ceiling(at)) {
-        eprintln!("warning: {why}");
+        host.gate_with(gate.clone(), check.gate_budget_s);
+        yi_runtime::harness::bind_gate(&work, gate);
     }
     if !faux {
         for why in yi_runtime::classifier::attach(&session, &work, &home, &config()) {
@@ -412,33 +454,10 @@ impl yi_runtime::fetch::McpResourceRead for McpOneShot {
         let reference = format!("{}:{entry}", config.display());
         run_yi_mcp(&["connect", &reference, &format!("@{session}")])
     }
-}
 
-/// `yi mcp --json <args>` as a child of this binary; its `error:` line is the failure text.
-fn run_yi_mcp(args: &[&str]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "every MCP call goes out through the one-shot CLI, never a held socket"
-    )]
-    let output = std::process::Command::new(exe)
-        .args(["mcp", "--json"])
-        .args(args)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        let raw = String::from_utf8_lossy(&output.stderr);
-        let trimmed = raw.trim();
-        let message = trimmed.strip_prefix("error: ").unwrap_or(trimmed);
-        return Err(if message.is_empty() {
-            format!("yi mcp exited {:?}", output.status.code())
-        } else {
-            message.to_owned()
-        });
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        run_yi_mcp_child(false, args)
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_owned())
 }
 
 /// A preview unless `--fix`, as `yi doctor` is: deleting is the act the user asks for.
@@ -483,64 +502,12 @@ fn run_plan(args: &Args) -> i32 {
     plan::run(&args.prompt, &options)
 }
 
-fn run_trust(args: &Args) -> i32 {
-    let cwd = effective_cwd(args);
-    let root = yi_runtime::ext::git_root(&cwd).unwrap_or(cwd.clone());
-    let gate = yi_runtime::TrustGate::new(home());
-    match args.prompt.trim() {
-        "list" => {
-            for (root, count) in gate.grants() {
-                println!("{root}  ({count} sources)");
-            }
-            0
-        }
-        "revoke" => match gate.revoke(&root) {
-            Ok(()) => {
-                println!("revoked trust for {}", root.display());
-                0
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                1
-            }
-        },
-        "" => {
-            let sources = yi_runtime::ext::contributions(&root, home());
-            if sources.is_empty() {
-                println!("{} contributes no instructions or packs", root.display());
-                return 0;
-            }
-            for (source, _) in &sources {
-                println!("grant {source}");
-            }
-            match gate.grant(&root, &sources) {
-                Ok(()) => {
-                    println!(
-                        "{} is trusted; its text reads as configuration until it changes",
-                        root.display()
-                    );
-                    0
-                }
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    1
-                }
-            }
-        }
-        other => {
-            eprintln!("usage: yi trust [list|revoke] (no argument grants the current repository)");
-            eprintln!("error: unknown argument {other}");
-            2
-        }
-    }
-}
-
 /// Would this run, and why. The same `decide()` the tool seam calls, so the
 /// answer is the decision itself.
 fn run_gate(args: &Args) -> i32 {
     let command = args.prompt.trim();
     if command.is_empty() {
-        eprintln!("usage: yi gate [--auto|--confirm|--yolo] [--json] <command>");
+        eprintln!("usage: yi gate [--auto|--confirm|--yolo|--noclip] [--json] <command>");
         return 2;
     }
     let report = yi_runtime::gate::explain(command, args.mode, &effective_cwd(args));
@@ -691,8 +658,8 @@ fn run_undo(args: &Args) -> i32 {
         return list_checkpoints(&store, args.json);
     }
     match yi_runtime::undo(&store, &cwd, home()) {
-        yi_runtime::UndoOutcome::Restored { changes, scoped } => {
-            report_undo(&changes, scoped, args.json);
+        ref outcome @ yi_runtime::UndoOutcome::Restored { ref changes, .. } => {
+            report_undo(changes, outcome.scoped(), args.json);
             0
         }
         yi_runtime::UndoOutcome::NoCheckpoint => {
@@ -788,40 +755,31 @@ fn yi_ai_key(provider: &str) -> Option<yi_runtime::auth::Secret> {
 fn yi_loop_default() -> yi_runtime::ExecutionMode {
     yi_runtime::ExecutionMode::Sequential
 }
-fn mcp_enabled() -> bool {
-    config().mcp.as_ref().and_then(|mcp| mcp.enabled) == Some(true)
-}
 
 mod login;
-mod mcp_hooks;
 mod shells;
-use shells::{run_console_command, run_serve_command, run_tui_command};
+use shells::{run_attach, run_console_command, run_serve_command, run_tui_command};
 
 /// `yi mcp` answers before argument parsing: it takes the raw argv the one-shot CLI owns.
 fn mcp_fast_path() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        if !mcp_enabled() {
+        let config = config();
+        let mcp = config.mcp.as_ref();
+        if mcp.and_then(|mcp| mcp.enabled) != Some(true) {
             eprintln!(
                 "error: mcp is disabled; set {{\"mcp\": {{\"enabled\": true}}}} in ~/.yi/config.json"
             );
             std::process::exit(2);
         }
         let raw: Vec<String> = std::env::args().skip(2).collect();
-        let config = config();
-        let token_store = config
-            .mcp
-            .as_ref()
-            .and_then(|mcp| mcp.token_store.as_deref());
-        let hooks = mcp_hooks::McpHooks::load();
-        let hooks = hooks
-            .as_ref()
-            .map(|hooks| hooks as &dyn yi_mcp_cli::CallHooks);
+        let token_store = mcp.and_then(|mcp| mcp.token_store.as_deref());
         let version = env!("ARCHITECTURE_VERSION");
-        std::process::exit(yi_mcp_cli::run(&raw, token_store, hooks, version));
+        std::process::exit(yi_mcp_cli::run(&raw, token_store, version));
     }
 }
 
 fn main() {
+    yi_runtime::image::boot();
     early::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
@@ -829,13 +787,10 @@ fn main() {
     }
     login::fast_path();
     mcp_fast_path();
-    let args = match parse_args() {
-        Ok(args) => args,
-        Err(error) => {
-            eprintln!("error: {error}");
-            std::process::exit(2);
-        }
-    };
+    let args = parse_args().unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        std::process::exit(2);
+    });
     let code = dispatch(args);
     yi_runtime::kill_running_jobs();
     std::process::exit(code);
@@ -862,6 +817,12 @@ fn dispatch(args: Args) -> i32 {
     };
     if let Some(verb) = commands::find(word) {
         return commands::run(verb, &args);
+    }
+    if args.prompt.is_empty() && commands::stops(word) {
+        eprintln!(
+            "error: `yi {word}` is not a command; stop yi with `yi kill`; to ask the model: yi ask {word}"
+        );
+        return 2;
     }
     if args.prompt.is_empty()
         && let Some(verb) = commands::near(word)
@@ -953,6 +914,7 @@ fn run_acp(args: &Args) -> i32 {
     let options = yi_acp::AcpOptions {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
+        home: home().to_path_buf(),
         build,
         admit: std::sync::Arc::new(move |words| admit_args.admit(words)),
         agent_version: env!("ARCHITECTURE_VERSION").to_owned(),
@@ -960,14 +922,9 @@ fn run_acp(args: &Args) -> i32 {
         defaults: std::sync::Arc::new(move || {
             reload_config();
             let args = refreshed(&defaults_args);
-            resolve(&args.model)
-                .ok()
-                .map(|model| yi_acp::SessionDefaults {
-                    model,
-                    effort: args.thinking.unwrap_or_default(),
-                    mode: args.mode,
-                })
+            session_defaults(&args.model, args.thinking.unwrap_or_default(), args.mode)
         }),
+        notice: std::sync::Arc::new(last_good_notice),
     };
     yi_acp::run_acp(options, runtime)
 }
@@ -977,6 +934,7 @@ fn run_sessions(args: &Args) -> i32 {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args).display().to_string(),
         json: args.json,
+        socket: crate::shells::daemon_socket(args),
     };
     sessions::run(&args.prompt, &options)
 }

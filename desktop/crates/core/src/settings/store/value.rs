@@ -127,6 +127,20 @@ pub fn reading(control: &Control, value: f64) -> String {
     }
 }
 
+/// The names a list value holds, in order: a string as written, a `[name, …]` entry by its first
+/// part. None for a value that is no list.
+pub fn listed(setting: &Setting) -> Option<Vec<String>> {
+    let Some(SettingValue::Json(raw)) = setting.effective() else {
+        return None;
+    };
+    let items = serde_json::from_str::<Vec<serde_json::Value>>(raw).ok()?;
+    let name = |item: &serde_json::Value| match item {
+        serde_json::Value::Array(parts) => parts.first()?.as_str().map(str::to_owned),
+        item => item.as_str().map(str::to_owned),
+    };
+    Some(items.iter().filter_map(name).collect())
+}
+
 /// A value in words, as a row shows it. `label` names the choice a text value stands for.
 pub fn shown(setting: &Setting) -> String {
     let choices = match &setting.control {

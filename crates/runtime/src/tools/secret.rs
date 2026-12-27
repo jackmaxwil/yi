@@ -36,7 +36,7 @@ impl ToolAdapter {
         command: &str,
         cwd: &Path,
     ) -> Option<(ToolOutcome, Option<Value>)> {
-        if command.contains("{{secret:") {
+        if crate::secret::has_placeholder(command) {
             let result = match self.secret.as_ref() {
                 Some(broker) => broker.spawn_command(command, cwd),
                 None => Err(crate::secret::SecretError::Refused(

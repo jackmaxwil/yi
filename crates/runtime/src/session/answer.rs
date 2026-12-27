@@ -35,9 +35,17 @@ impl Draft {
     /// screen stands.
     pub(crate) fn submitted(&self) -> Option<String> {
         match &self.file {
-            Some(file) => Some(std::fs::read_to_string(file).unwrap_or_else(|_| self.text.clone())),
+            Some(file) => match std::fs::read_to_string(file) {
+                Ok(text) if text != self.text => Some(text),
+                Ok(_) => None,
+                Err(_) => Some(self.text.clone()),
+            },
             None => (!self.shown).then(|| self.text.clone()),
         }
+    }
+
+    pub(crate) fn shown(&self) -> bool {
+        self.shown
     }
 }
 
@@ -77,6 +85,24 @@ pub(super) fn last_word(shared: &Shared) {
 pub(crate) struct AnswerHandle(pub(super) Arc<Shared>);
 
 impl AnswerHandle {
+    pub(crate) fn set_write(&self, write: Option<Arc<dyn yi_tools::Tool>>) {
+        if let Ok(mut slot) = self.0.answer_write.lock() {
+            *slot = write;
+        }
+    }
+
+    fn hold_plain(&self, draft: &str) -> Option<(PathBuf, String)> {
+        let write = self.0.answer_write.lock().ok()?.clone();
+        let root = self.0.spills.lock().ok()?.clone()?;
+        let mut context = yi_tools::ToolContext::new(root.clone());
+        context.recovery_dir = Some(root);
+        context.transcript = super::store_of(&self.0).and_then(|store| {
+            let session = yi_session::lock_session(&store);
+            session.file_path().cloned()
+        });
+        crate::answer::hold_file(write.as_ref(), draft, &context)
+    }
+
     pub(crate) fn held(&self) -> Option<Draft> {
         match &*state(&self.0) {
             Answering::Held { draft, .. } => Some(draft.clone()),
@@ -252,13 +278,16 @@ fn judge_stop(shared: &Shared, gate: &InterceptStopFn, snapshot: &TurnSnapshot) 
     Some((refusal, Some(text).filter(|text| !text.trim().is_empty())))
 }
 
-fn delivered(shared: &Shared, (mut refusal, reply): Verdict) -> AgentMessage {
+fn delivered(shared: &Arc<Shared>, (mut refusal, reply): Verdict) -> AgentMessage {
     let Some(draft) = reply else {
         return refusal;
     };
+    let (file, view) = AnswerHandle(Arc::clone(shared))
+        .hold_plain(&draft)
+        .map_or((None, String::new()), |(file, view)| (Some(file), view));
     let draft = Draft {
         text: draft,
-        file: None,
+        file,
         shown: true,
     };
     *state(shared) = Answering::Held { draft, noted: true };
@@ -272,7 +301,11 @@ fn delivered(shared: &Shared, (mut refusal, reply): Verdict) -> AgentMessage {
     } = &mut refusal
     {
         text.push('\n');
-        text.push_str(FINISH);
+        text.push_str(crate::answer::HELD);
+        if !view.is_empty() {
+            text.push('\n');
+            text.push_str(&view);
+        }
     }
     refusal
 }
@@ -300,7 +333,8 @@ pub(super) fn wire(
                 Some(headed(&summary, &text))
             }
             (Answering::LastWord(Some(held)), Some((summary, None))) if !cut => {
-                held.submitted().map(|text| headed(&summary, &text))
+                let text = held.submitted().unwrap_or_else(|| held.text.clone());
+                Some(headed(&summary, &text))
             }
             _ => return None,
         };

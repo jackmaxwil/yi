@@ -176,10 +176,7 @@ fn a_waiting_command_is_named_and_what_the_server_never_sent_is_a_dash() -> Chec
     let Some(Value::Tags(names)) = actions.and_then(|row| row.get("actions")) else {
         return Err("no buttons".into());
     };
-    assert_eq!(
-        names,
-        &["Run its command ↵", "Pause", "More budget", "Stop"]
-    );
+    assert_eq!(names, &["Run its command ↵", "Stop"]);
     Ok(())
 }
 
@@ -200,7 +197,7 @@ fn any_agent_opens_in_place_and_clicking_it_again_closes_it() -> Check {
     for label in ["Asked to", "Said last", "Touched", "Budget"] {
         assert!(shows(&tree, label), "{label} is not in the open row");
     }
-    assert!(shows(&tree, "Stop") && shows(&tree, "More budget"));
+    assert!(shows(&tree, "Stop") && !shows(&tree, "More budget"));
     assert!(
         !shows(&tree, "not available yet"),
         "a row says so only once a button is pressed"

@@ -13,8 +13,9 @@ use crate::model::Model;
 use crate::msg::{Msg, step};
 use crate::reduce::state::{Asked, Failure};
 use crate::reduce::step::commands::{
-    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, OPEN, PIN, PROMPT, REWIND, SEEN,
-    SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
+    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, NEW_IMPROVED, OPEN, PAIR_SQUARE, PIN,
+    PROMPT, PROMPT_AGAIN, REWIND, SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER,
+    message_address,
 };
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::Refusal;
@@ -57,7 +58,10 @@ fn each_command_sends_what_the_recorded_client_sent() -> Check {
         call(m, PROMPT, live.clone(), Some("something to fork"))?,
         recorded(4)?
     );
-    assert_eq!(call(m, PIN, live.clone(), None)?, recorded(29)?);
+    // This recording's pin names no folder; `pin.jsonl`, recorded since, names it.
+    let (method, mut params) = recorded(29)?;
+    params["cwd"] = Value::from("$OTHER");
+    assert_eq!(call(m, PIN, live.clone(), None)?, (method, params));
     assert_eq!(call(m, FORK, message.clone(), Some("at"))?, recorded(35)?);
     assert_eq!(call(m, FORK, message, None)?, recorded(37)?);
     assert_eq!(call(m, SETTINGS_READ, Target::App, None)?, recorded(39)?);
@@ -88,6 +92,99 @@ fn an_engine_button_sends_its_verb_and_a_bare_run_asks_for_status() -> Check {
     Ok(())
 }
 
+/// Dies when Pair a phone asks for anything but a square, drops the daemon's answer, shows a
+/// spent square while a new one is asked, or loses the daemon's refusal.
+#[test]
+fn pair_a_phone_asks_for_a_square_and_keeps_its_answer_or_refusal() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+    let frame = frames.first().ok_or("nothing sent")?;
+    let asked = (frame["method"].clone(), frame["params"].clone());
+    assert_eq!(asked, (json!("_yi/pair_code"), json!({"square": true})));
+    // Recorded from `yi serve --relay`'s answer.
+    let answer: Value = serde_json::from_str(include_str!(
+        "../../../../../../../crates/types/tests/fixtures/pair-square-result-v1.json"
+    ))?;
+    let reply = json!({"jsonrpc": "2.0", "id": frame["id"], "result": answer});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let shown = model.wire.square.clone().ok_or("no answer kept")?;
+    assert_eq!(shown.map(|square| square.link.host), Ok("forge".to_owned()));
+    // The daemon says so once the host stops waiting under it: paired, expired or replaced.
+    let ended =
+        json!({"jsonrpc": "2.0", "method": "_yi/pair_code_ended", "params": {"id": frame["id"]}});
+    step(&mut model, Msg::Wire(WireEvent::Line(ended.to_string())));
+    assert_eq!(model.wire.square, None, "a spent square stayed on screen");
+
+    let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+    assert_eq!(
+        model.wire.square, None,
+        "the last square shows while a new one is asked"
+    );
+    // The daemon's own words when it dials no relay.
+    let why = "this daemon dials no relay; start it with `yi serve --relay`, as yi-host does";
+    let id = frames.first().map(|frame| frame["id"].clone());
+    let refusal = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": why}});
+    step(&mut model, Msg::Wire(WireEvent::Line(refusal.to_string())));
+    assert_eq!(model.wire.square, Some(Err(why.to_owned())));
+    Ok(())
+}
+
+/// Dies when pressing Pair a phone twice leaves no square: the first code's end notice, which
+/// the daemon sends after the second answer, clears the square the second request drew.
+#[test]
+fn the_first_codes_end_notice_leaves_the_second_square() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let answer: Value = serde_json::from_str(include_str!(
+        "../../../../../../../crates/types/tests/fixtures/pair-square-result-v1.json"
+    ))?;
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+        let id = frames
+            .first()
+            .map(|frame| frame["id"].clone())
+            .ok_or("nothing sent")?;
+        let reply = json!({"jsonrpc": "2.0", "id": id, "result": answer});
+        step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+        asked.push(id);
+    }
+    let ended = |id: &Value| json!({"jsonrpc": "2.0", "method": "_yi/pair_code_ended", "params": {"id": id}});
+    step(
+        &mut model,
+        Msg::Wire(WireEvent::Line(ended(&asked[0]).to_string())),
+    );
+    assert!(
+        model.wire.square.is_some(),
+        "the first code's end cleared the second square"
+    );
+    step(
+        &mut model,
+        Msg::Wire(WireEvent::Line(ended(&asked[1]).to_string())),
+    );
+    assert_eq!(
+        model.wire.square, None,
+        "the second code's end left its square"
+    );
+    Ok(())
+}
+
+/// Dies when an app joined to another machine refuses to ask that host for a square: a Mac
+/// over ssh or a paired device gets one as the host's own app does.
+#[test]
+fn pair_a_phone_from_a_far_host_asks_that_host() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    model.wire.far = Some("forge".to_owned());
+    let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+    let asked = frames.first().map(|frame| frame["method"].clone());
+    assert_eq!(
+        asked,
+        Some(json!("_yi/pair_code")),
+        "{:?}",
+        model.wire.square
+    );
+    Ok(())
+}
+
 #[test]
 fn seen_clears_what_was_unseen_and_tells_the_server() -> Check {
     let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
@@ -98,6 +195,25 @@ fn seen_clears_what_was_unseen_and_tells_the_server() -> Check {
     let live = address(Kind::Thread, LIVE)?;
     assert_eq!(call(&mut model, SEEN, live, None)?, recorded(31)?);
     assert_eq!(thread(&model, LIVE)?.unseen(), 0);
+    Ok(())
+}
+
+/// Dies with a recap that was paid for and kept as a quiet note, which the chat never draws.
+#[test]
+fn a_thread_opened_with_unseen_work_shows_its_recap_and_next_step() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(&mut model, OPEN, address(Kind::Thread, LIVE)?, None))?;
+    let asked = frames.iter().find(|frame| frame["method"] == "_yi/recap");
+    assert_eq!(asked.ok_or("no recap asked")?["params"]["auto"], true);
+    let result = json!({"text": "Fixed the count.", "next": "Run it on Linux."});
+    let id = &asked.ok_or("no recap asked")?["id"];
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let recap = thread(&model, LIVE)?
+        .recapped(Millis(0))
+        .ok_or("no recap")?;
+    assert_eq!(recap.summary, "Fixed the count.");
+    assert_eq!(recap.next.as_deref(), Some("Run it on Linux."));
     Ok(())
 }
 
@@ -151,6 +267,7 @@ fn a_prompt_carries_the_attached_things_as_links() -> Check {
         label: "upload.rs lines 13 to 20".to_owned(),
         address: lines,
         excerpt: Some("fn upload() {}".to_owned()),
+        image: None,
     });
     let (_, params) = call(
         &mut model,
@@ -175,6 +292,35 @@ fn answer(name: &str, row: usize, id: &Value) -> Result<WireEvent, Box<dyn std::
     let (_, mut frame) = rows(name)?.into_iter().nth(row).ok_or("no row")?;
     frame["id"] = id.clone();
     Ok(WireEvent::Line(frame.to_string()))
+}
+
+/// Dies with New chat's words sent as typed though Improve is on: the box they were written in
+/// has no thread to rewrite for, so the chat they make must hold them and ask.
+#[test]
+fn a_new_chats_words_wait_in_its_box_to_be_improved_when_it_has_a_rewriter() -> Check {
+    for (rewriter, off, prompts, held) in [
+        ("medium", false, 0, Some("hello")),
+        ("medium", true, 1, None),
+        ("none", false, 1, None),
+    ] {
+        let mut model = Model::default();
+        model.wire.improve = off.then_some(None);
+        let place = address(Kind::Place, "$OTHER")?;
+        let asked = sent(&run(&mut model, NEW_IMPROVED, place, Some("hello")))?;
+        let id = asked.first().map(|frame| frame["id"].clone());
+        let (_, mut made) = rows("turn.jsonl")?.into_iter().nth(3).ok_or("no row")?;
+        made["id"] = id.ok_or("nothing sent")?;
+        // What a server with a rewriter model says of the thread it makes.
+        made["result"]["_meta"]["yi"]["rewriter"] = Value::from(rewriter);
+        let effects = step(&mut model, Msg::Wire(WireEvent::Line(made.to_string())));
+        let said = sent(&effects)?;
+        let said = said.iter().filter(|f| f["method"] == "session/prompt");
+        assert_eq!(said.count(), prompts, "{rewriter}");
+        let thread = model.wire.threads.values().next().ok_or("no thread")?;
+        assert_eq!(thread.prefill.as_deref(), held, "{rewriter}");
+        assert_eq!(thread.improve, held.is_some(), "{rewriter}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -285,7 +431,7 @@ fn a_request_that_never_left_fails_as_unsent() -> Check {
 const TURN: &str = "01a1de97-bf6c-7514-9fae-b57db1eaa7e1";
 
 /// The entry that stored the recorded turn's prompt, as the server writes one for `words`.
-fn stored(entry: &str, words: &str) -> Result<Value, Box<dyn std::error::Error>> {
+pub(super) fn stored(entry: &str, words: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let mut entries = branch("turn.jsonl")?.into_iter();
     let prompt = entries.find(|entry| entry["message"]["role"] == "user");
     let mut stored = prompt.ok_or("the recording stored no prompt")?;
@@ -295,7 +441,7 @@ fn stored(entry: &str, words: &str) -> Result<Value, Box<dyn std::error::Error>>
 }
 
 /// The recorded turn's whole branch and `more`, as the server replays it after a resume.
-fn replayed(more: Vec<Value>) -> Result<Value, Box<dyn std::error::Error>> {
+pub(super) fn replayed(more: Vec<Value>) -> Result<Value, Box<dyn std::error::Error>> {
     let mut entries = branch("turn.jsonl")?;
     entries.extend(more);
     let replay = json!({"sessionUpdate": "_yi/replay", "entries": entries, "from": 0});
@@ -307,7 +453,7 @@ fn queued(model: &Model) -> Vec<&str> {
 }
 
 /// The connection goes and comes back while a view shows the recorded turn's thread.
-fn reconnect(model: &mut Model) {
+pub(super) fn reconnect(model: &mut Model) {
     let lost = WireEvent::Down {
         at: Millis(4),
         why: Down::Closed("the server went away".to_owned()),
@@ -403,6 +549,7 @@ fn a_lost_prompt_with_things_attached_is_known_by_the_words_it_starts_with() -> 
         label: "upload.rs lines 13 to 20".to_owned(),
         address: lines,
         excerpt: Some("fn upload() {}".to_owned()),
+        image: None,
     });
     run(
         &mut model,
@@ -452,16 +599,52 @@ fn what_a_slash_command_answers_is_kept_as_a_note() -> Check {
 }
 
 #[test]
-fn a_rewind_puts_the_prompt_it_took_back_in_the_composer() -> Check {
+fn a_slash_line_the_server_refuses_says_why_in_its_thread() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(
+        &mut model,
+        SLASH,
+        address(Kind::Thread, LIVE)?,
+        Some("tree"),
+    ))?;
+    let id = frames.first().map(|frame| frame["id"].clone());
+    // What Yi's `_yi/slash` answers for a verb only the terminal knows.
+    let error = json!({"code": -32602, "message": "unknown command: /tree"});
+    let reply = json!({"jsonrpc": "2.0", "id": id.ok_or("nothing sent")?, "error": error});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let notes = &thread(&model, LIVE)?.notes;
+    let last = notes.last().map(|note| note.text.as_str());
+    assert_eq!(last, Some("unknown command: /tree"));
+    Ok(())
+}
+
+/// The words of a prompt the server refused wait for an empty box: a rewind that undid no prompt
+/// wiped them.
+#[test]
+fn a_rewind_gives_the_prompt_it_undid_and_leaves_words_already_waiting() -> Check {
     let message = Target::Thing(message_address(&ThreadId::new(LIVE), &EntryId::new(ENTRY))?);
-    // The shape Yi's `acp` crate gives `_yi/rewind`; `unsent` is the prompt it undid.
-    let result = json!({"leafId": "01a1de97-d0c7-783f-a543-626bf8dbdd06",
-        "unsent": "something to fork", "summarizing": false, "restored": null});
-    let model = answered(REWIND, message, "", result)?;
-    assert_eq!(
-        thread(&model, LIVE)?.prefill.as_deref(),
-        Some("something to fork")
-    );
+    for unsent in [Some("something to fork"), None] {
+        let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+        let frames = sent(&run(
+            &mut model,
+            PROMPT,
+            address(Kind::Thread, LIVE)?,
+            Some("größer"),
+        ))?;
+        let error = json!({"code": -32000, "message": "busy"});
+        let reply = json!({"jsonrpc": "2.0", "id": frames[0]["id"], "error": error});
+        step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+        assert_eq!(thread(&model, LIVE)?.prefill.as_deref(), Some("größer"));
+        let frames = sent(&run(&mut model, REWIND, message.clone(), None))?;
+        // The shape Yi's `acp` crate gives `_yi/rewind`; `unsent` is the prompt it undid.
+        let result = json!({"leafId": "01a1de97-d0c7-783f-a543-626bf8dbdd06",
+            "unsent": unsent, "summarizing": false, "restored": null});
+        let reply = json!({"jsonrpc": "2.0", "id": frames[0]["id"], "result": result});
+        step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+        let back = thread(&model, LIVE)?;
+        assert_eq!(back.unsent.as_deref(), unsent);
+        assert_eq!(back.prefill.as_deref(), Some("größer"));
+    }
     Ok(())
 }
 
@@ -517,5 +700,54 @@ fn the_plugins_and_mcp_rows_are_asked_for_acted_on_and_kept() -> Check {
     );
     assert_eq!(m.wire.manage.len(), 1);
     assert!(matches!(&m.wire.manage[0], crate::wire::frame::Kept::Known(row) if row.id == "web"));
+    Ok(())
+}
+
+/// An edited message: its words must not reach the conversation it still is in, nor be lost
+/// where the server refuses to go back.
+#[test]
+fn an_edited_message_is_sent_only_once_the_thread_went_back() -> Check {
+    const WORDS: &str = "größer, bitte 🙂";
+    let message = Target::Thing(message_address(&ThreadId::new(LIVE), &EntryId::new(ENTRY))?);
+    let begun = |model: &mut Model| -> Result<Value, Box<dyn std::error::Error>> {
+        let frames = sent(&run(model, PROMPT_AGAIN, message.clone(), Some(WORDS)))?;
+        let [frame] = frames.as_slice() else {
+            return Err(format!("{} frames were sent", frames.len()).into());
+        };
+        assert_eq!(frame["method"], "_yi/rewind");
+        let files_stay = json!({"sessionId": LIVE, "entryId": ENTRY});
+        assert_eq!(frame["params"], files_stay);
+        Ok(frame["id"].clone())
+    };
+    let hears = |model: &mut Model, reply: Value| {
+        sent(&step(model, Msg::Wire(WireEvent::Line(reply.to_string()))))
+    };
+
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let id = begun(&mut model)?;
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": {"unsent": "the old words"}});
+    let frames = hears(&mut model, reply)?;
+    let [prompt] = frames.as_slice() else {
+        return Err(format!("{} frames were sent", frames.len()).into());
+    };
+    assert_eq!(prompt["method"], "session/prompt");
+    let blocks = json!([{"type": "text", "text": WORDS}]);
+    assert_eq!(prompt["params"]["prompt"], blocks);
+    assert_eq!(
+        thread(&model, LIVE)?.prefill,
+        None,
+        "the old words are done with"
+    );
+
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let ticket = model.wire.ticket();
+    let id = begun(&mut model)?;
+    assert!(model.wire.waits(&ticket));
+    let refused = json!({"jsonrpc": "2.0", "id": id,
+        "error": {"code": -32602, "message": "the current turn is still running"}});
+    assert!(hears(&mut model, refused)?.is_empty(), "nothing goes out");
+    assert!(!model.wire.waits(&ticket));
+    let failure = model.wire.failed(&ticket).ok_or("the refusal is lost")?;
+    assert!(matches!(&failure.asked, Asked::Again { text, .. } if text == WORDS));
     Ok(())
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::{
     Color, Cursor, El, Image, ImageCache, Span, SurfaceFit, Tx, col, el, memo, rich, row, text,
 };
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::reduce::cells::{Mime, Output, Picture};
 use yd_core::reduce::turns::{ToolCall, ToolState};
@@ -17,7 +17,8 @@ use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::view::Look;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{BODY, CODE_LINE, META, colour};
-use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
+use yd_ui::theme::prose::prose;
+use yd_ui::theme::scale::{CONSOLE, HOVER, RADIUS_CHIP};
 use yd_ui::win::Win;
 
 use super::Notebook;
@@ -46,6 +47,8 @@ pub struct Drawn<'a> {
     pub screen: Option<&'a yd_ui::screen::surface::Screen>,
     /// The theme's stamp: what a kept input is drawn again for.
     pub stamp: u64,
+    /// The window draws one pane at a time, a phone's: each prompt sits over its cell's body.
+    pub narrow: bool,
 }
 
 /// The live display's height in points; its width is the pane's.
@@ -101,17 +104,21 @@ impl Drawn<'_> {
     }
 
     fn prompt(&self, words: &str, ink: Color) -> El {
-        text(words)
-            .font(META.mono())
-            .color(ink)
-            .w(PROMPT_W)
-            .self_start()
-            .mt(3.0)
+        let prompt = text(words).font(META.mono()).color(ink);
+        match self.narrow {
+            true => prompt,
+            false => prompt.w(PROMPT_W).self_start().mt(3.0),
+        }
     }
 
-    /// A prompt, then `body` taking the rest of the row.
+    /// A prompt, then `body` taking the rest of the row; in a narrow window, the prompt over
+    /// the body, which takes the whole width.
     fn beside(&self, words: &str, body: El) -> El {
         let prompt = self.prompt(words, colour(self.tokens.faint));
+        if self.narrow {
+            let prompt = (!words.is_empty()).then_some(prompt);
+            return col().w_full().gap(2.0).children(prompt).child(body);
+        }
         row()
             .w_full()
             .gap(6.0)
@@ -149,16 +156,19 @@ impl Drawn<'_> {
                 Some(Span::new(at.start, at.end).color(self.look.syntax.color(run.kind)))
             });
             let shown = if line.is_empty() { " " } else { line };
-            rich(shown, runs.collect()).font(CODE_LINE).color(fg)
+            rich(shown, runs.collect())
+                .font(CODE_LINE)
+                .color(fg)
+                .wrap_anywhere()
         });
         let cut = (total > MAX_INPUT_LINES).then(|| {
             let words = format!(
                 "[…] {MAX_INPUT_LINES} of {total} lines shown (the input cap, {MAX_INPUT_LINES}); press here to copy all {total}"
             );
-            cut_notice(format!("{key}.input.cut"), words, code, tokens.faint)
+            cut_notice(format!("{key}.input.cut"), words, code, tokens)
         });
         let source = col()
-            .grow(1.0)
+            .w_full()
             .min_w(0.0)
             .px(6.0)
             .py(3.0)
@@ -177,19 +187,34 @@ impl Drawn<'_> {
         let copy = button(tokens, Button::Ghost, "Copy", None)
             .key(format!("{key}.copy"))
             .label("Copy the cell's code")
-            .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
+            .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
         let side = row()
             .self_start()
             .gap(4.0)
             .center_y()
             .children(took)
             .child(copy);
+        let prompt = self.prompt(words, colour(tokens.accent));
+        if self.narrow {
+            let head = row()
+                .w_full()
+                .center_y()
+                .child(prompt)
+                .child(el().grow(1.0))
+                .child(side);
+            return col()
+                .key(format!("{key}.input"))
+                .w_full()
+                .gap(2.0)
+                .child(head)
+                .child(source);
+        }
         row()
             .key(format!("{key}.input"))
             .w_full()
             .gap(6.0)
-            .child(self.prompt(words, colour(tokens.accent)))
-            .child(source)
+            .child(prompt)
+            .child(col().grow(1.0).min_w(0.0).child(source))
             .child(side)
     }
 
@@ -226,8 +251,11 @@ impl Drawn<'_> {
             }
             Output::Display { mime, body } => self.display(key, n, mime, body, false),
             Output::Value(Mime::Markdown, said) => {
-                let style = MarkdownStyle::neutral(true).body_font(BODY);
-                let body = Markdown::new(*said).selectable(true).render(&style);
+                let style = prose(self.tokens, BODY);
+                let body = Markdown::new(*said)
+                    .selectable(true)
+                    .wrap_anywhere(true)
+                    .render(&style);
                 let value = col().key(format!("{key}.value")).w_full().child(body);
                 self.beside("Out", value)
             }
@@ -248,7 +276,7 @@ impl Drawn<'_> {
                 let first = text(format!("{name}: {value}"))
                     .font(CODE_LINE)
                     .color(colour(tokens.bad))
-                    .wrap()
+                    .wrap_anywhere()
                     .selectable(true);
                 // The traceback ends on the line drawn first: the name and the message.
                 let last = traceback
@@ -281,13 +309,13 @@ impl Drawn<'_> {
         let body = text(shown)
             .font(CODE_LINE)
             .color(colour(ink))
-            .wrap()
+            .wrap_anywhere()
             .selectable(true);
         let cut = total.map(|total| {
             let words = format!(
                 "[…] {MAX_OUTPUT} of {total} characters shown (the output cap, {MAX_OUTPUT}); press here to copy all {total}"
             );
-            cut_notice(format!("{key}.cut"), words, said, tokens.faint)
+            cut_notice(format!("{key}.cut"), words, said, tokens)
         });
         col()
             .key(key.to_owned())
@@ -321,7 +349,7 @@ impl Drawn<'_> {
             .pixels_fit(image.pixels(), SurfaceFit::Fit)
             .cursor(Cursor::Pointer)
             .label(label)
-            .on_press_tx(move |win: &mut Win, _: &mut Tx| flip(win, pane, &toggled));
+            .on_press(move |win: &mut Win, _: &mut Tx| flip(win, pane, &toggled));
         if full {
             row().w_full().scroll_x().child(face)
         } else {
@@ -406,15 +434,17 @@ pub(crate) fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32
     })
 }
 
-/// A cap's notice, `words` in faint ink; a press copies `whole`, the text before the cap cut it.
-fn cut_notice(key: String, words: String, whole: &str, faint: Rgba) -> El {
+/// A cap's notice, `words` in faint ink over a hover ground; a press copies `whole`, the text
+/// before the cap cut it.
+fn cut_notice(key: String, words: String, whole: &str, tokens: &Tokens) -> El {
     let whole = whole.to_owned();
     text(words.clone())
         .key(key)
         .font(META)
-        .color(colour(faint))
+        .color(colour(tokens.faint))
         .wrap()
         .cursor(Cursor::Pointer)
+        .hover(colour(HOVER.of(tokens)))
         .label(words)
-        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
+        .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
 }

@@ -34,6 +34,14 @@ pub(crate) fn dismiss_mark(popup: Rect) -> Rect {
     )
 }
 
+/// Two cells, so a pinned name lines up with the rest.
+fn pin_mark(app: &App, id: &crate::model::SessionId) -> String {
+    match app.state.sessions.get(id).and_then(|row| row.pinned) {
+        Some(_) => format!("{} ", yi_types::status_mark::PIN_MARK),
+        None => "  ".to_owned(),
+    }
+}
+
 pub(crate) fn render_navigator(
     app: &App,
     frame: &mut Frame<'_>,
@@ -114,6 +122,14 @@ pub(crate) fn render_navigator(
                         .get(id)
                         .map_or(&id.0, crate::avatar::hue_seed),
                 );
+                // Invariant: a palette row with no name yet reads as the session it is, never as
+                // a blank line, and a shortened id beats a wrapped uuid.
+                let label = label_of(&app.state.sessions, id, inner.saturating_sub(10));
+                let label = if label.is_empty() {
+                    id.0.chars().take(8).collect()
+                } else {
+                    label
+                };
                 (
                     "sessions",
                     vec![
@@ -123,10 +139,8 @@ pub(crate) fn render_navigator(
                             format!(" {} ", row_status.glyph()),
                             status_style(theme, row_status),
                         ),
-                        Span::styled(
-                            label_of(&app.state.sessions, id, inner.saturating_sub(8)),
-                            row_style,
-                        ),
+                        Span::styled(pin_mark(app, id), theme.dim_style()),
+                        Span::styled(label, row_style),
                     ],
                 )
             }

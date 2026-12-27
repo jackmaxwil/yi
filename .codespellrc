@@ -14,5 +14,5 @@
 # desktop/fixtures/wire records a real server's streamed frames, cut mid-word like the sessions,
 # and so does python/yi_sdk/tests/fixtures, recorded from `yi acp`.
 [codespell]
-skip = ./target,./vendor,./Cargo.lock,./.git,./python/.venv,./ref,./runs,./evals/arc/runs,./crates/tui/tests/fixtures/sessions,./scripts/proof/tui_see/*.jsonl,./crates/runtime/tests/fixtures/documents,./evals/fixtures/tasks/fleet-forensics/environment/app/incidents/framed,./crates/ai/tests/fixtures/openrouter-web-search-*.json,./desktop/target,./desktop/fixtures/wire,./python/yi_sdk/tests/fixtures
+skip = ./target,./vendor,./Cargo.lock,./desktop/Cargo.lock,./.git,./python/.venv,./ref,./runs,./evals/arc/runs,./crates/tui/tests/fixtures/sessions,./scripts/proof/tui_see/*.jsonl,./crates/runtime/tests/fixtures/documents,./evals/fixtures/tasks/fleet-forensics/environment/app/incidents/framed,./crates/ai/tests/fixtures/openrouter-web-search-*.json,./desktop/target,./desktop/fixtures/wire,./python/yi_sdk/tests/fixtures
 ignore-words-list = ratatui,advices,unparseable,jsut,disjointness,modle,iterm,regraded,implementor,statics

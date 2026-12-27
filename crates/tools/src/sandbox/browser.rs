@@ -28,6 +28,7 @@ impl Sandbox {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: yi_permission::NetworkPolicy::Off,
         }
     }
 

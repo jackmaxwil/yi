@@ -86,7 +86,7 @@ fn pane_row(hub: &Hub, entry: Listed) -> El {
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
             .child(glyph(&X, 8.0, tokens.faint))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Close(pane)))
+            .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Close(pane)))
     });
     let note = showing(hub, &entry, &name).map(|title| {
         text(title)
@@ -129,7 +129,7 @@ fn pane_row(hub: &Hub, entry: Listed) -> El {
         .child(el().grow(1.0).min_w(0.0))
         .children(note)
         .children(cross)
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| bring(win, tx, entry))
+        .on_press(move |win: &mut Win, tx: &mut Tx| bring(win, tx, entry))
 }
 
 /// A kind this window has no pane of: a press opens one in its place. A kind with nothing to
@@ -163,7 +163,7 @@ fn kind_item(hub: &Hub, kind: PaneKind, live: bool) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, kind);
             grip(win, |grip| grip.picking = false);
         })
@@ -209,11 +209,12 @@ mod tests {
     use super::*;
 
     /// Every kind a person can have is listed in the panel; the two that open a window of their
-    /// own are the only exceptions.
+    /// own, and Remote desktop, which has no machine to show, are the only exceptions.
     #[test]
     fn every_kind_is_gridded_except_the_two_that_open_a_window() {
         for kind in PaneKind::ALL {
-            let apart = matches!(kind, PaneKind::Settings | PaneKind::Themes);
+            let own = matches!(kind, PaneKind::Settings | PaneKind::Themes);
+            let apart = own || *kind == PaneKind::Remote;
             assert_eq!(!gridded(*kind), apart, "{kind:?}");
         }
     }

@@ -141,14 +141,15 @@ fn desk_in(
         text(out.join(format!("{name}.png"))),
     ];
     let windows = Shared::clone(&shared);
-    rune::try_run_windows_with_args(RunOptions::default(), args, move |displays| {
-        let launch = Launch {
-            headless: true,
-            places,
-        };
-        specs(&windows, displays, launch)
-    })?;
-    let run = rune::tooling::headless_run().ok_or("no headless run")?;
+    let run =
+        rune::try_run_windows_with_args_report(RunOptions::default(), args, move |displays| {
+            let launch = Launch {
+                headless: true,
+                places,
+            };
+            specs(&windows, displays, launch)
+        })?
+        .ok_or("no headless run")?;
     Ok(Ran {
         shared,
         asked,
@@ -458,6 +459,17 @@ fn a_panes_window_draws_the_pane_alone_with_its_bar_clear_of_the_lights()
     // Holding the bar's free part moves the window.
     runtime.pointer_move(30.0, 10.0);
     runtime.pointer_down(30.0, 10.0);
+    // Invariant: on Linux Rune holds the drag until the pointer moves 8 points.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    {
+        assert_eq!(runtime.take_titlebar_action(), None);
+        runtime.pointer_move(40.0, 10.0);
+    }
     runtime.frame(1.0 / 60.0);
     assert_eq!(
         runtime.take_titlebar_action(),
@@ -517,7 +529,7 @@ fn a_tab_torn_out_of_its_strip_gets_a_window_and_keeps_what_it_showed() -> Resul
         titles.collect::<Vec<_>>()
     };
     assert_eq!(titles(torn), ["Orders"], "the tab went with it");
-    assert_eq!(titles(WEB_PANE), ["Web app"]);
+    assert_eq!(titles(WEB_PANE), ["Browser"]);
     Ok(())
 }
 
@@ -609,20 +621,28 @@ fn quitting_answers_every_waiting_approval_cancelled_once() -> Result<(), Box<dy
     Ok(())
 }
 
-/// The owner's first look: closing the app's last window quits it, status item and all.
+fn main_shows(shared: &Shared) -> Result<bool, Box<dyn Error>> {
+    let hub = shared.try_borrow()?;
+    let registry = hub.panes.get::<Registry>(None).ok_or("no registry")?;
+    Ok(registry.shows(MAIN))
+}
+
+/// The owner, 2026-12-07: closing the last window leaves the app running behind its status
+/// item, asks still waiting; the window comes back, and only a quit ends them.
 #[test]
-fn closing_the_last_window_quits_the_app() -> Result<(), Box<dyn Error>> {
+fn closing_the_last_window_keeps_the_app_running_until_it_quits() -> Result<(), Box<dyn Error>> {
     let (shared, asked, _specs) = started(docked)?;
     let (asks, _) = waiting(&shared, &asked)?;
     assert!(asks > 0, "the scene has an approval waiting");
     let mut main = window(&shared, MAIN);
     main.frame(1.0 / 60.0);
     main.update(closed);
-    assert_eq!(
-        waiting(&shared, &asked)?,
-        (0, asks),
-        "the app goes, asks end"
-    );
+    assert_eq!(waiting(&shared, &asked)?, (asks, 0), "the asks still wait");
+    assert!(!main_shows(&shared)?, "the window is away");
+    main.update(|win, tx| visible(win, true, tx));
+    assert!(main_shows(&shared)?, "the Dock or the item brought it back");
+    main.update(root::quit);
+    assert_eq!(waiting(&shared, &asked)?, (0, asks), "a quit ends them");
     Ok(())
 }
 

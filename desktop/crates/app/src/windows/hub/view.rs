@@ -5,7 +5,7 @@ use yd_ui::grid_view::view::grid;
 use yd_ui::win::Win;
 
 use crate::root;
-use crate::shell::view::backdrop;
+use yd_ui::theme::wash::backdrop;
 
 /// The window's root, and what it draws under the pane.
 pub const KEY: &str = "window";

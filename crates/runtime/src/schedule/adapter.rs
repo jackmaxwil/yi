@@ -541,7 +541,7 @@ fn landed(channel: &Channel, appended: &Appended) {
 mod tests {
     use std::error::Error;
 
-    use super::{every, exec};
+    use super::every;
 
     #[test]
     fn a_channel_cadence_takes_the_decimal_amounts_a_watcher_takes() {
@@ -562,19 +562,6 @@ mod tests {
                 "{text}"
             );
         }
-    }
-
-    #[test]
-    fn an_exec_check_runs_each_shell_hook_once() -> Result<(), Box<dyn Error>> {
-        let scratch = crate::scratch::Scratch::new("exec-hook-once")?;
-        let marker = scratch.join("calls");
-        let checker = crate::schedule::hooked_checker(
-            &scratch,
-            &format!("printf x >> {}", marker.display()),
-        )?;
-        assert_eq!(exec("true", &scratch, &checker)["ok"], true);
-        assert_eq!(std::fs::read_to_string(&marker)?, "x");
-        Ok(())
     }
 
     /// Dies with a tick reading through a symlink swapped in for a file armed inside the

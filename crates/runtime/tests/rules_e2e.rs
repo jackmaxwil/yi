@@ -2,7 +2,7 @@ use crate::scratch;
 use scratch::Scratch;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use yi_runtime::goal::DeliverFn;
@@ -659,7 +659,10 @@ fn the_agents_own_words_point_to_no_skill_but_a_typed_request_does() -> TestResu
     );
     assert_eq!(
         pointer_texts(&engine.observe_user(&typed("verify the goal"))),
-        ["Relevant: yi://skills/review (matched \"verify the goal\")"]
+        [
+            "Relevant: yi://skills/review (matched \"verify the goal\")",
+            "Relevant: yi://skills/verify (matched \"verified\")",
+        ]
     );
     Ok(())
 }
@@ -923,8 +926,7 @@ fn a_dollar_name_in_the_prompt_points_at_the_skill_with_or_without_a_trigger() -
         .iter()
         .find(|rule| rule.name == "assess")
         .ok_or("assess did not compile")?;
-    assert!(assess.needles.contains(&"rate it".to_owned()));
-    assert!(assess.needles.contains(&"$assess".to_owned()));
+    assert_eq!(assess.needles, ["rate it", "$assess"]);
     let quiet = set
         .rules
         .iter()
@@ -971,6 +973,260 @@ fn a_typed_name_does_not_also_name_its_prefix() -> TestResult {
     assert_eq!(
         pointer_texts(&engine.observe_user(&typed("`$ npm install` fails"))),
         ["Relevant: yi://skills/npm (matched \"$ npm i\")"]
+    );
+    Ok(())
+}
+
+fn write_skill(root: &Path, name: &str, source: &str) -> std::io::Result<()> {
+    let directory = root.join(name);
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(directory.join("SKILL.md"), source)
+}
+
+fn skill_notes(messages: &[AgentMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::Custom {
+                custom_type,
+                content: UserContent::Text(text),
+                ..
+            } if custom_type == "skill" => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn routed(
+    cwd: &Path,
+    home: &Path,
+    routing: yi_types::config::SkillRouting,
+    deny_read: Vec<PathBuf>,
+) -> Arc<RuleEngine> {
+    let (engine, _) = engine_with_sink(discover_armed(cwd, home).rules);
+    engine.configure_skills(cwd, home, routing, deny_read);
+    engine
+}
+
+#[test]
+fn preview_loads_an_explicit_bundled_skill_body() -> TestResult {
+    let (_root, home, cwd) = scratch("preview-explicit")?;
+    let manifest =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi/search/SKILL.md");
+    let source = std::fs::read_to_string(manifest)?;
+    write_skill(&home.join(".yi/skills/yi"), "search", &source)?;
+    let engine = routed(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Preview,
+        Vec::new(),
+    );
+    let notes = skill_notes(&engine.observe_user(&typed("$search")));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("Loaded skill: search"));
+    assert!(notes[0].contains("# Search"));
+    Ok(())
+}
+
+#[test]
+fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
+    let (_root, home, cwd) = scratch("auto-reviewed")?;
+    let source = "---\nname: land\ndescription: Commit and push work as a pull request\nmatch_phrases: |\n  action.publish: commit and pr\nauto-load: true\n---\nNever publish without the user.\n";
+    write_skill(&home.join(".agents/skills"), "land", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", source)?;
+    let engine = routed(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
+        1
+    );
+    for marker in ["", "auto-load: true\ndisable-model-invocation: true\n"] {
+        let unreviewed = source.replace("auto-load: true\n", marker);
+        write_skill(&home.join(".agents/skills"), "land", &unreviewed)?;
+        yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", &unreviewed)?;
+        let auto = yi_types::config::SkillRouting::Auto;
+        let engine = routed(&cwd, &home, auto, Vec::new());
+        let told = engine.observe_user(&typed("commit and pr"));
+        assert!(skill_notes(&told).is_empty(), "loaded with {marker:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inferred_phrase_needs_whole_words_and_a_named_skill_loads_once() -> TestResult {
+    let (_root, home, cwd) = scratch("whole-words")?;
+    let land = "---\nname: land\ndescription: Commit and push work as a pull request\nmatch_phrases: |\n  action.publish: commit and pr\nauto-load: true\n---\nShip.\n";
+    let debug = "---\nname: debug\ndescription: Diagnose a failing build\nmatch_phrases: |\n  ask: find the crash\nauto-load: true\n---\nDiagnose.\n";
+    for (name, source) in [("land", land), ("debug", debug)] {
+        write_skill(&home.join(".agents/skills"), name, source)?;
+        yi_runtime::TrustGate::new(&home).grant_skill(&home, name, source)?;
+    }
+    let engine = routed(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("commit and property values"))).is_empty());
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
+        1
+    );
+    let asked = "Explain what commit and pr means";
+    engine.rearm();
+    let told = engine.observe_user(&typed(asked));
+    assert_eq!(
+        (skill_notes(&told).len(), pointer_texts(&told).len()),
+        (0, 1),
+        "a phrase inside a sentence only points"
+    );
+    engine.rearm();
+    let both = engine.observe_user(&typed("commit and pr\nfind the crash"));
+    assert_eq!(
+        (skill_notes(&both).len(), pointer_texts(&both).len()),
+        (0, 2),
+        "two requests in one message only point"
+    );
+    let named = engine.observe_user(&typed("use $debug: the build is failing, figure out why"));
+    assert_eq!(skill_notes(&named).len(), 1);
+    std::fs::create_dir_all(cwd.join(".yi/rules"))?;
+    std::fs::write(
+        cwd.join(".yi/rules/land.md"),
+        "---\nname: land\ntrigger: zzz\n---\nMine.\n",
+    )?;
+    let auto = yi_types::config::SkillRouting::Auto;
+    let engine = routed(&cwd, &home, auto, Vec::new());
+    let named = engine.observe_user(&typed("$land"));
+    assert_eq!(skill_notes(&named).len(), 1, "a rule took the skill's name");
+    Ok(())
+}
+
+#[test]
+fn an_untrusted_skill_does_not_load_even_when_named() -> TestResult {
+    let (_root, home, cwd) = scratch("untrusted-explicit")?;
+    write_skill(
+        &home.join(".agents/skills"),
+        "guided",
+        "---\nname: guided\ndescription: Guide the work\n---\nDo the work.\n",
+    )?;
+    let engine = routed(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Preview,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_walled_skill_does_not_load_even_when_trusted_and_named() -> TestResult {
+    let (_root, home, cwd) = scratch("walled-explicit")?;
+    let source = "---\nname: guided\ndescription: Guide the work\n---\nDo the work.\n";
+    write_skill(&home.join(".agents/skills"), "guided", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&home, "guided", source)?;
+    let preview = yi_types::config::SkillRouting::Preview;
+    let engine = routed(&cwd, &home, preview, Vec::new());
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("$guided"))).len(),
+        1
+    );
+    let engine = routed(&cwd, &home, preview, vec![home.join(".agents/skills")]);
+    assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
+    let engine = routed(&cwd, &home, preview, vec![cwd.join(".yi/skills")]);
+    write_skill(&cwd.join(".yi/skills"), "guided", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&cwd, "guided", source)?;
+    assert!(
+        skill_notes(&engine.observe_user(&typed("$guided"))).is_empty(),
+        "a file that took the name mid-session is behind the wall too"
+    );
+    Ok(())
+}
+
+/// Dies when phrases in the newer field are read only by the loading modes, as they were, or when
+/// a pointer comes back for a skill already pointed at.
+#[test]
+fn a_skill_with_only_match_phrases_is_pointed_at_once_by_default() -> TestResult {
+    let (_root, home, cwd) = scratch("phrases-default")?;
+    let source = "---\nname: plan\ndescription: Plan the work\nmatch_phrases: |\n  action.plan: create a plan | write a plan\n  situation.stages: break into stages\n---\nPlan.\n";
+    write_skill(&home.join(".yi/skills/yi"), "plan", source)?;
+    let engine = RuleEngine::new(discover_armed(&cwd, &home).rules);
+    let message = typed("Create a technical implementation plan");
+    assert_eq!(
+        pointer_texts(&engine.observe_user(&message)),
+        ["Relevant: yi://skills/plan (matched \"create a plan\")"]
+    );
+    assert!(engine.observe_user(&message).is_empty(), "once a session");
+    Ok(())
+}
+
+/// Dies when the rewriter's wording points at a skill the person never asked for: only the words
+/// kept under it are theirs.
+#[test]
+fn a_polished_message_is_matched_on_the_persons_own_words() -> TestResult {
+    let (engine, _) = engine_with_sink(vec![
+        skill("plan", "create a plan", RuleScope::Text, RuleGap::Once),
+        skill("debug", "find the crash", RuleScope::Text, RuleGap::Once),
+    ]);
+    let sent = yi_runtime::rewrite::with_original(
+        "Create a $plan, then locate the fault.",
+        "find the carsh\nthx",
+    );
+    assert_eq!(
+        pointer_texts(&engine.observe_user(&typed(&sent))),
+        ["Relevant: yi://skills/debug (matched \"find the crash\")"]
+    );
+    Ok(())
+}
+
+/// Dies when an even match goes to a bundle by the alphabet: the repository's skill is first, then
+/// Yi's own, and the rest are named past the cap.
+#[test]
+fn an_even_match_prefers_the_repository_then_yis_own() -> TestResult {
+    let (_root, home, cwd) = scratch("phrases-order")?;
+    let source = |name: &str| format!("---\nname: {name}\ntrigger: open a pr\n---\nBody.\n");
+    write_skill(&home.join(".yi/skills/abundle"), "alpha", &source("alpha"))?;
+    write_skill(&home.join(".yi/skills/yi"), "ship", &source("ship"))?;
+    write_skill(&cwd.join(".ruler/skills"), "zeta", &source("zeta"))?;
+    let engine = RuleEngine::new(discover_armed(&cwd, &home).rules);
+    assert_eq!(
+        pointer_texts(&engine.observe_user(&typed("open a pr"))),
+        [
+            "Relevant: yi://skills/zeta (matched \"open a pr\")",
+            "Relevant: yi://skills/ship (matched \"open a pr\") [+1 past the cap of 2: yi://skills/alpha]",
+        ]
+    );
+    Ok(())
+}
+
+/// Dies when a phrase points at a skill whose plugin is not installed, or at one the session's own
+/// wall refuses to open.
+#[test]
+fn a_phrase_never_points_at_a_skill_this_session_cannot_use() -> TestResult {
+    let (_root, home, cwd) = scratch("phrases-unusable")?;
+    let absent =
+        "---\nname: absent\nrequires: agent-browser\ntrigger: take a screenshot\n---\nBody.\n";
+    let walled = "---\nname: walled\ntrigger: take a screenshot\n---\nBody.\n";
+    write_skill(&home.join(".yi/skills/yi"), "absent", absent)?;
+    write_skill(&home.join(".agents/skills"), "walled", walled)?;
+    let pointers = yi_types::config::SkillRouting::Pointers;
+    let shown = |deny: Vec<PathBuf>, text: &str| {
+        pointer_texts(&routed(&cwd, &home, pointers, deny).observe_user(&typed(text)))
+    };
+    let wall = vec![home.join(".agents/skills")];
+    assert!(shown(wall, "take a screenshot").is_empty());
+    assert_eq!(
+        shown(Vec::new(), "take a screenshot"),
+        ["Relevant: yi://skills/walled (matched \"take a screenshot\")"]
+    );
+    assert_eq!(
+        shown(Vec::new(), "$absent"),
+        ["Relevant: yi://skills/absent (matched \"$absent\")"],
+        "its name still finds it"
     );
     Ok(())
 }

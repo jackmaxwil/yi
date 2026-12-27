@@ -173,6 +173,7 @@ pub(in crate::plan) fn delegated(label: &str) -> Result<TodoSpec, Box<dyn std::e
                 budget: None,
                 wall: None,
                 parent_close: None,
+                deadline_s: None,
                 extra: Map::new(),
             },
             accept: Check::Command("true".to_owned()),

@@ -2,7 +2,7 @@
 # A right-click on a reply opens its menu; with two panes each title carries its close mark.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 type hello menu
 key enter
 wait-frame 30000 faux:

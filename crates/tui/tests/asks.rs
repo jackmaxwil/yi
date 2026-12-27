@@ -113,13 +113,12 @@ fn a_row_shows_the_question_the_stall_and_a_second_run() -> TestResult {
     );
 
     app.reduce_child_update(&update(ChildStatus::Completed, None));
-    let first = flat(&app.take_commits());
-    let landed = |rows: &[String]| -> Vec<String> {
-        let table = common::agent_rows(rows);
-        let said = |row: &Vec<String>| row.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
-        table.iter().map(said).collect()
-    };
-    assert_eq!(landed(&first), ["● Writer Done"], "{first:?}");
+    let rows = common::live_rows(&mut app)?;
+    let row = child_row(&rows, "Writer")?.first().cloned();
+    let said: Vec<&str> = (row.iter().flat_map(|row| row.split_whitespace()))
+        .take(3)
+        .collect();
+    assert_eq!(said, ["●", "Writer", "Done"], "{rows:#?}");
     app.reduce_child_update(&update(ChildStatus::Running, None));
     let rows = common::live_rows(&mut app)?;
     let row = child_row(&rows, "Writer")?.first().cloned();
@@ -132,12 +131,12 @@ fn a_row_shows_the_question_the_stall_and_a_second_run() -> TestResult {
         "a woken child's row runs again: {rows:#?}"
     );
     app.reduce_child_update(&update(ChildStatus::Completed, None));
-    let second = flat(&app.take_commits());
-    assert_eq!(
-        landed(&second),
-        ["● Writer Done"],
-        "its second run lands a second row: {second:?}"
-    );
+    let rows = common::live_rows(&mut app)?;
+    let row = child_row(&rows, "Writer")?.first().cloned();
+    let said: Vec<&str> = (row.iter().flat_map(|row| row.split_whitespace()))
+        .take(3)
+        .collect();
+    assert_eq!(said, ["●", "Writer", "Done"], "{rows:#?}");
     Ok(())
 }
 

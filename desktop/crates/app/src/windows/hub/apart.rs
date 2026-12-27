@@ -9,7 +9,7 @@ use yd_core::grid::windows::Frame;
 use yd_core::ids::WindowId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_ui::win::{Shared, Win, dispatch};
+use yd_ui::win::{Hub, Shared, Win, dispatch};
 
 use super::{Registry, State, with};
 use crate::root::MAIN;
@@ -72,6 +72,16 @@ pub(super) fn least(kind: Option<PaneKind>, zoom: f32) -> (f32, f32) {
         Some(kind) if APART.contains(&kind) => (MIN_WINDOW.w, MIN_WINDOW.h),
         _ => (MIN_PANE.w * zoom, MIN_PANE.h * zoom),
     }
+}
+
+/// Whether no other window is up for [`cycle`] to go to.
+pub fn alone(hub: &Hub) -> bool {
+    let registry = hub.panes.get::<Registry>(None);
+    let up = registry.map_or(0, |registry| {
+        let up = registry.open.iter().filter(|open| open.state == State::Up);
+        up.count()
+    });
+    up < 2
 }
 
 /// Brings forward the window after the one whose turn this is, as ⌘` does.

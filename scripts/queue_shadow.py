@@ -425,6 +425,13 @@ def scrub_cases():
             bad.append(f"the scrub kept {leaked}: {text[:400]}")
         if lost := [name for name, value in kept.items() if value not in text]:
             bad.append(f"the scrub hid {lost}, which hold no credential: {text[-300:]}")
+        # The closed listing's PR body that broke the open listing on 2026-12-14, and its neighbours in each pattern.
+        bodies = ['and then gave the keys: "Tab, enter, and right arrow are accepted"', 'Authorization: "x"', 'https://"a@b',
+                  'a?token=\\"q', '[sha: "e"]']
+        try:
+            json.loads(tape.scrub(json.dumps([{"body": body} for body in bodies])))
+        except ValueError as err:
+            bad.append(f"a scrubbed JSON answer no longer parses: {err}")
         cut = f"{tmp}/cut.jsonl"
         with mock.patch.dict(os.environ, {tape.VAR: cut, **JOB}), mock.patch.object(tape, "FIELD_CAP", 9):
             tape.taped("git", ("git", "log"), None, answer("y" * 10))

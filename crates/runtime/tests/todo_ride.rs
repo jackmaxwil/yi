@@ -255,16 +255,24 @@ async fn a_call_marked_done_ticks_only_when_it_lands() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_work_call_with_no_todo_is_sent_back_while_an_item_is_open() -> TestResult {
-    let bench = rig("ride-required", "bash")?;
-    let refused = bench
+async fn a_work_call_with_no_todo_adopts_the_running_item() -> TestResult {
+    let bench = rig("ride-adopt", "bash")?;
+    bench
         .tool
         .validate(&args("ls", None))
-        .err()
-        .ok_or("an unlabelled call was let through")?;
-    assert!(
-        refused.contains("t1 \"Write the note\"") && refused.contains("t3 \"Report\""),
-        "{refused}"
+        .map_err(|why| format!("the running item is the intent this call serves: {why}"))?;
+    bench
+        .fake
+        .returns("note.txt", json!({"exitCode": 0}), false)?;
+    run(&bench, "echo hi > note.txt", None).await;
+    run(&bench, "true", Some("t3")).await;
+    assert_eq!(
+        state(&bench.todos, "t1")?,
+        (
+            TodoStateName::Done,
+            Some("`echo hi > note.txt`: note.txt".to_owned())
+        ),
+        "the unlabelled call's proof is what closes the item it ran under"
     );
     bench.tool.validate(&args("ls", Some("t1")))?;
     bench.todos.replace_with(
@@ -507,4 +515,191 @@ fn a_label_names_a_todo_and_says_whether_the_call_finishes_it() {
         parse("done t4 evidence=`git log -1` 1857054"),
         label(Some("t4"), true)
     );
+}
+
+async fn answer(bench: &Bench, summary: &str) -> String {
+    let mut args = Map::new();
+    args.insert("summary".to_owned(), json!(summary));
+    let outcome = bench
+        .tool
+        .execute("call", args, &InterruptSignal::default())
+        .await;
+    let mut text = String::new();
+    for part in &outcome.result.content {
+        if let Content::Text { text: chunk, .. } = part {
+            text.push_str(chunk);
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn an_unnamed_work_call_gets_one_note_per_running_item() -> TestResult {
+    let bench = rig("ride-note", "bash")?;
+    bench.fake.returns("ok", json!({"exitCode": 0}), false)?;
+    let note = "[todo: no item named; running t1 Write the note; put todo=\"t1\" on the call]";
+    let first = run(&bench, "ls", None).await;
+    assert!(first.ends_with(note), "{first}");
+    let second = run(&bench, "ls", None).await;
+    assert_eq!(
+        second, "ok",
+        "the note repeats for the same running item: {second}"
+    );
+    let named = run(&bench, "ls", Some("t1")).await;
+    assert_eq!(named, "ok", "a named call carries no note: {named}");
+    let again = run(&bench, "ls", None).await;
+    assert!(again.ends_with(note), "{again}");
+    Ok(())
+}
+
+#[test]
+fn the_todo_field_help_is_constant_and_says_unnamed_does_not_finish() -> TestResult {
+    let bench = rig("ride-help", "bash")?;
+    let bash = bench.tool.definition().parameters["properties"]["todo"]["description"].clone();
+    assert_eq!(
+        bash.as_str(),
+        Some(
+            "the item this call works on: `t2`, or `t2 done` to finish; no field counts toward the running item and does not finish it"
+        )
+    );
+    bench.todos.apply(
+        Op::Set {
+            list: "- [ ] Only one".to_owned(),
+        },
+        None,
+    )?;
+    assert_eq!(
+        bench.tool.definition().parameters["properties"]["todo"]["description"],
+        bash,
+        "the field text is constant across list changes"
+    );
+    let answer = rig("ride-help-a", "answer")?;
+    assert_eq!(
+        answer.tool.definition().parameters["properties"]["todo"]["description"].as_str(),
+        Some("the item this answer names: `t2 done` closes it")
+    );
+    Ok(())
+}
+
+fn hold(bench: &Bench) -> TestResult {
+    *bench.proof.lock().map_err(|_| "poisoned")? = Some((
+        yi_types::plan::doc::TodoLabel::new("t1")?,
+        "`echo hi`: note.txt".to_owned(),
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_closes_the_running_item_only_with_a_held_proof_and_a_clean_summary() -> TestResult
+{
+    let bench = rig("ride-answer", "answer")?;
+    bench.todos.apply(
+        Op::Set {
+            list: "- [ ] Write the note".to_owned(),
+        },
+        None,
+    )?;
+    let bare = answer(&bench, "Done: wrote it").await;
+    assert!(!bare.contains("t1 done"), "{bare}");
+    assert_eq!(state(&bench.todos, "t1")?.0, TodoStateName::Running);
+    hold(&bench)?;
+    let problem = answer(&bench, "Problem: could not write it").await;
+    assert!(!problem.contains("t1 done"), "{problem}");
+    let ready = answer(&bench, "Ready: please review").await;
+    assert!(!ready.contains("t1 done"), "{ready}");
+    assert_eq!(state(&bench.todos, "t1")?.0, TodoStateName::Running);
+    let closed = answer(&bench, "Done: wrote it").await;
+    assert!(closed.contains("t1 done"), "{closed}");
+    assert!(closed.contains("note.txt"), "{closed}");
+    assert_eq!(state(&bench.todos, "t1")?.0, TodoStateName::Done);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_does_not_close_a_second_open_row_a_drive_row_or_a_red_check() -> TestResult {
+    let bench = rig("ride-answer-negative", "answer")?;
+    bench.todos.apply(
+        Op::Set {
+            list: "- [ ] Write the note\n- [ ] Commit".to_owned(),
+        },
+        None,
+    )?;
+    hold(&bench)?;
+    let two = answer(&bench, "Done: wrote it").await;
+    assert!(!two.contains("t1 done"), "{two}");
+    assert_eq!(state(&bench.todos, "t1")?.0, TodoStateName::Running);
+    let driven = rig("ride-answer-drive", "answer")?;
+    driven.todos.apply(
+        Op::Set {
+            list: "- [ ] Write the note".to_owned(),
+        },
+        None,
+    )?;
+    driven.todos.replace_with(
+        |list| {
+            let mut list = list.clone();
+            for item in list
+                .phases
+                .iter_mut()
+                .flat_map(|phase| phase.items.iter_mut())
+            {
+                item.extra
+                    .insert(yi_types::todo::DRIVE_KEY.to_owned(), json!(true));
+            }
+            Some(list)
+        },
+        "engine",
+    );
+    hold(&driven)?;
+    let drive = answer(&driven, "Done: wrote it").await;
+    assert!(!drive.contains("t1 done"), "{drive}");
+    let checked = rig("ride-answer-check", "answer")?;
+    checked.todos.apply(
+        Op::Set {
+            list: "- [ ] Write the note".to_owned(),
+        },
+        None,
+    )?;
+    checked.todos.replace_with(
+        |list| {
+            let mut list = list.clone();
+            for item in list
+                .phases
+                .iter_mut()
+                .flat_map(|phase| phase.items.iter_mut())
+            {
+                yi_types::todo::RowCheck {
+                    command: "false".to_owned(),
+                    last: yi_types::todo::CheckLast::red("abc"),
+                }
+                .put(item);
+            }
+            Some(list)
+        },
+        "engine",
+    );
+    hold(&checked)?;
+    let red = answer(&checked, "Done: wrote it").await;
+    assert!(!red.contains("t1 done"), "{red}");
+    Ok(())
+}
+
+#[test]
+fn the_environment_todos_line_names_the_running_item_and_open_ids() -> TestResult {
+    let bench = rig("ride-env", "bash")?;
+    let line = yi_runtime::todo::text::env_line(&bench.todos.list());
+    assert_eq!(line, "0/3 · running: t1 Write the note · open: t2, t3");
+    bench.todos.apply(
+        Op::Set {
+            list: "- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n- [ ] e\n- [ ] f\n- [ ] g\n- [ ] h"
+                .to_owned(),
+        },
+        None,
+    )?;
+    let capped = yi_runtime::todo::text::env_line(&bench.todos.list());
+    assert_eq!(
+        capped,
+        "0/8 · running: t1 a · open: t2, t3, t4, t5, t6 [… 5 of 7 todo ids (ENV_TODO_IDS 5); the rest: todo view]"
+    );
+    Ok(())
 }

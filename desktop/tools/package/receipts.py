@@ -155,7 +155,7 @@ def main():
         f"`just supply` exited {status}. cargo deny: {'advisories, bans, licenses and sources ok' if deny_ok else 'NOT ok'}; "
         f"it warns that `yi-browser` names two path dependencies without a version (a wildcard, allowed for paths in `deny.toml`).",
         f"Crates in `Cargo.lock`: {sum(kinds.values())} ({kinds['registry']} from crates.io, {kinds['git']} from git "
-        f"(mlua, by Rune), {kinds['path']} by path). Compiled for the Mac app: {built}.", "",
+        f"(psychoscript, by Rune), {kinds['path']} by path). Compiled for the Mac app: {built}.", "",
         f"cargo audit allows {len(warned)} warnings, all `unmaintained`:", "",
     ]
     for name, ver, kind, ident in warned:

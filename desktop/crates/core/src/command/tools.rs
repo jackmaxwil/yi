@@ -37,8 +37,10 @@ pub mod debug {
 pub mod changes {
     use crate::ids::CommandId;
 
-    /// Merges the shown Yi checkout's branch into its base, in the project's own folder.
-    pub const MERGE: CommandId = CommandId("changes.merge");
+    /// Lists the next page of the folder's commits.
+    pub const COMMITS_MORE: CommandId = CommandId("changes.commits-more");
+    /// Reads the patch of the commit the run's text names.
+    pub const COMMIT_OPEN: CommandId = CommandId("changes.commit-open");
 }
 
 /// The `docker` source's commands.
@@ -62,6 +64,26 @@ pub mod service {
     pub const RESTART: CommandId = CommandId("service.restart");
     pub const LOGS: CommandId = CommandId("service.logs");
     pub const LOGIN: CommandId = CommandId("service.login");
+}
+
+/// Whether `command` acts on the machine a source reads, a container or a service on it. A client
+/// of a far host has no such machine to act on, so no menu or button offers these there.
+pub fn acts_on_machine(command: crate::ids::CommandId) -> bool {
+    use {container as c, service as s};
+    [
+        c::LOGS,
+        c::SHELL,
+        c::RESTART,
+        c::STOP,
+        c::START,
+        c::REMOVE,
+        s::START,
+        s::STOP,
+        s::RESTART,
+        s::LOGS,
+        s::LOGIN,
+    ]
+    .contains(&command)
 }
 
 /// The `browser` source's commands.
@@ -155,7 +177,7 @@ pub mod plugin {
     pub const BUILD: CommandId = CommandId("plugin.build");
     /// Reads a plugin's files again; aimed at the plugin, or at a number or row it drew.
     pub const RELOAD: CommandId = CommandId("plugins.reload");
-    /// Opens a plugin's `pane.luau` in the code viewer.
+    /// Opens a plugin's `pane.js` in the code viewer.
     pub const OPEN_SOURCE: CommandId = CommandId("plugins.open-source");
 }
 
@@ -185,10 +207,8 @@ pub mod design {
     pub const CHANGE: &str = "change:";
     /// What stands for a value the page does not give: no source location, no fill.
     pub const NONE: &str = "–";
-    /// The most characters an element is given to say, and the most kept of what it says.
-    pub const MAX_WORDS: usize = 512;
-    /// The most characters kept of an element's HTML.
-    pub const MAX_HTML: usize = 2_000;
+    /// The most characters of an element's words, typed or kept, and of its HTML.
+    pub use yi_types::acp_page::{ELEMENT_HTML as MAX_HTML, ELEMENT_WORDS as MAX_WORDS};
     /// The widest and tallest an element is made, in CSS pixels.
     pub const MAX_SIDE: u32 = 8_192;
     /// The largest padding and corner radius, in CSS pixels.
@@ -337,5 +357,5 @@ pub mod design {
         }
     }
 }
-/// The `machines` source's own asks, the Remote desktop pane's buttons, and the recorded screen.
+/// The Remote desktop pane's buttons, and the recorded screen its scenes draw.
 pub mod remote;

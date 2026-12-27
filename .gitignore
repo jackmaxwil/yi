@@ -1,4 +1,5 @@
 /target/
+/target-scratch/
 /ref/
 /evals/arc/runs/
 .DS_Store

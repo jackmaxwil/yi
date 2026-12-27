@@ -1,4 +1,6 @@
 ---
+version: 0.1358.0
+decisions: D825
 issue: #2686
 decision: a masked field is the secret's front door | a token could only enter by being pasted into the composer, where it showed while typed and stayed in scrollback, and nothing could list or remove a stored secret | drop `/secret`, the three verbs and the keychain load, and keep only paste-and-consent
 growth: +393 src and test lines in this change; the field cost one glyph branch in the composer, and the verbs reuse the broker's own registry file and the runtime's one keychain path rather than a second store of their own.

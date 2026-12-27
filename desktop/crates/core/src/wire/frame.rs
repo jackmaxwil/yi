@@ -18,7 +18,7 @@ use yi_types::subagent::ChildUpdate;
 use yi_types::todo::{Claim, TodoList};
 use yi_types::wire::SessionStats;
 
-use crate::ids::{AgentId, ThreadId};
+use crate::ids::{AgentId, EntryId, ThreadId};
 use crate::reduce::threads::Run;
 use crate::reduce::todos::Plan;
 use crate::wire::request::RequestId;
@@ -157,6 +157,10 @@ pub enum Update {
     Config {
         options: Vec<AcpConfigOption>,
         window: Option<u64>,
+        /// The rewrite length a rewriter model starts at; null without one.
+        rewriter: Option<yi_types::config::RewriteLength>,
+        /// Present when the server announces a suggester model.
+        suggester: Option<bool>,
     },
     Name(String),
     Workdir {
@@ -169,6 +173,8 @@ pub enum Update {
     Claims(Vec<Claim>),
     Child(Box<ChildUpdate>),
     Notice(String),
+    /// A file being edited, or its unsaved text, moved on the server.
+    Drafted(Box<yi_types::draft::AcpDraftChanged>),
     /// The thread's worker was swapped: its stream starts over.
     Replaced,
     /// The standard projection of what the agent events already carry; never folded.
@@ -192,6 +198,10 @@ pub struct Replay {
     pub todos: Option<Box<TodoList>>,
     pub goal: Option<Box<Goal>>,
     pub window: Option<u64>,
+    /// The entry the thread's branch ends at, on the last frame of a replay.
+    pub leaf: Option<EntryId>,
+    /// The last frame of a thread gone back past its first prompt: it names no leaf.
+    pub bare: bool,
     /// The thread's totals, on its last frame: set, never added to.
     pub stats: Option<SessionStats>,
     /// Parts of the frame this build could not read, by field name.
@@ -333,6 +343,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         "_yi/config" => Update::Config {
             options: read(fields.get("configOptions"))?,
             window: fields.get("contextWindow").and_then(Value::as_u64),
+            rewriter: (fields.get("rewriter").cloned())
+                .and_then(|v| serde_json::from_value(v).ok()),
+            suggester: fields.get("suggester").and_then(Value::as_bool),
         },
         "_yi/name" => Update::Name(text(fields, "name")?),
         "_yi/workdir" => Update::Workdir {
@@ -354,6 +367,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         }),
         "_yi/claims" => Update::Claims(read(fields.get("claims"))?),
         "_yi/subagent_update" => Update::Child(Box::new(ChildUpdate::deserialize(&*fields).ok()?)),
+        yi_types::draft::DRAFT_CHANGED => {
+            Update::Drafted(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
         "_yi/notice" => Update::Notice(text(fields, "text")?),
         "agent_message_chunk"
         | "agent_thought_chunk"
@@ -387,6 +403,7 @@ fn replay(fields: &mut Map<String, Value>) -> Option<Replay> {
         child: text(fields, "childId").map(AgentId::new),
         name: text(fields, "name"),
         window: fields.get("contextWindow").and_then(Value::as_u64),
+        leaf: text(fields, "leafId").map(EntryId::new),
         ..Replay::default()
     };
     // Each part is read on its own: one a newer server changed must not cost the rest.
@@ -408,6 +425,8 @@ fn replay(fields: &mut Map<String, Value>) -> Option<Replay> {
             .unread
             .extend(fields.remove("stats").map(|raw| ("stats", raw))),
     }
+    // Every frame but the last has a null leaf too, and only the last has totals.
+    replay.bare = fields.get("leafId") == Some(&Value::Null) && replay.stats.is_some();
     Some(replay)
 }
 

@@ -21,6 +21,7 @@ fn arrival(at: u64, text: &str) -> Message {
         at: Millis(at),
         done: Some(Millis(at)),
         body: Body::Message(Box::new(AgentMessage::host_text(HostSource::Job, text, at))),
+        thoughts: std::collections::BTreeMap::new(),
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::user_config::read_config;
+use crate::user_config::{last_good, read_at, read_config};
 use crate::{Args, effective_cwd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,13 +45,14 @@ struct Site {
 type Check = fn(&Site) -> Finding;
 
 /// The rows, in the order a reader wants them: what the process is, then what it owns.
-const ROWS: [(&str, Check); 18] = [
+const ROWS: [(&str, Check); 20] = [
     ("host", host_environment),
     ("home", home_absolute),
     ("config", config_parses),
     ("classifier", classifier_answers),
     ("catalog", catalog_age),
     ("providers", custom_providers),
+    ("exa", exa_credential),
     ("python-runtime", python_runtime_present),
     ("kernel-toolchain", kernel_toolchain),
     ("kernel-boot", kernel_boot),
@@ -64,6 +65,7 @@ const ROWS: [(&str, Check); 18] = [
     ("plugins", plugins_pinned),
     ("tls", tls_negotiated),
     ("exec-tools", exec_tools),
+    ("last-good", config_last_good),
 ];
 
 fn claude_memory(site: &Site) -> Finding {
@@ -106,6 +108,19 @@ fn config_parses(site: &Site) -> Finding {
     }
 }
 
+fn config_last_good(site: &Site) -> Finding {
+    let shadow = yi_runtime::settings::last_good_path(&site.home);
+    match read_config(&site.home).map(|_| read_at(&shadow)) {
+        Ok(Ok((_, Some(_)))) => ok(format!("{} loads", shadow.display())),
+        Ok(Ok((_, None))) => ok("none kept yet; the next start that loads config.json keeps one"),
+        Ok(Err(error)) => fail(format!("{error}; this build has no copy to start on")),
+        Err(error) => match last_good(&site.home, error) {
+            Ok((_, text)) => fail(text),
+            Err(_) => fail("no copy loads, so Yi does not start until config.json does"),
+        },
+    }
+}
+
 fn classifier_answers(site: &Site) -> Finding {
     let Ok((config, _)) = read_config(&site.home) else {
         return ok("see config");
@@ -127,7 +142,7 @@ fn classifier_answers(site: &Site) -> Finding {
     };
     match yi_runtime::classifier::probe(&at, Some(key.expose())) {
         Ok(ms) => ok(format!(
-            "{} at {} answered in {ms} ms; typed messages, judged commands and the working directory leave the machine",
+            "{} at {} answered in {ms} ms; judged commands, the working directory and screened outside text leave the machine",
             at.model, at.url
         )),
         Err(error) => fail(format!(
@@ -169,6 +184,16 @@ fn catalog_age(site: &Site) -> Finding {
             stale.join(", ")
         ))
     }
+}
+
+fn exa_credential(site: &Site) -> Finding {
+    if std::env::var("EXA_API_KEY").is_ok_and(|value| !value.is_empty()) {
+        return ok("key from EXA_API_KEY");
+    }
+    if yi_runtime::auth::stored_key(&site.home, "exa").is_some() {
+        return ok("key from the yi-oauth store in ~/.yi/providers/tokens");
+    }
+    ok("no Exa key; web_search uses today's search path")
 }
 
 /// A custom provider whose key resolves nowhere is a session that would refuse at its first turn.
@@ -281,9 +306,12 @@ fn served(socket: &Path) -> String {
         return "daemon answers".to_owned();
     };
     let version = answer.pointer("/info/version").and_then(Value::as_str);
+    let pid = crate::ps::query(socket, std::time::Duration::from_secs(2))
+        .and_then(|ps| ps.get("pid").and_then(Value::as_u64));
     let mut said = format!(
-        "daemon answers: yi {}",
-        version.unwrap_or("of unknown version")
+        "daemon answers: yi {}{}; stop it with `yi kill`",
+        version.unwrap_or("of unknown version"),
+        pid.map_or_else(String::new, |pid| format!(" (pid {pid})"))
     );
     let waiting = answer
         .pointer("/_meta/yi/upgrade/waiting")

@@ -6,6 +6,7 @@ use rune::prefs::{Prefs, PrefsError};
 use rune::{Display, OverlayPlacement};
 use yd_core::grid::windows::{Frame, Windows};
 use yd_core::ids::WindowId;
+use yd_ui::disk::{get, set};
 
 /// The folder under the Mac's application support that holds this app's own file.
 const APP: &str = "yi-desktop";
@@ -161,7 +162,7 @@ impl Places {
     /// The grid as it was kept, every window settled on a screen there is now. None when
     /// nothing was kept, the file's grid does not hold together, or it lacks `main`.
     pub fn read(&self, main: WindowId, screens: &[Screen]) -> Option<Windows> {
-        let mut grid: Windows = self.0.get(KEY)?;
+        let mut grid: Windows = get(&self.0, KEY)?;
         grid.window(main)?;
         for window in &mut grid.windows {
             window.frame = window.frame.map(|frame| settle(frame, screens));
@@ -171,33 +172,33 @@ impl Places {
 
     /// Keeps the grid, written whole through a rename: a crash leaves the old file or the new.
     pub fn keep(&mut self, grid: &Windows) -> Result<(), PrefsError> {
-        self.0.set(KEY, grid)
+        set(&mut self.0, KEY, grid)
     }
 
     /// What the main window showed when it was last kept.
     pub fn read_shown(&self) -> Option<MainShown> {
-        self.0.get(SHOWN)
+        get(&self.0, SHOWN)
     }
 
     /// The main window's sidebar width as a drag of its edge last left it; none: the default.
     pub fn read_width(&self) -> Option<f32> {
-        self.0.get::<Option<f32>>(SIDEBAR).flatten()
+        get::<Option<f32>>(&self.0, SIDEBAR).flatten()
     }
 
     pub fn keep_shown(&mut self, shown: &MainShown, width: Option<f32>) -> Result<(), PrefsError> {
-        self.0.set(SHOWN, shown)?;
-        self.0.set(SIDEBAR, &width)
+        set(&mut self.0, SHOWN, shown)?;
+        set(&mut self.0, SIDEBAR, &width)
     }
 
     /// Where Settings and Themes were last, each settled on a screen there is now.
     pub fn read_apart(&self, screens: &[Screen]) -> KeptApart {
-        let kept: KeptApart = self.0.get(APART).unwrap_or_default();
+        let kept: KeptApart = get(&self.0, APART).unwrap_or_default();
         let settled = |(slug, frame): (String, Frame)| (slug, settle(frame, screens));
         kept.into_iter().map(settled).collect()
     }
 
     pub fn keep_apart(&mut self, apart: &KeptApart) -> Result<(), PrefsError> {
-        self.0.set(APART, apart)
+        set(&mut self.0, APART, apart)
     }
 }
 

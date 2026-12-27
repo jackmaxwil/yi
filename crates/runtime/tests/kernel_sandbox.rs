@@ -1071,16 +1071,16 @@ async fn a_contained_kernel_leaves_through_its_proxy_and_hears_what_it_refused()
     let code = r#"import os, urllib.request
 print(os.environ["HTTPS_PROXY"].split("@")[1])
 try:
-    urllib.request.urlopen("https://example.invalid/", timeout=20)
+    urllib.request.urlopen("https://example.internal/", timeout=20)
 except Exception as error:
     print(type(error).__name__)"#;
     let ran = cell(&kernel, code.to_owned()).await;
-    let job = r#"print(await bash("curl -sS --max-time 20 https://bash.invalid/"))"#;
+    let job = r#"print(await bash("curl -sS --max-time 20 https://bash.internal/"))"#;
     let job = cell(&kernel, job.to_owned()).await;
     kernel.dispose().await;
     let job = job?;
     assert!(
-        job.result.stdout.contains("[egress: refused bash.invalid"),
+        job.result.stdout.contains("[egress: refused bash.internal"),
         "{:?}",
         job.result
     );
@@ -1089,7 +1089,7 @@ except Exception as error:
     assert!(
         ran.notes
             .iter()
-            .any(|note| note.contains("[egress: refused example.invalid")),
+            .any(|note| note.contains("[egress: refused example.internal")),
         "{:?} {}",
         ran.notes,
         ran.result.stdout

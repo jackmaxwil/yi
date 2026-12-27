@@ -18,6 +18,8 @@ use crate::session::AgentSession;
 use self::report::{child_entry, note};
 
 mod build;
+mod ending;
+mod invoke;
 mod memo;
 pub(crate) mod tree;
 pub use build::{Fork, Isolation};
@@ -25,13 +27,16 @@ use build::{parse_fork, parse_isolation};
 pub mod models;
 pub mod reader;
 mod record;
+mod remote;
 pub(crate) mod report;
+mod retire;
 mod runs;
 pub(crate) mod service;
 pub(crate) mod split;
 pub(crate) mod trail;
 pub(crate) use record::{AMBIGUOUS, Billing, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
+pub use retire::Harvest;
 pub(crate) use runs::schema_answer;
 pub(crate) use service::Standing;
 
@@ -60,6 +65,8 @@ pub(crate) struct ChildRecord {
     pub(crate) phase: crate::family::Phase,
     pub(crate) lease: yi_types::lease::Lease,
     pub(crate) parent_close: yi_types::lease::ParentClose,
+    pub(crate) deadline_hit: bool,
+    pub(crate) remote: bool,
     pub(crate) activity: ChildActivity,
     /// Where this incarnation's own turns start in the kept transcript: 0 for every child but
     /// a respawned service, whose predecessor's turns were billed to the lease that ended.
@@ -80,7 +87,6 @@ pub(crate) struct ChildRecord {
     /// Invariant: one reader concludes a run, [`SubagentHost::run_child`] or a resume reader.
     pub(crate) concluding: bool,
     pub(crate) concluded_runs: u64,
-    attributed: usize,
     pub(crate) session: Arc<AgentSession>,
 }
 
@@ -217,7 +223,7 @@ pub struct SubagentHost {
     /// verification reserve so both shares are counted over one pool (section 7.6).
     pub(crate) capacity: Arc<crate::plan::capacity::Capacity>,
     /// The run's end (D177): every settle, merge and discard of a lane is bounded by it.
-    deadline: Mutex<Option<std::time::Instant>>,
+    pub(crate) deadline: Mutex<Option<crate::session::deadline::RunEnds>>,
     pub(crate) children: Mutex<Children>,
     /// Invariant: a reap pin names `history://<child>`, and a child's file lives
     /// under a `sub-*` directory no session repo scans, so it is kept by name here.
@@ -332,19 +338,12 @@ impl SubagentHost {
         let _first_wins = self.resolver.set(resolver);
     }
 
+    pub fn resolver(&self) -> Option<Arc<crate::fetch::Resolver>> {
+        self.resolver.get().cloned()
+    }
+
     pub fn capacity(&self) -> Arc<crate::plan::capacity::Capacity> {
         Arc::clone(&self.capacity)
-    }
-
-    /// The run's end, read by every lane settle this host runs (D177).
-    pub fn set_deadline(&self, ends: Option<std::time::Instant>) {
-        if let Ok(mut slot) = self.deadline.lock() {
-            *slot = ends;
-        }
-    }
-
-    pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.deadline.lock().ok().and_then(|slot| *slot)
     }
 
     pub(crate) fn checker(&self) -> crate::goal::Checker {
@@ -459,6 +458,7 @@ impl SubagentHost {
         }
         let requested_name = optional_string(&kwargs, "name")?;
         let fork = parse_fork(&kwargs)?;
+        let dest = remote::admits(&kwargs, role, fork != Fork::None)?;
         let isolation = build::under_image(parse_isolation(&kwargs)?, self.held_wall().image);
         let check = optional_string(&kwargs, "check")?;
         let context = crate::mailbox::context_block(&kwargs)?;
@@ -505,6 +505,9 @@ impl SubagentHost {
         let session_name =
             requested_name.unwrap_or_else(|| build::default_session_name(&prompt, &child_id));
         let (reserved, lease) = self.reserve(&session_name, &ask, &standing)?;
+        let deadline_ms = lease.deadline_ms;
+        let placement = remote::place(self, dest, &kwargs, &session_name, &lease, &cast.2)?;
+        let remote_child = placement.is_some();
         let stagger = reader::share(self, &kwargs, seed.as_ref(), &mut cast);
         if let Isolation::Container(image) = &isolation {
             crate::node::placeable(&self.options.home, image)?;
@@ -514,8 +517,7 @@ impl SubagentHost {
             Isolation::Worktree | Isolation::Container(_) => {
                 let in_image = matches!(isolation, Isolation::Container(_));
                 let (tree, rows) = self.fork_child_tree(&child_id, &kwargs, in_image, &mut cast)?;
-                let left_out = (!rows.is_empty()).then(|| rows.join("\n"));
-                (Some(tree), left_out)
+                (Some(tree), (!rows.is_empty()).then(|| rows.join("\n")))
             }
         };
         let cwd = worktree.as_ref().map(|lane| lane.path());
@@ -532,8 +534,7 @@ impl SubagentHost {
         let (trail, rows) =
             self.trail_admission(&session_name, &child_id, &child, &prompt, role, &standing);
 
-        let window = child.model().context_window;
-        let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, window);
+        let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, &model);
         reader::seed(&child, forked, seed);
         let session = Arc::new(child);
         self.options.family_live.enroll(&session);
@@ -564,6 +565,8 @@ impl SubagentHost {
                     exit: None,
                     phase: crate::family::Phase::Queued,
                     lease,
+                    deadline_hit: false,
+                    remote: remote_child,
                     parent_close: ask.parent_close,
                     activity: ChildActivity::Waiting,
                     billed_from: 0,
@@ -580,7 +583,6 @@ impl SubagentHost {
                     seen: 0,
                     concluding: true,
                     concluded_runs: 0,
-                    attributed: 0,
                     session: Arc::clone(&session),
                     family,
                 },
@@ -592,6 +594,7 @@ impl SubagentHost {
             spawn_dir.keep();
         }
         drop(reserved);
+        self.schedule_deadline(deadline_ms);
         self.watch(child_id.clone(), &session);
         let host = Arc::clone(self);
         let task_child_id = child_id.clone();
@@ -606,7 +609,7 @@ impl SubagentHost {
                 prompt,
                 context,
                 session,
-                requested,
+                (requested, placement),
             )
             .await;
         });
@@ -658,6 +661,10 @@ impl SubagentHost {
                         if let Some(asks) = asks {
                             (state, note) =
                                 (crate::family::MemberState::NeedsYou, Some(asks.clone()));
+                        }
+                        if let Some(next) = record.next_call() {
+                            let said = note.map(|note| format!("{note}; {next}"));
+                            note = said.or(Some(next));
                         }
                         crate::family::MemberView {
                             name: record.session_name.clone(),
@@ -755,10 +762,6 @@ impl SubagentHost {
         reply
     }
 
-    pub(crate) fn retire_child(session: &AgentSession) {
-        session.retire();
-    }
-
     pub(crate) fn key_of(
         children: &HashMap<String, ChildRecord>,
         target: &str,
@@ -818,10 +821,6 @@ impl SubagentHost {
         ))
     }
 
-    pub fn kept_transcript(&self, target: &str) -> Option<yi_session::SharedSession> {
-        self.reaped.get(target)
-    }
-
     /// Invariant: a reap asks that a child no longer run, so a host holding no such child has
     /// answered it; the caller skips rather than refuses, keeping a cascade retryable.
     pub fn holds(&self, target: &str) -> bool {
@@ -830,21 +829,6 @@ impl SubagentHost {
                 .iter()
                 .any(|(id, record)| id == target || record.session_name == target)
         })
-    }
-
-    pub fn delete(&self, target: &str) -> Result<Map<String, Value>, String> {
-        let (key, record, settled) = self.retire(target)?;
-        let mut reply = Map::new();
-        reply.insert("subagent".to_owned(), child_entry(&key, &record));
-        if let Some((choice, candidate)) = settled {
-            let mut disposition = candidate.as_reply();
-            disposition.insert(
-                "choice".to_owned(),
-                serde_json::to_value(choice).map_err(|error| error.to_string())?,
-            );
-            reply.insert("disposition".to_owned(), Value::Object(disposition));
-        }
-        Ok(reply)
     }
 
     pub fn register(self: &Arc<Self>, registry: &mut crate::kernel::HostRegistry) {

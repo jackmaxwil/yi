@@ -1,5 +1,8 @@
 mod docs;
+pub use docs::{ToolIndex, ToolRow};
 mod grep;
+pub(crate) mod host;
+pub use host::is_served_worker;
 mod job;
 mod log;
 mod read;
@@ -19,14 +22,14 @@ use yi_session::{EntryOrder, EntryQuery};
 use yi_tools::{CheckpointError, Checkpoints, TreeId};
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Attribution, UserContent};
-use yi_types::url::{Scheme, Url};
+use yi_types::url::{GIT, Scheme, Url};
 
 use crate::ext::sanitize;
 use crate::kernel::{VariableName, VariableReadError};
 use crate::wall::Wall;
 
 pub use log::{FetchLog, PinError, Relevance, TerminalRecordError, relevance_of, rows_of};
-pub use read::route_urls;
+pub use read::{read_for_client, route_urls};
 pub use transcripts::SessionTranscripts;
 pub(crate) use transcripts::spelling_refused;
 pub use yi_types::fetch::{FETCH_ENTRY_TYPE, FetchRecord};
@@ -59,6 +62,13 @@ pub trait McpResourceRead: Send + Sync {
     fn connect_server(&self, config: &Path, entry: &str, session: &str) -> Result<String, String> {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
+    }
+
+    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
+    /// child; this trait only carries the request across the crate boundary.
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
     }
 }
 
@@ -226,7 +236,7 @@ impl KernelServiceMap {
         }
     }
 
-    fn lock(
+    pub(crate) fn lock(
         &self,
     ) -> std::sync::MutexGuard<
         '_,
@@ -236,9 +246,7 @@ impl KernelServiceMap {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-}
 
-impl KernelServiceMap {
     /// Invariant: parks the calling thread on the shared runtime, so it is reachable only
     /// through [`Resolver::fetch`]'s spawn_blocking contract, never from an async task.
     fn blocking<T>(
@@ -353,8 +361,8 @@ pub struct Page {
 }
 
 impl Page {
-    /// Invariant: the host boundary refuses a negative, fractional or zero number; it never
-    /// clamps one into a read nobody asked for. A huge limit is the rest of the read.
+    /// Invariant: the host boundary refuses a negative, fractional or zero number, never clamps
+    /// it; an offset alone reads at most the unpaged cap (a 33 MiB reply never arrived).
     pub fn from_payload(
         payload: &serde_json::Map<String, Value>,
         tool: &str,
@@ -377,7 +385,10 @@ impl Page {
         }
         Ok((offset.is_some() || limit.is_some()).then(|| Self {
             offset: offset.unwrap_or(0),
-            limit: limit.unwrap_or(usize::MAX),
+            limit: limit.unwrap_or(match offset {
+                Some(_) => read::LISTING_BYTES,
+                None => usize::MAX,
+            }),
         }))
     }
 
@@ -438,8 +449,6 @@ const FAMILY: &str = "family";
 const TREE: &str = "tree";
 const DOCS: &str = "yi";
 const JOB: &str = "job";
-/// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
-pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
 
 /// Invariant: read-only, always — there is no write path through a URL; every
 /// effect stays a tool call under permission.
@@ -460,6 +469,7 @@ pub struct Resolver {
     member_trees: Option<Arc<dyn MemberTrees>>,
     home: Option<PathBuf>,
     screen: crate::classifier::Screeners,
+    tool_index: Option<Arc<dyn ToolIndex>>,
     log: Arc<FetchLog>,
 }
 
@@ -480,6 +490,7 @@ impl Resolver {
             transcripts: None,
             family_dir: None,
             member_trees: None,
+            tool_index: None,
             home: None,
             screen: crate::classifier::Screeners::default(),
             log: Arc::new(FetchLog::new()),
@@ -584,12 +595,7 @@ impl Resolver {
         self
     }
 
-    pub fn with_home(mut self, home: PathBuf) -> Self {
-        self.home = Some(home);
-        self
-    }
-
-    pub(super) fn home(&self) -> &Path {
+    pub(crate) fn home(&self) -> &Path {
         self.home.as_deref().unwrap_or(&self.workspace)
     }
 
@@ -621,7 +627,7 @@ impl Resolver {
 
     /// [`Self::fetch`] through one [`Page`]; the hash and the log row are the page's own.
     pub fn fetch_page(&self, url: &Url, page: Option<Page>) -> Result<Fetched, FetchError> {
-        let (text, served_by, next_offset) = self.resolve(url, page)?;
+        let (text, served_by, next_offset) = self.resolve(host::model(url)?, page)?;
         let hash = content_hash(&text);
         let record = FetchRecord {
             url: url.to_string(),
@@ -651,25 +657,22 @@ impl Resolver {
     ) -> Result<(String, String, Option<usize>), FetchError> {
         let url = &self.admitted(url)?;
         let whole = |served: Result<(String, String), FetchError>| {
-            served.map(|(text, served_by)| (text, served_by, None))
+            let (text, served_by) = served?;
+            match page.map(|page| page.bytes(&text)) {
+                Some((text, next)) => Ok((text, served_by, next)),
+                None => Ok((text, served_by, None)),
+            }
         };
         match url.scheme() {
-            Scheme::Local => {
-                let (text, served_by) = self.resolve_local(url)?;
-                let Some(page) = page else {
-                    return Ok((text, served_by, None));
-                };
-                let (text, next) = page.bytes(&text);
-                Ok((text, served_by, next))
-            }
+            Scheme::Local => whole(self.resolve_local(url)),
             Scheme::Kernel => self.resolve_kernel(url, page),
             Scheme::History => self.resolve_history(url, page),
             Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
                 self.resolve_tree_rows(url, page)
             }
-            _ if page.is_some() => Err(FetchError::BadAddress {
+            Scheme::Plan if page.is_some() => Err(FetchError::BadAddress {
                 url: url.to_string(),
-                detail: "offset and limit page local://, history:// and kernel:// only".to_owned(),
+                detail: "offset and limit page a listing or a text, not a plan".to_owned(),
             }),
             Scheme::Plan => whole(self.resolve_plan(url)),
             Scheme::Agent => whole(self.resolve_agent(url)),
@@ -679,7 +682,8 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
-            Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
+            Scheme::External(scheme) if scheme == GIT => whole(self.resolve_git(url)),
+            Scheme::External(scheme) if host::serves(scheme) => self.machine(url, scheme, page),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),
@@ -693,7 +697,8 @@ impl Resolver {
         if *url.scheme() == Scheme::Agent {
             self.history_walled(&url)?;
         }
-        match self.wall().check_url(&url, &self.workspace) {
+        let stores = &self.session_stores;
+        match (self.wall()).check_url_beside(&url, &self.workspace, stores) {
             Some(refusal) => Err(FetchError::Denied {
                 url: url.to_string(),
                 refusal,
@@ -758,7 +763,7 @@ impl Resolver {
 
     /// The reader's wall and, walled, every session store in its `deny_read`: every scheme that
     /// serves a host file judges by this, so no spelling or link reaches a transcript.
-    pub(super) fn wall(&self) -> Wall {
+    pub(crate) fn wall(&self) -> Wall {
         let stores = self.session_stores.iter().filter(|_| !self.wall.is_empty());
         self.wall
             .clone()
@@ -797,6 +802,13 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {
@@ -898,26 +910,50 @@ fn read_text(
     checkout: &Path,
     walls: &[std::path::PathBuf],
 ) -> Result<String, FetchError> {
-    let context = yi_permission::CatastrophicContext::detect(checkout);
-    let opened = yi_permission::ReadGate::new(&context).open(path, walls);
+    let gate = yi_permission::ReadGate::new(&yi_permission::CatastrophicContext::detect(checkout));
+    let judged = gate.judge_read(path, walls).and_then(|()| regular(path));
+    let opened = judged.and_then(|()| gate.open(path, walls));
     match opened.and_then(std::io::read_to_string) {
         Ok(raw) => Ok(yi_tools::hashline::normalize::normalize_to_lf(
             yi_tools::hashline::normalize::strip_bom(&raw).text,
         )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(FetchError::NotFound {
+        Err(error) => Err(opened_error(url, path, error)),
+    }
+}
+
+/// Incident: opening a named pipe waits for a writer, so one `read` of it held its thread for good.
+fn regular(path: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is not a regular file (a pipe, socket, device or folder), and opening one can \
+                 wait forever; a read opens files and lists folders",
+                path.display()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn opened_error(url: &Url, path: &Path, error: std::io::Error) -> FetchError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => FetchError::NotFound {
             url: url.to_string(),
             what: path.display().to_string(),
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            Err(FetchError::Denied {
-                url: url.to_string(),
-                refusal: error.to_string(),
-            })
-        }
-        Err(error) => Err(FetchError::Backend {
+        },
+        std::io::ErrorKind::PermissionDenied => FetchError::Denied {
+            url: url.to_string(),
+            refusal: error.to_string(),
+        },
+        std::io::ErrorKind::InvalidInput => FetchError::BadAddress {
+            url: url.to_string(),
+            detail: error.to_string(),
+        },
+        _ => FetchError::Backend {
             url: url.to_string(),
             message: error.to_string(),
-        }),
+        },
     }
 }
 

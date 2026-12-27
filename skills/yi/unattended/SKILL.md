@@ -69,6 +69,13 @@ Add a check when you find a requirement, never remove one to make the count look
 call `verify()` again after every fix. Run commands through `bash -lc` from the directory the text
 names, so they see what a fresh grader shell sees, not your session's variables.
 
+## A blocker with nobody to ask
+
+A red check you did not cause, a broken tool or a refusal from Yi itself
+does not wait for a person here. Read `yi://skills/unblock`: the fix goes
+up as a draft pull request in its own change, the item is blocked
+`on external` naming it, and the rest of the task carries on.
+
 ## Time
 
 The run has a deadline. Spend the first part reading and listing, and keep the last tenth for a

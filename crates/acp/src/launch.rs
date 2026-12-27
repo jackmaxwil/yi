@@ -30,6 +30,7 @@ impl AcpState {
         let admitted = (self.admit)(words.as_ref()).map_err(|why| (INVALID_PARAMS, said(why)))?;
         let name = words.as_ref().and_then(|words| words.name.as_ref());
         self.name_free(name)?;
+        let defaults = (self.defaults)().map_err(|error| (INTERNAL_ERROR, error))?;
         let creating = yi_types::trace::span("acp.repo_create");
         let store = self
             .repo
@@ -44,24 +45,17 @@ impl AcpState {
         if let Some(words) = words {
             self.launched.insert(id, words);
         }
-        let Some(defaults) = (self.defaults)() else {
-            let session_id = self
-                .attach(&store)
-                .map_err(|error| (INTERNAL_ERROR, error))?;
-            self.lend_new(&session_id, lent)?;
-            self.emit_servers_notice(&session_id, params);
-            return Ok(json!(self.session_result(&session_id)));
-        };
-        let options = crate::options_for(
-            &defaults.model,
-            defaults.model.clamp_effort(defaults.effort),
-            crate::mode_value(Some(defaults.mode)),
-        );
         let session_id = self.attach_later(&store);
         self.lend_new(&session_id, lent)?;
-        self.emit_servers_notice(&session_id, params);
+        self.emit_start_notices(&session_id, params);
         let mut result = self.session_result(&session_id);
-        result.config_options = options;
+        if let Some(defaults) = defaults {
+            result.config_options = crate::update::options_for(
+                &defaults.model,
+                defaults.model.clamp_effort(defaults.effort),
+                crate::update::mode_value(Some(defaults.mode)),
+            );
+        }
         Ok(json!(result))
     }
 
@@ -73,6 +67,14 @@ impl AcpState {
         self.replay_to = Some(id.clone());
         let resumed = self.handle("session/resume", params);
         self.replay_to = None;
+        // Invariant: said after the replay, which a pane redraws from, so the pane keeps it.
+        if let Ok(session) = Self::session_id(params)
+            && resumed.is_ok()
+            && let Some(said) = self.reloaded.remove(&session)
+        {
+            let said = crate::update::notice(said);
+            (self.sink)(&crate::update::update_notification(&session, said));
+        }
         resumed
     }
 

@@ -7,9 +7,9 @@ use yd_ui::states::status::Words;
 pub const WORDS: Words = Words {
     loading: said("Loading the agents", "", None),
     empty: said(
-        "No agents in this thread",
-        "Agents the thread starts show here.",
-        None,
+        "This chat hasn't started any agents",
+        "Ask Yi to start one for a task, and it shows here.",
+        Some(crate::starts::START_AGENT),
     ),
     offline: said(
         "The agents cannot be reached",

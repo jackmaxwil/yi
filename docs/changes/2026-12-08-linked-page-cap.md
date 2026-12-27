@@ -1,4 +1,5 @@
 ---
+version: 0.1356.0
 issue: Refs #2481
 raise: crate browser +2, crate console +32, tests +23
 ---

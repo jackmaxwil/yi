@@ -85,12 +85,21 @@ impl Default for Rewrite {
 }
 
 impl Rewrite {
+    #[cfg(test)]
     pub(crate) fn ready(start: RewriteLength) -> Self {
-        Self {
-            available: true,
-            position: Some(start),
-            ..Self::default()
-        }
+        let mut control = Self::default();
+        control.learn(start);
+        control
+    }
+
+    /// Follows the session's length without resetting how far the draft is or its in-flight call.
+    pub(crate) fn learn(&mut self, start: RewriteLength) {
+        self.available = true;
+        self.position = Some(start);
+    }
+
+    pub(crate) fn position(&self) -> Option<RewriteLength> {
+        self.position
     }
 
     fn kind(&self) -> Kind {
@@ -471,5 +480,19 @@ mod tests {
             "nor is a working one"
         );
         Ok(())
+    }
+
+    #[test]
+    fn learning_a_length_keeps_the_phase_and_a_running_call() {
+        let mut control = Rewrite::ready(RewriteLength::Medium);
+        assert_eq!(control.position(), Some(RewriteLength::Medium));
+        control.step(Event::Enter, "typed", true);
+        control.learn(RewriteLength::Long);
+        assert_eq!(control.position(), Some(RewriteLength::Long));
+        assert_eq!(
+            control.asking().map(|(ask, _)| ask),
+            Some(1),
+            "the call runs on"
+        );
     }
 }

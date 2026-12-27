@@ -21,6 +21,13 @@ pub enum Dot {
     Pause,
 }
 
+impl Dot {
+    /// The dots drawn in the need colour: what waits on the person.
+    pub fn needs_you(self) -> bool {
+        matches!(self, Dot::Need | Dot::Ask | Dot::Pause)
+    }
+}
+
 /// A colour role: what a colour means, never which colour it is (record 1.1.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

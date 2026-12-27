@@ -2,7 +2,7 @@
 //! the Mac menus group them. Matching, hints, the help sheet and the Keys settings read it.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::command::table::{Command, Commands, MENUS, keycap, normal};
 use crate::ids::{CommandId, SettingKey};
@@ -10,7 +10,7 @@ use crate::settings::schema::{Control, Setting, SettingValue, Store};
 use crate::settings::store::Settings;
 
 /// A setting under this prefix and a command's id is the user's key for it.
-const PREFIX: &str = "keys.";
+pub const PREFIX: &str = "keys.";
 /// Where a command that names no menu is listed.
 const OTHER: &str = "More";
 /// What the user writes to leave a command with no key.
@@ -58,8 +58,15 @@ impl Map {
     pub fn new(commands: &Commands, settings: &Settings, valid: impl Fn(&str) -> bool) -> Self {
         let mut seen = BTreeSet::new();
         let mut map = Self::default();
+        // Incident: a scan of every setting per command, six maps a view run, was a tenth of it.
+        let mut users = BTreeMap::new();
+        for row in &settings.rows {
+            if let Some(id) = row.key.as_str().strip_prefix(PREFIX) {
+                users.entry(id).or_insert_with(|| row.effective());
+            }
+        }
         for command in commands.iter().filter(|command| seen.insert(command.id)) {
-            let asked = settings.value(setting_key(command.id).as_str());
+            let asked = users.get(command.id.0).copied().flatten();
             let asked = match asked {
                 Some(SettingValue::Text(text)) => Some(text.trim()),
                 _ => None,

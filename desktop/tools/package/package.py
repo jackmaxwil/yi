@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Lay out target/package/Yi Desktop.app from the dist build and prove it starts headless.
 
-Usage: package.py [--no-build] [--check-only]. The bundle holds the build without the headless
-`tooling` feature; the dry run uses a tooling build of the same source kept beside the bundle
-(target/package/yi-desktop-tooling), never inside it. Stops at an unsigned bundle: no signing,
+Usage: package.py [--no-build] [--check-only] [--binary PATH]. The bundle holds the build without
+the headless `tooling` feature; the dry run uses a tooling build of the same source kept beside the
+bundle (target/package/yi-desktop-tooling), never inside it. Stops at an unsigned bundle: no signing,
 no notarising, no upload, no install. Exit 0 when the tooling build, run from inside the bundle
-folder, draws a scene.
+folder, draws a scene. `--binary` lays the bundle out around a build made elsewhere, such as the
+release's cross build on Linux, which this host cannot run, so it skips the dry run.
 """
 
 import argparse
@@ -14,8 +15,8 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import re
 import tempfile
-import tomllib
 from pathlib import Path
 
 from bundle import BUNDLE, EXE, ID, NAME, ROOT, read_info
@@ -35,8 +36,11 @@ Until then macOS shows its unidentified-developer warning on first open."""
 
 
 def version():
-    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
-    return manifest["workspace"]["package"]["version"]
+    """Yi's version, the one the app's build script compiles in and `yi update` compares."""
+    found = re.search(r"^version:\s*(\S+)", (ROOT.parent / "docs/ARCHITECTURE.md").read_text(), re.M)
+    if not found:
+        sys.exit("package: docs/ARCHITECTURE.md has no `version:` line")
+    return found.group(1)
 
 
 def plist():
@@ -52,12 +56,12 @@ def plist():
     )
 
 
-def lay_out():
+def lay_out(built=BUILT):
     if BUNDLE.exists():
         shutil.rmtree(BUNDLE)
     (BUNDLE / "Contents/MacOS").mkdir(parents=True)
     (BUNDLE / "Contents/Resources").mkdir()
-    shutil.copy2(BUILT, BUNDLE / "Contents/MacOS" / EXE)
+    shutil.copy2(built, BUNDLE / "Contents/MacOS" / EXE)
     data = plist()
     icon = ROOT / "assets/icon.icns"
     if icon.is_file():
@@ -98,7 +102,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--binary", type=Path)
     args = parser.parse_args()
+    if args.binary:
+        lay_out(args.binary)
+        print(f"package: {BUNDLE} laid out around {args.binary}, which was not run here")
+        return 0
     if not args.check_only:
         if not args.no_build:
             build = ["cargo", "build", "--profile", "dist", "-p", EXE]

@@ -427,7 +427,7 @@ fn a_model_list_with_zero_limits_uses_catalog_defaults() -> TestResult {
 fn a_discovery_get_goes_through_https_proxy() -> TestResult {
     let (port, seen) = fake_gateway()?;
     let providers = json!({"localgw": {
-        "baseUrl": "http://127.0.0.1:9/v1",
+        "baseUrl": "http://gateway.invalid/v1",
         "apiKey": "sk-placeholder", "models": []}});
     let home = Home::new("discover-proxy-ok", &providers)?;
     let proxy = format!("http://127.0.0.1:{port}");

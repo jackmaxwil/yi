@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use yi_runtime::{AgentSession, PermissionMode, gate::mode_label, pickable_models_cached};
 
 use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Map, Value};
@@ -30,6 +31,62 @@ pub fn extension<K: Into<String>>(
             .map(|(key, value)| (key.into(), value))
             .collect(),
     ))
+}
+
+pub(crate) fn mode_value(mode: Option<PermissionMode>) -> &'static str {
+    mode.map_or("ask", mode_label)
+}
+
+pub(crate) fn config_options(session: &AgentSession) -> Vec<acp::SessionConfigOption> {
+    options_for(
+        &session.model(),
+        session.effort(),
+        mode_value(session.permission_broker().map(|broker| broker.mode())),
+    )
+}
+
+pub(crate) fn options_for(
+    model: &yi_types::model::Model,
+    effort: yi_types::model::Effort,
+    mode: &str,
+) -> Vec<acp::SessionConfigOption> {
+    let choice = |value: String, name: String| acp::SessionConfigSelectOption::new(value, name);
+    let mut offered = pickable_models_cached(model);
+    if offered.is_empty() {
+        offered.push(model.clone());
+    }
+    let models: Vec<_> = offered
+        .iter()
+        .map(|candidate| {
+            let value = format!("{}/{}", candidate.provider, candidate.id);
+            choice(value, candidate.name.clone())
+        })
+        .collect();
+    let modes: Vec<_> = ["ask", "auto", "yolo", "noclip"]
+        .iter()
+        .map(|mode| choice((*mode).to_owned(), (*mode).to_owned()))
+        .collect();
+    let levels: Vec<_> = model
+        .supported_efforts()
+        .iter()
+        .map(|level| choice(level.to_string(), level.to_string()))
+        .collect();
+    let select = acp::SessionConfigOption::select;
+    vec![
+        select(
+            "model",
+            "Model",
+            format!("{}/{}", model.provider, model.id),
+            models,
+        ),
+        select(
+            "thought_level",
+            "Thinking level",
+            effort.to_string(),
+            levels,
+        ),
+        select("mode", "Permission mode", mode.to_owned(), modes),
+    ]
 }
 
 pub fn yi(update: &AcpYiUpdate<'_>) -> acp::SessionUpdate {
@@ -114,6 +171,10 @@ pub fn plan_progress_update(plan: Option<AcpPlanProgress>) -> acp::SessionUpdate
     }))
 }
 
+pub fn draft_changed(notice: yi_types::draft::AcpDraftChanged) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::DraftChanged(notice))
+}
+
 pub fn workdir_update(cwd: String, lane: Option<String>) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::Workdir(AcpWorkdirUpdate {
         cwd,
@@ -178,6 +239,10 @@ pub struct ReplayFrame<'a> {
 /// Invariant: totals that do not encode are left out, as the old builder left them out.
 pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
     let encodes = |stats: &&_| serde_json::to_writer(std::io::sink(), stats).is_ok();
+    let mut extra = Map::new();
+    if !frame.last {
+        extra.insert("last".to_owned(), Value::Bool(false));
+    }
     yi(&AcpYiUpdate::Replay(Box::new(AcpReplay {
         child_id: frame.child.cloned(),
         context_window: frame.context_window,
@@ -189,7 +254,7 @@ pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
         replayed_to: frame.replayed_to,
         stats: frame.stats.filter(|_| frame.last).filter(encodes).cloned(),
         todos: frame.todos.cloned(),
-        extra: Map::new(),
+        extra,
     })))
 }
 
@@ -252,6 +317,7 @@ pub struct PendingPrompt {
     pub schema: Option<Arc<yi_runtime::schema::Schema>>,
     /// Sent through `_yi/queue`: a cancel or `_yi/unqueue` drops it by this id.
     pub queued: bool,
+    pub request_id: Option<yi_types::acp::PromptRequestId>,
 }
 
 pub type PendingPrompts = Arc<Mutex<Vec<PendingPrompt>>>;

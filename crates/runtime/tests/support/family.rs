@@ -78,6 +78,9 @@ pub struct Family {
     pub unplugged: Arc<std::sync::atomic::AtomicBool>,
     pub events: tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>,
     pub scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>>,
+    pub hold: Arc<yi_runtime::provider::FauxHold>,
+    /// The dollars of every reply billed to the parent, in order.
+    pub billed: Arc<Mutex<Vec<f64>>>,
 }
 
 /// How many usage rows the store booked under a cause `wanted` accepts.
@@ -192,8 +195,12 @@ fn family_build(
     let built: Arc<Mutex<Vec<Built>>> = Arc::default();
     let scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>> = Arc::default();
     let queued = Arc::clone(&scripts);
+    let hold_stream = Arc::new(yi_runtime::provider::FauxHold::default());
+    let hold_child = Arc::clone(&hold_stream);
     let notices: Arc<Mutex<Vec<String>>> = Arc::default();
     let (seen, told, journal) = (Arc::clone(&built), Arc::clone(&notices), store.clone());
+    let billed: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let bill = Arc::clone(&billed);
     let unplugged = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let plug = Arc::clone(&unplugged);
     let (events, _keep) = tokio::sync::broadcast::channel(256);
@@ -219,7 +226,9 @@ fn family_build(
                     read_timeout_secs: build.model.read_timeout_secs,
                 });
             }
-            let provider = Arc::new(ProviderStream::new(None));
+            let mut provider = ProviderStream::new(None);
+            provider.faux_hold = Arc::clone(&hold_child);
+            let provider = Arc::new(provider);
             let scripted = queued.lock().ok().and_then(|mut queue| queue.pop_front());
             let tools = hold.is_some() || scripted.is_some();
             let script = match scripted {
@@ -254,7 +263,11 @@ fn family_build(
         events: events.clone(),
         parent_messages: Arc::new(Vec::new),
         report: Arc::new(|_message, _| {}),
-        attribute: Arc::new(|_usage| {}),
+        attribute: Arc::new(move |usage| {
+            if let Ok(mut billed) = bill.lock() {
+                billed.push(usage.cost.total.as_f64().unwrap_or(0.0));
+            }
+        }),
         store: Arc::new(move || {
             (!plug.load(std::sync::atomic::Ordering::SeqCst)).then(|| journal.clone())
         }),
@@ -262,6 +275,8 @@ fn family_build(
     }));
     Family {
         scripts,
+        hold: hold_stream,
+        billed,
         host,
         built,
         notices,
@@ -287,6 +302,23 @@ impl Family {
         };
         let entries = yi_session::lock_session(&self.store).find_entries(&query);
         entries
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                yi_types::entry::Entry::Custom { data, .. } => serde_json::from_value(data?).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn extensions(&self) -> Vec<yi_types::lease::LeaseExtension> {
+        let query = yi_session::EntryQuery {
+            custom_type: Some("lease_extended".to_owned()),
+            order: yi_session::EntryOrder::OldestFirst,
+            ..yi_session::EntryQuery::default()
+        };
+        yi_session::lock_session(&self.store)
+            .find_entries(&query)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| match entry {
@@ -356,6 +388,16 @@ pub fn real_git() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
 /// `script` as `<dir>/git` ahead of the real git on `PATH`, which it execs afterwards. nextest
 /// gives each test its own process, so the shim reaches no other test.
 pub fn shim_git(dir: &Path, script: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let path = stand_in_git(dir, script)?;
+    unsafe { std::env::set_var("PATH", path) };
+    Ok(())
+}
+
+/// Writes that git and gives the `PATH` it is first on.
+pub fn stand_in_git(
+    dir: &Path,
+    script: &str,
+) -> Result<std::ffi::OsString, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
     let real = real_git()?;
     std::fs::create_dir_all(dir)?;
@@ -364,7 +406,7 @@ pub fn shim_git(dir: &Path, script: &str) -> Result<(), Box<dyn std::error::Erro
     std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::var_os("PATH").ok_or("no PATH")?;
     let first = std::iter::once(dir.to_path_buf());
-    let joined = std::env::join_paths(first.chain(std::env::split_paths(&path)))?;
-    unsafe { std::env::set_var("PATH", joined) };
-    Ok(())
+    Ok(std::env::join_paths(
+        first.chain(std::env::split_paths(&path)),
+    )?)
 }

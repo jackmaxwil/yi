@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{CHANGES, FILES, FeedEvent, LSP, OPEN_FILES, SourceCmd};
+use yd_core::grid::step::{GridMsg, step};
+use yd_core::grid::windows::Windows;
 use yd_core::ids::{PaneId, RowId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
@@ -16,8 +18,9 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::pointed::handoff;
 use yd_core::reduce::state::{Link, Wire};
 use yd_core::reduce::step::commands::{CLOSE, OPEN};
-use yd_core::reduce::threads::Thread;
+use yd_core::reduce::threads::{Thread, listed_order};
 use yd_core::row::{Rows, Value};
+use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 
 use crate::term::view::state::Shells;
@@ -57,6 +60,8 @@ pub struct Shown {
     fresh: BTreeMap<WindowId, Fresh>,
     /// The folder each window's New chat was pointed at, while it shows.
     chosen: BTreeMap<WindowId, String>,
+    /// Why New chat did not start a thread, in the server's words, until New chat changes.
+    refused: BTreeMap<WindowId, String>,
     /// The checkout git named for a thread the server never said worked in one. Kept, since
     /// the git source drops its rows each time it is pointed at another folder.
     lanes: BTreeMap<ThreadId, String>,
@@ -88,6 +93,7 @@ fn set_fresh(win: &mut Win, to: impl FnOnce(&Wire) -> Option<Fresh>) -> bool {
     let Some(shown) = hub.panes.get_mut::<Shown>(None) else {
         return false;
     };
+    shown.refused.remove(&window);
     match to {
         Some(fresh) => shown.fresh.insert(window, fresh).is_some(),
         None => {
@@ -102,6 +108,13 @@ pub fn start(win: &mut Win) {
     set_fresh(win, |_| Some(Fresh::Open));
 }
 
+/// Shows New chat in `window` before any window runs, as a scene sets it.
+pub fn start_in(hub: &mut Hub, window: WindowId) {
+    if let Some(shown) = hub.panes.get_mut::<Shown>(None) {
+        shown.fresh.insert(window, Fresh::Open);
+    }
+}
+
 /// Shows New chat in this window, its thread to start in `folder`.
 pub fn choose(win: &mut Win, folder: String) {
     start(win);
@@ -112,6 +125,21 @@ pub fn choose(win: &mut Win, folder: String) {
     {
         shown.chosen.insert(win.window, folder);
     }
+}
+
+/// Says in New chat why a send did nothing; the next change of New chat takes it away.
+pub fn refuse(win: &mut Win, said: String) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(shown) = hub.panes.get_mut::<Shown>(None)
+    {
+        shown.refused.insert(win.window, said);
+    }
+}
+
+/// What New chat in `window` says of the send that did nothing, if one did not.
+pub fn refusal(hub: &Hub, window: WindowId) -> Option<&str> {
+    let shown = hub.panes.get::<Shown>(None)?;
+    shown.refused.get(&window).map(String::as_str)
 }
 
 /// The folder New chat in `window` was pointed at, if one was chosen.
@@ -153,12 +181,20 @@ fn made(win: &mut Win) {
         return;
     };
     if let Some(born) = model.wire.born(ticket) {
-        shown.picked.insert(window, born.id.clone());
+        let thread = born.id.clone();
+        shown.picked.insert(window, thread.clone());
         shown.fresh.remove(&window);
         shown.chosen.remove(&window);
-    } else if model.wire.failed(ticket).is_some()
+        // The panes opened beside New chat are this session's; the next New chat has none.
+        step(&mut model.grid, GridMsg::Born { window, thread });
+    } else if let Some(failure) = model.wire.failed(ticket)
         && let Some(Fresh::Sent { pane, words, .. }) = shown.fresh.insert(window, Fresh::Open)
     {
+        let said = match &failure.why {
+            Refusal::Server { message, .. } => message.clone(),
+            other => other.to_string(),
+        };
+        shown.refused.insert(window, said);
         drop(hub);
         win.edits.insert(field(pane, DRAFT), TextEdit::new(&words));
     }
@@ -166,21 +202,34 @@ fn made(win: &mut Win) {
 
 /// The listed threads that hang under no other listed thread, in list order.
 pub fn roots(wire: &Wire) -> Vec<&Thread> {
-    let top = |thread: &&Thread| {
-        let parent = thread.forked_from.as_ref();
-        parent.is_none_or(|id| !wire.threads.contains_key(id))
-    };
-    wire.listed().into_iter().filter(top).collect()
+    wire.listed().into_iter().filter(|t| top(wire, t)).collect()
 }
 
-/// The thread `window` shows: the one picked there, else the first the list shows.
+/// Whether `thread` hangs under no other listed thread.
+fn top(wire: &Wire, thread: &Thread) -> bool {
+    let parent = thread.forked_from.as_ref();
+    parent.is_none_or(|id| !wire.threads.contains_key(id))
+}
+
+/// The root thread worked in last: a pin heads the list, never what a window opens. Found
+/// without sorting every thread; `min_by` keeps the first of equals in list order.
+fn newest(wire: &Wire) -> Option<&Thread> {
+    let tops = wire.threads.values().filter(|t| top(wire, t));
+    tops.min_by(|a, b| {
+        b.last_activity
+            .cmp(&a.last_activity)
+            .then_with(|| listed_order(a, b))
+    })
+}
+
+/// The thread `window` shows: the one picked there, else the newest.
 pub fn thread(hub: &Hub, window: WindowId) -> Option<&Thread> {
     let wire = &hub.model.wire;
     let shown = hub.panes.get::<Shown>(None);
     let picked = shown.and_then(|shown| shown.picked.get(&window));
     picked
         .and_then(|id| wire.threads.get(id))
-        .or_else(|| roots(wire).into_iter().next())
+        .or_else(|| newest(wire))
 }
 
 /// The thread `pane` shows: its window's, or the first window's for a pane drawn alone.
@@ -239,7 +288,7 @@ pub fn in_project(hub: &Hub, thread: &ThreadId) -> bool {
 }
 
 /// The folder the Files, Changes and Code panes read for `thread`.
-fn panes_in<'a>(hub: &'a Hub, thread: &'a Thread) -> &'a str {
+pub fn panes_in<'a>(hub: &'a Hub, thread: &'a Thread) -> &'a str {
     match in_project(hub, &thread.id) {
         true => thread.cwd.as_str(),
         false => works_in(hub, thread),
@@ -279,13 +328,13 @@ pub fn remember(hub: &mut Hub, thread: ThreadId, path: String) {
     }
 }
 
-/// Incident: Yi tells only the client attached as a session attaches that it works in a
-/// checkout of its own (`_yi/workdir`), so a second client reads it off git.
+/// Incident: Yi told only the client attached as a session attached that it works in a checkout
+/// of its own (`_yi/workdir`); a host that still does leaves a second client to read it off git.
 fn learn(hub: &mut Hub, window: WindowId) {
     let Hub { model, panes, .. } = hub;
     let picked = panes.get::<Shown>(None).and_then(|s| s.picked.get(&window));
     let thread = picked.and_then(|id| model.wire.threads.get(id));
-    let Some(thread) = thread.or_else(|| roots(&model.wire).into_iter().next()) else {
+    let Some(thread) = thread.or_else(|| newest(&model.wire)) else {
         return;
     };
     let row = RowId::new(["worktree:", &thread.branch()].concat());
@@ -301,6 +350,12 @@ fn learn(hub: &mut Hub, window: WindowId) {
     if let Some(shown) = panes.get_mut::<Shown>(None) {
         shown.lanes.insert(thread.id.clone(), path.to_owned());
     }
+}
+
+/// Whether `pane` is one of `window`'s, drawn or not. Incident: a Terminal pane out of sight in
+/// the thread switched to kept the shells of the one left, and a blank one took their place.
+fn holds(grid: &Windows, window: WindowId, pane: PaneId) -> bool {
+    grid.window_of(pane).or(grid.home_of(pane)) == Some(window)
 }
 
 /// Gives this window's Terminal panes the shells of `to` and parks the ones they hold, still
@@ -319,7 +374,7 @@ fn hand_over(win: &mut Win, to: Option<ThreadId>) -> bool {
     // A hand-off's shell belongs to its command, not to the thread the window shows.
     let mine = |pane: &&yd_core::grid::windows::Pane| {
         pane.kind == PaneKind::Terminal
-            && model.grid.window_of(pane.id) == Some(window)
+            && holds(&model.grid, window, pane.id)
             && handoff::of_pane(model, pane.id).is_none()
     };
     let mut took = false;
@@ -356,7 +411,7 @@ pub fn restart_shells(win: &mut Win, folder: Option<&str>) {
     let Hub { model, panes, .. } = &mut *hub;
     let mine = |pane: &&yd_core::grid::windows::Pane| {
         pane.kind == PaneKind::Terminal
-            && model.grid.window_of(pane.id) == Some(window)
+            && holds(&model.grid, window, pane.id)
             && handoff::of_pane(model, pane.id).is_none()
     };
     let mut hung = Vec::new();
@@ -442,6 +497,11 @@ pub fn sync(win: &mut Win) -> bool {
         }
     }
     if was.folder != now.folder && !now.folder.is_empty() {
+        // Another folder's files and changes are not this one's: they go before its own come.
+        let others = [FILES, CHANGES].iter().filter(|_| !was.folder.is_empty());
+        for feed in others.copied() {
+            dispatch(win, Msg::Feed(feed, FeedEvent::Reset(Vec::new())));
+        }
         for feed in [FILES, CHANGES, LSP] {
             let root = SourceCmd::Root(PathBuf::from(&now.folder));
             dispatch(win, Msg::Source(feed, root));
@@ -467,7 +527,9 @@ mod tests {
     use std::rc::Rc;
 
     use yd_core::feed::FeedEvent;
-    use yd_core::msg::{Effect, step};
+    use yd_core::ids::Millis;
+    use yd_core::msg::Effect;
+    use yd_core::pane::PaneKind;
     use yd_core::reduce::step::commands::NEW;
     use yd_core::row::Row;
     use yd_core::wire::replay::{play, play_line};
@@ -493,6 +555,50 @@ mod tests {
             !fresh(&hub, WINDOW),
             "up, and no list yet: no thread is not yet known"
         );
+        Ok(())
+    }
+
+    /// Dies when the fast fallback differs from the newest root found by sorting the list.
+    #[test]
+    fn the_fallback_thread_is_the_newest_root_the_list_shows() -> Result<(), Box<dyn Error>> {
+        let mut wire = Wire::default();
+        // Two pins with one stamp, a fork whose parent is listed, and unpinned ties.
+        let rows = [
+            ("a", None, 50, None),
+            ("b", Some(7), 10, None),
+            ("c", Some(7), 90, None),
+            ("d", Some(3), 5, Some("a")),
+            ("e", None, 50, None),
+            ("f", None, 99, Some("gone")),
+        ];
+        let check = |wire: &Wire| {
+            let slow = roots(wire)
+                .into_iter()
+                .min_by_key(|t| std::cmp::Reverse(t.last_activity));
+            assert_eq!(
+                newest(wire).map(|t| t.id.clone()),
+                slow.map(|t| t.id.clone())
+            );
+        };
+        for (id, pinned, active, fork) in rows {
+            let mut thread = Thread::new(ThreadId::new(id));
+            thread.pinned = pinned.map(Millis);
+            thread.last_activity = Millis(active);
+            thread.forked_from = fork.map(ThreadId::new);
+            wire.threads.insert(thread.id.clone(), thread);
+            check(&wire);
+        }
+        assert_eq!(newest(&wire).map(|t| t.id.as_str()), Some("f"));
+        for thread in wire.threads.values_mut() {
+            thread.pinned = None;
+        }
+        check(&wire);
+        assert_eq!(newest(&wire).map(|t| t.id.as_str()), Some("f"));
+        for gone in ["f", "c"] {
+            wire.threads.remove(&ThreadId::new(gone));
+        }
+        check(&wire);
+        assert_eq!(newest(&wire).map(|t| t.id.as_str()), Some("a"));
         Ok(())
     }
 
@@ -573,7 +679,7 @@ mod tests {
         let id = thread(&hub, WINDOW).ok_or("no thread")?.id.clone();
         let row = Row::new(format!("worktree:yi/{}", id.as_str())).text("path", LANE);
         let row = row.cell("changed", Value::Flag(changed));
-        step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Upsert(row)));
+        yd_core::msg::step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Upsert(row)));
         drop(hub);
         asked.borrow_mut().clear();
         Ok((win, asked))
@@ -589,7 +695,7 @@ mod tests {
         assert_eq!(roots_sent(&asked), roots);
         // The git source reads the checkout afresh and its rows go a moment: the thread stays.
         let reset = Msg::Feed(CHANGES, FeedEvent::Reset(Vec::new()));
-        step(&mut win.hub.try_borrow_mut()?.model, reset);
+        yd_core::msg::step(&mut win.hub.try_borrow_mut()?.model, reset);
         asked.borrow_mut().clear();
         assert!(!sync(&mut win), "nothing is pointed back at the project");
         assert_eq!(roots_sent(&asked), []);
@@ -733,6 +839,69 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a panel opened beside New chat gone, or in New chat still, once its words are
+    /// a session.
+    #[test]
+    fn the_panes_opened_in_new_chat_are_the_sessions_it_becomes() -> Result<(), Box<dyn Error>> {
+        let (mut win, asked) = window()?;
+        let (window, kind) = (WINDOW, PaneKind::Trace);
+        let show = GridMsg::Show {
+            window,
+            saved: "chat",
+        };
+        for change in [show, GridMsg::Open { window, kind }] {
+            step(&mut win.hub.try_borrow_mut()?.model.grid, change);
+        }
+        let open_in = |win: &Win, thread: Option<&ThreadId>| -> Result<bool, Box<dyn Error>> {
+            let hub = win.hub.try_borrow()?;
+            let mut panes = hub.model.grid.panes.iter();
+            let pane = panes.find(|pane| pane.kind == kind).ok_or("no pane")?;
+            Ok(pane.scope.holds(thread))
+        };
+        assert!(open_in(&win, None)?, "opened in New chat");
+        let id = send_new(&mut win, &asked)?;
+        let made = r#"{"sessionId":"zzz-ours"}"#;
+        answer(
+            &win,
+            &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{made}}}"#),
+        )?;
+        sync(&mut win);
+        assert!(open_in(&win, Some(&ThreadId::new("zzz-ours")))?);
+        assert!(!open_in(&win, None)?, "the next New chat has none");
+        Ok(())
+    }
+
+    /// Dies with the last session's changes and files on screen under another folder's.
+    #[test]
+    fn another_folders_files_and_changes_go_as_the_session_does() -> Result<(), Box<dyn Error>> {
+        let (mut win, _) = window()?;
+        sync(&mut win);
+        let other = {
+            let hub = win.hub.try_borrow()?;
+            let shown = thread(&hub, WINDOW).ok_or("no thread")?;
+            let folder = works_in(&hub, shown);
+            let elsewhere = |thread: &&Thread| works_in(&hub, thread) != folder;
+            let mut threads = hub.model.wire.threads.values();
+            threads.find(elsewhere).map(|thread| thread.id.clone())
+        };
+        for feed in [FILES, CHANGES] {
+            let row = FeedEvent::Upsert(Row::new("src/a.rs"));
+            dispatch(&mut win, Msg::Feed(feed, row));
+        }
+        assert!(!sync(&mut win), "the same session keeps them");
+        let rows = |win: &Win| -> Result<Vec<usize>, Box<dyn Error>> {
+            use yd_core::row::Rows;
+            let hub = win.hub.try_borrow()?;
+            let rows = |feed| hub.model.tables.get(feed).map_or(0, Rows::len);
+            Ok([FILES, CHANGES].map(rows).to_vec())
+        };
+        assert_eq!(rows(&win)?, [1, 1]);
+        show(&mut win, other.ok_or("every thread is in one folder")?);
+        sync(&mut win);
+        assert_eq!(rows(&win)?, [0, 0]);
+        Ok(())
+    }
+
     #[test]
     fn a_refused_new_chat_stays_open_with_its_words_back() -> Result<(), Box<dyn Error>> {
         let (mut win, asked) = window()?;
@@ -761,6 +930,30 @@ mod tests {
             Some(Some(Fresh::Open)),
             "a second send is not waited on as the first"
         );
+        let hub = win.hub.try_borrow()?;
+        assert_eq!(
+            refusal(&hub, WINDOW),
+            Some("no model"),
+            "the server's words"
+        );
+        Ok(())
+    }
+
+    /// Dies with a window that picked nothing opening a pinned thread, the Pinned group's
+    /// first, over the thread worked in last.
+    #[test]
+    fn a_window_that_picked_nothing_shows_the_newest_thread_pinned_or_not()
+    -> Result<(), Box<dyn Error>> {
+        let (win, _) = window()?;
+        let mut hub = win.hub.try_borrow_mut()?;
+        let listed = hub.model.wire.listed();
+        let newest = listed.first().ok_or("no thread")?.id.clone();
+        let oldest = listed.last().ok_or("no thread")?.id.clone();
+        assert_ne!(newest, oldest, "one thread only");
+        let pinned = hub.model.wire.threads.get_mut(&oldest).ok_or("no thread")?;
+        pinned.pinned = Some(yd_core::ids::Millis(1));
+        let shown = thread(&hub, WINDOW).map(|t| t.id.clone());
+        assert_eq!(shown, Some(newest));
         Ok(())
     }
 }

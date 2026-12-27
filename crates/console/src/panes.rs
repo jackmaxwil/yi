@@ -293,6 +293,17 @@ pub fn review_parts(
             Style::default().fg(theme.warning),
         ));
     }
+    let bringing = diff.map_or_else(Vec::new, |diff| {
+        crate::app::draft::settle::bring_rows(&diff.bring)
+    });
+    for (at, row) in bringing.into_iter().enumerate() {
+        let style = match at {
+            0 => Style::default().fg(theme.warning),
+            _ => Style::default().fg(theme.text),
+        };
+        let row = Line::styled(row, style);
+        head.extend(yi_tui::wrap::wrap_line(&row, width, ""));
+    }
     let selected = diff.map_or(0, |diff| diff.selected.min(patches.len().saturating_sub(1)));
     let shown = room.clamp(1, FILE_ROWS).min(patches.len().max(1));
     let first = selected
@@ -368,10 +379,8 @@ pub fn review_parts(
             theme,
         ));
     }
-    head.push(Line::styled(
-        "s scope · ↑/↓ file · w why each hunk · l land under the session's title",
-        theme.dim_style(),
-    ));
+    let keys = crate::app::draft::settle::review_keys(diff.map(|diff| &diff.bring));
+    head.push(Line::styled(keys, theme.dim_style()));
     let mut body: Vec<Line<'static>> = Vec::new();
     let mut heads = Vec::new();
     if patches.is_empty() {
@@ -577,7 +586,7 @@ fn looks_markdown(text: &str) -> bool {
 
 fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
     Line::styled(
-        format!("  […] {what} · {cap} · {next}"),
+        format!("  {CUT} {what} · {cap} · {next}"),
         theme.muted_style(),
     )
 }
@@ -597,6 +606,16 @@ fn cap_notice(noun: &str, cap: usize, tail: bool, total: usize, theme: &Theme) -
 
 fn cap_first(total: usize, cap: usize, tail: bool, full: bool) -> Option<usize> {
     (total > cap && !full).then(|| if tail { total.saturating_sub(cap) } else { 0 })
+}
+
+/// The mark a cut row leads with, in every notice the notebook writes.
+const CUT: &str = "[…]";
+
+/// Whether a drawn row says the notebook was cut there: the row a press answers.
+pub(crate) fn is_cut(row: &Line<'_>) -> bool {
+    row.spans
+        .iter()
+        .any(|span| span.content.trim_start().starts_with(CUT))
 }
 
 /// Invariant: the notice sits where the rows it counts were dropped, so a tail cut leads with it.

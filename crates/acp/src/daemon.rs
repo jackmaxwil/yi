@@ -6,28 +6,35 @@ use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
+use yi_runtime::slash::{daemon_ledger_path, read_daemon_ledger};
 use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
 use crate::method::params_of;
-use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
+use yi_types::acp_method::AcpPinParams;
 
+mod blank;
 mod client;
+pub(crate) use client::{error_frame, result_frame};
+mod feed;
 pub(crate) mod handover;
 mod host;
 mod lend;
 mod mail;
 mod manage;
+mod page;
 mod peer;
 mod pending;
+mod ps;
+mod pty;
+mod push;
 mod replay;
-use client::spawn_client;
+use client::{Origin, spawn_client};
 mod settings;
 mod show;
 mod turns;
 use mail::SUPERVISOR;
 use turns::{opt_in, readers, without_turn};
-
 pub struct DaemonOptions {
     pub socket: PathBuf,
     /// Arguments forwarded to every worker after `acp` (model, session-dir,
@@ -43,15 +50,14 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
-    /// `serve --relay`: the relay this daemon dials and waits at, so paired laptops reach it.
-    pub relay: Option<String>,
+    pub relay: Option<crate::relay::Waits>,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a
 /// shell holding the variable, or any process the worker started, is a launcher.
 pub fn served_worker() -> bool {
     let named = std::env::var(yi_types::SERVED_WORKER_VAR).ok();
-    named.and_then(|pid| pid.parse::<u32>().ok()) == Some(std::os::unix::process::parent_id())
+    yi_runtime::fetch::is_served_worker(named.as_deref(), std::os::unix::process::parent_id())
 }
 
 pub(crate) type ClientId = u64;
@@ -59,7 +65,7 @@ pub(crate) type ClientId = u64;
 const CLIENT_QUEUE: usize = 4096;
 
 pub(crate) enum Input {
-    Client(ClientId, mpsc::Sender<String>),
+    Client(ClientId, mpsc::Sender<String>, Origin),
     ClientLine(ClientId, Value),
     ClientClosed(ClientId),
     WorkerLine(String, u64, Value, String),
@@ -69,8 +75,10 @@ pub(crate) enum Input {
     SwapTimeout(String, u64, crate::swap::Stage),
     Mail(Vec<Waiting>),
     Answer(ClientId, String),
+    PushDue(String, u64),
     Upgrade(handover::Trigger),
     Shutdown,
+    ShutdownNow,
 }
 
 /// Asks parked for a detached session; past this the worker is refused
@@ -88,9 +96,10 @@ struct ClientRequest {
     turns: Option<bool>,
     /// The session a prompt naming a schema went to: its run's record is its client's.
     schema: Option<String>,
+    /// The session a `session/close` unloaded, marked unloaded when the worker answers.
+    closes: Option<String>,
     lends: Option<Value>,
 }
-
 pub(crate) struct Worker {
     pub(crate) child: Child,
     pub(crate) stdin: ChildStdin,
@@ -174,10 +183,7 @@ impl SessionEntry {
         }
     }
 }
-
-fn ledger_path(socket: &std::path::Path) -> PathBuf {
-    socket.with_extension("ledger.json")
-}
+const PIN_USAGE: &str = "_yi/pin takes a sessionId and a bool pinned";
 
 pub fn stopped_marker(socket: &std::path::Path) -> PathBuf {
     socket.with_extension("stopped")
@@ -197,24 +203,10 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     if stopped_marker(socket).exists() {
         return None;
     }
-    let recorded = std::fs::read_to_string(invocation_marker(socket));
-    match recorded {
-        Ok(recorded) if flags.is_empty() => Some(recorded.lines().map(str::to_owned).collect()),
-        _ => Some(flags.to_vec()),
-    }
-}
-
-/// Invariant: the ledger is written whole through a rename (D118), so a reader sees one
-/// version or none; the read is bounded because the file is a peer's to grow.
-const LEDGER_MAX_BYTES: u64 = 1 << 20;
-
-pub fn read_ledger(socket: &std::path::Path) -> Option<DaemonLedger> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(ledger_path(socket))
-        .and_then(|file| file.take(LEDGER_MAX_BYTES).read_to_string(&mut text))
-        .ok()?;
-    serde_json::from_str::<DaemonLedger>(&text).ok()
+    let recorded = std::fs::read_to_string(invocation_marker(socket)).unwrap_or_default();
+    let kept = |flag: &&str| flags.is_empty() && *flag != "--noclip";
+    let kept = recorded.lines().filter(kept).map(str::to_owned);
+    Some(flags.iter().cloned().chain(kept).collect())
 }
 
 fn spawn_ledger_writer(
@@ -238,7 +230,7 @@ fn spawn_ledger_writer(
 }
 
 fn load_ledger(socket: &std::path::Path) -> HashMap<String, SessionEntry> {
-    read_ledger(socket)
+    read_daemon_ledger(socket)
         .map(|ledger| {
             ledger
                 .sessions
@@ -278,7 +270,8 @@ pub(crate) struct Supervisor {
     pub(crate) options: DaemonOptions,
     ledger: std::sync::mpsc::Sender<DaemonLedger>,
     pub(crate) workers: HashMap<String, Worker>,
-    clients: HashMap<ClientId, mpsc::Sender<String>>,
+    pub(crate) clients: HashMap<ClientId, mpsc::Sender<String>>,
+    origins: HashMap<ClientId, Origin>,
     pub(crate) sessions: HashMap<String, SessionEntry>,
     woken: HashSet<(String, String)>,
     requests: HashMap<u64, ClientRequest>,
@@ -293,26 +286,13 @@ pub(crate) struct Supervisor {
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
     peers: Option<peer::Peers>,
-}
-pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
-}
-
-pub(crate) fn result_frame(id: Value, result: Value) -> String {
-    crate::update::result_envelope(id, result).to_string()
+    shared: feed::Shared,
+    pushes: push::Pushes,
+    terminals: pty::Terminals,
+    blank: blank::Seen,
 }
 
 impl Supervisor {
-    /// A client that cannot keep up is dropped, never queued without bound; it heals on reconnect.
-    pub(crate) fn send_client(&self, client: ClientId, line: String) {
-        let Some(sink) = self.clients.get(&client) else {
-            return;
-        };
-        if let Err(mpsc::error::TrySendError::Full(_)) = sink.try_send(line) {
-            let _ = self.input.send(Input::ClientClosed(client));
-        }
-    }
-
     fn persist(&self) {
         let ledger = DaemonLedger {
             sessions: self
@@ -325,42 +305,47 @@ impl Supervisor {
         let _ = self.ledger.send(ledger);
     }
 
-    fn mark_seen(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
-        let Some(id) = id else { return };
-        let asked: AcpSeenParams = crate::method::parse(params_of(frame));
-        let _adopted = self.ensure_session(frame);
-        match self.sessions.get_mut(&asked.session_id) {
-            Some(entry) => {
-                entry.unseen = 0;
-                self.persist();
-                self.send_client(client, result_frame(id, crate::method::empty()));
-            }
-            None => self.send_client(client, error_frame(id, -32602, "unknown sessionId")),
-        }
-    }
-
-    /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one.
     fn pin(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let asked: AcpPinParams = crate::method::parse(params_of(frame));
-        let (Some(session_id), Some(pinned)) = (asked.session_id, asked.pinned) else {
-            let refused = error_frame(id, -32602, "_yi/pin takes a sessionId and a bool pinned");
-            return self.send_client(client, refused);
+        let answer = match asked.pinned {
+            Some(pinned) => self.set_pin(frame, Some(pinned)),
+            None => Err(PIN_USAGE),
         };
-        if pinned && let Some(cwd) = asked.cwd {
+        let frame = match answer {
+            Ok(at) => result_frame(id, crate::method::pin(at)),
+            Err(why) => error_frame(id, -32602, why),
+        };
+        self.send_client(client, frame);
+    }
+
+    /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one; `None`
+    /// flips the pin, which is what `/pin` asks. The answer is when it was pinned, if it is.
+    pub(crate) fn set_pin(
+        &mut self,
+        frame: &Value,
+        pinned: Option<bool>,
+    ) -> Result<Option<u64>, &'static str> {
+        let asked: AcpPinParams = crate::method::parse(params_of(frame));
+        let session_id = asked.session_id.ok_or(PIN_USAGE)?;
+        if pinned != Some(false)
+            && let Some(cwd) = asked.cwd
+        {
             self.sessions
                 .entry(session_id.clone())
                 .or_insert_with(|| SessionEntry::new(cwd, None));
         } else {
             let _adopted = self.ensure_session(frame);
         }
-        let Some(entry) = self.sessions.get_mut(&session_id) else {
-            return self.send_client(client, error_frame(id, -32602, "unknown sessionId"));
-        };
+        let entry = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or("unknown sessionId")?;
+        let pinned = pinned.unwrap_or(entry.pinned_ms.is_none());
         entry.pinned_ms = pinned.then(|| entry.pinned_ms.unwrap_or_else(now_ms));
-        let reply = crate::method::pin(entry.pinned_ms);
+        let at = entry.pinned_ms;
         self.persist();
-        self.send_client(client, result_frame(id, reply));
+        Ok(at)
     }
 
     async fn worker_for(&mut self, root: &str) -> Result<(), String> {
@@ -395,6 +380,7 @@ impl Supervisor {
                 .map(str::to_owned);
             let (turns, schema) = self.turn_asks(client, resumed.as_ref(), &mut frame);
             let lends = self.lend_through(client, &mut frame);
+            let closes = ps::closes_of(&frame);
             let request = ClientRequest {
                 client,
                 original,
@@ -403,6 +389,7 @@ impl Supervisor {
                 blocking: host::blocking_session(&frame),
                 turns,
                 schema,
+                closes,
                 lends,
             };
             self.requests.insert(rewritten, request);
@@ -444,6 +431,7 @@ impl Supervisor {
             }
             return;
         }
+        self.keep_worked(&method, &frame);
         match method.as_str() {
             "initialize" => {
                 let Some(id) = id else { return };
@@ -478,6 +466,9 @@ impl Supervisor {
                     }
                     return;
                 };
+                if method == "session/new" && self.refuses_missing(client, id.as_ref(), &root) {
+                    return;
+                }
                 if let Err(error) = self.worker_for(&root).await {
                     if let Some(id) = id {
                         self.send_client(client, error_frame(id, -32603, &error));
@@ -517,29 +508,29 @@ impl Supervisor {
                     self.forward_to_worker(&root, client, id, frame).await;
                     return;
                 }
-                let Some(id) = id else { return };
-                let list = crate::method::daemon_session_list(crate::method::daemon_listed(
-                    &self.sessions,
-                ));
-                self.send_client(client, result_frame(id, list));
+                self.send_list(client, id);
             }
-            "_yi/shutdown" => {
-                if let Some(id) = id {
-                    self.send_client(client, result_frame(id, crate::method::empty()));
-                }
-                let _ = std::fs::write(stopped_marker(&self.options.socket), b"");
-                let _ = self.input.send(Input::Shutdown);
-            }
+            "_yi/shutdown" | "_yi/ps" => self.control(client, id, &frame),
             "_yi/pending" => self.pending(client, id, &frame),
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
-            "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
+            verb if manage::VERBS.contains(&verb) => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
+            yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
+            yi_types::workspace::FOLDERS_METHOD => self.folders(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
-            "_yi/worker_replace" => self.replace(client, id, &frame).await,
-            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
+            "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
+            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &frame),
+            "_yi/unpair" => self.unpair(client, id, &frame),
+            "_yi/push_register" | "_yi/push_forget" => {
+                self.push_request(client, id, &method, &frame);
+            }
+            method if self.pty(client, id.as_ref(), method, &frame) => {}
+            verb if feed::VERBS.contains(&verb) => self.feed(client, id, &method, &frame),
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
+            verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
@@ -550,9 +541,8 @@ impl Supervisor {
     /// One event of the main loop; a handover pumps the same events through here.
     pub(crate) async fn step(&mut self, event: Input) {
         match event {
-            Input::Client(client, sink) => {
-                self.clients.insert(client, sink);
-            }
+            Input::Client(client, sink, origin) => self.register(client, sink, origin),
+            Input::ClientLine(client, _) if !self.clients.contains_key(&client) => {}
             Input::ClientLine(client, frame) => {
                 let _span = yi_types::trace::span(format!(
                     "daemon client {}",
@@ -587,20 +577,21 @@ impl Supervisor {
                     self.relay_notification(root, session_id, to, line);
                 }
             }
-            Input::WorkerReply(root, frame) => {
-                self.forward_response_to_worker(&root, frame).await;
-            }
+            Input::WorkerReply(root, frame) => self.forward_response_to_worker(&root, frame).await,
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;
+                } else if self.swap_restoring(&root, generation) {
+                    self.fall_back(&root, "it exited before restoring").await;
                 } else if self.serves(&root, generation) {
                     self.handle_worker_closed(root);
                 }
             }
-            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage),
+            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage).await,
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
-            Input::Upgrade(_) | Input::Shutdown => {}
+            Input::PushDue(session_id, number) => self.push_due(session_id, number),
+            Input::Upgrade(_) | Input::Shutdown | Input::ShutdownNow => {}
         }
     }
 
@@ -703,6 +694,7 @@ impl Supervisor {
                 resumed,
                 turns,
                 schema,
+                closes,
                 lends,
                 ..
             }) = self.requests.remove(&rewritten)
@@ -710,6 +702,7 @@ impl Supervisor {
                 return;
             };
             let answered = frame.get("result").is_some();
+            self.closes(closes, answered);
             self.schema_taken(&frame, schema, client);
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
@@ -756,7 +749,7 @@ impl Supervisor {
         }
         // A show is relayed or refused here and now; any other request is held until a client
         // answers it or the worker closes it.
-        if self.worker_asked(&root, &frame, &line) {
+        if self.page_note(&method, &frame, &line) || self.worker_asked(&root, &frame, &line) {
             return;
         }
         self.hold_request(&root, &method, &frame);
@@ -783,6 +776,7 @@ impl Supervisor {
             return;
         };
         let transition = state.is_some();
+        let turned = push::turned(entry.last_state.as_deref(), &frame);
         let owed = mail::owed_by_ask(entry, &method, &frame, state.as_deref());
         if let Some(state) = state {
             entry.last_event_ms = now_ms();
@@ -800,8 +794,7 @@ impl Supervisor {
         if named.is_some() {
             entry.name = named;
         }
-        let detached = entry.attached.is_empty();
-        if transition && detached {
+        if transition && entry.attached.is_empty() {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
@@ -810,10 +803,11 @@ impl Supervisor {
         if transition || renamed {
             self.persist();
         }
+        self.arm_push(&session_id, turned);
         if let Some(owed) = owed {
             return self.refuse_ask(root, &session_id, &frame, &owed);
         }
-        if detached {
+        if watchers.is_empty() {
             return;
         }
         // Fan out to every watcher; for a worker-originated request the first answer wins
@@ -833,18 +827,7 @@ impl Supervisor {
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
-        let dead: Vec<u64> = self
-            .requests
-            .iter()
-            .filter(|(_, request)| request.root == root)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in dead {
-            if let Some(request) = self.requests.remove(&id) {
-                let exited = error_frame(request.original, -32603, "worker exited");
-                self.send_client(request.client, exited);
-            }
-        }
+        self.answer_open(&root);
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
         let sessions = &self.sessions;
@@ -866,13 +849,14 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.page_left(client).await;
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
             turns::forget(entry, client);
         }
-        self.sessions
-            .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
+        self.drop_unconfirmed();
         let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
             .extract_if(|_, request| request.client == client)
             .collect();
@@ -887,8 +871,7 @@ impl Supervisor {
 )]
 pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
+    std::process::Command::new(std::env::current_exe()?)
         .arg("serve")
         .arg("--socket")
         .arg(socket)
@@ -917,7 +900,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
         let _recorded = record_invocation(&options.socket, &options.worker_args);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        let (ledger, ledger_writer) = spawn_ledger_writer(ledger_path(&options.socket));
+        let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
         let adopt = options.adopt;
         let mut supervisor = Supervisor {
             sessions: load_ledger(&options.socket),
@@ -927,6 +910,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             ledger,
             workers: HashMap::new(),
             clients: HashMap::new(),
+            origins: HashMap::new(),
             requests: HashMap::new(),
             worker_requests: HashMap::new(),
             lenders: HashMap::new(),
@@ -935,6 +919,10 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            shared: feed::Shared::default(),
+            pushes: push::Pushes::default(),
+            terminals: pty::Terminals::default(),
+            blank: blank::Seen::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -943,8 +931,9 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .pin(&supervisor.options.socket, !adopt);
         let mut served = handover::Served::new(listener, ledger_writer);
         supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
-        handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
-        mail::poll(&supervisor.options.session_dir, input_tx.clone());
+        if !handover::adopt(&mut supervisor, &mut input_rx, adopt).await {
+            return 1;
+        }
         if let Err(error) = served.accept(input_tx.clone()) {
             eprintln!(
                 "error: cannot accept on {}: {error}",
@@ -952,7 +941,8 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             );
             return 1;
         }
-        let (mut handed_over, mut stop) = (false, crate::stop::Stop::listen());
+        let (mut handed_over, mut drop_workers, mut stop) =
+            (false, false, crate::stop::Stop::listen());
         loop {
             let event = tokio::select! {
                 event = input_rx.recv() => event,
@@ -972,16 +962,16 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                     }
                 }
                 Input::Shutdown => break,
+                Input::ShutdownNow => {
+                    drop_workers = true;
+                    break;
+                }
                 event => supervisor.step(event).await,
             }
         }
         supervisor.clients.clear();
         let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
-        let settle = if handed_over {
-            std::time::Duration::ZERO
-        } else {
-            crate::stop::SETTLE
-        };
+        let settle = ps::settle(handed_over, drop_workers);
         let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let socket = supervisor.options.socket.clone();
@@ -997,9 +987,8 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         code
     })
 }
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
     use yi_runtime::post::Waiting;
@@ -1043,7 +1032,7 @@ mod tests {
     }
 
     /// A supervisor with no worker, its pinned and unpinned `/repo` rows mid-turn for client 7.
-    pub(super) fn supervisor_with_rows() -> Supervisor {
+    pub(crate) fn supervisor_with_rows() -> Supervisor {
         let (ledger, _stored) = std::sync::mpsc::channel();
         let (input, _inputs) = mpsc::unbounded_channel();
         let mut supervisor = Supervisor {
@@ -1060,6 +1049,7 @@ mod tests {
             ledger,
             workers: HashMap::new(),
             clients: HashMap::new(),
+            origins: HashMap::new(),
             sessions: HashMap::new(),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
@@ -1071,6 +1061,10 @@ mod tests {
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            shared: feed::Shared::default(),
+            pushes: push::Pushes::default(),
+            terminals: pty::Terminals::default(),
+            blank: blank::Seen::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
@@ -1188,7 +1182,12 @@ mod tests {
         Ok((frame, bare.ok_or("no bare idle")?.to_string()))
     }
 
-    fn ask(supervisor: &mut Supervisor, at: u64, turns: Option<bool>, schema: Option<&str>) {
+    pub(crate) fn ask(
+        supervisor: &mut Supervisor,
+        at: u64,
+        turns: Option<bool>,
+        schema: Option<&str>,
+    ) {
         let request = ClientRequest {
             client: 7,
             original: json!(format!("r{at}")),
@@ -1197,6 +1196,7 @@ mod tests {
             blocking: None,
             turns,
             schema: schema.map(str::to_owned),
+            closes: None,
             lends: None,
         };
         supervisor.requests.insert(at, request);
@@ -1261,6 +1261,169 @@ mod tests {
             let want = if own { frame.to_string() } else { bare };
             assert_eq!(seen.try_recv().ok(), Some(want), "{ids:?}");
         }
+        Ok(())
+    }
+
+    /// Dies when a paired device can start an app on the host's screen: a phone in another city
+    /// asking `_yi/open` is told why, while a client of the host's own socket is not refused.
+    #[tokio::test]
+    async fn a_peers_open_is_refused_by_name_and_a_local_clients_is_not() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let ((far, mut far_seen), (near, mut near_seen)) = (mpsc::channel(4), mpsc::channel(4));
+        supervisor.clients.extend([(7, far), (8, near)]);
+        supervisor
+            .origins
+            .insert(7, Origin::Peer("phone".to_owned()));
+        supervisor.origins.insert(8, Origin::Local);
+        let open = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/open", "params": {"name": "nope", "text": ""}});
+        supervisor.handle_client_line(7, open.clone()).await;
+        supervisor.handle_client_line(8, open).await;
+        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
+        assert!(
+            refused.contains("refused for phone, a paired device"),
+            "{refused}"
+        );
+        assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        Ok(())
+    }
+
+    fn home_pairing(label: &str, device: Option<&str>) -> Result<PathBuf, String> {
+        let home = std::env::temp_dir().join(format!("yi-peer-{label}-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".yi")).map_err(|error| error.to_string())?;
+        if let Some(device) = device {
+            let key = "24".repeat(32);
+            let file = format!(
+                r#"{{"version":1,"clients":{{"{device}":{{"key":"{key}","pairedMs":1}}}}}}"#
+            );
+            std::fs::write(home.join(".yi/paired.json"), file)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(home)
+    }
+
+    /// Dies when a device the daemon dropped keeps running its requests as a local client: the
+    /// relay leaves the device-to-host direction open, so a line after the drop reaches `step`.
+    #[tokio::test]
+    async fn a_dropped_peers_later_line_is_still_refused() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        supervisor.options.home = home_pairing("late", Some("phone"))?;
+        let (input, mut answers) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let (sink, _seen) = mpsc::channel(4);
+        supervisor
+            .step(Input::Client(7, sink, Origin::Peer("phone".to_owned())))
+            .await;
+        supervisor.step(Input::ClientClosed(7)).await;
+        let open = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/open", "params": {"name": "x", "text": ""}});
+        supervisor.step(Input::ClientLine(7, open)).await;
+        let wait = std::time::Duration::from_secs(2);
+        while let Ok(Some(event)) = tokio::time::timeout(wait, answers.recv()).await {
+            assert!(
+                !matches!(event, Input::Answer(7, _)),
+                "a dropped peer's line ran as a local client"
+            );
+        }
+        Ok(())
+    }
+
+    /// Dies when a peer's reader keeps forwarding lines after the daemon dropped its sink: it must
+    /// stop at the next line, not leave a handler for the supervisor to remember to refuse.
+    #[tokio::test]
+    async fn a_peers_reader_outlives_its_dropped_sink() -> Result<(), String> {
+        let (server, mut far) = tokio::io::duplex(1024);
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
+        let (read, write) = tokio::io::split(server);
+        spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
+        let Some(Input::Client(_, sink, _)) = input_rx.recv().await else {
+            return Err("the client must register its sink".to_owned());
+        };
+        drop(sink);
+        tokio::io::AsyncWriteExt::write_all(&mut far, b"{\"method\":\"_yi/open\"}\n")
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(event) = input_rx.recv().await {
+            assert!(
+                !matches!(event, Input::ClientLine(..)),
+                "a line from a dropped client reached the supervisor"
+            );
+        }
+        Ok(())
+    }
+
+    /// Dies when a device unpaired while its handshake was still running keeps its connection:
+    /// the CLI drops the key first, so a peer whose name is gone is never registered.
+    #[tokio::test]
+    async fn a_peer_unpaired_mid_handshake_is_not_registered() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        supervisor.options.home = home_pairing("mid", None)?;
+        let (sink, mut seen) = mpsc::channel(4);
+        let origin = Origin::Peer("phone".to_owned());
+        supervisor.step(Input::Client(7, sink, origin)).await;
+        assert!(!supervisor.clients.contains_key(&7));
+        assert_eq!(seen.recv().await, None, "the sink was kept");
+        Ok(())
+    }
+
+    /// Dies when a paired device is refused a pairing code: a paired phone or Mac pairs the next
+    /// device, so its `_yi/pair_code` goes as far as a local client's does.
+    #[tokio::test]
+    async fn a_peer_mints_a_pairing_code_as_a_local_client_does() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let ((far, mut far_seen), (near, mut near_seen)) = (mpsc::channel(4), mpsc::channel(4));
+        supervisor.clients.extend([(7, far), (8, near)]);
+        supervisor
+            .origins
+            .insert(7, Origin::Peer("phone".to_owned()));
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/pair_code"});
+        supervisor.handle_client_line(7, ask.clone()).await;
+        supervisor.handle_client_line(8, ask).await;
+        let peer = far_seen.try_recv().map_err(|error| error.to_string())?;
+        let local = near_seen.try_recv().map_err(|error| error.to_string())?;
+        assert!(local.contains("dials no relay"), "{local}");
+        assert_eq!(peer, local, "the peer was answered differently");
+        Ok(())
+    }
+
+    /// Dies when `_yi/unpair` with no name answers `closed: 0`, which reads as a device that had
+    /// no connection instead of a request that named nobody.
+    #[tokio::test]
+    async fn unpair_without_a_name_is_an_error() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (host, mut told) = mpsc::channel(4);
+        supervisor.clients.insert(1, host);
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": {}});
+        supervisor.handle_client_line(1, line).await;
+        let said = told.try_recv().map_err(|error| error.to_string())?;
+        assert!(said.contains("needs the name of a paired device"), "{said}");
+        Ok(())
+    }
+
+    /// Dies when `unpair` leaves the device's open connection alive: it closes every connection
+    /// of that name and no other client's.
+    #[tokio::test]
+    async fn unpair_closes_every_connection_of_that_name_only() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (input, mut closed) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let (host, mut told) = mpsc::channel(4);
+        supervisor.clients.insert(1, host);
+        supervisor.origins.insert(1, Origin::Local);
+        for (client, name) in [(7, "phone"), (8, "phone"), (9, "tablet")] {
+            let origin = Origin::Peer(name.to_owned());
+            supervisor.origins.insert(client, origin);
+        }
+        let line =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": {"name": "phone"}});
+        supervisor.handle_client_line(1, line).await;
+        let mut gone = Vec::new();
+        while let Ok(Input::ClientClosed(client)) = closed.try_recv() {
+            gone.push(client);
+        }
+        gone.sort_unstable();
+        assert_eq!(gone, [7, 8]);
+        let said = told.try_recv().map_err(|error| error.to_string())?;
+        assert!(said.contains(r#""closed":2"#), "{said}");
         Ok(())
     }
 
@@ -1333,7 +1496,7 @@ mod tests {
         supervisor.clients.insert(7, sink);
         let binary = std::env::current_exe().map_err(|error| error.to_string())?;
         let frame = json!({"params": {"cwd": "/repo/", "binary": binary.display().to_string()}});
-        supervisor.replace(7, Some(json!(1)), &frame).await;
+        supervisor.replace(7, Some(json!(1)), &frame, false).await;
         let reply = replies.try_recv().map_err(|error| error.to_string())?;
         assert!(reply.contains("no worker serves /repo/"), "{reply}");
         assert!(supervisor.workers.is_empty(), "a worker was spawned");
@@ -1341,6 +1504,27 @@ mod tests {
             supervisor.swap.binaries.is_empty(),
             "the binary was adopted"
         );
+        Ok(())
+    }
+
+    /// Dies with a `session/new` for a folder that is not on this host starting a worker and a
+    /// session in nothing, instead of answering the client with the folder's name.
+    #[tokio::test]
+    async fn a_new_session_in_a_folder_this_host_lacks_is_refused_by_name() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (sink, mut replies) = mpsc::channel(4);
+        supervisor.clients.insert(7, sink);
+        let params = json!({"cwd": "/srv/nope-2840", "mcpServers": []});
+        let frame = json!({"jsonrpc": "2.0", "id": 5, "method": "session/new", "params": params});
+        supervisor.handle_client_line(7, frame).await;
+        let reply = replies.try_recv().map_err(|error| error.to_string())?;
+        let reply: Value = serde_json::from_str(&reply).map_err(|error| error.to_string())?;
+        assert_eq!(reply["id"], 5);
+        assert_eq!(
+            reply["error"]["message"],
+            "/srv/nope-2840 is not a folder on this host"
+        );
+        assert!(supervisor.workers.is_empty(), "a worker was spawned");
         Ok(())
     }
 
@@ -1494,6 +1678,26 @@ mod tests {
         Ok(())
     }
 
+    /// Dies when a dropped client's far end is never told: a relay tunnel is a duplex pipe that
+    /// closes only on shutdown, so the paired device would hold a dead connection open.
+    #[tokio::test]
+    async fn dropping_a_clients_sink_shuts_its_stream_for_the_far_end() -> Result<(), String> {
+        let (server, mut far) = tokio::io::duplex(1024);
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
+        let (read, write) = tokio::io::split(server);
+        spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
+        let Some(Input::Client(_, sink, origin)) = input_rx.recv().await else {
+            return Err("the client must register its sink".to_owned());
+        };
+        assert_eq!(origin, Origin::Peer("phone".to_owned()));
+        drop(sink);
+        let mut rest = Vec::new();
+        let wait = std::time::Duration::from_secs(5);
+        let eof = tokio::time::timeout(wait, far.read_to_end(&mut rest)).await;
+        assert!(eof.is_ok(), "the far end was never closed");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_client_that_stops_reading_is_dropped_at_the_queue_cap() -> Result<(), String> {
         let path =
@@ -1506,8 +1710,8 @@ mod tests {
         let (server, _) = listener.accept().await.expect("accept");
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (read, write) = server.into_split();
-        spawn_client(read, write, 7, input_tx);
-        let Some(Input::Client(_, sink)) = input_rx.recv().await else {
+        spawn_client(read, write, 7, Origin::Local, input_tx);
+        let Some(Input::Client(_, sink, _)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };
         let line = "x".repeat(1024);
@@ -1565,6 +1769,11 @@ mod tests {
         assert_eq!(restart_flags(&socket, &confirm), Some(confirm));
         let yolo = vec!["--yolo".to_owned()];
         assert_eq!(restart_flags(&socket, &yolo), Some(yolo));
+        // Noclip is set on a session, so a daemon a later plain `yi` starts never takes it up.
+        let noclip = ["--noclip".to_owned(), "--model".to_owned(), "m".to_owned()];
+        record_invocation(&socket, &noclip).map_err(|error| error.to_string())?;
+        let kept = Some(noclip[1..].to_vec());
+        assert_eq!(restart_flags(&socket, &[]), kept);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

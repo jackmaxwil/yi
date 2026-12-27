@@ -81,7 +81,7 @@ pub struct ToolCell {
     /// The tool's own typed record — an edit's patch, a kernel cell's streams —
     /// merged from the call's arguments and its result.
     pub details: Value,
-    pub pictures: Vec<Content>,
+    pub pictures: Vec<crate::picture::Picture>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,8 +125,6 @@ pub enum Cell {
     },
     Tool(ToolCell),
     Explored(Vec<ToolCell>),
-    /// Children that ended together, drawn as one table.
-    Agents(Vec<TaskCell>),
     Advisory {
         source: String,
         text: String,
@@ -134,9 +132,18 @@ pub enum Cell {
     Notice {
         text: String,
     },
+    /// The Hosts card: the snapshot `/host` took, and the note a switch left above it.
+    Hosts {
+        state: Box<yi_types::place_state::PlaceState>,
+        note: Option<String>,
+    },
     SecretOutcome {
         ok: bool,
         text: String,
+    },
+    Recap {
+        summary: String,
+        next: Option<String>,
     },
     Footer {
         text: String,
@@ -303,9 +310,18 @@ pub(crate) fn subject_spans(
     vec![Span::styled(subject.to_owned(), style)]
 }
 
-pub(crate) fn pictures(content: &[Content]) -> Vec<Content> {
-    let page = |block: &&Content| matches!(block, Content::Image { data, mime_type } if yi_types::image::is_page_picture(mime_type, data));
-    content.iter().filter(page).cloned().collect()
+pub(crate) fn pictures(content: &[Content]) -> Vec<crate::picture::Picture> {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            Content::Image { data, mime_type }
+                if yi_types::image::is_page_picture(mime_type, data) =>
+            {
+                Some(crate::picture::Picture::new(mime_type, data))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Read-only calls group under one bullet: a run of eight is one act of looking, and eight rows of it crowds out the answer.
@@ -364,7 +380,25 @@ impl ToolCell {
         let budget = crate::budget::card_rows(theme.rows, failed);
         let room = inner.saturating_mul(budget).saturating_sub(1);
         let head = clipped(&self.summary, if expanded { usize::MAX } else { room });
-        spans.extend(self.summary_spans(&head, theme, style, cache));
+        let name = label(&self.name);
+        let opening = format!("{} {name} ", glyph(&self.name));
+        let used = spans.iter().map(Span::width).sum::<usize>() + opening.width();
+        let measure = inner.saturating_sub(crate::card::chips_width(&chips, theme));
+        // A head of two rows or more may give the file name its own, indented two columns.
+        let spare = measure.saturating_sub(if budget > 1 { 2 } else { measure });
+        // An expanded card wraps the path; only a folded one cuts it.
+        let room = match expanded {
+            true => (usize::MAX, 0),
+            false => (measure.saturating_sub(used), spare),
+        };
+        match crate::links::subject(self, None, room, theme, style) {
+            Some(path) => {
+                spans.extend(self.summary_spans(opening.trim_end(), theme, style, cache));
+                spans.push(Span::raw(" "));
+                spans.extend(path);
+            }
+            None => spans.extend(self.summary_spans(&head, theme, style, cache)),
+        }
         let revealed = if expanded || failed {
             REVEAL_ROWS
         } else {
@@ -377,14 +411,14 @@ impl ToolCell {
             if mode != TranscriptMode::Thinking || self.patch().is_some() || self.name == "todo" {
                 (Vec::new(), false)
             } else {
-                let body = self.body(theme, cache);
+                let body = self.body(false, theme, cache);
                 let keep = crate::budget::shown_rows(budget, body.len());
                 let cut = keep < body.len();
                 let elision = |row: &Line| {
                     let [span] = row.spans.as_slice() else {
                         return false;
                     };
-                    span.content.starts_with("… ") && span.content.ends_with(" more lines")
+                    crate::transcript::hidden_count(&span.content).is_some()
                 };
                 let marker = body.iter().position(elision);
                 crate::metrics::cut_card();
@@ -395,7 +429,7 @@ impl ToolCell {
                         let mut rows: Vec<Line<'static>> =
                             body.get(..head).unwrap_or_default().to_vec();
                         rows.push(Line::from(Span::styled(
-                            format!("… {hidden} more lines"),
+                            crate::transcript::hidden_notice(hidden),
                             theme.dim_style(),
                         )));
                         rows.extend(
@@ -409,19 +443,25 @@ impl ToolCell {
                     None => (body.into_iter().take(keep).collect(), cut),
                 }
             };
-        let repeats_digest = |digest: &str| {
-            preview.first().is_some_and(|row| {
-                row.spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>()
-                    .trim()
-                    == digest.trim()
-            })
+        let opened = if expanded && self.patch().is_none() {
+            self.body(true, theme, cache)
+        } else {
+            Vec::new()
         };
-        let repeated = digest.as_deref().is_some_and(repeats_digest);
+        // Incident: only the folded rows were asked, so an opened card drew its first line twice.
+        let repeated = digest.as_deref().and_then(|digest| {
+            let rows = if expanded { &opened } else { &preview };
+            let at = rows.iter().position(|row| !crate::history::is_blank(row))?;
+            let said: String = rows
+                .get(at)?
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            (said.trim() == digest.trim()).then_some(at)
+        });
         if let Some(digest) = digest
-            && !repeated
+            && repeated.is_none()
         {
             let detail = if failed {
                 Style::default().fg(theme.error)
@@ -449,7 +489,7 @@ impl ToolCell {
                 body.extend(capped(&row, inner, "  ", theme, ELIDED_ROWS));
             }
         } else if expanded {
-            for line in self.body(theme, cache) {
+            for line in opened {
                 body.extend(capped(&line, inner, "     ", theme, revealed));
             }
         } else {
@@ -463,7 +503,7 @@ impl ToolCell {
             let mut left = budget;
             for (at, line) in preview.into_iter().enumerate() {
                 // Invariant: a failed call's reason shows whole, where the preview opens on it too.
-                let whole = failed && repeated && at == 0;
+                let whole = failed && repeated == Some(at);
                 let cap = if whole {
                     revealed
                 } else {
@@ -475,17 +515,16 @@ impl ToolCell {
             }
             if shown && hidden > 0 {
                 body.push(Line::from(Span::styled(
-                    format!("… {hidden} more lines"),
+                    crate::transcript::hidden_notice(hidden),
                     theme.dim_style(),
                 )));
             }
         }
+        body.extend(self.action_lines(inner, theme));
         let fold = (self.status, crate::section::head_rows(expanded));
         let mut rows = crate::card::card(Line::from(spans), &chips, body, width, theme, fold);
         for picture in self.pictures.iter().filter(|_| theme.run) {
-            if let Content::Image { data, mime_type } = picture {
-                rows.extend(markdown::picture_rows(mime_type, data, theme));
-            }
+            rows.extend(markdown::picture_rows(picture, width, theme));
         }
         rows
     }
@@ -506,7 +545,7 @@ impl ToolCell {
         if let Some(digest) = &self.digest {
             match crate::rows::counted(digest) {
                 Some((count, noun)) => {
-                    chips.push(Chip::new(count, noun, Style::default().fg(theme.text)));
+                    chips.push(Chip::new(count, noun, theme.tool_text()));
                 }
                 None => prose = Some(digest.clone()),
             }
@@ -532,8 +571,7 @@ impl ToolCell {
             // Incident: `fgj … | head -20; echo ---` reported the tail's 0 over a `command
             // not found`, and the reader saw a green pass where nothing ran.
             if code == 0
-                && self
-                    .preview
+                && crate::transcript::folded_rows(&self.preview, &self.details)
                     .iter()
                     .any(|row| row.contains("command not found"))
             {
@@ -610,9 +648,9 @@ impl ToolCell {
 
     /// Typed, not a raw dump: a read hangs off a line-number gutter and a search
     /// groups hits under each path rather than repeating it ten times.
-    fn body(&self, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
+    fn body(&self, whole: bool, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
         let running = self.status == ToolStatus::Running;
-        let key = (theme.palette(), self.preview.len(), running);
+        let key = (theme.palette(), self.preview.len(), running, whole);
         if !running && let Some(rows) = cache.painted(key) {
             crate::metrics::cache(true);
             return rows;
@@ -620,8 +658,9 @@ impl ToolCell {
         crate::metrics::cache(false);
         let subject = subject_of(&self.name, &self.summary);
         let printed = cache.printed(&self.name, subject, theme);
-        let rows =
-            crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed);
+        let folded = (!whole).then(|| crate::transcript::folded_rows(&self.preview, &self.details));
+        let kept = folded.as_deref().unwrap_or(&self.preview);
+        let rows = crate::result_paint::body(&self.name, subject, kept, running, theme, printed);
         if !running {
             cache.keep_painted(key, rows.clone());
         }
@@ -641,28 +680,26 @@ impl ToolCell {
 
     /// The result's line count, read back from the preview and its elision marker.
     fn lines_total(&self) -> usize {
-        let omitted = self.preview.iter().find_map(|row| {
-            row.strip_prefix("… ")?
-                .strip_suffix(" more lines")?
-                .parse::<usize>()
-                .ok()
-        });
-        match omitted {
-            Some(n) => self.preview.len().saturating_sub(1).saturating_add(n),
-            None => self.preview.len(),
-        }
+        crate::transcript::rows_total(&self.preview)
     }
 
     /// Yi showed no result lines, so a finished call left no trace of its
     /// outcome unless the reader had switched to verbose before it ran.
     pub fn digest_of(name: &str, text: &str, details: &Value, failed: bool) -> Option<String> {
-        let first = || {
-            text.lines()
-                .map(str::trim_end)
-                .find(|line| !line.trim().is_empty())
-        };
+        let filled = |line: &&str| !line.trim().is_empty();
+        let first = || text.lines().map(str::trim_end).find(filled);
         if failed {
-            return first().map(|line| {
+            let picked = details
+                .get("card")
+                .and_then(|card| card.get("windows"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.get("lines").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(filled);
+            return picked.or_else(first).map(|line| {
                 crate::result_paint::strip_escapes(&crate::transcript::show_controls(
                     crate::rows::strip_hashline(line),
                 ))
@@ -766,10 +803,11 @@ impl Cell {
                 Cell::Thought { markdown, .. } => ("thought", markdown.len()),
                 Cell::Tool(tool) => ("tool", tool.digest.as_ref().map_or(0, String::len)),
                 Cell::Explored(rows) => ("explored", rows.len()),
-                Cell::Agents(cells) => ("agents", cells.len()),
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
+                Cell::Hosts { state, .. } => ("hosts", state.hosts.len()),
                 Cell::SecretOutcome { text, .. } => ("outcome", text.len()),
+                Cell::Recap { summary, .. } => ("recap", summary.len()),
                 Cell::Footer { text } => ("footer", text.len()),
                 Cell::Rule { .. } | Cell::Divider | Cell::Section(_) => ("rule", 0),
             };
@@ -807,9 +845,11 @@ impl Cell {
             }
             Cell::Tool(tool) => tool.lines(width, theme, mode, spinner_phase),
             Cell::Explored(rows) => crate::citations::lines(rows, width, theme, mode),
-            Cell::Agents(cells) => crate::roster::cells(cells, width, theme),
             Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
             Cell::Notice { text } => callout(None, text, width, theme),
+            Cell::Hosts { state, note } => {
+                crate::hostcard::lines(state, note.as_deref(), width, theme)
+            }
             Cell::SecretOutcome { ok, text } => {
                 let tone = if *ok { theme.success } else { theme.error };
                 let mark = if *ok { "✓" } else { "✕" };
@@ -821,6 +861,9 @@ impl Cell {
                     width,
                     "    ",
                 )
+            }
+            Cell::Recap { summary, next } => {
+                crate::recap::lines(summary, next.as_deref(), width, theme)
             }
             Cell::Footer { text } => {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));
@@ -839,6 +882,15 @@ impl Cell {
 mod tests {
     use super::*;
     use crate::colors::ColorTier;
+
+    #[test]
+    fn a_failed_calls_digest_skips_a_blank_pick() {
+        let details = serde_json::json!({"card": {"windows": [{"gap": 3, "lines": ["", "FAILED tests::x"]}], "tail": 0}});
+        assert_eq!(
+            ToolCell::digest_of("bash", "", &details, true).as_deref(),
+            Some("FAILED tests::x")
+        );
+    }
 
     fn read_cell() -> ToolCell {
         ToolCell {
@@ -862,9 +914,9 @@ mod tests {
         let mut pen = crate::pen::Pen::new(0, Some("bash".to_owned()), now);
         let mut cache = CommandCache::default();
         pen.raw = serde_json::json!({"command": "first\nsecond\nthird"}).to_string();
-        let first = pen.card(now).body(&theme, &mut cache);
+        let first = pen.card(now).body(false, &theme, &mut cache);
         pen.raw = serde_json::json!({"command": "first\nsecond\nthird\nfourth"}).to_string();
-        let second = pen.card(now).body(&theme, &mut cache);
+        let second = pen.card(now).body(false, &theme, &mut cache);
         let text = |rows: &[Line<'static>]| {
             rows.iter()
                 .flat_map(|row| &row.spans)
@@ -883,10 +935,10 @@ mod tests {
         let theme = Theme::new(ColorTier::TrueColor, true);
         let cell = read_cell();
         let mut cache = crate::result_paint::CommandCache::default();
-        let first = cell.body(&theme, &mut cache);
+        let first = cell.body(false, &theme, &mut cache);
         let parsed = crate::metrics::snapshot().parses;
         assert!(parsed > 0, "the first paint reads the rows");
-        let second = cell.body(&theme, &mut cache);
+        let second = cell.body(false, &theme, &mut cache);
         assert_eq!(second.len(), first.len());
         assert_eq!(
             crate::metrics::snapshot().parses,
@@ -902,9 +954,9 @@ mod tests {
         let theme = Theme::new(ColorTier::TrueColor, true);
         let cell = read_cell();
         let mut cache = crate::result_paint::CommandCache::default();
-        let first = cell.body(&theme, &mut cache).len();
+        let first = cell.body(false, &theme, &mut cache).len();
         assert!(first > 0);
-        let _ = cell.body(&theme, &mut cache);
+        let _ = cell.body(false, &theme, &mut cache);
         let counts = crate::metrics::snapshot();
         assert!(counts.grammar_rows >= 2, "{counts:?}");
         assert_eq!(counts.prose_rows, 0, "{counts:?}");

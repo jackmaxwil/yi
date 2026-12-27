@@ -91,9 +91,9 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    /// A session is named by its first prompt; until then it is what it is.
+    /// A session is named by its first prompt; until then it is a new chat, not a name.
     pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| "untitled".to_owned())
+        self.name.clone().unwrap_or_else(|| "New chat".to_owned())
     }
 
     pub fn seed(&self) -> &str {
@@ -244,6 +244,12 @@ pub enum PaneContent {
         session: Option<SessionId>,
         chat: Option<Box<Chat>>,
     },
+    Child {
+        session: SessionId,
+        child: String,
+        name: String,
+        chat: Box<Chat>,
+    },
     Markdown {
         path: String,
         source: String,
@@ -272,6 +278,7 @@ pub enum PaneContent {
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
+    Search(Box<crate::search_view::SearchPane>),
 }
 
 pub use crate::editor_model::{Editor, RowsKey};
@@ -323,6 +330,7 @@ pub struct SessionDiff {
     pub why_due: Option<(String, Vec<u32>)>,
     /// The title a second `l` lands under; any other key clears it.
     pub land_armed: Option<String>,
+    pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
 }
@@ -406,11 +414,13 @@ impl Pane {
             }
             PaneContent::Markdown { .. }
             | PaneContent::Diff { .. }
+            | PaneContent::Child { .. }
             | PaneContent::SessionDiff { .. }
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Browser(_) => None,
+            | PaneContent::Browser(_)
+            | PaneContent::Search(_) => None,
         }
     }
 
@@ -435,6 +445,15 @@ pub struct Tab {
     pub chip_terminal: Option<PaneId>,
 }
 
+/// The other machine's daemon this console joined: this machine's disk is not the one its
+/// sessions work on.
+#[derive(Debug, Clone)]
+pub struct RemoteHome {
+    pub host: String,
+    pub ssh: String,
+    pub workspace: Option<String>,
+}
+
 pub enum Mode {
     Normal,
     Prefix,
@@ -445,8 +464,14 @@ pub enum Mode {
 pub struct ConsoleState {
     pub root: String,
     pub link: Link,
+    /// The network path a link to another machine takes, as its dialer read it on connect.
+    pub route: Option<String>,
     pub sessions: BTreeMap<SessionId, SessionRow>,
     pub order: Vec<SessionId>,
+    /// Invariant: a row the console first saw unnamed prints its name once when it arrives; a row
+    /// restored with its name already stored never does, so a resumed session does not reprint it.
+    pub named_at: BTreeMap<SessionId, std::time::Instant>,
+    pub unnamed: std::collections::BTreeSet<SessionId>,
     pub selected: usize,
     /// Invariant: the cursor rests on a header or a session, never both, so landing on a
     /// folded group's header leaves the session it came from in `selected`.
@@ -475,6 +500,7 @@ pub struct ConsoleState {
     pub edged: std::collections::BTreeSet<SessionId>,
     pub auto_side: bool,
     pub auto_watch: bool,
+    pub sound: bool,
     pub title: Option<yi_tui::title::Scene>,
     pub title_start: std::time::Instant,
     pub title_frame: Option<std::time::Instant>,
@@ -482,6 +508,7 @@ pub struct ConsoleState {
     pub title_cache: yi_tui::title::Cache,
     pub chat_pace: u16,
     pub chat_follow: yi_types::config::FollowMode,
+    pub chat_subagent_linger: std::time::Duration,
     pub chat_assist: Option<(yi_tui::assist::AssistSettings, std::path::PathBuf)>,
     pub follow_fallback: yi_types::config::FollowMode,
     pub open_apps: Vec<String>,
@@ -496,6 +523,7 @@ pub struct ConsoleState {
     pub notebook_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub chat_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub home: Option<String>,
+    pub remote: Option<RemoteHome>,
     /// The Files sidebar on the right edge; it stays up while a file opens in a pane beside it.
     pub files: Option<crate::files::Files>,
     /// A press on a panel source, a drag of it once it moves; the zone under the pointer is lit.
@@ -517,6 +545,8 @@ impl ConsoleState {
             link: Link::Connecting,
             sessions: BTreeMap::new(),
             order: Vec::new(),
+            named_at: BTreeMap::new(),
+            unnamed: std::collections::BTreeSet::new(),
             selected: 0,
             header: None,
             tabs: vec![Tab {
@@ -530,6 +560,7 @@ impl ConsoleState {
             zone: Zone::Sidebar,
             mode: Mode::Normal,
             banner: None,
+            route: None,
             orphan_asks: Vec::new(),
             rewriters: BTreeMap::new(),
             suggesters: std::collections::BTreeSet::new(),
@@ -544,6 +575,7 @@ impl ConsoleState {
             edged: std::collections::BTreeSet::new(),
             auto_side: true,
             auto_watch: false,
+            sound: true,
             title: None,
             title_start: std::time::Instant::now(),
             title_frame: None,
@@ -551,6 +583,7 @@ impl ConsoleState {
             title_cache: yi_tui::title::Cache::default(),
             chat_pace: 0,
             chat_follow: yi_types::config::FollowMode::Page,
+            chat_subagent_linger: std::time::Duration::from_secs(20),
             chat_assist: None,
             follow_fallback: yi_types::config::FollowMode::Page,
             open_apps: Vec::new(),
@@ -564,6 +597,7 @@ impl ConsoleState {
             notebook_page: None,
             chat_page: None,
             home: None,
+            remote: None,
             files: None,
             snap: None,
             pointer: "",
@@ -893,7 +927,20 @@ impl ConsoleState {
         let tab = self.tabs.get_mut(self.active_tab)?;
         let closed = tab.layout.close_focused()?;
         tab.zoomed = false;
-        self.panes.remove(&closed)
+        let pane = self.panes.remove(&closed)?;
+        if let PaneContent::Child { session, child, .. } = &pane.content {
+            for other in self.panes.values_mut() {
+                if let PaneContent::Session {
+                    session: Some(home),
+                    chat: Some(chat),
+                } = &mut other.content
+                    && home == session
+                {
+                    chat.app.pin_child(child, false);
+                }
+            }
+        }
+        Some(pane)
     }
 
     pub fn take_asks(&mut self) -> Vec<String> {

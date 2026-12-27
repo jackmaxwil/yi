@@ -1,4 +1,4 @@
-use crate::user_config::{config, configured_mode, configured_model};
+use crate::user_config::{config, configured_mode, configured_mode_name, configured_model};
 use crate::{debug, stats};
 use yi_runtime::wall::table::Effect;
 use yi_types::model::{Effort, UnknownEffort};
@@ -22,7 +22,10 @@ pub(crate) struct Args {
     pub(crate) no_deltas: bool,
     pub(crate) no_tools: bool,
     pub(crate) mode: yi_runtime::PermissionMode,
+    /// `--yolo`, `--auto` or `--confirm`: the mode outranks a resumed session's own.
     pub(crate) mode_pinned: bool,
+    /// A mode named on the command line or in `permissions.mode`: this run started in it.
+    pub(crate) mode_explicit: bool,
     pub(crate) tls_host: Option<String>,
     pub(crate) allow_write: Vec<String>,
     pub(crate) scope: Vec<String>,
@@ -45,12 +48,17 @@ pub(crate) struct Args {
     pub(crate) binary: Option<String>,
     /// `worker replace --if-running`: no daemon is a success, not an error.
     pub(crate) if_running: bool,
+    /// `kill --force`: stop the daemon's workers at once, without the settle.
+    pub(crate) force: bool,
+    /// `kill --turn <session>`: cancel that session's turn alone, keeping it loaded.
+    pub(crate) turn: Option<String>,
     /// `worker replace --accept-kernel-loss`: a kernel variable its snapshot cannot hold no
     /// longer holds the server upgrade back, and is lost.
     pub(crate) accept_kernel_loss: bool,
     /// `serve --adopt`: take over the listening socket passed as stdin.
     pub(crate) adopt: bool,
     pub(crate) socket: Option<String>,
+    pub(crate) on: Option<String>,
     pub(crate) headless: bool,
     pub(crate) solo: bool,
     pub(crate) keys: Option<String>,
@@ -91,8 +99,9 @@ impl Args {
         let scope = self.repo_scope(checkout);
         if let (Some(image), false) = (&self.container, scope.is_empty()) {
             return Err(refused(format!(
-                "--scope {} cannot hold with --isolation container:{image}: a command in the container writes anywhere in its lane, and nothing there reads a scope; drop one",
-                scope.join(", ")
+                "--scope {} cannot hold with --isolation {}: a command in the container writes anywhere in its lane, and nothing there reads a scope; drop one",
+                scope.join(", "),
+                image.tag()
             )));
         }
         if self.deny.is_empty() && self.reopen.deny.is_empty() {
@@ -120,7 +129,7 @@ impl Args {
         let wall = wall.launched_across(&roots);
         let wall = wall.map_err(|why| refused(why.to_string()))?;
         if let Some(image) = &self.container {
-            let (shown, effect) = (format!("--isolation container:{image}"), Effect::Container);
+            let (shown, effect) = (format!("--isolation {}", image.tag()), Effect::Container);
             let lift = "Nothing in a container enforces a deny word: drop the --deny flags or the container.";
             wall.table
                 .effect(effect, &shown, &wall, lift)
@@ -297,7 +306,8 @@ impl Args {
             let (here, worktree, image) = placed.map_err(|e| refused(e.to_string()))?;
             if let Some(image) = image {
                 return Err(refused(format!(
-                    "isolation container:{image}: a daemon session takes no container; open a private session for it"
+                    "isolation {}: a daemon session takes no container; open a private session for it",
+                    image.tag()
                 )));
             }
             (args.here, args.worktree) = (here, worktree);
@@ -336,7 +346,7 @@ impl Args {
                 .file_path()
                 .cloned()
                 .unwrap_or_default();
-            let image = yi_runtime::node::Image::new(image).map_err(|why| {
+            let image = yi_runtime::node::Image::from_record(image).map_err(|why| {
                 format!("session file {} holds a container that is not an image ({why}), so it is refused rather than given to docker", file.display())
             });
             args.keep_container(image.map_err(refused)?)
@@ -370,7 +380,7 @@ impl Args {
             self.flags.iter().any(|flag| flag == "here"),
         ) {
             (Some(given), _) if *given == image => return Ok(()),
-            (Some(other), _) => format!("--isolation container:{other}"),
+            (Some(other), _) => format!("--isolation {}", other.tag()),
             (None, true) => "--here".to_owned(),
             (None, false) if self.worktree => "--isolation worktree".to_owned(),
             (None, false) if self.flags.iter().any(|flag| flag == "isolation") => {
@@ -382,7 +392,8 @@ impl Args {
             }
         };
         Err(format!(
-            "this session runs in --isolation container:{image}, and this reopen asks for {asked}; a session keeps its place for its life: reopen it with --isolation container:{image} or with no place"
+            "this session runs in --isolation {tag}, and this reopen asks for {asked}; a session keeps its place for its life: reopen it with --isolation {tag} or with no place",
+            tag = image.tag()
         ))
     }
 
@@ -405,23 +416,10 @@ impl Args {
         &self,
         configured: &[String],
     ) -> Result<Vec<yi_runtime::ConfigRule>, crate::Refused> {
-        let rule = |source: &str, entry: &String| {
-            let (tool, pattern) = (entry.split_once(' '))
-                .ok_or_else(|| format!("{source}: {entry:?} is not `TOOL PATTERN`"))?;
-            // Invariant: a config file keeps what it always accepted; the flag takes no blank edge.
-            let blank = |part: &str| part.is_empty() || part.trim() != part;
-            if source == "--allow" && (blank(tool) || blank(pattern)) {
-                let said =
-                    "has a blank tool or pattern, or spaces around one, so it would match nothing";
-                return Err(format!("{source}: {entry:?} {said}"));
-            }
-            yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
-                .map_err(|reason| format!("{source}: {reason}"))
-        };
         (configured
             .iter()
-            .map(|entry| rule("permissions.allow", entry)))
-        .chain(self.allow.iter().map(|entry| rule("--allow", entry)))
+            .map(|entry| allow_rule("permissions.allow", entry)))
+        .chain(self.allow.iter().map(|entry| allow_rule("--allow", entry)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|reason| crate::Refused {
             code: 2,
@@ -543,6 +541,19 @@ fn place(dir: &std::path::Path) -> String {
 }
 
 /// What a reopen keeps from the session's journal, and the launch it reopens in.
+pub(crate) fn allow_rule(source: &str, entry: &str) -> Result<yi_runtime::ConfigRule, String> {
+    let (tool, pattern) = (entry.split_once(' '))
+        .ok_or_else(|| format!("{source}: {entry:?} is not `TOOL PATTERN`"))?;
+    // Invariant: a config file keeps what it always accepted; the flag takes no blank edge.
+    let blank = |part: &str| part.is_empty() || part.trim() != part;
+    if source == "--allow" && (blank(tool) || blank(pattern)) {
+        let said = "has a blank tool or pattern, or spaces around one, so it would match nothing";
+        return Err(format!("{source}: {entry:?} {said}"));
+    }
+    yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
+        .map_err(|reason| format!("{source}: {reason}"))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Reopen {
     /// Deny entries, one entry each, never read as a comma list.
@@ -585,32 +596,50 @@ pub(crate) fn parse_args() -> Result<Args, lexopt::Error> {
     parse_from(std::env::args_os())
 }
 
+fn debug_flag(flag: String, value: String) -> [String; 2] {
+    [format!("--{flag}"), value]
+}
+
+fn stats_flag(flag: String, value: String, flags: &mut stats::Flags) {
+    match flag.as_str() {
+        "by" => flags.by = Some(value),
+        "top" => flags.top = Some(value),
+        _ => flags.since = Some(value),
+    }
+}
+
+fn prompt_value(command: &mut String, prompt_parts: &mut Vec<String>, value: String) {
+    if command.is_empty() {
+        *command = value;
+    } else {
+        prompt_parts.push(value);
+    }
+}
+
 pub(super) fn parse_from(
     argv: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
 ) -> Result<Args, lexopt::Error> {
     use lexopt::prelude::*;
-    let (mut command, mut help, mut given) = (String::new(), false, Vec::new());
-    let (mut model, mut system, mut thinking) = (None, String::new(), None);
+    let (mut command, mut help, mut here, mut given) = (String::new(), false, false, Vec::new());
+    let (mut model, mut system, mut thinking, mut mode) = (None, String::new(), None, None);
     let (mut json, mut no_deltas, mut no_tools, mut tls_host) = (false, false, false, None);
-    let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
-    let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
+    let (mut allow, mut name, mut tokens, mut check) = (Vec::new(), None, None, Vec::new());
+    let (mut session_dir, mut cwd, mut fix, mut force) = (None, None, false, false);
     let (mut binary, mut if_running, mut isolation, mut socket) = (None, false, None, None);
     let (mut headless, mut lanes, mut solo, mut adopt) = (false, false, false, false);
     let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
     let (mut record, mut snap, mut size, mut session) = (None, None, None, None);
-    let (mut eval, mut deadline, mut accept_kernel_loss, mut continue_leaf) =
-        (false, None, false, false);
-    let (mut schema, mut check) = (None, Vec::new());
+    let (mut eval, mut deadline, mut loss, mut continue_leaf) = (false, None, false, false);
+    let (mut role, mut on, mut schema, mut turn) = (None, None, None, None);
     let mut stats_flags = stats::Flags::default();
-    let mut role = None;
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
         if let Long(name) = argument {
-            // Invariant: --adopt is internal, passed only by a retiring server to its successor.
-            if name != "adopt" && crate::commands::find_flag(name).is_none() {
+            // Invariant: --adopt and --carry are internal, a retiring server's to its successor. Each
+            // build takes --carry without reading it: one that cannot restore unread input refuses it.
+            if !matches!(name, "adopt" | "carry") && crate::commands::find_flag(name).is_none() {
                 return Err(argument.unexpected());
             }
             given.push(name.to_owned());
@@ -625,8 +654,7 @@ pub(super) fn parse_from(
             Long("no-deltas") => no_deltas = true,
             Long("no-tools") => no_tools = true,
             Long("tls-host") => tls_host = Some(parser.value()?.string()?),
-            Long("yolo") => mode = Some(yi_runtime::PermissionMode::Yolo),
-            Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
+            Long(f @ ("yolo" | "noclip" | "auto")) => mode = yi_runtime::slash::parse_mode(f).ok(),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
             Long("allow") => allow.push(parser.value()?.string()?),
             Long("name") => name = Some(parser.value()?.string()?),
@@ -641,9 +669,12 @@ pub(super) fn parse_from(
             Long("fix") => fix = true,
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
-            Long("accept-kernel-loss") => accept_kernel_loss = true,
-            Long(flag @ ("adopt" | "relay")) => adopt |= flag == "adopt",
+            Long("accept-kernel-loss") => loss = true,
+            Long("force") => force = true,
+            Long("turn") => turn = Some(parser.value()?.string()?),
+            Long(flag @ ("adopt" | "carry" | "relay")) => adopt |= flag == "adopt",
             Long("socket") => socket = Some(parser.value()?.string()?),
+            Long("on") => on = Some(parser.value()?.string()?),
             Long("headless") => headless = true,
             Long("lanes") => lanes = true,
             Long("solo") => solo = true,
@@ -660,20 +691,15 @@ pub(super) fn parse_from(
             Long("session") => session = Some(parser.value()?.string()?),
             Long("schema") => schema = Some(parser.value()?.string()?),
             Long("check") => check.push(parser.value()?.string()?),
-            Long("since") if command == "stats" => {
-                stats_flags.since = Some(parser.value()?.string()?)
+            Long(flag @ ("by" | "top" | "since")) if command == "stats" => {
+                stats_flag(flag.to_owned(), parser.value()?.string()?, &mut stats_flags)
             }
-            Long("by") if command == "stats" => stats_flags.by = Some(parser.value()?.string()?),
-            Long("top") if command == "stats" => stats_flags.top = Some(parser.value()?.string()?),
+            Long(flag @ ("match" | "replay")) => {
+                prompt_parts.extend(debug_flag(flag.to_owned(), parser.value()?.string()?))
+            }
             Long("role") if command == "models" => role = Some(parser.value()?.string()?),
-            Value(value) => {
-                let value = value.string()?;
-                if command.is_empty() {
-                    command = value;
-                } else {
-                    prompt_parts.push(value);
-                }
-            }
+            Long("show") if command == "bind" => {}
+            Value(value) => prompt_value(&mut command, &mut prompt_parts, value.string()?),
             _ => return Err(argument.unexpected()),
         }
     }
@@ -695,6 +721,7 @@ pub(super) fn parse_from(
         no_tools,
         mode: mode.unwrap_or_else(configured_mode),
         mode_pinned: mode.is_some(),
+        mode_explicit: mode.is_some() || configured_mode_name().is_some(),
         tls_host,
         allow_write,
         scope,
@@ -711,9 +738,12 @@ pub(super) fn parse_from(
         fix,
         binary,
         if_running,
-        accept_kernel_loss,
+        accept_kernel_loss: loss,
         adopt,
+        force,
+        turn,
         socket,
+        on,
         headless,
         solo,
         keys,
@@ -762,7 +792,7 @@ fn where_to_work(
         }
         Some("none") => Ok((true, false, None)),
         Some(tag) => match yi_runtime::node::image_of(tag) {
-            None => refused("takes none, worktree or container:<image>"),
+            None => refused("takes none, worktree, container:<image> or boxlite:<image>"),
             Some(Err(why)) => refused(&why),
             Some(Ok(_)) if here => refused(
                 "a container runs over a lane, and --here works in this directory; give one",
@@ -794,6 +824,15 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
         return Err(lexopt::Error::Custom(
             format!("{flag} needs --headless").into(),
         ));
+    }
+    if args.on.as_deref().is_some_and(|host| host != "local") {
+        let console = args.command == "console" || (args.command.is_empty() && !args.solo);
+        if !console {
+            return Err(lexopt::Error::Custom(
+                "--on joins a daemon from the console; the solo tui and other verbs run here"
+                    .into(),
+            ));
+        }
     }
     if args.name.is_some() && args.resume != Resume::Fresh {
         return Err(lexopt::Error::Custom(

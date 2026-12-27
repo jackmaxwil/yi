@@ -207,11 +207,11 @@ fn read_record(home: &Path, engine: Engine) -> Option<Record> {
     None
 }
 
-fn pid_of(pid: u32) -> Option<rustix::process::Pid> {
+pub(crate) fn pid_of(pid: u32) -> Option<rustix::process::Pid> {
     rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
 }
 
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     pid_of(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
 }
 

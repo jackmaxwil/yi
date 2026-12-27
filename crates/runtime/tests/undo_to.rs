@@ -11,10 +11,11 @@ use yi_ai::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_loop::ExecutionMode;
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig, UndoOutcome};
 use yi_session::{CreateOptions, JsonlRepo, SessionRepo, SharedSession, lock_session};
+use yi_types::checkpoint::{CheckpointAt, CheckpointData};
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, StopReason};
 
-fn write(id: &str, path: &str, content: &str) -> AgentMessage {
+pub(crate) fn write(id: &str, path: &str, content: &str) -> AgentMessage {
     let args: Map<String, Value> = match json!({"path": path, "content": content}) {
         Value::Object(args) => args,
         _ => Map::new(),
@@ -22,17 +23,29 @@ fn write(id: &str, path: &str, content: &str) -> AgentMessage {
     faux_assistant_message(vec![faux_tool_call(id, "write", args)], StopReason::ToolUse)
 }
 
-struct Run {
-    home: Scratch,
-    project: std::path::PathBuf,
-    _project: Scratch,
-    _sessions: Scratch,
-    store: SharedSession,
-    session: AgentSession,
+pub(crate) struct Run {
+    pub(crate) home: Scratch,
+    pub(crate) project: std::path::PathBuf,
+    pub(crate) _project: Scratch,
+    pub(crate) _sessions: Scratch,
+    pub(crate) store: SharedSession,
+    pub(crate) session: AgentSession,
 }
 
 /// One turn per file, each writing `<name>` = `<name>\n`, and waits for every turn end.
-async fn run(files: &[&str]) -> Result<Run, Box<dyn Error>> {
+pub(crate) async fn run(files: &[&str]) -> Result<Run, Box<dyn Error>> {
+    let run = session(files).await?;
+    for (n, file) in files.iter().enumerate() {
+        run.turn(file, n + 1).await?;
+    }
+    for file in files {
+        assert!(run.project.join(file).exists(), "{file} was written");
+    }
+    Ok(run)
+}
+
+/// A real session scripted for one write-turn per file, with nothing prompted yet.
+pub(crate) async fn session(files: &[&str]) -> Result<Run, Box<dyn Error>> {
     let (home, project_dir, sessions) = (
         Scratch::new("yi-undo-to-home")?,
         Scratch::new("yi-undo-to-project")?,
@@ -72,23 +85,6 @@ async fn run(files: &[&str]) -> Result<Run, Box<dyn Error>> {
     session.attach_store(Arc::clone(&store))?;
     session.use_tools(yi_tools::builtin_tools(), project.clone(), None);
     yi_runtime::wire_turn_checkpoints(&session, &home, &project);
-    for file in files {
-        session.prompt(&format!("write {file}"))?;
-        session.wait_idle().await;
-    }
-    for _ in 0..100 {
-        let ends = yi_runtime::recorded(&store)
-            .iter()
-            .filter(|recorded| recorded.data.at == yi_types::checkpoint::CheckpointAt::TurnEnd)
-            .count();
-        if ends == files.len() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    for file in files {
-        assert!(project.join(file).exists(), "{file} was written");
-    }
     Ok(Run {
         home,
         project,
@@ -99,7 +95,38 @@ async fn run(files: &[&str]) -> Result<Run, Box<dyn Error>> {
     })
 }
 
-fn prompts(store: &SharedSession) -> Result<Vec<String>, Box<dyn Error>> {
+impl Run {
+    /// One prompted turn, waiting until `want` turn ends have been recorded.
+    pub(crate) async fn turn(&self, file: &str, want: usize) -> Result<(), Box<dyn Error>> {
+        self.session.prompt(&format!("write {file}"))?;
+        self.session.wait_idle().await;
+        for _ in 0..300 {
+            if ends(&self.store()) >= want {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(ends(&self.store()), want, "turn {want} never ended");
+        Ok(())
+    }
+
+    /// The session's own store: a rewind re-attaches it, so the handle kept here can lag behind.
+    pub(crate) fn store(&self) -> SharedSession {
+        self.session
+            .store()
+            .unwrap_or_else(|| Arc::clone(&self.store))
+    }
+}
+
+fn ends(store: &SharedSession) -> usize {
+    lock_session(store)
+        .custom_records::<CheckpointData>(yi_session::EntryOrder::OldestFirst, None)
+        .iter()
+        .filter(|data| data.at == CheckpointAt::TurnEnd)
+        .count()
+}
+
+pub(crate) fn prompts(store: &SharedSession) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(lock_session(store)
         .find_entries(&yi_session::EntryQuery {
             order: yi_session::EntryOrder::OldestFirst,
@@ -124,6 +151,29 @@ fn restore_and_rewind(run: &Run, entry: &str) -> Result<Vec<yi_tools::Change>, B
         UndoOutcome::NoCheckpoint => Err("no checkpoint".into()),
         UndoOutcome::Failed(error) => Err(error.into()),
     }
+}
+
+/// Dies with no summary after "Conversation and files": the restore stores its own checkpoint
+/// after the rewind, which was read as the conversation having moved on.
+#[tokio::test]
+async fn a_restore_of_files_too_still_leaves_the_summary_of_what_was_left()
+-> Result<(), Box<dyn Error>> {
+    let run = run(&["a.txt", "b.txt"]).await?;
+    let second = prompts(&run.store)?.pop().ok_or("no second turn")?;
+    let mut left = None;
+    let rewind = || {
+        left = yi_runtime::rewind_to(&run.session, &second)?.abandoned;
+        Ok(())
+    };
+    let undone = yi_runtime::undo_to(&run.store, &second, &run.project, &run.home, rewind);
+    assert!(matches!(undone, UndoOutcome::Restored { .. }));
+    let said = faux_assistant_message(vec![faux_text("b.txt was written.")], StopReason::Stop);
+    run.session.provider().queue_faux(vec![said]);
+    yi_runtime::summarize_branch(&run.session, left.ok_or("nothing was left")?).await;
+    let stored = lock_session(&run.store()).find_entries(&yi_session::EntryQuery::default())?;
+    let summed = |entry: &&Entry| matches!(entry, Entry::BranchSummary { .. });
+    assert_eq!(stored.iter().filter(summed).count(), 1);
+    Ok(())
 }
 
 /// Dies with a rewind that left the files where the later turns put them: the conversation
@@ -359,6 +409,9 @@ async fn an_undo_whose_turn_end_is_in_another_store_says_so() -> Result<(), Box<
         tree: missing.to_owned(),
         at: yi_types::checkpoint::CheckpointAt::TurnEnd,
         after: None,
+        leaf: None,
+        root: None,
+        steps_off: None,
     };
     lock_session(&run.store).append_custom_record(&data)?;
     let outcome = yi_runtime::undo(&run.store, &run.project, &run.home);

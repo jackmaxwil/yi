@@ -15,7 +15,13 @@ use crate::daemon::spawn_daemon;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn run_console(dir: &Path, socket: &Path, root: &Path, script: &str, extra: &[&str]) -> TestResult {
+pub(crate) fn run_console(
+    dir: &Path,
+    socket: &Path,
+    root: &Path,
+    script: &str,
+    extra: &[&str],
+) -> TestResult {
     let keys = dir.join("script.keys");
     std::fs::write(&keys, script)?;
     let status = yi_command(&dir.join("home"))
@@ -55,7 +61,7 @@ fn console_creates_prompts_detaches_and_replays() -> TestResult {
             &root,
             "wait-frame 8000 no sessions for this root\n\
              key alt-n\n\
-             wait-frame 8000 untitled\n\
+             wait-frame 8000 ask below, or start with\n\
              type hello daemon\n\
              key enter\n\
              wait-frame 15000 faux:\n\
@@ -106,7 +112,7 @@ fn a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_w
     // "faux:" whole in one 50 ms step; two paused `type` steps replay the batch, then a slow frame.
     let script = "wait-frame 8000 no sessions for this root\n\
                   key alt-n\n\
-                  wait-frame 8000 untitled\n\
+                  wait-frame 8000 ask below, or start with\n\
                   type hello daemon\n\
                   key enter\n\
                   type-ms 1500\n\
@@ -116,7 +122,7 @@ fn a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_w
                   wait-idle 15000\n\
                   quit\n";
     let mut rows = Vec::new();
-    // Invariant: a daemon per run, so the rail starts empty and `untitled` can only be this run's.
+    // Invariant: a daemon per run, so the rail starts empty and the start screen can only be this run's.
     for (name, record) in [("plain", false), ("recorded", true)] {
         let dir = Scratch::new_at(Path::new("/tmp"), &format!("yi-console-pace-{name}"))?;
         // At 10% pace each character outlasts a 50 ms step even in drain mode, so a frame shows part.
@@ -247,7 +253,7 @@ fn a_hidden_sidebar_is_still_hidden_in_the_console_opened_next() -> TestResult {
             &dir,
             &socket,
             &root,
-            "wait-frame 8000 !connecting…\nkey alt-b\nkey alt-b\nwait-frame 8000 ⌥b  sidebar\nquit\n",
+            "wait-frame 8000 !connecting…\nkey alt-b\nkey alt-b\nwait-frame 8000 ⌥b sidebar\nquit\n",
             &["--size", "120x34"],
         )?;
         let config = home.join(".yi/config.json");
@@ -272,7 +278,7 @@ fn a_hidden_sidebar_is_still_hidden_in_the_console_opened_next() -> TestResult {
             &dir,
             &socket,
             &root,
-            "wait-frame 8000 ⌥b  sidebar\nquit\n",
+            "wait-frame 8000 ⌥b sidebar\nquit\n",
             &[
                 "--size",
                 "120x34",
@@ -282,7 +288,7 @@ fn a_hidden_sidebar_is_still_hidden_in_the_console_opened_next() -> TestResult {
         )?;
         let drawn = frames_text(&frames)?;
         assert!(
-            drawn.contains("⌥b  sidebar"),
+            drawn.contains("⌥b sidebar"),
             "the next console started without the way back:\n{drawn}"
         );
         let railed = drawn.lines().find(|line| {
@@ -593,7 +599,7 @@ fn a_traced_console_leaves_frame_key_and_click_spans() -> TestResult {
         &keys,
         "wait-frame 8000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 8000 untitled\n\
+         wait-frame 8000 ask below, or start with\n\
          mouse down 40 6\n\
          type hi\n\
          wait-frame 8000 hi\n\

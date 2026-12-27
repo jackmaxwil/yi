@@ -13,12 +13,13 @@ use crate::reduce::step::tests::{Check, rows, update};
 use crate::reduce::threads::Run;
 use crate::wire::request::RequestId;
 
-const RECORDINGS: [&str; 5] = [
+const RECORDINGS: [&str; 6] = [
     "turn.jsonl",
     "approval-allow.jsonl",
     "approval-reject.jsonl",
     "resume.jsonl",
     "lists.jsonl",
+    "pin.jsonl",
 ];
 
 /// Why a decoded frame is one this build does not fully read, if it is.
@@ -58,7 +59,7 @@ fn every_frame_a_real_server_sent_reads_as_a_kind_this_app_knows() -> Check {
         }
     }
     assert_eq!(
-        read, 221,
+        read, 225,
         "the recordings hold this many frames from the server"
     );
     Ok(())

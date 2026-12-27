@@ -9,10 +9,15 @@ use yi_types::message::{AgentMessage, Attribution, StopReason};
 use yi_types::model::Effort;
 
 use super::answer::purge_after_answer;
+mod last_word;
 use super::{
     RunParts, SessionError, Shared, Status, dispatch_ext, extensions_of, hooks, persist_message,
     record_store_error, store_of, take_ended,
 };
+use last_word::wire_last_word;
+
+mod pending;
+mod wire;
 
 const TURN_CAP_WORD: &str = "[turns] No more tool calls: answer now from what you have, and name what is missing if it does not decide the question.";
 const LAST_WORD: &str = "[deadline] Time is up: no more tool calls. Write your final answer now from what you have, and say plainly what is unfinished.";
@@ -504,6 +509,9 @@ fn launch(parts: RunParts, next: Next, requested: Option<u64>) -> bool {
 /// Every way a run ends comes here: an early stop, an error, an abort or the loop's own end.
 async fn settle(parts: RunParts, ended_clean: bool) {
     let shared = Arc::clone(&parts.shared);
+    if let Ok(mut tail) = shared.mcp_tail.lock() {
+        *tail = None;
+    }
     let next = release(&shared, || {
         // An abort keeps what was queued for after the answer until the user's next turn.
         let undisturbed = !shared.signal.is_fired();
@@ -517,6 +525,8 @@ async fn settle(parts: RunParts, ended_clean: bool) {
     if let Some(hook) = end_hook {
         let _hook_failure_never_fails_a_turn = tokio::task::spawn_blocking(move || hook()).await;
     }
+    (shared.settling).store(false, std::sync::atomic::Ordering::SeqCst);
+    shared.idle.notify_waiters();
     if let Some(prompt) = next {
         let _prompt_requeued_if_detached = launch(parts, prompt, None);
     }
@@ -584,7 +594,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         compactor,
         on_compacted,
         tool_cwd,
-        wall,
+        ..
     } = parts.clone();
     let capture = start_capture(&shared);
     // The first request's fence carries the screen's mark, so the parked attach is drained here:
@@ -636,13 +646,16 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         let hook = on_compacted.clone();
         let failed = parts.clone();
         let elided = parts.clone();
+        let paused = parts.clone();
         let announce = Arc::clone(&shared);
+        let tail_fn = Arc::new(wire::request_tail(Arc::clone(&shared)));
         config.maybe_compact = Some(crate::compaction::loop_hook(
             compactor,
             Arc::clone(&provider),
             {
                 let (system, tools) = (context.system_prompt.clone(), context.tools.clone());
                 let convert = Arc::clone(&convert);
+                let tail_fn = Arc::clone(&tail_fn);
                 Arc::new(move |effort| {
                     crate::compaction::LoopRequest::new(
                         system.clone(),
@@ -650,6 +663,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
                         effort,
                         Arc::clone(&convert),
                     )
+                    .with_tail(tail_fn())
                 })
             },
             Arc::new(move || store_of(&stores)),
@@ -667,11 +681,12 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
                 elided: Arc::new(move |elision| {
                     queue_compaction_notice(&elided, &elision.to_string())
                 }),
+                notice: Arc::new(move |text| queue_compaction_notice(&paused, text)),
             },
         ));
     }
     wire_queues_and_coupling(&mut config, &shared, &prompt);
-    crate::visual_check::wire(&mut config, &wall);
+    crate::visual_check::wire(&mut config, &parts.wall);
     // A follow-up delivered inside this run opens the work it does next: a rescue keeps it.
     if let (Some(compactor), Some(follow)) =
         (compactor.clone(), config.get_follow_up_messages.take())
@@ -687,10 +702,10 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
             taken
         }));
     }
-    wire_environment(&mut config, &shared);
+    wire::wire_environment(&mut config, &shared);
     let gate = Arc::clone(&capture);
     config.side_work = Some(Box::new(move || Box::pin(settled(Arc::clone(&gate)))));
-    wire_last_word(&mut config, &shared);
+    wire_last_word(&mut config, &shared, parts.permission.clone());
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut emit = emit_event(&shared, &failed);
     #[cfg(debug_assertions)]
@@ -710,18 +725,27 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         &armed,
     )
     .await;
+    let _ = compactor.as_ref().map(|compactor| compactor.close_run());
     // The end capture must follow the start capture, or undo pairs the wrong trees.
     settled(capture).await;
-    if let Ok(mut messages) = shared.messages.lock() {
-        *messages = context.messages;
+    save_messages(&shared, context.messages);
+    end_turn_extensions(&shared);
+    !failed.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn save_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
+    if let Ok(mut slot) = shared.messages.lock() {
+        *slot = messages;
     }
-    if let Some(host) = extensions_of(&shared) {
+}
+
+fn end_turn_extensions(shared: &Arc<Shared>) {
+    if let Some(host) = extensions_of(shared) {
         let event = host.lock().ok().map(|host| host.turn_end_event());
         if let Some(event) = event {
-            dispatch_ext(&shared, &event);
+            dispatch_ext(shared, &event);
         }
     }
-    !failed.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn emit_event(
@@ -733,6 +757,7 @@ fn emit_event(
     move |event: AgentEvent| {
         shared.time_turn(&event);
         shared.lease_event(&event);
+        let mut projected = None;
         if let AgentEvent::ToolExecutionEnd {
             tool_call_id,
             result,
@@ -769,22 +794,27 @@ fn emit_event(
                 _ => None,
             };
             let _span = yi_types::trace::span("turn.persist");
-            persist_message(&shared, message, terminate);
+            let entry = persist_message(&shared, message, terminate);
+            projected = super::projection::note(&shared, message, entry);
         }
         if let Some(telemetry) = shared.telemetry.lock().ok().and_then(|slot| slot.clone()) {
             telemetry.on_event(&event);
         }
-        if let AgentEvent::AgentEnd { .. } = &event
-            && let Some(store) = store_of(&shared)
-        {
+        if let AgentEvent::AgentEnd { .. } = &event {
+            (shared.settling).store(true, std::sync::atomic::Ordering::SeqCst);
             // Invariant: marked before the end is broadcast, so its reader finds where it ended.
-            yi_session::lock_session(&store).end_run();
+            if let Some(store) = store_of(&shared) {
+                yi_session::lock_session(&store).end_run();
+            }
         }
         crate::environment::GitSummary::note_event(&shared.tree_generation, &event);
         if let Some(spec) = shared.spec.lock().ok().and_then(|slot| slot.clone()) {
             crate::spec::note_event(&spec, &event);
         }
         let _ = shared.events.send(event);
+        if let Some(message) = projected {
+            super::projection::emit(&shared, message);
+        }
     }
 }
 
@@ -866,66 +896,6 @@ async fn settled(capture: Capture) {
     }
 }
 
-/// The stop test and the last word: the deadline's, the wind-down's and the turn cap's.
-fn wire_last_word(config: &mut LoopConfig, shared: &Arc<Shared>) {
-    // Not the interrupt: the turn in flight ends and settles, and no request follows.
-    let stop = Arc::clone(shared);
-    let capped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let capped_word = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (turns, cap_hit) = (std::sync::atomic::AtomicU32::new(0), Arc::clone(&capped));
-    let cap = shared.turn_cap.lock().ok().and_then(|cap| *cap);
-    config.should_stop_after_turn = Some(Box::new(move |_| {
-        let taken = turns
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            .saturating_add(1);
-        let at_cap = cap.is_some_and(|cap| taken >= cap.saturating_sub(1));
-        cap_hit.store(at_cap, std::sync::atomic::Ordering::SeqCst);
-        stop.winding_down() || stop.last_word_due() || at_cap
-    }));
-    // Incident: the wind-down ended three confirmation runs on a tool call, with no answer.
-    let clock = Arc::clone(shared);
-    let word_flag = Arc::clone(&capped_word);
-    config.last_word = Some(Box::new(move |_| {
-        let cancelled = clock.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        let out_of_time = clock.deadline.get().is_some_and(|at| at.winding_down());
-        let out_of_time = out_of_time || clock.last_word_due();
-        let capped_now = capped.load(std::sync::atomic::Ordering::SeqCst) && !out_of_time;
-        let word = match (cancelled, capped_now, out_of_time) {
-            (true, _, _) | (false, false, false) => return None,
-            (false, true, _) => TURN_CAP_WORD,
-            (false, false, true) => LAST_WORD,
-        };
-        word_flag.store(capped_now, std::sync::atomic::Ordering::SeqCst);
-        super::answer::last_word(&clock);
-        Some(super::host_text(
-            yi_types::message::HostSource::Deadline,
-            word,
-        ))
-    }));
-    let due = Arc::clone(shared);
-    config.last_word_due = Some(Box::new(move || due.last_word_due()));
-    let said_capped = Arc::clone(&capped_word);
-    config.last_word_capped = Some(Box::new(move || {
-        said_capped.load(std::sync::atomic::Ordering::SeqCst)
-    }));
-}
-
-fn wire_environment(config: &mut LoopConfig, shared: &Arc<Shared>) {
-    let hook = shared.environment.lock().ok().and_then(|slot| slot.clone());
-    let Some(hook) = hook else {
-        return;
-    };
-    // Incident: one block per prompt froze `files:`, `deadline:` and `todos:` for an hour of
-    // tool calls, so the model read its own files as deleted; the facts are read per request.
-    config.request_tail = Some(Box::new(move || {
-        let _span = yi_types::trace::span("env.block");
-        hook()
-            .map(crate::environment::message)
-            .into_iter()
-            .collect()
-    }));
-}
-
 /// A prompt never joins a schema run or overtakes a queued one; every other entry does.
 fn take_follow_ups(shared: &Shared) -> Vec<Queued> {
     let alone = shared.alone.load(std::sync::atomic::Ordering::SeqCst);
@@ -986,7 +956,9 @@ pub(super) fn loop_request(
     let tools = session.tools();
     let reads = tools.iter().any(|tool| tool.name() == "read");
     let convert = crate::reclaim::convert(reads.then_some(session.reclaimed()));
+    let tail = wire::request_tail(Arc::clone(&session.parts().shared))();
     crate::compaction::LoopRequest::new(session.system_prompt(), &tools, effort, convert)
+        .with_tail(tail)
 }
 
 #[cfg(test)]
@@ -999,6 +971,35 @@ mod tests {
     use yi_types::message::{StopReason, UserContent};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_refusal_limit_forces_the_last_word() -> TestResult {
+        let session = session(0);
+        let broker = crate::permission::PermissionBroker::new(
+            crate::PermissionMode::Auto,
+            std::env::temp_dir(),
+            Vec::new(),
+            None,
+            session.events_sender(),
+        );
+        for _ in 0..3 {
+            let _ = broker.note_auto_refusal();
+        }
+        let parts = session.parts();
+        let mut config = LoopConfig::new(faux_model());
+        wire_last_word(&mut config, &parts.shared, Some(Arc::new(broker)));
+        let message = faux_assistant_message(vec![faux_text("call")], StopReason::ToolUse);
+        let results = [];
+        let snapshot = yi_loop::TurnSnapshot {
+            message: &message,
+            tool_results: &results,
+        };
+        let stop = config.should_stop_after_turn.as_ref().ok_or("stop hook")?;
+        assert!(!stop(&snapshot));
+        let word = config.last_word.as_ref().ok_or("last word")?(&snapshot);
+        assert!(word.is_none(), "{word:?}");
+        Ok(())
+    }
 
     pub(super) fn session(replies: usize) -> AgentSession {
         let provider = Arc::new(ProviderStream::new(None));
@@ -1067,6 +1068,88 @@ mod tests {
         settle(parts, true).await;
         assert_eq!(session.status(), Status::Idle);
         assert_eq!(shared.steer.lock().map_err(|_| "queue poisoned")?.len(), 1);
+        Ok(())
+    }
+
+    /// Dies with a steer the person took back still delivering: up arrow loads it into the box to
+    /// edit, so the queue must not also hand it to the run.
+    #[tokio::test]
+    async fn unsteer_takes_back_a_steer_no_run_has_read() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        assert!(session.unsteer("one more thing"));
+        assert_eq!(
+            parts
+                .shared
+                .steer
+                .lock()
+                .map_err(|_| "queue poisoned")?
+                .len(),
+            0,
+            "the queue still holds the message the person is editing"
+        );
+        assert!(
+            !session.unsteer("one more thing"),
+            "a second take-back found a message that was already gone"
+        );
+        Ok(())
+    }
+
+    /// Dies with a take-back reaching a steer the run already read: the person would edit and
+    /// resend a message the model already has.
+    #[tokio::test]
+    async fn unsteer_refuses_a_steer_the_run_already_read() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let taken = owed(&parts.shared, true, true);
+        assert!(taken.is_some(), "the run read nothing to test against");
+        assert!(!session.unsteer("one more thing"));
+        Ok(())
+    }
+
+    /// Dies with a take-back reaching a host note worded like a prompt: only the person's own
+    /// message is the one they can be editing.
+    #[tokio::test]
+    async fn unsteer_leaves_a_host_note_of_the_same_words() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let note =
+            AgentMessage::host_text(yi_types::message::HostSource::Notice, "one more thing", 0);
+        parts
+            .shared
+            .steer
+            .lock()
+            .map_err(|_| "queue poisoned")?
+            .push_back(Queued::new(note, false, None));
+        assert!(session.unsteer("one more thing"));
+        assert_eq!(
+            parts
+                .shared
+                .steer
+                .lock()
+                .map_err(|_| "queue poisoned")?
+                .len(),
+            1,
+            "a host note was taken back in place of the person's message"
+        );
+        Ok(())
+    }
+
+    /// Dies with a take-back dropping a queued message whose picture the box cannot hold: the
+    /// words come back and the picture is gone.
+    #[tokio::test]
+    async fn unsteer_leaves_a_steer_carrying_a_picture() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let picture = ("AAAA".to_owned(), "image/png".to_owned());
+        let with = AgentMessage::user_input_with_images("look at this", [picture]);
+        parts
+            .shared
+            .steer
+            .lock()
+            .map_err(|_| "queue poisoned")?
+            .push_back(Queued::new(with, false, None));
+        assert!(!session.unsteer("look at this"));
         Ok(())
     }
 
@@ -1155,6 +1238,90 @@ mod tests {
             .collect();
         assert_eq!(taken, ["a note"]);
         assert_eq!(shared.follow_up.lock().map_err(|_| "poisoned")?.len(), 1);
+        Ok(())
+    }
+
+    /// An MCP prompt rides only this turn's request tail as untrusted context;
+    /// it never enters the persisted transcript, and turn end clears it.
+    #[tokio::test]
+    async fn an_mcp_prompt_rides_only_this_turns_request_tail() -> TestResult {
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux_timed(vec![(
+            faux_assistant_message(vec![faux_text("done")], StopReason::Stop),
+            std::time::Duration::from_millis(200),
+        )]);
+        let session = AgentSession::new(
+            SessionConfig {
+                system_prompt: String::new(),
+                model: faux_model(),
+                thinking_level: None,
+                tool_execution: yi_loop::ExecutionMode::Sequential,
+            },
+            provider,
+        );
+        let shared = Arc::clone(&session.parts().shared);
+        session.prompt_mcp(
+            "/fixture:review path=src/app.ts",
+            "mcp:fixture",
+            "Review src/app.ts",
+        )?;
+        let mut config = LoopConfig::new(faux_model());
+        wire::wire_environment(&mut config, &shared);
+        let tail = config
+            .request_tail
+            .as_ref()
+            .ok_or("request tail not wired")?;
+        let text = |messages: Vec<AgentMessage>| {
+            messages
+                .into_iter()
+                .filter_map(|message| match message {
+                    AgentMessage::User {
+                        content: UserContent::Text(text),
+                        ..
+                    } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let during = text(tail());
+        assert!(during.contains("source=\"mcp\""), "{during}");
+        assert!(during.contains("trust=\"untrusted\""), "{during}");
+        assert!(during.contains("Review src/app.ts"), "{during}");
+
+        session.wait_idle().await;
+        assert!(
+            shared
+                .mcp_tail
+                .lock()
+                .map_err(|_| "tail poisoned")?
+                .is_none()
+        );
+        let after = text(tail());
+        assert!(!after.contains("Review src/app.ts"), "{after}");
+        let transcript = format!("{:?}", session.messages());
+        assert!(
+            transcript.contains("/fixture:review path=src/app.ts"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("Review src/app.ts"), "{transcript}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_normal_prompt_clears_an_mcp_tail() -> TestResult {
+        let session = session(1);
+        let shared = Arc::clone(&session.parts().shared);
+        *shared.mcp_tail.lock().map_err(|_| "tail poisoned")? = Some("fenced".to_owned());
+        session.prompt("ordinary")?;
+        assert!(
+            shared
+                .mcp_tail
+                .lock()
+                .map_err(|_| "tail poisoned")?
+                .is_none()
+        );
+        session.wait_idle().await;
         Ok(())
     }
 

@@ -1,0 +1,10 @@
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 2, "clientInfo": {"name": "journey", "version": "0"}}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 2, "info": {"name": "yi", "version": "0.1477.0"}, "capabilities": {"session": {"delete": {}}}, "authMethods": [], "_meta": {"yi": {"version": "0.1477.0", "revisions": [1]}}}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": 2, "method": "_yi/folders", "params": {}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": 2, "result": {"path": "$HOME", "folders": ["Documents", "src"]}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": 3, "method": "_yi/folders", "params": {"path": "$HOME/src"}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": 3, "result": {"path": "$HOME/src", "folders": ["atlas-api", "Écoles"]}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": 4, "method": "_yi/folders", "params": {"path": "$HOME"}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": 4, "result": {"path": "$HOME", "folders": ["Documents", "src"]}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": 5, "method": "_yi/folders", "params": {"path": "$HOME/gone"}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": 5, "error": {"code": -32602, "message": "$HOME/gone: No such file or directory (os error 2)"}}}

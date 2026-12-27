@@ -238,6 +238,7 @@ impl ChildRecord {
                 self.rows.admitted = std::time::Instant::now();
                 (self.exit, self.error, self.replied, self.rows.elapsed_ms) =
                     (None, None, false, None);
+                self.deadline_hit = false;
                 // The lease was returned on the last incarnation's count and drawn again.
                 (self.tool_use_count, self.cost) = (0, 0.0);
                 self.spent = Billing::default();
@@ -249,6 +250,7 @@ impl ChildRecord {
                 self.rows.admitted = std::time::Instant::now();
                 (self.exit, self.error, self.replied, self.rows.elapsed_ms) =
                     (None, None, false, None);
+                self.deadline_hit = false;
                 self.phase = Phase::Live;
                 true
             }

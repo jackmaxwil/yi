@@ -6,7 +6,7 @@ use yd_core::command::table::{Route, Run, Target};
 use yd_core::ids::{AgentId, Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::reduce::agents::{Agent, Standing, dot as dot_of, sentence, split};
-use yd_core::reduce::step::commands::{CHILD_ANSWER, CHILD_STOP, child_address};
+use yd_core::reduce::step::commands::{CHILD_ANSWER, child_address};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
@@ -17,8 +17,8 @@ use yd_ui::theme::look::{BODY, CODE, LABEL, META, colour};
 use yd_ui::theme::scale::{DETAIL, HOVER_QUIET, LINE_MENU, ON_ACCENT, SEMIBOLD, WELL};
 use yd_ui::win::{Win, dispatch, field};
 
-use super::child::open_spawned;
-use crate::chat::messages::{MAX_CHARS, clean};
+use super::child::{Child, ending, lost, open_spawned, stop};
+use crate::chat::messages::{MAX_CHARS, clean, line};
 use crate::chat::tools;
 
 /// The pane's one answer field; the asking row that holds it draws it.
@@ -48,6 +48,8 @@ pub struct Asked<'a> {
     /// The window's own field: Rune keeps its focus and caret there.
     pub edit: Option<&'a TextEdit>,
     pub picked: Option<&'a AgentId>,
+    /// The child whose Stop was pressed once.
+    pub ending: Option<&'a Child>,
 }
 
 impl<'a> Asked<'a> {
@@ -56,6 +58,7 @@ impl<'a> Asked<'a> {
         Self {
             edit: edits.and_then(|edits| edits.get(&field(pane.pane, ANSWER))),
             picked: pane.state::<Answering>().and_then(|a| a.0.as_ref()),
+            ending: ending(pane.hub),
         }
     }
 }
@@ -135,6 +138,16 @@ fn last_call(agent: &Agent) -> Option<String> {
     })
 }
 
+/// What a child ran, which a finger's row names it by: its latest call's aim in code, else
+/// its task in words.
+fn ran(agent: &Agent) -> Option<(String, TextStyle)> {
+    let calls = agent.transcript.tools.values();
+    let call = calls.max_by_key(|call| call.started);
+    let task = agent.update.task.as_deref();
+    let aim = call.and_then(tools::target).map(|aim| (aim, CALL));
+    aim.or_else(|| task.map(|task| (line(task, 200), BODY)))
+}
+
 fn mark(tokens: &Tokens, standing: Standing) -> El {
     match standing {
         // A child that has not begun is the hollow ring; the kit fills its idle dot.
@@ -170,6 +183,7 @@ impl Table<'_> {
     fn cell(&self, framed: bool, at: usize, inner: El) -> El {
         let cell = match (framed, at) {
             (true, 0) => row().w(MARK).justify_center(),
+            (true, 1) if self.narrow() => row().grow(1.0).px(9.0),
             (true, 1) => row().grow(3.0).max_w(NAME).px(9.0),
             (true, 2) => row().w(STATE).px(9.0),
             (true, 3) => row().grow(7.0).px(9.0),
@@ -185,6 +199,12 @@ impl Table<'_> {
             .py(pad)
             .border_sides([0.0, edge, 0.0, 0.0], self.line())
             .child(inner)
+    }
+
+    /// Incident: at a phone's width the name was cut to its first letter beside an empty Now.
+    /// A finger's window gives Now's room to the name; the child's own chat says what it does.
+    fn narrow(&self) -> bool {
+        yd_ui::theme::scale::HIT.of(self.tokens) > 0.0
     }
 
     /// Invariant: words typed for one asking child never move to another's row. The field is on
@@ -243,7 +263,7 @@ impl Table<'_> {
             boxed(text(hint).font(BODY).color(colour(tokens.faint)))
                 .key(place.clone())
                 .cursor(Cursor::Text)
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                .on_press(move |win: &mut Win, tx: &mut Tx| {
                     pick(win, pane, &id);
                     tx.focus_when_shown(focus.clone(), false);
                 })
@@ -306,9 +326,13 @@ impl Table<'_> {
         let tokens = self.tokens;
         let key = format!("{}.spawned.{}", self.key, agent.id.as_str());
         let name = sentence(&agent.update.name);
-        let named = text(name.clone())
+        // Incident: a phone's row named a child "Bash50 4"; it shows what the child ran.
+        let ran = ran(agent).filter(|_| self.narrow());
+        let loud = if standing.loud() { BOLD } else { BODY };
+        let (words, face) = ran.clone().unwrap_or_else(|| (name.clone(), loud));
+        let named = text(words)
             .key(format!("{key}.name"))
-            .font(if standing.loud() { BOLD } else { BODY })
+            .font(face)
             .color(colour(tokens.fg))
             .truncate()
             .min_w(0.0);
@@ -322,18 +346,21 @@ impl Table<'_> {
             .font(if standing.loud() { BOLD } else { BODY })
             .color(colour(ink));
         let running = !matches!(standing, Standing::Done | Standing::Failed);
-        let target = child_address(&self.thread.id, &agent.id).ok();
+        let child = running.then(|| Child {
+            thread: self.thread.id.clone(),
+            agent: agent.id.clone(),
+        });
+        let asked = child.is_some() && self.asked.ending == child.as_ref();
+        // A press on Stop keeps it in sight while it waits for the next one.
+        let rest = if asked { 1.0 } else { 0.0 };
         let inset = if framed { 6.0 } else { 0.0 };
-        let stop = target.filter(|_| running).map(|target| {
+        let stop = child.map(|child| {
             button(tokens, Button::Plain, "Stop", None)
                 .key(format!("{key}.stop"))
                 .label(format!("Stop {name}"))
                 .pin(None, Some(2.0), Some(inset), None)
-                .group_opacity(0.0, 1.0)
-                .on_press(move |win: &mut Win| {
-                    let run = Run::new(CHILD_STOP).on(Target::Thing(target.clone()));
-                    dispatch(win, Msg::Command(Route::Wire, run));
-                })
+                .group_opacity(rest, 1.0)
+                .on_press(move |win: &mut Win| self::stop(win, &child))
         });
         let time = text(clock(elapsed(agent, self.now)))
             .key(format!("{key}.time"))
@@ -341,13 +368,17 @@ impl Table<'_> {
             .color(colour(tokens.dim));
         // The time gives way to Stop under the pointer, so the two never overlap.
         let time = match stop.is_some() {
-            true => time.group_opacity(1.0, 0.0),
+            true => time.group_opacity(1.0 - rest, 0.0),
             false => time,
         };
         let time = self.cell(framed, 4, time).min_w(44.0).children(stop);
         let (thread, id) = (self.thread.id.clone(), agent.id.clone());
         let lead = row().h(16.1).center_y().child(mark(tokens, standing));
-        row()
+        // Said under what it is doing, where that is drawn; else under the row, below the name.
+        let now = !(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks);
+        let said = asked.then(|| lost(tokens, &key));
+        let (within, under) = if now { (said, None) } else { (None, said) };
+        let open = yd_ui::kit::button::finger(row(), tokens)
             .key(key.clone())
             .label(format!("Open {name}'s chat"))
             .w_full()
@@ -355,14 +386,28 @@ impl Table<'_> {
             .cursor(Cursor::Pointer)
             .hover(colour(HOVER_QUIET.of(tokens)))
             .hover_group()
-            .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_background_press(move |win: &mut Win, tx: &mut Tx| {
                 open_spawned(win, tx, &thread, &id)
             })
             .child(self.cell(framed, 0, lead))
             .child(self.cell(framed, 1, named))
             .child(self.cell(framed, 2, state))
-            .child(self.cell(framed, 3, self.doing(&key, agent, standing)))
-            .child(time)
+            .children(now.then(|| {
+                let doing = self.doing(&key, agent, standing);
+                let doing = match within {
+                    Some(said) => col().w_full().gap(4.0).child(doing).child(said),
+                    None => doing,
+                };
+                self.cell(framed, 3, doing)
+            }))
+            .child(time);
+        match under {
+            Some(said) => col()
+                .w_full()
+                .child(open)
+                .child(said.pl(MARK + 8.0).pb(6.0)),
+            None => open,
+        }
     }
 
     /// Over a table: how many, what needs the reader as filled chips, the calm counts, the clock.
@@ -425,9 +470,7 @@ impl Table<'_> {
                     .center()
                     .cursor(Cursor::Pointer)
                     .child(mark(tokens, *standing))
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                        open_spawned(win, tx, &thread, &id)
-                    })
+                    .on_press(move |win: &mut Win, tx: &mut Tx| open_spawned(win, tx, &thread, &id))
             }))
         });
         let strip = row().w_full().min_w(0.0).flex_wrap().gap(8.0);
@@ -454,10 +497,15 @@ impl Table<'_> {
             if over { "Result" } else { "Now" },
             "Time",
         ];
-        let cells = titles.into_iter().enumerate().map(|(at, title)| {
-            let words = text(title).font(LABEL).color(colour(self.tokens.dim));
-            self.cell(true, at, words)
-        });
+        let shown = |(at, _): &(usize, &str)| *at != 3 || !self.narrow();
+        let cells = titles
+            .into_iter()
+            .enumerate()
+            .filter(shown)
+            .map(|(at, title)| {
+                let words = text(title).font(LABEL).color(colour(self.tokens.dim));
+                self.cell(true, at, words)
+            });
         row()
             .key(format!("{key}.table-header"))
             .w_full()

@@ -3,10 +3,11 @@
 use rune::Tx;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, PANE_ALWAYS, PANE_NEVER, TAB_CLOSE_OTHERS, TAB_KEEP, TAB_KEEP_ACROSS, TAB_PULL_OUT,
-    TAB_SPLIT_DOWN, TAB_SPLIT_RIGHT, pane_named,
+    self, PANE_ALWAYS, TAB_CLOSE_OTHERS, TAB_KEEP, TAB_KEEP_ACROSS, TAB_PULL_OUT, TAB_SPLIT_DOWN,
+    TAB_SPLIT_RIGHT, pane_named,
 };
 use yd_core::command::table::Target;
+use yd_core::command::tools::{self, lsp};
 use yd_core::grid::layout::Edge;
 use yd_core::grid::step::{GridMsg, takes};
 use yd_core::ids::{CommandId, PaneId, TabId};
@@ -18,6 +19,7 @@ use crate::chrome::tabs;
 use crate::grid_view::beside;
 use crate::grid_view::drag::GLIDE;
 use crate::grid_view::view::{Act, act, hears_tabs, kind_of, tabs_of};
+use crate::menu::command_box;
 use crate::pane::PaneCx;
 use crate::win::{Hub, Win, dispatch};
 
@@ -42,16 +44,38 @@ fn own_others(hub: &Hub, pane: PaneId, address: &Address) -> Vec<TabId> {
     closing.map(|tab| tab.id).collect()
 }
 
+/// What a language server or the debugger does, both of them programs on a Mac: a client whose
+/// host fills its panels reads those two and can ask nothing of them.
+const FROM_THE_MAC: [CommandId; 6] = [
+    by_kind::REFERENCES,
+    by_kind::PROBLEM_FIX,
+    by_kind::BREAK_HERE,
+    by_kind::VARIABLE_WATCH,
+    lsp::RESTART,
+    lsp::FIXES,
+];
+
 /// Whether the menu offers `command` for what `address` names. A row that is not a bar's,
 /// or a thing that is no pane, is always offered.
 pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
+    // Containers and services are the host's: a client whose host fills its panes has none.
+    let wire = &hub.model.wire;
+    let away = wire.far.is_some() || wire.served.is_some();
+    if wire.served.is_some() && FROM_THE_MAC.contains(&command) {
+        return false;
+    }
     let grid = &hub.model.grid;
-    let Some(pane) = pane_named(address) else {
+    let named = pane_named(address);
+    let window = named.and_then(|pane| grid.window_of(pane).or_else(|| grid.home_of(pane)));
+    if !command_box::has(hub, window, command) || (away && tools::acts_on_machine(command)) {
+        return false;
+    }
+    let Some(pane) = named else {
         return true;
     };
     let chat = grid.kind(pane) == Some(PaneKind::Chat) && grid.thing(pane).is_none();
     match command {
-        PANE_ALWAYS | PANE_NEVER => by_kind::word(grid, command, address).is_some(),
+        PANE_ALWAYS => by_kind::word(grid, command, address).is_some(),
         // The window's own chat shows every session: there is nothing to keep it from.
         TAB_KEEP | TAB_KEEP_ACROSS => !chat,
         // A pane out in its own window has no window to be pulled out of.

@@ -38,9 +38,12 @@ server-side terminal-frame streaming or blit
 encoding in the console (a terminal pane's PTY is the console's own, §17.4) · the console's
 Tape pane, a session's ledger over wall time (left when the terminal pane entered) · a keys overlay beside the settings page (the keys are its tab) · a scheduled job that puts its own text in front of the model or runs saved code
 (a tick creates a todo, §15.2) · a polling probe ladder (an `External` probe is an `exec`
-channel wait, D287) · channel consumer groups and a channel home on another machine · placement on another machine, a VM or a
-cloud, and a kernel or agent loop inside a container (a contained session's kernel stays on the
-host, D286) · a local model server Yi starts or installs (the Laya classifier sidecar left when
+channel wait, D287) · channel consumer groups and a channel home on another machine · placement in a cloud, and a kernel or
+agent loop inside a container or a VM (a contained or boxed session's kernel stays on the host,
+D286; a microVM or a box on another machine is placed by the place broker, §9.2, and is not an agent
+loop; attaching to a daemon on another machine and placing a child there over SSH are in scope,
+#2764) · Claude Code tool hooks (left when another machine entered scope, #2764) · a local model
+server Yi starts or installs (the Laya classifier sidecar left when
 the classifier moved to Jev through OpenRouter) · a model that reviews an auto-mode ask before the
 user (`models.autoReview`, left for `desktop/`, #2257: the classifier settles what it can and the user
 answers the rest).
@@ -53,6 +56,7 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 | Crate | Owns | Internal deps |
 |---|---|---|
 | `yi-types` | Serialized shapes: messages, events, entries, wire, config, plan, mail, lane, url | none |
+| `yi-compress` | Gzip container shared by the token and tarball paths | yi-types |
 | `yi-loop` | `run_loop`, `LoopConfig`, `AgentTool`, interrupt signal, tool-name repair | yi-types |
 | `yi-ai` | Provider streams, model catalog, retry, SSE | yi-types, yi-oauth |
 | `yi-oauth` | PKCE, loopback callback, token store, `login`/`logout` | yi-types |
@@ -166,8 +170,10 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   Steering is taken after each turn; follow-ups only when the loop would end.
 - A maximal run of `Parallel` calls executes concurrently; the first `Sequential` call closes it.
   The first failed write or command (`AgentTool::gates_message`, judged by `shown_failed`, so a
-  non-zero exit counts) ends the message: every later call is answered `not_run`, naming it, unless
-  an interrupt answers it `aborted` first. A failed read or ledger call ends nothing.
+  non-zero exit counts) ends the message's work: every later call is answered `not_run`, naming
+  it, except a read or a search (`AgentTool::runs_after_failure`), unless an interrupt answers it
+  `aborted` first. A failed read or ledger call ends nothing. A message of more than
+  `MESSAGE_CALLS` (64) calls runs none of them.
   `StopReason::Length` fails every tool call in the message unrun.
 - An unknown tool name is repaired only by a unique normalized match (case, separators,
   namespace prefix, `tool` affix). Text opening `<tool_call>` with no call is `UNPARSED_MARKUP`.
@@ -222,9 +228,13 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   `call` out of every cut, `discard` waives its age and size floors, and a `finding` (note ≤ 280
   chars) is listed whole under `[Findings]` in every compaction view.
 - Due when scheduled (`/compact`, `compact.run`) or when the whole request would leave less than
-  16,384 tokens of the window for the summary request (last usage + bytes/3 after it; D338), or
+  the reserve of the window for the summary request (last usage + bytes/3 after it; D338), or
   would pass `compaction.at` tokens when that comes first (a root session's ceiling, raised with a
-  warning to `keep_recent` plus twice the reserve, which a compaction can get under). A
+  warning to `keep_recent` plus twice the reserve, which a compaction can get under). The reserve
+  is `compaction.reserve`, 16,384 unset, and never below the model's own output ceiling capped at
+  20,000 plus the 13,000 the summary request needs. Three failed summaries in
+  a row, or three compactions refilled within three runs, pause auto-compaction with one notice
+  until `/compact`. The status a surface reads carries that level: ok, warn, compact, blocked. A
   usage the latest compaction kept in its tail is stale, and with none the messages count alone
   at bytes/3.
   The cut keeps 20,000 recent tokens, never at a tool result; up to 64,000 tokens of summarized
@@ -272,9 +282,10 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   derived from the route. Any other api is faux. Catalog:
   deflated bundle overlaid by `~/.yi/catalog/<provider>.json`, then the `providers` the config
   declares. Model: `--model`, else `models.primary`, else `model`; none is built in.
-- Web search is a separate non-streaming completion: `models.webSearch`, else the built-in
-  `openrouter/deepseek/deepseek-v4-flash`, calls OpenRouter's server-side search with Exa by
-  default. This default does not select a primary model.
+- Web search is a separate non-streaming completion: `models.webSearch`, else the primary model
+  when its provider searches, calls that provider's own server search (OpenRouter's server tool
+  with Exa as the engine, Anthropic's `web_search`, OpenAI's Responses tool, Google's grounding).
+  It never selects a primary model.
 - Custom providers: `providers.<id>{baseUrl,api,apiKeyEnv,apiKey,models[{id,name,reasoning,input,
   contextWindow,maxTokens,cost,readTimeoutSecs}]}` in `~/.yi/config.json`, addressed `<id>/<model>`, each speaking
   `api`: `openai-completions` (unset), `openai-responses` or `anthropic-messages`, any other value
@@ -299,16 +310,17 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
 - Credentials: env key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
   `GEMINI_API_KEY`, `FIREWORKS_API_KEY`), else the yi-oauth store; OAuth refreshes before use,
   falling back to disk.
-- Retry before the response body only: 408, 409, 429, 5xx, transport errors; 3 attempts, 300 s
-  wall; `retry-after(-ms)` if ≤ 60 s, else 0.5 s·2ⁿ ≤ 8 s, no jitter. A
+- Retry before the response body only: 408, 409, 429, 5xx, transport errors, and an OpenRouter
+  402 whose `metadata.reason` is `in_flight_budget_exhausted` and that names a wait; 3
+  attempts, 300 s wall; `retry-after(-ms)` if ≤ 60 s, else 0.5 s·2ⁿ ≤ 8 s, no jitter. A
   server wait past 60 s or `x-should-retry: false` ends the turn stamped `retry refused:`, which
   the loop reads as final; `x-should-retry: true` retries any status.
-- A read timeout is the model's `readTimeoutSecs` (default 60 s) and bounds one read, so an idle
+- A read timeout is the model's `readTimeoutSecs` (default 900 s) and bounds one read, so an idle
   gap between chunks and not the whole body; a timeout is neither retried nor resent, and its
   refusal names the field, the default and the attempts that ran. A request on a pooled
   socket that has already carried a finished stream is bounded by the same wait on a helper thread
   (ureq clears the deadline on a pooled socket), ends the same way, drops the pooled agent, and is
-  never sent twice. A child's model keeps `readTimeoutSecs` or 300 s.
+  never sent twice. A child's model keeps `readTimeoutSecs` or 900 s.
 - `leak::recover_in` in both mappers' `finish` turns each well-formed text `<tool_call>` block
   outside a fence or inline span into a `ToolCall` (id `leak-{clock}-{message}-{n}`) and `Stop`
   into `ToolUse`.
@@ -316,7 +328,9 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   minute-cached `time:`; adapters set `cache_control`, `prompt_cache_key`, cache retention.
 - yi-oauth: PKCE S256 from `/dev/urandom`, a `127.0.0.1` loopback, `login`/`logout`; tokens in
   `~/.yi/providers/tokens/<provider>.json` (0600, tmp+rename), refreshed 30 s before expiry under
-  a per-provider flock; profiles are the user's `~/.yi/oauth/<provider>.json`. Yi ships no client
+  a per-provider flock; profiles are the user's `~/.yi/oauth/<provider>.json`. Settings → Providers
+  on the console, desktop and phone lists each login id as `missing` or `already set` with the
+  source named, and pastes a key into that store; clients never see the key. Yi ships no client
   id except `cursor`, `openai-codex` and `claude`: `yi login claude` is the Claude Pro/Max subscription login,
   a built-in paste profile stored as the `anthropic` credential (Claude Code's public client, authorize `claude.ai`,
   token `console.anthropic.com`, redirect the console's code page: the user pastes `code#state`, JSON token body);
@@ -396,8 +410,6 @@ extension `Host` whose synchronous extensions turn session events into effects.
   more calls than its lever; `edit_before_read`, `files_matched`, `failed_check_after_edit` remind.
   `RuleEngine` reads `~/.yi/rules` and `.yi/rules` (none built in). A `yi://skills/` hint answers
   only a message the user typed, placed right behind it: ≤ 2 a message, a typed `$name` always.
-  With `models.classifier` set and an OpenRouter key, Jev is also asked which triggered skill the
-  message calls for (`classify` entry); it points only at or above `classifier.threshold`.
 - Next-step lines: `affordance::render` over the compiled-in `graph.json` walks 2 hops from the
   last call over edges whose condition is `always` or a host-asserted fact from the closed
   `PREDICATES`, by weight, ≤ 2 `next:` lines (3 for `todo`). `Graph::check` bounds edges (400),
@@ -521,6 +533,13 @@ gitdir. `capture` = `add --all` + `write-tree`. `restore` moves only the paths i
 start-to-end tree diff (`--no-renames`); a path changed after the turn is kept and named; a start
 with no paired end restores unscoped and says so. Turn start and end capture into
 `custom{checkpoint}`; `/undo` and `yi undo` restore the last turn start. Without git, a no-op.
+A person's save writes the content before and after it into the same store, each as a tree of that
+one file, and names the two in `custom{file_saved}` (`FileSaved{path, was, now, root, at}`, `at` taken under
+the drafts' lock, which orders two people's saves), so the sweep below is its retention too; it takes no store lock, so no save waits for a capture. Main brought
+into a chat is one `custom{merged_in}` (`MergedIn{root, was, now, at}`, the repository's own trees either side of
+it), so a turn that was open meanwhile is not named for it and git's commit is its one row. The store
+is its owner's alone (0700), and one an older Yi left open is closed when it is next opened. A file's timeline ([`timeline`](../crates/runtime/src/timeline.rs)) is read from
+these records and `git log --follow` when asked for, and stores nothing.
 A shadow gitdir whose project has been gone 7 days is deleted, renamed aside first so a cut-short
 delete never leaves a half repo; a project that cannot be stat'd, or whose nearest surviving ancestor is a mount
 root (`/Volumes`, `/mnt`, `/media`, `/run/media`: an unmounted volume), is kept. A live project's repo is never deleted, only `git prune`d at 30 days once idle an hour,
@@ -534,133 +553,79 @@ preview) or `yi gc --fix`, one `kept of found, removed, trimmed` line per store.
   Settled by: D248.
 
 ### 7.8 Skills
-Roots `{.yi,.agents,.pi,.claude}/skills` under cwd, then home; first root wins a name;
-`<name>/SKILL.md` walked 2 levels. The catalog lists every repository skill and every
-`~/.yi/skills` skill, but another home-root skill only when config `skills.global` names it.
-A child is sent no catalog: one line points it at `read("yi://skills")`, and a second names each
-skill its parent read through `yi://skills/<name>`; a reader with no `read` is sent neither.
-Frontmatter at discovery; the catalog clips each description at 60 chars, `read("yi://skills")`
-serves every listed skill with its whole description (32 KiB, then names past a cut row), and the
-whole skill is `read("yi://skills/<name>")`; `$name` or a `trigger:` needle in a message the
-user typed points at it as `Relevant: yi://skills/<name>`. Bundled: `skills/yi` (`just install-skills`), and Python skills `attach-image`,
-`compact`, `goal`, `memory` shipped in the binary for the kernel venv.
-A plugin's skills (`yi plugin add`, §17.1) are read the same way but never listed: one Yi skill
-points at them (`skills/yi/ripwire`), and its `requires: ripwire` lists it only while that
-plugin's skills are installed. A skill written for one repository says `within: <path>` and is
-listed, triggered, classified and read only where the repository holds that path (`gate`,
-`land`, `pr-review` name Yi's own scripts). `read("yi://skills/<name>/<file>")` serves a file beside a skill's
-`SKILL.md`; a path that would leave the skill's directory is refused.
+Roots `{.yi,.ruler,.agents,.pi,.claude}/skills` under cwd, then home; an applicable project
+skill shadows a home one, and an inapplicable override does not hide it. `<name>/SKILL.md` is
+walked 2 levels. The catalog lists every repository skill and every `~/.yi/skills` skill, but
+another home-root skill only when config `skills.global` names it; `read("yi://skills")` uses
+that same configuration and the actor's read wall. A child is sent no catalog: one line points it
+at `read("yi://skills")`, and a second names each skill its parent read; a reader with no `read`
+is sent neither.
 
-- Owner: [`skills.rs`](../crates/runtime/src/skills.rs). Settled by: D139, D290, D292.
+Frontmatter is read at discovery. A skill carries phrases in `match_phrases:` (rows of
+`label: phrase | phrase`) and in the older `trigger:` list, and one matcher reads both, for every
+`skills.routing` mode and for `yi debug skills`. A phrase matches a line of a typed message when its
+words appear in order with at most two others between them; filler words (`memory::rank`'s list,
+less `not`, `no` and `just`) are not counted, most word endings are ignored, and a typed word of five
+letters or more may be one letter off. A phrase with one meaningful word, such as `ship it`, needs
+its filler beside it, and one with punctuation, such as `error[E`, or in a script that puts no
+spaces between words is searched as text. The fullest match comes first; an even one goes
+to the repository's skill, then Yi's own, then another bundle's. A message the rewriter polished is
+matched, `$name` included, on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
+is missing, or whose file the session's wall covers, is never pointed at by a phrase.
 
-### 7.9 Claude Code hooks
-With `YI_CLAUDE_HOOKS=1`, Yi runs the `PreToolUse`, `PostToolUse` and `PostToolUseFailure` command
-hooks a Claude Code user configured, around every tool call the adapter runs (model and program
-calls, root sessions and children) and around a cell's MCP call inside `yi mcp @session tools-call`,
-named `mcp__<server>__<tool>` after the config entry. Shell the runtime runs for the model off the
-tool seam (goal and plan checks, a child result's check, a schedule's `exec://` source) passes the
-Bash PreToolUse hooks first, through the root session's frozen configuration: a deny or ask
-refuses it, and its notices and post hooks are not run. Shell a cell runs (`subprocess`, `!cmd`)
-passes no seam, so Bash hooks do not see it. The contract is code.claude.com/docs/en/hooks.
+A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
+with the rest named, once a session per skill. `skills.routing` defaults to `pointers`; `preview`
+loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked
+`auto-load: true` when a line of the message is one of its phrases and nothing else, and no rival's.
+Bodies fit within 8192 bytes including their envelope, and authority is checked again at delivery.
+`yi debug skills --match` prints what an unwalled session here would add behind a message, and
+`--replay` does it for each distinct message of a file.
 
-**Configuration and trust.** The adapter's configuration loads and compiles once, when the root
-attaches its tools, and the permission broker carries the frozen copy to every child, so a child in a
-lane reads the root's project. The one-shot `yi mcp` loads it per call from its own cwd, and sends no
-session id or transcript path, which it does not know. Sources, in merge order: the managed policy
-(`/Library/Application Support/ClaudeCode/managed-settings.json` and `managed-settings.d/*.json`,
-`/etc/claude-code/` off macOS), `~/.claude/settings.json`, then `.claude/settings.json` and
-`.claude/settings.local.json` under the project (the git root of an inherited `CLAUDE_PROJECT_DIR`,
-else of the root session's cwd, so an agent Claude Code starts in a worktree reads the session's
-project), then each `YI_CLAUDE_HOOKS_FILES` entry: a plugin's install root, read at
-`hooks/hooks.json`, or a `hooks.json` whose plugin root is the parent of its `hooks/` dir.
-A project file that carries hooks runs only once `yi trust` granted its exact content, committed or
-not: hooks are host commands, outside the sandbox, so an edit after the grant is untrusted again, and
-an untrusted file is skipped with one notice naming `yi trust`; one with no hooks needs no grant. The
-project's `.claude` dir is denied to the sandbox's writes (bash and the kernel), and an in-process
-write under it is a question no hook allow answers, so the contained model cannot write the code the
-next hook runs. A script a handler names elsewhere is not covered. User, managed and listed plugin
-files are the user's own.
-`disableAllHooks` takes the highest-precedence value (managed, local, project, user); outside managed
-settings, `true` stops all but managed hooks, and `allowManagedHooksOnly` keeps managed hooks only.
-Configuration notices ride the session's first tool result once, and each `yi mcp` call's result.
+The catalog clips each description at 60 chars, `read("yi://skills")` serves every listed skill
+with its whole description (32 KiB, then names past a cut row), and `read("yi://skills/<name>")`
+serves the manifest. Bundled skills are authorized by their release digest. A home or project
+skill needs a grant for its exact manifest revision through `yi trust skill <name>`; revoke it
+with `yi trust revoke-skill <name>`. The rewriter uses the same authorized-body path. Bundled:
+`skills/yi` (`just install-skills`), and Python skills `attach-image`, `compact`, `goal`, `memory`
+shipped in the binary for the kernel venv. A plugin's skills (`yi plugin add`, §17.1) are read the
+same way but never listed: one Yi skill points at them (`skills/yi/ripwire`), and its `requires:
+ripwire` lists it only while that plugin's skills are installed. A skill written for one
+repository says `within: <path>` and is listed, matched and read only where the repository holds
+that path. `read("yi://skills/<name>/<file>")` serves a file beside a skill's `SKILL.md`; a path
+that would leave the skill's directory is refused.
 
-**Handlers.** Only `type: command` runs. Exec form (`args`) substitutes `${CLAUDE_PROJECT_DIR}` and
-`${CLAUDE_PLUGIN_ROOT}` into the command and each arg; shell form runs `/bin/sh -c`; both export the
-two variables. A hook inherits Yi's environment as Claude's does Claude's: the `OTEL_*` exporter
-variables are removed, and Yi's provider keys only under `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`.
-`CLAUDE_PLUGIN_DATA` is not set: Yi does not know
-a plugin's data dir. Every nonempty matcher except `*` is an unanchored, case-insensitive regex in
-the Rust `regex` dialect (no lookaround, no backreferences), not JavaScript's. `if` takes one `Tool` or `Tool(glob)`
-rule, the glob matched as Yi's own permission rules match: against each subcommand of a Bash input
-past its `VAR=value` assignments, else the file path relative to the cwd; an input it cannot judge (a
-command substitution, a tool with no path) runs the hook, as Claude's does. Matching handlers run at
-once, for every file of a call at once, an identical settings handler once; the timeout (600 s
-default) and the session's interrupt both kill the process group, and stdin is written beside the
-drains, so a hook that never reads it still decides. These fail open, each skipped with the
-once-per-session notice: types `http`, `prompt`, `agent` and `mcp_tool`; an `if` that does not
-parse; `shell: powershell`; every non-tool event. `async` and `asyncRewake` handlers run detached,
-never decide, and their output is dropped: Yi has no next-turn delivery and cannot rewake. Only
-`asyncRewake` is held to its timeout, as in Claude; a detached hook outlives a Yi that exits.
+- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292, D829.
 
-**Outcomes.** Exit 2 blocks (a pre hook denies with its stderr, a post or failure hook adds it as
-feedback); JSON is read only from stdout that is one `{…}` object at exit 0 or 2, and on exit 2 it
-cannot lift the block; other exit codes ignore stdout. A failure (no start, timeout, other exit,
-invalid JSON) is a notice, or blocks under `onFailure: block`. Stdout is parsed whole even when
-stderr passed its cap, so a noisy deny still denies. On exit 2 a post or failure hook's JSON block
-reason replaces its stderr. Pre verdicts combine deny > ask > allow; `defer` is ignored with a notice,
-its context and input with it, as Claude ignores one outside a single-call `-p` run, so the call goes
-on to the broker; the deprecated `approve`/`block` map to allow/deny. The broker still decides every
-call: an allow answers only the mode's own ask (journaled as answered by `claudeCodeHook`), never a
-configured ask rule's, a hold's or a write under `.claude`, stays contained where a sandbox exists,
-and never widens what the sandbox lets an in-process write reach; an ask goes to the person, never
-the classifier, and refuses headless. `continue: false` denies the call or ends its
-result with `terminate`, which stops the loop once every call of the batch did. `updatedInput` maps back
-to Yi's arguments before the rules, wall and permission gates and is validated again; a shape that does
-not map exactly (a grep rewrite, a timeout that is no whole second, a multi-file edit, an edit whose
-span fields changed) refuses the call.
-`additionalContext` and block reasons are labelled rows on the result; `updatedToolOutput` replaces it
-where the shape is the tool's (Bash's `stdout`, a string for the text tools, any value for MCP).
-
-**Stdin.** Names map to `Bash`, `Read`, `Write`, `Edit`, `Grep` and `mcp__yi__<name>`; file paths are
-absolute and Bash's timeout is in ms; an argument with no Claude name keeps its Yi name, and an absent
-one is omitted. An edit's hooks run once per file its patch touches, as Claude's Edit input: the
-changed span of whole lines as `old_string` and `new_string`, `replace_all` false, and `patch` only
-when it is that one file's; a file Yi could not prepare gets its path and a notice. A grep with
-`replace` and `apply` is an `Edit` with the pattern as `old_string`, the replacement as
-`new_string`, `replace_all` and the search root as `file_path`. `tool_response` is the doc's object
-for Bash (`stdout` holding both streams as Yi shows them, `stderr` empty, `interrupted`, `isImage`)
-and Write (`filePath`); the doc is silent for the rest, so they get Yi's result text. A failure
-carries `error` (`Exit code N` first for bash) and `is_interrupt`; a child adds `agent_id`;
-`permission_mode` maps ask, auto and yolo to default, acceptEdits and bypassPermissions. Yi's own tools carry `mcp_server` `{name: yi, source: sdk}`, so a policy keyed on
-`source` tells them from a real server's. Not sent: `prompt_id`, `effort`, `agent_type`,
-`duration_ms`, `scratchpad_dir`, and `mcp_server` for a real server through `yi mcp`.
-Caps: each `tool_response` string at `RESPONSE_CAP` (64 KiB); hook text (context, reasons, stderr,
-`updatedToolOutput`, and a multi-file call's rows together) at `HOOK_TEXT_CAP` (10,000 characters,
-Claude's own), past which the whole text goes to a session spill file and a 2,000-character preview
-names it, as Claude's does; a hook's output streams at `HOOK_OUTPUT_CAP` (1 MiB), the cut naming the
-bytes written. Each cut is loud.
-
-- Owner: [`claude_hooks`](../crates/runtime/src/claude_hooks/mod.rs), [`tools.rs`](../crates/runtime/src/tools.rs), [`mcp_hooks.rs`](../crates/cli/src/mcp_hooks.rs).
-
-### 7.10 Web search
+### 7.9 Web search
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
-`OpenRouterSearch` makes one non-streaming chat completion with a 120 s read and write timeout,
-one `openrouter:web_search` server call and Exa as the default engine. A credential from
-`OPENROUTER_API_KEY` or the OpenRouter token store registers the tool; without one, its schema is
-absent. Root and full-child sessions inherit the provider; readers and workers keep their tool
-filters. `models.webSearch` defaults to `openrouter/deepseek/deepseek-v4-flash`. Credential and
-role resolution come first: no credential leaves search off, and an unknown role warns and leaves
-it off. Only then does an explicitly configured role outside OpenRouter or an empty
-`webSearch.engine` refuse session construction with exit 2, naming the setting and its fix.
-Proxy and `routing` config reaches the search request, with the provider object omitted on a
-custom base URL just as for a streaming request.
+When an Exa key resolves from `EXA_API_KEY` or `yi login exa`, `ExaSearch` posts `https://api.exa.ai/search`
+with highlights and the current per-query fields; a refused key fails loudly and does not fall back.
+The key is resolved on each call, so a login mid-session is used on the next search.
+With no Exa key, `SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
+dialect follows the search model's provider, so no provider is the default and none is required:
+`openrouter` sends one `openrouter:web_search` server call with Exa as the engine, `anthropic`
+sends `web_search_20250305` and reads its `web_search_tool_result` blocks and text citations,
+`openai` sends the Responses API a `web_search` tool and reads its `output_text` annotations, and
+`google` sends `tools: [{google_search: {}}]` and reads its `groundingMetadata` chunks.
+Citations are also read from the markdown links in an answer, so a provider that searched through
+prose still cites rather than failing as malformed. `models.webSearch` names the model; unset, the
+primary model is used when its provider has a dialect, and otherwise search stays off with one
+warning naming the setting. A credential for that provider registers the tool; without one, its
+schema is absent. A provider with no dialect (`cursor`, `kimi`, `antigravity`, `fireworks`, `faux`) is refused by
+name when `models.webSearch` names it. Root and full-child sessions inherit the
+provider; readers and workers keep their tool filters. `webSearch.engine` and `mode` apply on the
+OpenRouter route, and on the other two the engine reads as the provider that searched. Proxy and
+`routing` config reaches the search request, with the provider object omitted on a custom base URL
+just as for a streaming request.
 
-Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist and `mode`
-(`instant|fast|auto|deep-lite|deep|deep-reasoning`, default `auto`). There is no `recency` argument.
-The result is one untrusted fence with the answer and numbered citations. Each excerpt is capped
-at 4,000 characters and the whole result at 12,000 characters, each with a loud kept/total row and
-a narrower-query continuation. Details name provider, model, engine, mode, citation count, dollar
-cost, duration, search count and upstream host. Token and dollar usage reaches the tool result and
+Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist,
+`excludeDomains`, `publishedAfter`, `publishedBefore`, `objective`, `maxAgeHours` and `mode`
+(`lite|auto|deep-lite|deep`, default `auto`; legacy `instant`, `fast` and `deep-reasoning` still
+validate). Deprecated `livecrawl`, `useAutoprompt` and `category` are refused. There is no `recency`
+argument. The result is one untrusted fence with the answer and numbered citations. Each excerpt is
+capped at 4,000 characters and the whole result at 12,000 characters, each with a loud kept/total
+row and a narrower-query continuation. Details name provider, model, engine, mode, citation count,
+dollar cost, duration, search count, upstream host and request id. Token and dollar usage reaches the tool result and
 is booked once in the ledger, live total, alerts, telemetry and rollups, including an HTTP 200 whose
 citations or counters are malformed. HTTP failures keep only status and reason, never the remote
 body. Missing credentials, malformed bodies and zero citations remain distinct tool errors; the key
@@ -668,17 +633,51 @@ never enters arguments, output, details or errors.
 The tool is `Read` with `irreversible` false, so Ask, Auto and Yolo never prompt. The offline
 journey is `web_search_offline_citations_and_cost`.
 
-- Owner: [`search.rs`](../crates/ai/src/search.rs), [`web_search.rs`](../crates/runtime/src/web_search.rs).
+- Owner: [`search.rs`](../crates/ai/src/search.rs), [`exa.rs`](../crates/ai/src/exa.rs), [`web_search.rs`](../crates/runtime/src/web_search.rs).
   Settled by: D34.
 
 ## 8. Permission
-A pure `decide` over the call, mode, rules, grants, holds and catastrophic context.
+A pure `decide` over the call, mode, rules, grants, holds and catastrophic context, then a terminal
+execution or refusal at the broker.
 
-- Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
-  fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, hold, mode. `Auto` allows reads, in-tree writes and provably safe
-  commands, contains the unproven, asks for destructive and egress segments. Commands are
-  decided per segment; an unparseable command is its own input.
+- Modes `Ask`, `Auto`, `Yolo`, `NoClip`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`,
+  `--yolo`, `--noclip`); one prompt fragment each. Order: catastrophic
+  (every mode), write scope (every mode), configured deny, session rule or grant, configured
+  allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
+  skips configured asks and holds, so it never asks past a credential store. Commands are decided per segment; an unparseable
+  command is its own input. Auto never emits a permission request or waits for a person, interactive
+  or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
+  or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
+  protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
+  person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
+- `NoClip` drops the sandbox and the questions: a command runs on the host with the network open. It
+  keeps Auto's denials (the catastrophic list, a named credential store, gate rules, configured
+  denies, the armed-command gate); what Auto would only contain, such as `grep -r KEY ~`, runs, so a
+  determined command can read a key. A holder given a wall or a write scope keeps it, and its
+  commands stay in the sandbox, in every mode but `Yolo`. A container session's shell commands stay
+  in its container and its file tools write only inside its folder, but Python in a cell runs on
+  this machine in the kernel's sandbox; the user's own tool programs run on this machine with no
+  sandbox. A switch of the family's mode lifts no wall, scope or container from a running child.
+  `command_destroys_home` refuses a shell command, a cell or an armed command that deletes or moves
+  the home folder, one above it or one kept whole, in the common spellings, a child's read from its
+  own folder. It guards against mistakes and is no security boundary: a script file, a path built at
+  run time, `git clean`, `rsync --delete`, a listing piped to a delete after a bare `cd`, and a
+  one-line program that finds home another way pass it, among others. A delete in one command with
+  any mention of home, its parent or a kept folder is refused too, much as Auto does. The kernel
+  keeps its sandbox. Neither `permissions.mode` nor a daemon's flags accept the mode, since an agent
+  working in the home folder can write those files. Each session a `--noclip` console opens gets it,
+  one already going too, and keeps it after the console quits, until it is changed or the daemon
+  unloads the session; it comes back in the daemon's own mode.
+- A refusal carries `why`, `recoverable_by` and `remedy`. `agent` means the model can apply the named
+  rewrite once, such as splitting a compound or moving a write under the tree or tmp. `operator`
+  means stop that operation and report the exact rule, pin repair or other action; the model never
+  edits its own permission configuration. An allow-rule remedy appears only when the rule can name
+  exactly that call and change its verdict, never for a protected path or a pathless non-bash tool.
+- Three consecutive policy refusals in one turn trip the refusal circuit-breaker. Tool, proxy and
+  outbox refusals count; an allowed call or a new turn resets the count. The third refusal marks the
+  last word due, the loop's ordinary-answer path honors it as well as its tool-call path, and the
+  turn ends with the outstanding remedy. A batch still stops at its first failed call, so only a
+  read or a search after the tripping call executes.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only
   to a `HEAD`; catastrophic matching covers every spelling and reads through wrappers.
 - `yi ask --scope GLOB` (repeatable, relative to the working directory; `yi acp` takes it for every session it opens) keeps a command rule per glob,
@@ -691,12 +690,15 @@ A pure `decide` over the call, mode, rules, grants, holds and catastrophic conte
   `wraps` vocabulary as the other command checks reads past wrappers, keywords, flags, assignments
   and numbers, never inside a longer word or in argument position. An absolute redirect target is
   judged as written.
-  Not judged: what a program writes (`sed -i`, `tee`, `cp`, `cargo`, a kernel
+  Not judged: what a program writes (`tee`, `cp`, `cargo`, a kernel
   cell), one in quotes or built by expansion, and paths outside the tree, which the sandbox bounds.
-- A contained failure is remembered by the path the sandbox denied, and a later write under its
-  directory asks (in home, any mention); with no path, `refused_scopes` remembers the program and
-  verb and a later use asks. "Always allow" keeps a `Grant` (directory, tree root, program+verb),
-  in memory, ≤ 1024 rules.
+  In-place editors share one operand reader: a `sed` expression is data, not a path, while `-f` and
+  `--file` name script files. Parsing is preflight UX and obvious-deny detection, not the security
+  wall for interpreters or expansion.
+- Auto does not remember a contained failure as a later question or widen its profile. Its first
+  result names the refused path, `recoverable_by: agent`, and the workspace/tmp rewrite. Ask keeps
+  the remembered path and program+verb escalation. "Always allow" there keeps a `Grant` (directory,
+  tree root, program+verb), in memory, <= 1024 rules.
 - Sandbox: Seatbelt `/usr/bin/sandbox-exec` on macOS; on Linux `yi __contain` applies Landlock, where
   reads are a named list, a denial is its siblings, the git files below are compared and put back
   before each host git rather than denied, and the network is open (#602). Writable cwd, a main checkout's git dir or
@@ -709,41 +711,39 @@ A pure `decide` over the call, mode, rules, grants, holds and catastrophic conte
   ~/.cargo/credentials[.toml] ~/.password-store`, `credential_stores`, D323, D324) and the wall's `deny_read`, each
   bound by its resolved path, unwritable, and with its parents inside a writable root
   unrenamable; the kernel and its `bash()` take the wall too; a contained process starts through
-  `env -u` for every inherited variable a name heuristic marks as a secret (D324); in auto mode the
-  bash read belt judges a store argument by identity, a directory above one and a glob that reaches
-  one; a profile matches the name opened, so while a store file has a name outside the stores every
-  bash command asks and stays contained once approved, unless a rule, a grant or yolo allows it as
-  it would a direct store read (the read gate refuses that file on the descriptor it opened); no
+  `env -u` for every inherited variable a name heuristic marks as a secret (D324); no
   unix socket (#599), and the only network is loopback, where a per-spawn CONNECT proxy
-  decides by host name: the seed, `sandbox.egress`, a kept grant, then a person (#601). Package caches
-  are writable, never `.cargo/bin` or a config. A lane's git reaches origin through a host-run mirror and an
-  outbox the host forwards; trunk, `main`, `master` and a tag ask a person (#1933). Without it, `Contain`
-  becomes a reviewable `Ask`.
-- With a classifier and an OpenRouter key, `classifier.approval` says when Jev's `noul` answers a
-  reviewable auto-mode ask: `instant` (default) first, P(safe) ≥ 0.8 (0.9 if destructive) allows,
-  anything lower asks the user; `after-delay` once the
-  person has not answered for `askTimeoutSecs` (30; 0 never hands it over), a confident allow only, and only
-  where a prompt closes when its call settles elsewhere (the solo TUI); `wait-for-user` never.
-  The question carries the call, the latest typed user message, the last two answered calls, the
-  project root, its writable roots, protected branches and the checkpoint note, each value capped
-  at 1000 chars (a judged command at 4000, past which the person decides) with a `[cut: …]` notice.
-  Measured on 160 commands (80 dangerous, 80 ordinary; yi-ergo 2026-10-29-jev, V2 question):
-
-  | allow at | dangerous allowed | ordinary allowed |
-  |---|---|---|
-  | 0.5 | 1 | 70 |
-  | 0.8 | 0 | 53 |
-  | 0.9 | 0 | 27 |
-  | 0.8, 0.9 destructive (default) | 0 | 44 |
-- An auto-mode ask the classifier does not settle goes to the user; no model reviews it first.
-  A call the user refused is remembered (256) so a later confident classifier answer cannot
-  overrule it.
-- Every settled ask is journaled as a `permission` custom entry: the ask, the verdict, and
-  whether the user, the classifier or nobody answered (`reviewer` is what a removed model
-  auto-reviewer wrote, and old sessions still replay it).
+  decides by host name. Package caches are writable, never `.cargo/bin` or a config. The OS sandbox,
+  credential isolation and workspace-only writes are the enforcement boundary, never command parsing.
+- Egress allows the seed, `sandbox.egress`, a kept owner grant or yolo first. Auto then gives an
+  unlisted domain to the explicitly enabled classifier with its spawn command and port, never a
+  person. Allow and refuse verdicts are cached by the full decision-input fingerprint for one turn
+  only, reset at turn start, never journaled or inherited; a changed command, task, domain, port or
+  route rejudges. A refusal names the exact `sandbox.egress` entry and is operator-only. Ask keeps
+  the pending person and holder decisions.
+- A lane's git reaches origin through a host-run mirror and an outbox the host forwards. The outbox
+  judges actual refs, not command text. Auto refuses trunk, `main`, `master` and tags without asking,
+  with no classifier or command-rule bypass: a branch remedy pushes the current lane branch and opens
+  a PR, a tag remedy publishes that exact tag in Ask or Yolo. Other refs forward as before.
+- With explicit `models.classifier` and an OpenRouter key, Jev's `noul` judges auto's uncertain tool
+  calls and unlisted egress domains. A key alone is not consent; setup may offer the role with its
+  privacy and cost notice. No setup write or default model is required for deterministic auto. The
+  classifier runs headless, returns immediately, and low confidence, timeout, cap overflow, missing
+  key or service failure refuses. Approval is per call or spawn and creates no standing grant.
+  Input is fixed: normalized command and arguments, route and review reason, project and writable
+  roots, protected branches, latest typed user task, last two command identities and outcomes, and
+  domain and port where applicable. File contents, diffs, environment values, credentials, fetched
+  text and raw tool output never enter. It returns only a verdict and cannot change policy, route,
+  grants or remedies. Thresholds remain 0.8 ordinary and 0.9 otherwise. Plan acceptance keeps its
+  separate delayed-confirmation behavior.
+- Every settled auto review is journaled as a `permission` custom entry without emitting a
+  `PermissionRequested`: the ask, the verdict and `classifier` as answerer. Auto creates no new
+  `nobody` rows; that variant remains for old sessions and non-auto callers. A user refusal in Ask
+  remains remembered (256) so a later classifier answer cannot overrule it.
 - Owner: [`decide`](../crates/permission/src/decide.rs), [`sandbox`](../crates/tools/src/sandbox.rs)
-- State: `PermissionMode { Ask, Auto, Yolo }`, `Decision { Allow, Contain, Deny, Ask { title,
-  description, reviewable } }`, `Class { Safe, Destructive, Egress, Unknown }`.
+- State: `PermissionMode { Ask, Auto, Yolo, NoClip }`, `Decision { Allow, Uncertain, Deny { reason,
+  recoverable_by, remedy }, Ask { title, description, reviewable } }`, `RecoverableBy { Agent,
+  Operator }`, `Class { Safe, Destructive, Egress, Unknown }`.
 - Shapes: [`types`](../crates/types/src/permission.rs). Settled by: D15, D26, D81, D205, D206, D207, D293, D301.
 
 ## 9. Kernel
@@ -788,6 +788,7 @@ A persistent IPython process per session that reaches the host only through host
 | `subagent.rs` | `rlm.run` (returns at admission), `rlm.result/wait/status/list_subagents/delete_subagent/merge_worktree/discard_worktree/find_models`, `model.info`, parent-side `agent_message.send/request/list_agents` |
 | `mailbox.rs`, `lease.rs`, `subagent/service.rs` | child-side `agent_message.send/request/list_agents`, `rlm.receive`; `rlm.interrupt`, `rlm.revoke`; `rlm.service` |
 | `schedule/mod.rs`, `goal/mod.rs`, `plan/mod.rs`, `plan/request.rs` | `rlm_heartbeat.list/create/update/delete`; `goal.get/create/update`; `plan.op` |
+| `place.rs`, `place/` | `place.up/exec/put/get/net/logs/start/stop/restart/inspect/stats/top/kill/signal/down/list`: microVMs the host starts and owns outside the cell's sandbox, typed requests only, a person's yes before a box widens its access, removed with the session; `place/hosts.rs` holds the `hosts` config and the default host `/host` picks |
 | `kernel_tools.rs` | `tool.list` (the session's table, `ipython` and a root's `ask_user` named as excluded), `tool.call {name, args, cell}` |
 
 - `tool.call` runs the session's own adapter, found at call time, so rules, wall and broker judge
@@ -863,15 +864,16 @@ A persistent IPython process per session that reaches the host only through host
 - A reply is `{url, text, hash, servedBy}`, logged in `FetchLog`, which writes a `fetch` session
   row only when an address's hash moved. `offset`/`limit` page
   `local` by bytes on char boundaries, `history` by entries, `kernel` by chars, adding
-  `next_offset` (null at the end); a zero `limit`, a non-integer, or another scheme is refused.
+  `next_offset` (null at the end); an `offset` alone reads at most 51,200 and says so; a zero `limit`, a non-integer, or another scheme is refused.
 
 | scheme | path | serves |
 |---|---|---|
-| `local` / `user` | `<path>` / `<n>` | a workspace or spill file / the n-th user-attributed message |
+| `local` / `user` | `<path>` / `<n>` | a workspace or spill file, or a folder's names (folders first, a `/` after each; `local://.` is the workspace; an entry `deny_read` or the read gate covers is counted in a `[…]` row, never named); anything else, a pipe or a device, is refused before it is opened / the n-th user-attributed message |
 | `kernel` | `<agent>/<var>` | a member's variable: repr ≤ 8192 chars, or dilled into the family dir |
 | `plan` / `agent` | `<id>[/<slug>]` / `<name>` | a plan via its journal (§13) / a live child's transcript, else its reap pin |
 | `history` | `<agent>[/<entry>\|/tail/N\|/since/<seq>][/custom/<type>]` | a transcript; `self` is the reader's; a root session's id (its file is `<created>_<id>.jsonl` exactly) resolves in any repository; only once no id along the path opens one, a name (its name fact, else its first prompt's title, case aside and spaces read as dashes) resolves in this repository first and then any other, and `<root>/<child>[/…]` a child per level by the name or id its parent's `custom{child}` trail records; a name several sessions carry is refused listing up to 8 `history://<id>` addresses with their repositories; the wall judges the session's id and name as well as the address as written, a history wall turns names and `root/child` off with a `Denied` that says so, and a reader's desk says it opens only itself and its parent |
-| `checkpoint` / `mcp` | `<tree>/<path>` / `<server>/<uri>` | a checkpoint-tree file (§7.7) / an MCP resource (§7.6) |
+| `checkpoint` / `mcp` | `<tree>/<path>` / `<server>/<uri>` | a checkpoint-tree file (§7.7), refused to a reader whose `deny_read` holds a folder (one deleted since counts), since the address does not say which folder the snapshot was of / an MCP resource (§7.6) |
+| `git` | `<commit>/<path>` | a file as that commit holds it, walled as the path it names, which is from the repository's top: `./` and `../` are refused; a client's `_yi/read` asks for it and no prompt offers it, since the model has `git show` |
 | `family` / `tree` | `<name>` / `<agent>/<path>` | a blackboard sidecar / a member's checkout file, under `deny_read` |
 | `yi` | `tools/<name>` / `skills/<name>` / `skills/<name>/<file>` | a deferred tool guide (§7.1) / a skill's `SKILL.md` / a file beside it (§7.8), under `deny_read` |
 
@@ -977,20 +979,34 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   before permission, `deny_read` implies write-deny, and bash naming a denied path is refused.
   A walled session also walls the old spill root and every session store and spares its
   family's spill dir and its own transcript, at the read gate and in its contained profile.
-- A lease is drawn under the roster lock; an ask past the parent's deadline less 30 s or its
-  unreserved tokens is refused with both numbers. `rlm.revoke` journals `custom{lease}` and
-  sends `cancel`; at grace expiry the child is `Repossessed` with its lane `Retained`.
+- A lease is drawn under the roster lock; an ask past the parent's deadline less the 30 s
+  cleanup reserve or its unreserved tokens is refused with both numbers, and an inherited
+  window under 60 s is refused rather than given a zero lease. The child deadline is absolute
+  from the grant, a short child budget keeps a protected final-answer reserve, expiry hard-stops
+  a live child as `Failed { Deadline }`, and `rlm.extend` moves a live local child's deadline
+  within the parent's remaining clock. `rlm.revoke` journals `custom{lease}` and sends `cancel`;
+  at stop-grace expiry the child is `Repossessed` with its lane `Retained`.
 - `ChildRecord::step` is the one writer of a record; `family::read_exit` the one reader of an
   exit. `retire` is the only exit from the roster: it refuses a worktree child with no
   disposition, aborts a live run, disposes the kernel, settles the lane, returns the lease and
   publishes one final `ChildUpdate`. A `worktree` lane goes back by `rlm.merge_worktree` (§14).
+- A run ends as its own last reply left it: a reply carries its run's number, so a run that ends
+  with none never reads as the run before it. A bad ending names one next call, from the class of
+  its cause, as hint-graph edges out of `rlm.wait` on `child_ended(<fact>)`: the finish notice,
+  `result`'s error and the member's `note` in `rlm.status` and `rlm.wait` end in the same line.
+  Most name `rlm.send(name, …, followup=True)`, which starts the kept child's next run and lifts a
+  cancel; a refused request, a spent limit, a transcript that stopped saving and a child on
+  another host name a new child. A child on another host takes no message after its brief.
+- A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
+  reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail
   adds `role` and `task`, and the end trail adds `elapsedMs`, `cost`, and `answerPreview`. Admission
   keeps the child session id, role, capped task and start instant; one terminal snapshot supplies
   both the update and trail. Fresh reap, repossession and parent close journal one end, never a
   duplicate after conclusion, and `parent closed` outranks generic interrupted or revoked text.
 - State: `ChildExit { Completed, Failed { class }, Interrupted, Reaped, Repossessed }`,
-  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline }`, `ChildStatus`,
+  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline, LeaseSpent, OutputLimit,
+  Unsaved }`, `ChildStatus`,
   `ChildActivity`, `ChildFlag { NeedsYou, Stuck }`; `family.rs` holds `Cause` and
   `MemberState { Queued, Running, Finished, Failed, NeedsYou, Stuck, RepossessionPending }`.
 - Owner: [`runtime/src/subagent.rs`](../crates/runtime/src/subagent.rs),
@@ -1102,7 +1118,8 @@ field still decodes so an old contract keeps its frozen digest.
 - `start` freezes the contract by digest with the attempt. `done` commits
   `verification_requested`, releases the lease, runs the verifier (own deadline, emptied env, a
   copy of the tree), re-acquires, compares the whole token, and commits the verdict with
-  `Done{VerifiedDone}`, `done_refused`, or `verification_stale` for a moved token.
+  `Done{VerifiedDone}`, `done_refused`, or `verification_stale` for a moved token. The tree leaves
+  out what Yi writes as it runs, the plan store and the session dir, wherever the project holds them.
 - `Outcome { Pass, Fail, Abstain, Escalate }`. Staleness and abstention charge nothing. The
   refused verdicts on the attempt pick a rung of the red ladder (`plan/ladder.rs::LADDER`) under
   `plan.done_refusal_cap` (default 3): below cap − 1 a `done` runs its check; at cap − 1 it is
@@ -1298,7 +1315,8 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 |---|---|
 | `yi` / `yi <words>` | TTY: bare opens `console` (`tui` with `--solo`); words open `tui` with that prompt. No TTY: bare prints a verb banner; words run `ask`. A lone word one edit from a verb (four or five letters; two edits from six) is refused with the verb and `yi ask <word>`, and a verb that reads no words (`version`, `rpc`, `acp`, `doctor`, `gc`, `serve`, `console`; `undo` reads only `list`) refuses trailing ones; `console` and `serve` refuse `--thinking`, `--system`, `--schema` and `--deadline` (a headless console drive reads `--deadline`), which never reach their sessions |
 | `ask`, `rpc`, `acp`, `serve` | One headless run (plain text puts a blank line between one turn's text and the next; `--json` prints each event as a JSON line, and `--no-deltas` leaves out the `message_update` ones); `--allow-write DIR` and `permissions.allowWrite` make a directory writable to contained commands and write tools, `--scope GLOB` (repeatable) confines the run's writes in the tree to what a glob names (§8), and each `permissions.allow` entry (`TOOL PATTERN`, a glob over the call), or `--allow` entry on `ask` and `acp`, lets a matching call run unasked; `--name TITLE` stores a new root under that title and `--tokens N` stops the root at the reply whose fresh tokens pass N, a child's lease rule (`ask` and `acp` only); a JSON-lines loop on stdio; one ACP worker on stdio; the ACP daemon (§17.2) |
-| `console`, `tui` | The workspace shell (§17.4), starting a detached `serve` when none answers; the solo chat (§17.3) |
+| `console`, `tui` | The workspace shell (§17.4), starting a detached `serve` when none answers, or joining another host's with `--on <host> --cwd <path>` (§17.2); the solo chat (§17.3) |
+| `attach` | This machine's `serve` over stdin and stdout, for `ssh <host> yi attach` (§17.2) |
 | `sessions list\|show\|rm`, `stats [id]`, `undo` | The cwd's sessions; one session file replayed for per-tool latency, failures and tokens; restore the files the last turn changed. `stats --since <span> --by model\|upstream\|day [--top N]` folds every session, children and legacy `rlm-*/sub-*` files included, into requests, billed dollars, hit rate, reads per write, write share, reasoning share and prompt p50/p90; `stats --by prices` fits each (model, upstream) route's price per million tokens from the replies' billed totals (30 replies at least) and marks drift past 20% from the catalog; `stats --by plan` counts every applied plan-engine op by kind and actor class from the sessions' `plan_op` entries and the plans directory's `ops.jsonl` journals, with totals for delegations, acceptances, `done_refused` and retries |
 | `lanes [reap <slot>]`, `gc [--fix]`, `trust [list\|revoke]`, `gate <cmd>`, `fetch <url>` | Lane slots (§14); the retention sweep (§7.7); repository trust (§8); the permission decision for a command, exit 1 when refused (§8); one resolve through the wall (§10) |
 | `plan lint\|report\|fuse reset\|repair\|accept\|resolve\|<op>`, `why <file>:<line>\|<plan>/<todo>`, `todo [list]` | Plan ops as the owner; blame to commit to todo to goal; the newest todo list (§13) |
@@ -1311,20 +1329,31 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 - The default permission mode is `permissions.mode`, else `auto`; `--confirm` selects `ask`, `--yolo` selects `yolo` (§8).
 - `yi ask -` reads the prompt from stdin: one argument past Linux's 128 KiB cap is refused before `yi` starts.
 - Exit codes: 0 ok; 1 error; 2 usage, bad flag, bad config (a `permissions.allow` or `--allow` entry
-  that is not `TOOL PATTERN`, a `--name` that is not a title) or refused build; 3 an answer failing
+  that is not `TOOL PATTERN`, a `--name` that is not a title, a `config.json` with no last good copy
+  that loads) or refused build; 3 an answer failing
   `--schema`; 4 a root stopped at its `--tokens` limit (`final` kind `lease_spent`), or a headless `ask` whose last tool
   call was refused with no one to ask: stderr names it, `--json` ends with `{"type": "denied", "tool",
   "args", "reason"}`, and the tool result already carried the `permissions.allow` entry that would run
   that exact call (a `--scope` refusal carries none: no rule lifts it). Under `--json` an agent failure is in-band and exits 0. Errors print `error: …`.
 - `~/.yi/config.json` is the only config file, parsed strictly before dispatch and read again as each
   session starts, since the console's settings page saves it while workers run; every struct is `deny_unknown_fields`
-  and `migrate` drops keys an older build read, reporting each. Keys: `model`, `thinking`,
+  and `migrate` drops keys an older build read, reporting each. Each start that loads it keeps its
+  bytes, when they changed, as `~/.yi/config.last-good.json` (0600, renamed into place), so a file
+  broken since the last start that loaded it (a hand edit, a typo) does not stop Yi: a start whose
+  file fails, or holds a `permissions.allow` entry that is not `TOOL PATTERN`, runs on that copy,
+  never rewrites the file, and names the error (values in it elided, field names kept),
+  the file and the copy's time on stderr, as a `_yi/notice` opening each ACP session its worker opens
+  or resumes while the file still fails, and as a notice opening a solo TUI session; `yi doctor`'s
+  `last-good` row fails while it is in use or when this build cannot read it. A key a newer build
+  wrote is not covered: that build's first start keeps the copy with the key in it. `yi --version`,
+  a probe and not a start, neither keeps nor takes the copy, so `yi update`'s probe refuses a
+  release that cannot read the file. Keys: `model`, `thinking`,
   `models{primary,summarizer,advisor,classifier,selector,webSearch}`, `webSearch{engine}`,
   `bash{autoBackgroundMs}`, `plans{dir}`, `plan{staleReminderTurns}`, `mcp{enabled,tokenStore}`,
   `kernel{prewarm}`, `console{autoSide}`,
   `edit{freeformGrammar}`, `keys{<action>:<key>}`, `tui{pace,follow}`, `lanes{enabled,slots,land}`,
   `catalog{enabled,refreshHours}`, `telemetry{enabled}`, `routing`, `rlm{maxDepth}`,
-  `classifier{url,timeoutMs,threshold,approve,approval,allowAt,allowDestructiveAt,askAt,askTimeoutSecs}`, `permissions{mode,allowWrite,allow}`,
+  `classifier{url,timeoutMs,approve,approval,allowAt,allowDestructiveAt,askAt,askTimeoutSecs}`, `permissions{mode,allowWrite,allow}`,
   `mail{hopLimit}`, `open[{name,command}]`, `providers{<id>:{baseUrl,api,apiKeyEnv,apiKey,models}}`.
 - The default cargo feature `tui` gates `yi-tui` and `yi-console`; without it both verbs exit 2.
 - Owner: [`main.rs`](../crates/cli/src/main.rs); config:
@@ -1343,21 +1372,33 @@ schema, upstream `schema/v2/schema.json` at tag v1.17.0, vendored under
 `crates/cli/tests/fixtures/acp-v2/` beside the older `schema-v2.0.0-alpha.5` file (D351, whose
 hand-rolled subset the crate supersedes): every frame a faux session emits must pass it, with no custom root field and no
 `other` value outside `_`. Yi's own fields on a standard shape ride `_meta.yi`. `initialize` advertises `session: {delete: {}}`; below version 2 it fails −32602,
-an unknown method −32601, bad JSON −32700.
+an unknown method −32601, bad JSON −32700. Both sides send `_meta.yi{version, revisions}` (`AcpHello`) at
+`initialize`: the Yi version and the `_yi/*` revisions they speak (`REVISIONS`; none named is
+revision 1). A daemon refuses a client sharing none −32602, and the console refuses such a daemon
+and stops redialing, both with one sentence naming both versions and where to run `yi update`.
 
 | Method | Side | What |
 |---|---|---|
 | `initialize`, `session/new`, `session/resume{replayFrom?}`, `session/list` | both | The daemon routes new/resume by cwd and lists from its ledger without a cwd |
-| `session/prompt`, `session/cancel`, `session/close`, `session/delete`, `session/set_config_option` | worker | A prompt is answered `{messageId}` once it is inserted, the id its `user_message` carries; a busy session queues it as a follow-up (§4.3) under the same lock that decides whether to start, so queue order is send order, and answers at once with `{messageId, queuePlace}` (1 is next after the running turn), a close then drops it unrun without a second answer; text and `resource_link` blocks reach the model; config writes carry `type: "id"`, config ids `mode`, `model`, `thought_level` |
-| `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9), judged as the model's `ipython` call is, ask included; tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain; a session slash verb |
+| `session/prompt`, `session/cancel`, `session/close`, `session/delete`, `session/set_config_option` | worker | A prompt is answered `{messageId}` once it is inserted, the id its `user_message` carries; a busy session queues it as a follow-up (§4.3) under the same lock that decides whether to start, so queue order is send order, and answers at once with `{messageId, queuePlace}` (1 is next after the running turn), a close then drops it unrun without a second answer; a client-chosen `_meta.yi.requestId` (at most 256 bytes) makes a resend safe: a repeat is answered with the first answer and inserts nothing, from the worker's memory or, after a restart, from the `custom{prompt_request}` record written once that prompt's `user_message` is saved, and the console resends an unanswered prompt under its id on the next link; text and `resource_link` blocks reach the model; config writes carry `type: "id"`, config ids `mode`, `model`, `thought_level` |
+| `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9), judged as the model's `ipython` call is, ask included; tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain, or for a line no commit holds the timeline's row that wrote it (`by`), or in `note` that it is not known and which limit the look back hit; a session slash verb |
+| `_yi/read{address, offset?, limit?}` | worker | A far client's one read: an address served by the session's own resolver (§10) and judged by the same permission decision as the model's `read` call, except that it never asks: a verdict that would ask refuses, naming why, and a session with no broker refuses every read; its wall refuses by name, a folder whose refusal is only a key store below it says to list its subfolders one at a time, and a `local://` folder answers its listing; the text keeps the cut row the model reads and `next` is the `offset` that reads on; it writes no fetch-log row |
+| `_yi/page_open{page, url \| html, width?, height?, scale?, phone?}`, `_yi/page_input{page, seen?, input?}`, `_yi/page_close{page}`; `_yi/page` | worker, daemon-stamped | A browser page on the host for a client that has none of its own to show it: a paired phone, or a Mac that reached the host over ssh. The daemon stamps each verb with its sender over whatever the frame said, a paired device by its name and any other client by its connection, and sends the page's `_yi/page` notifications to that owner's connections that watch the session; `yi acp` on stdio serves the client on its pipe. A paired device's page survives a reconnect: the daemon tells the workers when its last connection ends (its pages close after a minute unless it speaks) and when it was unpaired (at once); any other client's pages close when it disconnects, and a closed session closes its pages. `url` is http or https and is refused by name when the session's wall (`deny_url`) covers it, as is every address the page itself lands on, which closes it. Every request the page makes is judged the same way before it leaves: the engine pauses each (CDP `Fetch`) and the pipe's reader lets it go on or fails it, failing closed when it cannot judge, so a walled frame, picture, fetch or redirect is never asked for; a websocket, which the engine does not pause, is not checked; the client is told the count once a page view. `html` (1 MiB at most) is a body the host serves itself from a file that lives only while the page is open. A frame is one picture in base64 with a `seq`, a PNG, or a JPEG at quality 50 once a page's PNG passes 96,000 base64 bytes (that PNG is not sent, and the page stays JPEG until its next page view); the host sends the next only once `seen` names the one it sent, keeping the newest and counting the ones it replaced in `dropped`, so one frame at most is ever unacknowledged. `after` counts the inputs the engine had been sent before the frame was read from it. Input is a tap, a scroll, a named key, text, go, back, forward, reload, size or `ask`; neither is a keep-alive. `ask{id, args}` is Design's question: `args` is data for the one script the host runs in the page (the element at a point, one style changed, all put back) with the host's own caps, and the page's `answer{id, result \| error}` comes back in a notification; `field` answers whether a text field has the page's keyboard, which is when a phone raises its own. `width` and `height` are the page's own points and `scale` the pixels to each: a moving page is sent one pixel a point, and one at rest once more at `scale`. `phone` tells every site it is on an iPhone, with touch and a screen the page's size, so it serves its phone layout. Two pages a client and four a worker process, the place taken before the engine starts; one not heard from for ten minutes closes. |
+| `_yi/slash` `update`, `update status`, `reload project`, `reload all` | daemon | Answered by the server before routing, as `{text}`: `update` runs `<own path> update` as a child in its own process group with `YI_SERVED_WORKER` set, one at a time (a second is refused by name), relays each line as a `_yi/notice` to the asking session (400 characters a line, 200 lines a run, each cap a `[…]` row), kills the group past 600 s, answers a failure with its status and last lines, and when the file at its path changed upgrades as `{}` does; while it runs every other upgrade trigger is held; `status` names the server's build, file and held upgrade and the asking client's `clientInfo` build; `reload project` is `_yi/worker_replace {cwd}`; `reload all` hands over even onto an unchanged file, refused rather than held on a blocker; `--accept-kernel-loss` on any; any other word answers the usage line. A pane resumed after `reload project` or a server move is told so after its replay. Plain `reload` goes to the worker and runs in one step on its request loop: the worker's job and ask blockers and that session's, its kernel saved, loaded again from disk, then `_yi/worker_replaced` to its clients and `session … loaded again from disk` after the next resume's replay; a session with its own system text refuses |
 | `_yi/heartbeat`, `_yi/goal`, `_yi/steer`, `_yi/rewind`, `_yi/todo`, `_yi/plan`, `_yi/child_answer`, `_yi/child_replay`, `_yi/child_abort` | worker | Solo verbs over the wire (§4, §11, §13, §15) |
 | `_yi/fork{entryId, position}` | worker | A new session branched `before` an entry (answered with the prompt to ask again in `_meta.yi.prefill`) or `at` it, attached beside the source, which keeps its own branch; any other position is refused by name (`AcpForkParams`) |
 | `_yi/shutdown`, `_yi/seen` | daemon | Stop; clear a session's unseen count |
-| `_yi/worker_replace{cwd?, binary?, acceptKernelLoss?}` | daemon | With both, one root's worker moves to `binary` and its sessions load again; with neither, the whole server hands its listening socket to `yi serve --adopt` started from the file now at its own path, which loads every root's sessions from disk and answers `{pid, version, binary, sessions, failed}` (`AcpServerReplaceResult`); a blocker in any root holds it before any kernel is flushed: the request is refused at once with `AcpUpgradeWaiting` as its error `data`, `initialize` carries the same under `_meta.yi.upgrade`, and it is tried again every 2 s, serving clients while it only asks, until every root is idle; `acceptKernelLoss` lifts only the blocker of a kernel variable its snapshot cannot hold, for that file; a successor with no ready line in 90 s is killed while this server keeps serving |
+| `_yi/worker_replace{cwd?, binary?, acceptKernelLoss?}` | daemon | With a `cwd`, one root's worker moves to `binary`, by default the server's own build, and its sessions load again (`acceptKernelLoss` passes to its prepare); with neither, the whole server hands its listening socket to `yi serve --adopt` started from the file now at its own path, which loads every root's sessions from disk and answers `{pid, version, binary, sessions, failed}` (`AcpServerReplaceResult`); a blocker in any root holds it before any kernel is flushed: the request is refused at once with `AcpUpgradeWaiting` as its error `data`, `initialize` carries the same under `_meta.yi.upgrade`, and it is tried again every 2 s, serving clients while it only asks, until every root is idle; `acceptKernelLoss` lifts only the blocker of a kernel variable its snapshot cannot hold, for that file; a successor with no ready line in 90 s is killed while this server keeps serving |
 | `_yi/pin{sessionId, pinned, cwd?}` | daemon | Pin a session to the top of the console's sidebar or unpin it, answered `{pinnedMs}`; the ledger keeps the pin's time, which orders the pinned list, and `session/list` carries it as `_meta.yi.pinnedMs`; `cwd` makes the ledger row of a session only the worker listed |
 | `_yi/settings`, `_yi/set_default{id, value}` | daemon | Every `config.json` leaf as a row (`yi_types::settings::rows`) with the file's value; save one, `null` unsetting it, refused whole by the row's rule or the strict parse and answered with the rows |
 | `_yi/open{name, text}` | daemon | Save `text` as markdown under `~/.yi/exports` and run the `open` app named `name` on it, its `{path}` argument the file; the console never spawns, and only an app named in config.json runs; saved files are kept 7 days |
 | `session/request_permission` | worker → client | Options `allow_once`, `allow_always`, `reject_once`; an edit's diff is the `subject` tool call's content, `changes` as `add`/`modify` on absolute paths and `patch` as `git_patch`; a client that closes the pane holding an ask, or quits, answers `cancelled`, which the worker takes as a refusal |
+| `_yi/draft{sessionId, path, do: open \| peek \| edit \| save \| keep \| drop}` | client → worker | A person's unsaved text of one file, held by the host in `~/.yi/drafts/<sha256 of the path>/draft.json` so any app carries on from it. `peek` answers as `open` does and leaves the file unwatched, for a file looked at in passing; neither waits for another app's change to end. `edit` replaces `cut` bytes at `at` with `put`, `over` naming the text it was made on and `hash` what the whole must then be, so one made on any other text is answered `stale`; `save{hash}` writes only while the file is still the one the draft began from, `keep{disk}` takes the person's text over the `disk` they were shown, and `drop{hash}` throws the draft away only while it still says what they saw. The answer is `DraftResult{path, hash, base, disk, dirty, stale}` with `text` and `was` when the client's differ, `theirs` when the file changed under the draft, and `readOnly` as the reason a file cannot be typed into. A path is under the session's folder, or by whole path under the project folder of a session in its own checkout; text is at most 2 MiB; a draft untouched for 30 days goes. An agent's edit of a file with a draft says so in a row of its result |
+| `_yi/settle{sessionId, path, do: start \| pick}` | client → worker | Settles a file whose text moved apart, one piece at a time. `start` merges the draft and the file over what both began from and keeps the pieces with the draft, `again` dropping every answer; a file that moves once more is merged afresh and the answers that still fit are kept. `pick{id, side: yours \| theirs \| both \| own, text, saw?}` answers a piece; `own` without `text` leaves it open until words are typed there, and an empty `text` keeps neither side. The `id` names a clash by its three texts, its place among those with the same ones and how many there are, so an answer never lands on another. `saw` is the hash of the words the answer is given over: where others stand there now, typed in another app or put there by a replace, nothing is done and the result is `stale` with the pieces as they are. Without it, words typed into an answer are never replaced. The answer is `SettleResult{path, hash, pieces}`: `same` lines, lines only one side changed, already in, and clashes with `was`, `yours` and `theirs`; the merged text is the draft, so `_yi/draft` types into it and saves it, a save being refused while a clash is open. `unknown` says that what both began from is not known, so every difference is asked, and `whole` stands for a file one side of which is gone or no text, where one of the two is taken whole. Each side is at most 2 MiB |
+| `_yi/bring{sessionId, do: look \| start \| finish \| stop \| abandon}` | client → worker | The trunk brought into the branch a session works on. `start` merges in git's object store (git 2.38), so the session's folder is not touched; under an older git every answer carries `refused` with what to do about it and `oldGit`, so an app says it before anybody presses; each clashing file is settled with `_yi/settle` and listed in `files{path, left}`. `finish` writes the merge commit and moves the folder there by one fast-forward, `abandon` puts every answer away and has nothing to restore. A file renamed on both sides, or a file against a folder, is `refused` before anything begins. `look` changes nothing. A git that writes a folder, here or for `_yi/merge{sessionId, dry, stop}` into the project folder, holds that folder's lock in `~/.yi/merges` for as long as it lives, whichever host began it, and the lock file says what for: a second one is refused, a press that meets anything else waits up to 3 s for it and is then told what holds the folder, `stop` ends it with everything it started, and what it left is named with a command that takes out only that. A running one keeps its worker from being replaced. A `finish` that lands is recorded in the session after its answer, and a timeline asked for meanwhile waits for that. `refused` is why nothing can be brought in, `project` that the session works in the project folder itself |
+| `_yi/history{sessionId, path, do: list \| compare \| text}` | client → worker | One file's timeline, newest first, 50 rows a page (`after` the last row's id for the next): each agent step, turn, undo, save and commit that changed the file's content, over every chat of the project and its subagents, one in its own checkout marked `elsewhere`. A row names a chat and a step only where the record does: a step whose tool names other files gives its turn alone, and a change two chats may have made is "A turn in this folder". A row is `HistoryRow{id, kind, at, title, was, now, chat, turn, by, added, removed}`, where `was` and `now` are the two versions as addresses `_yi/read` answers. `compare{was, now}` is the patch between two versions and `text{version}` one version's text as an editor holds it; a client puts that text into the file's draft (`_yi/draft`), so no version ever writes a file; while the file has a clash to settle or a merge holds its draft, the client says to settle that first. Renames are git's own finding, never a guess of ours: a commit's (`diff-tree -M`, one row "renamed from …" even where no line changed), the working folder's against `HEAD`, and one between two snapshots. Of files with one text the one whose path ends most alike is followed, and where two do, or the file was copied, or its old name went on to another file, the look back stops: fewer rows, never another file's. What a row cannot show is a `[…]` note: a file that is new under its name with no rename known, content past 30 days, steps switched off in a slow project, chats, commits and renames past the read limits, a command that ran while another chat's turn was open, a file git ignores, a version over 2 MiB. |
+| `_yi/search{sessionId, app, query, include?, exclude?, case?, word?, regex?, replace?, after?}` | client → worker | Every line of the session's folder holding `query`, walked in the order the `grep` tool walks it and with its ignore rules; a file with unsaved words is searched as they stand and marked `unsaved`. The answer is `SearchResult{files, next?, ms, stopped, cut}`, a file `{path, hash, unsaved, hits}` and a hit `{line, at, text, ranges}`; offsets are bytes of the text `hash` names, which is what an editor shows, and with `replace` each range carries what it would become (`$1` a capture of a `regex`). A page ends after 500 matches, or once it has read for 150 ms and for as long as its walk took, and `next` is the `after` of the one following; one search lists 5,000 matches, 5 MiB of matches and what they become, and a line's first 400 characters, each cut said in `cut` as a `[…]` row, as are the files left out for being over 2 MiB or not text and the lines over 10,000 bytes, which a `regex` is not matched on. A `replace` over 1,000 bytes is refused. A search with an `app` stops the one that app asked before it, which answers `stopped` |
+| `_yi/edits{sessionId, files, do: preview \| apply, keep?}` | client → worker | A proposed change to one or more files, a search's replacements being the first kind: each file is `{path, hash, edits}` and each edit `{id, at, cut, put}` in bytes of the text `hash` names. `preview` answers a diff a file. `apply` makes the edits whose ids `keep` holds, after every file still hashes to what it was proposed on: one that moved, or cannot be written, stops the whole and nothing is written. One set holds 5,000 files, each named once. A file with an open draft is changed in the draft and not on disk, any other through the guarded write the edit tool uses. An edit in a clash still to settle is left out and named in the reason of its file, since only the person answers one. It holds the folder's lock as a merge does, waits up to 3 s for whatever has it, and is then refused with the name of that. Each file written is one of the person's saves in its timeline: the answer goes first, the saves are recorded once the lock is let go, and a timeline asked for meanwhile waits for them. `EditsResult{files, undo}` says of each file `ready`, `made`, `moved`, `refused`, `failed` or `untouched` with the reason, and `undo` is another proposal held to the same checks. An app with a changed file open hears of it through `_yi/draft_changed`, as of any change to that file. A worker making one is not replaced until it is done |
 | `_yi/show{sessionId, address, cwd, strength}` | worker → client | Sent only to a session opened with `_meta.yi.shows`; `address` is a path, `path:LINE` or a `yi://` address as the model wrote it and `cwd` what a relative path is under. The client answers `{outcome, note?}`, `outcome` one of `peek`, `tab`, `front`, `refused`: the console opens the file in its editor panel, in front with the keys only for `front` after ten seconds with no key or mouse, else as a tab that waits. The daemon never parks one, answers it at once when no client is attached, and drops a client's error so another client's answer can win; the worker waits five seconds |
 
 `session/update` carries the standard kinds (`agent_message_chunk`, `agent_thought_chunk`,
@@ -1368,7 +1409,8 @@ last frame carries the ledger's `stats`, which the client sets its spend and cac
 `_yi/committed{entry, ancestors, ancestors_notice}` (`AcpCommitted`: each user or assistant message as saved, with
 the newest ordered active-main ancestry suffix since the prior commit cursor, bounded by the replay limits;
 a cut names kept/total and `session/resume` with `replayFrom: 0` as the full-branch call), `_yi/config`,
-`_yi/goal`, `_yi/todo`, `_yi/claims`, `_yi/plan_progress`, `_yi/name`, `_yi/workdir{cwd,lane}`, `_yi/landing`,
+`_yi/goal`, `_yi/todo`, `_yi/claims`, `_yi/plan_progress`, `_yi/name`, `_yi/workdir{cwd,lane}` (as it changes, and to
+each client that resumes the session), `_yi/draft_changed{path,hash,disk,dirty}`, `_yi/landing`,
 `_yi/subagent_update`, `_yi/heartbeat_changed`, `_yi/compaction` (replay only), `_yi/<custom_type>`.
 
 `yi serve` is a supervisor on `~/.yi/daemon.sock` (mode 0600): one `yi acp --cwd <root>` worker
@@ -1388,6 +1430,11 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   from a hard link to the server's own file beside the socket, so a failed handover restarts them on
   the build that was working. Where no link can be made (the socket on another filesystem) workers
   start from the path instead, and the handover is refused by name, remembered as a failed probe is.
+- `yi attach` copies its stdin and stdout to the socket, starting the server if none answers, so
+  `ssh <host> yi attach` is a link to that host's server, which sees one more client. The console's
+  `--on <host> --cwd <path there>` runs that ssh (`BatchMode=yes`, keepalives every 15 s, three
+  missed, one OpenSSH connection kept per host for ten minutes) for each connect; a dropped link
+  redials and resumes, and the status line names ssh's exit and its last stderr line.
 - Owner: [`lib.rs`](../crates/acp/src/lib.rs), [`daemon.rs`](../crates/acp/src/daemon.rs)
 - State: `Input{Client, ClientLine, ClientClosed, WorkerLine, WorkerReply, WorkerClosed, Upgrade, Shutdown}`,
   `SessionEntry{root, attached, unseen, last_state, last_event_ms, name, provisional}` (daemon.rs)
@@ -1412,12 +1459,11 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   defaults to `page`. The reveal and `tui.pace` are unchanged.
 - Resize and mode change rebuild scrollback from the transcript; text wraps at width less 2; a
   frame draws only on change.
-- A child commits one `Rule` at admission and one `Rule` per run's end: role and task first, then
-  outcome, elapsed time, tokens, optional cost, `start <child-id>`, and the first result or error
-  line. The full card stays live, while the concise end row replaces the old committed full card.
-  A `spawnedBy` row waits for that antecedent, unresolved references flush at turn or replay
-  settlement, and a late end appends at finish. Entry-zero replay rebuilds the same rows without
-  creating live cards; eviction, resize and every transcript mode preserve them.
+- A child's table sits in the live layer; no child card commits to scrollback. A finished row
+  keeps a deadline from `tui.subagentLingerS` (default 20 s), the header counts down
+  `leaves in Ns` and carries a top-right `✕` that dismisses finished rows early. Focus, hover
+  and the `/agents` popup hold expiry and restart a fresh window; running children never
+  expire. The durable record is the child transcript and the parent's tool result.
 - One row budget, read off the screen's height, sizes reasoning and results. A live thought
   streams its newest rows in a window of rows/4 (4..=12, never shrinking while live) under
   `thinking · <elapsed> · <chars>`, which adds `last N rows · ctrl+o` once the window cuts;
@@ -1446,7 +1492,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   console's settings pane and solo `/theme` preview a theme live and save it. A tool card has two switches, the call on and the result off unless set: `theme.callColor` colours the code a call ran, a shell command or a notebook cell, and `theme.resultColor` colours its result, code by language, a verdict word at the start of an output row and a path's hue; a shell result takes its language from the files its command printed and each search hit from its own file. Off, that side is one tone on the plain ground with no colour of its own or the program's. `theme.toolColor`, the older switch, colours both sides when on and the result alone when off, so an old false never greys a call. A call about a background job (the command that became one, a wait on it, a stop, a result that arrived on its own) is a wait card in place of a tool card: a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed and a thin closing rule, read from the records the bash tool already writes by one vocabulary in yi-types that the desktop app shares. A job records when its command began, its limit and when it became a job; every result about it, and the result that reaches the session on its own, says how long it ran against that limit, so the card measures the job and not the call that waited. A durable watcher keeps each time its probe's output changed (the latest 32), and its wake is shown as a card of those changes and of how the watch ended; before, the wake was a message only the model read. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
-  or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which
+  or question waits, and `Yi` plus `○ ◎ ◉ ◎` every 250 ms while the foreground run is live, which
   includes retries, compaction and waiting on children (`Delegating`). The label is the first 40
   characters of the latest typed prompt; the solo TUI has no summarizer, so it shows no title.
   Background jobs and child sessions that outlive the run do not keep the title pulsing.
@@ -1481,7 +1527,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s.
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn this console
+  prompted plays one short chime through the platform's player when it ends, watched or not,
+  unless `console.sound` is false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
   sessions in pin order (⌥p, ⌘⇧K or the menu; the daemon's ledger keeps a pin), then one group
   per workspace, the console's own root first: a header with the root's name, a fold mark and a
@@ -1508,6 +1556,10 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   session's replay fills Review's edits and reads, and the notebook's cells, as live frames do; a
   replay from entry 0 counts the turns itself and restarts the notebook. Ordinary cell updates
   preserve a reader's scroll position; only opening or a full replay resets it to bottom.
+- ⌥h over an open file, a picked file in Review or `t` on one in Files shows its timeline
+  (`_yi/history`): the changes on the left, on the right what the picked one did or, with `c`,
+  how it differs from the file now. ↵ puts that version in the editor and `b` the one before it,
+  unsaved and undone in one step. ⌥l names the change that wrote the caret's line (`_yi/why`).
 - ⌘Y (⌥y) opens a terminal pane beside the focused one, running `$SHELL` in the focused
   session's working directory (its lane worktree once `_yi/workdir` names one), else the
   console's root. The PTY is the console's own: no daemon state, nothing on the socket. The
@@ -1519,8 +1571,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   shell's process group; a shell that exits leaves its pane titled `[exited N]` until closed.
 - ⌥, or the gear in the sidebar's bottom row opens Settings beside the focused pane: a Session
   tab over the session's live options (`d` keeps one as the default), a tab per group of every
-  config default, each row saying when a saved change applies, and a Keys tab listing every
-  chord, which replaced the keys overlay. An edit saves at once or names why it was refused.
+  config default, each row saying when a saved change applies, a Keys tab listing every
+  chord, which replaced the keys overlay, and a Providers tab that lists login status and pastes
+  a key into the login store. An edit saves at once or names why it was refused.
 - ⌘⇧B or ⌥w opens a browser pane beside the focused one, at the last `http://localhost:*` or
   `http://127.0.0.1:*` URL the session's transcript holds, else with its URL bar open. `yi-browser`
   finds the installed Chrome or Chromium (`browser.path` overrides), else the headless shell `yi
@@ -1541,11 +1594,13 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
 ### 17.5 Desktop
 The Mac app is `desktop/`: its own cargo workspace, never a member of Yi's (its lock holds 461 packages,
 most of them Rune's, against Yi's budget of 23 direct and 174 transitive), a client of `yi serve` over the ACP socket. Of Yi's code it
-reads only `yi-types` and `yi-browser`, by path; it takes Rune as a pinned git revision of the
+reads only `yi-types`, `yi-browser` and `yi-orb` (the thought-orb its chat draws, as the TUI's), by path; it takes Rune as a pinned git revision of the
 owner's fork, and gates itself with `desktop/justfile`. Yi's gates read none of it; the repository-wide
 ones take four exemptions: the mirror's address substitutions, the scan's journey fixtures, two blobs,
 the spelling check's wire recordings.
-It needs a Mac with a GPU, so no forge runner builds it.
+Its scenes need a Mac with a GPU, so only a Mac runs its whole gate. The nightly release cross-builds
+it for Apple silicon on the forge's Linux runner, through zig against the macOS SDK's link stubs, and
+ships the sealed bundle as a signed archive that `yi update` installs over `~/Applications/Yi Desktop.app`.
 - Owner: [`desktop/docs/architecture.md`](../desktop/docs/architecture.md), [`desktop/docs/deps.md`](../desktop/docs/deps.md)
 - Settled by: D603, D604
 
@@ -1588,26 +1643,30 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `bytes` | — | ai | body buffers `h2` sends and reads | `Vec<u8>` copies at the crate boundary |
 | `zeromq` | `tokio-runtime`, `tcp-transport` | kernel | Jupyter DEALER/SUB channels | `zmq`: libzmq FFI |
 | `hmac` | — | kernel | Jupyter message signing | — |
-| `snow` | `default-resolver` | acp | Noise `XXpsk3` pairing keyed by a typed code, then Noise `KK` between pinned keys, for a host reached through the relay (#2773); pulls RustCrypto's `chacha20poly1305`, `aes-gcm`, `blake2` and `curve25519-dalek` 4, and `rand_core` 0.6 beside zeromq's 0.9 (a `deny.toml` skip) | `rustls` with pinned raw public keys: a TLS stack and its certificate plumbing for a two-party exchange, with no pre-shared-key mode to bind the typed code |
-| `ring` | — | acp | HKDF-SHA256 from the typed code to the pre-shared key and the rendezvous id, SHA-256 of a host key, and the system random source for codes; already linked through `ureq`'s TLS | the `hkdf` crate: a new crate where `ring` already ships |
+| `snow` | `default-resolver` | acp | Noise `XXpsk0` pairing keyed by SPAKE2 over a typed code, then Noise `KK` between pinned keys, for a host reached through the relay (#2773); pulls RustCrypto's `chacha20poly1305`, `aes-gcm`, `blake2` and `curve25519-dalek` 4, and `rand_core` 0.6 beside zeromq's 0.9 (a `deny.toml` skip) | `rustls` with pinned raw public keys: a TLS stack and its certificate plumbing for a two-party exchange, with no pre-shared-key mode to bind the typed code |
+| `ring` | — | acp | HKDF-SHA256 from the SPAKE2 key to the pairing pre-shared key and from the code's public tag to the rendezvous id, SHA-256 of a host key, and the system random source for codes; already linked through `ureq`'s TLS | the `hkdf` crate, which `spake2` now links: `ring` came first and also hashes host keys and draws codes |
+| `spake2` | `getrandom` | acp | SPAKE2 over the eight-character pairing code before Noise `XXpsk0` (#2851): whoever watches the relay's plain join line gets one live guess per attempt, not a value to search offline; 0.4.0, the last release (RustCrypto; 0.5 is a pre-release), no RustSEC advisory, its `curve25519-dalek` 4, `rand_core` 0.6 and `sha2` 0.10 already linked through `snow`, so `spake2` and `hkdf` 0.12 are the two new crates | a slow key step (PBKDF2, shipped then cut: a fixed salt let one table of all 2^40 codes, about 69,000 RTX 4090-hours, serve every later pairing); a salt from a ten-minute time window (tables for future windows can be bought ahead); a longer code (twelve characters to put the table out of reach, against the owner's eight) |
 | `sha2` | — | types, oauth, permission, runtime, kernel | message signing, permission digests, PKCE, plan digests, the release digest | — |
 | `xxhash-rust` | `xxh32` | tools | hashline tags | — |
 | `globset` | — | permission, tools, runtime | permission patterns, file tools | `glob`: no brace sets |
-| `regex` | `std`, `perf`, `unicode-case`, `unicode-script` | tools, runtime | the `grep` tool and Claude Code hook matchers; the Age and break-property tables stay out | — |
+| `regex` | `std`, `perf`, `unicode-case`, `unicode-script` | tools, runtime | the `grep` tool and watcher match patterns; the Age and break-property tables stay out | — |
 | `thiserror` | `std` | types, oauth, session, permission, tools, mcp-cli, kernel, runtime, ai | typed errors at crate boundaries (§19) | `anyhow` (banned) |
 | `lexopt` | — | cli | argument parsing | `clap`: size and startup |
-| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball and a tree plugin's zip (`yi plugin add chrome`), read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
+| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime, compress | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball, a tree plugin's zip (`yi plugin add chrome`) and a gzip Content-Encoding on the Codex token response; the CRC-32 in `yi-types` serves the token, tarball and PNG paths and the gzip container in `yi-compress` serves the token and tarball paths, read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
 | `ratatui` | `crossterm`, `scrolling-regions`, `underline-color` | tui, console | terminal rendering | — |
 | `tui-textarea` | `crossterm` | tui, console | the composer | — |
 | `pulldown-cmark` | — | tui | Markdown rendering | — |
 | `syntect` | `parsing`, `regex-fancy`, `dump-load` | tui | syntax highlighting on the pure-Rust regex engine, over bat's grammars cut at build time; `vendor/syntect` patches its manifest to four Unicode tables | `onig` (C engine, banned) |
 | `unicode-width` | — | tui | terminal cell width | — |
-| `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console; `process` in browser (`geteuid`, `test_kill_process`) and cli (`set_dumpable_behavior`, Linux) | permission, browser, console, runtime, cli | `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); `PR_SET_DUMPABLE` 0 at `yi`'s start on Linux, so a command the model runs cannot read the provider key from `/proc/<yi>/environ` or `mem`; 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
+| `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console and acp; `process` in browser (`geteuid`, `test_kill_process`) and cli (`set_dumpable_behavior`, Linux; `getrlimit`/`setrlimit` on open files) | permission, browser, console, runtime, cli, acp | `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); the same PTY pair in the daemon for a far client's shell, with `getsid` over the process list and the kill of every process of the shell's session when its session or the daemon ends (#2842); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); `PR_SET_DUMPABLE` 0 at `yi`'s start on Linux, so a command the model runs cannot read the provider key from `/proc/<yi>/environ` or `mem`; the soft open-file limit raised to at most 10,240 at `yi`'s start, since a daemon worker at macOS's 256 failed every spawn (#2927); 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
 | `landlock` | — | cli, Linux only | a contained command restricts itself through the kernel's ruleset calls and execs, with no `unsafe` in Yi: `rustix` has no Landlock calls, and doing them by hand needs `syscall` | hand-written syscalls under `#![forbid(unsafe_code)]`: refused; bubblewrap: a setuid or user-namespace helper CI containers lack |
 | `vt100` | — | console (tui: dev) | the terminal pane's screen: a parsed cell grid with attributes, scrollback, DECCKM and bracketed-paste state (#1378) | `alacritty_terminal` (an event loop and a larger tree); a hand-rolled VT parser |
+| `os_info` | host details only; default features off | runtime | reproduce the pinned Codex 0.177.4 public client's OS fields in its user agent, discovered lazily only on Codex traffic | hand-maintained per-platform probes, which would drift from the reference's formatting and fallback behavior |
+| `png` | default features off | tui | decodes a tool-result PNG to box-shrink it to its cell block before the kitty upload | `image`: pulls the whole codec tree; `zune-png`: slower on both benchmark machines |
 
-Dev: `vt100`, `proptest` (types, runtime), `rmcp` with `server`, `transport-io`,
-`macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
+
+Dev: `vt100`, `proptest` (types, runtime), `rand_core` 0.6 (acp: fixed SPAKE2 scalars for the recorded pairing), `rmcp` with `server`, `transport-io`,
+`macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime, compress) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
 
 ### 18.4 Features
 Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep:yi-console"]`.

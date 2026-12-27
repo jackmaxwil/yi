@@ -70,7 +70,7 @@ fn button(key: &str, drawing: &'static Icon, ink: Rgba, command: CommandId, said
         .label(said)
         .center()
         .cursor(Cursor::Pointer)
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| view::run(win, tx, command, Target::App))
+        .on_press(move |win: &mut Win, tx: &mut Tx| view::run(win, tx, command, Target::App))
         .child(glyph(drawing, 13.0, ink))
 }
 
@@ -91,7 +91,7 @@ fn panes(tokens: &Tokens, hub: &Hub, open: bool) -> El {
         .fill(colour(fill))
         .hover(colour(HOVER.of(tokens)))
         .cursor(Cursor::Pointer)
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| view::run(win, tx, PICK_LAYOUT, Target::App))
+        .on_press(|win: &mut Win, tx: &mut Tx| view::run(win, tx, PICK_LAYOUT, Target::App))
         .child(glyph(&PANEL, 12.0, tokens.dim))
         .child(text("Panes").font(LABEL).color(colour(tokens.dim)))
 }
@@ -126,7 +126,7 @@ fn search_box(tokens: &Tokens, hub: &Hub) -> El {
         .radius(RADIUS_BUTTON.of(tokens))
         .fill(colour(tokens.raised))
         .cursor(Cursor::Pointer)
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| view::run(win, tx, OPEN_COMMANDS, Target::App))
+        .on_press(|win: &mut Win, tx: &mut Tx| view::run(win, tx, OPEN_COMMANDS, Target::App))
         .child(glyph(&SEARCH, 11.0, tokens.faint))
         .child(
             text("Search or run a command")
@@ -136,7 +136,7 @@ fn search_box(tokens: &Tokens, hub: &Hub) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(key_hint(tokens, &keycap))
+        .children(key_hint(tokens, &keycap))
 }
 
 fn bell(tokens: &Tokens, count: usize) -> El {
@@ -161,9 +161,18 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let thread = current(hub, win.window);
     let grips = hub.panes.get::<yd_ui::grid_view::view::Grips>(None);
     let open = grips.is_some_and(|grips| grips.of(win.window).picking);
-    let heading = thread.map(|thread| {
+    let fresh = yd_ui::shown::fresh(hub, win.window);
+    let new = fresh.then(|| {
+        let folder = yd_panes::new_chat::view::folder(hub, win.window).unwrap_or_default();
+        let name = yd_panes::new_chat::view::name(&folder).to_owned();
+        (name, "New chat".to_owned(), String::new())
+    });
+    let shown = thread.filter(|_| !fresh).map(|thread| {
         let name = project(&thread.cwd).to_owned();
         let title = thread.title.clone().unwrap_or_default();
+        (name, title, facts(hub, thread))
+    });
+    let heading = new.or(shown).map(|(name, title, facts)| {
         row()
             .key("shell.title")
             .gap(7.0)
@@ -180,7 +189,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
                     .min_w(0.0),
             )
             .child(
-                text(facts(hub, thread))
+                text(facts)
                     .font(META)
                     .color(colour(tokens.faint))
                     .truncate()
@@ -248,6 +257,28 @@ mod tests {
         runtime.pointer_move(x, y);
         runtime.pointer_down(x, y);
         let asked = runtime.take_titlebar_action();
+        // Invariant: on Linux Rune holds a window drag until the pointer moves 8 points, so the
+        // compositor's grab cannot swallow a double click, whose second press still asks at once.
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        let asked = match asked {
+            None => {
+                runtime.pointer_move(x + 10.0, y);
+                runtime.take_titlebar_action()
+            }
+            Some(action) => {
+                assert_ne!(
+                    action,
+                    TitlebarAction::Drag,
+                    "a press alone never drags on Linux"
+                );
+                Some(action)
+            }
+        };
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
         asked

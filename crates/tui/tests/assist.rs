@@ -519,6 +519,8 @@ fn the_word_list_reads_user_text_from_the_per_folder_store() -> TestResult {
 #[test]
 fn the_spelling_mark_reaches_the_terminal_as_a_curl() -> TestResult {
     use ratatui::backend::{Backend, CrosstermBackend};
+    // Incident: NO_COLOR made crossterm skip underline color, so Squiggle never saw SGR 58
+    // and the curl never appeared.
     let draw_on = |style: Style, tier: ColorTier| -> Result<Vec<u8>, Box<dyn Error>> {
         let mut out = Vec::new();
         {
@@ -551,5 +553,60 @@ fn the_spelling_mark_reaches_the_terminal_as_a_curl() -> TestResult {
         assert!(curls(&plain) == 0 && !colored, "{tier:?}: {text:?}");
         assert!(text.contains("\x1b[4m"), "{text:?}");
     }
+    Ok(())
+}
+
+fn assist_hits(app: &mut App, area: Rect) -> Vec<(Rect, usize)> {
+    let mut buffer = Buffer::empty(area);
+    let mut scroll = 0;
+    let _ = yi_tui::render::paint_pane(app, None, &mut buffer, area, &mut scroll);
+    app.take_assist_hits()
+}
+
+/// A click on a drawn completion row takes that row, as Tab would, and the next repaint drops
+/// the old hit targets once the list closes.
+#[test]
+fn a_click_takes_a_completion_row_and_a_repaint_clears_its_hits() -> TestResult {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = app_in("/tmp", assist(&[], false));
+    type_text(&mut app, &tx, "/");
+    let area = Rect::new(0, 0, 80, 24);
+    let mut buffer = Buffer::empty(area);
+    let mut scroll = 0;
+    let _ = yi_tui::render::paint_pane(&mut app, None, &mut buffer, area, &mut scroll);
+    let hits = app.take_assist_hits();
+    assert_eq!(hits.len(), 10, "the slash list draws ten selectable rows");
+    assert!(hits.iter().all(|(rect, _)| rect.width == area.width));
+    assert!(hits.iter().all(|(rect, _)| rect.height == 1));
+    assert!(app.click_assist(hits[1].1), "the drawn row accepts a click");
+    assert_eq!(app.composer_text(), "/undo ");
+    assert!(
+        assist_hits(&mut app, area).is_empty(),
+        "a repaint after the list closed kept hit targets"
+    );
+    assert!(!app.click_assist(0), "a closed list accepted a click");
+    assert_eq!(app.composer_text(), "/undo ");
+    Ok(())
+}
+
+/// The screen cap scrolls the list, so a hit must carry the row's place in the offer rather than
+/// its place among the rows that happen to be visible.
+#[test]
+fn a_hit_on_a_scrolled_completion_list_keeps_its_row_index() -> TestResult {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = app_in("/tmp", assist(&[], false));
+    type_text(&mut app, &tx, "/");
+    for _ in 0..7 {
+        press(&mut app, &tx, KeyCode::Down, KeyModifiers::NONE);
+    }
+    let area = Rect::new(0, 0, 80, 6);
+    let hits = assist_hits(&mut app, area);
+    assert_eq!(
+        hits.iter().map(|(_, row)| *row).collect::<Vec<_>>(),
+        vec![6, 7],
+        "the cap shows rows 6 and 7"
+    );
+    assert!(app.click_assist(hits[1].1), "the visible row accepts");
+    assert_eq!(app.composer_text(), "/plantree ");
     Ok(())
 }

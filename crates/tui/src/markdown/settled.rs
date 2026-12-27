@@ -52,6 +52,7 @@ impl Settled {
         let open = self.reopen.as_ref().map(|line| format!("{line}\n"));
         let doc = format!("{}{text}", open.as_deref().unwrap_or_default());
         let (mut depth, mut last, mut code) = (0_usize, None, 0_usize);
+        let mut heads = super::heads::Heads::default();
         for (event, range) in Parser::new_ext(&doc, OPTIONS).into_offset_iter() {
             match &event {
                 Event::Text(body) if depth == 1 => code += body.len(),
@@ -63,20 +64,21 @@ impl Settled {
                         event,
                         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
                     );
-                    (last, code) = (Some((line, fenced)), 0);
+                    let from = heads.over(&doc, &event, &range, line);
+                    (last, code) = (Some((line, fenced, from)), 0);
                 }
             }
             if let Event::Start(_) = event {
                 depth += 1;
             }
         }
-        let (start, fenced) = last?;
+        let (start, fenced, from) = last?;
         let opener = doc.get(start..)?.split_inclusive('\n').next()?;
         // A fence whose code runs to the end is still open, and each complete line is final.
         let open_fence = fenced && start + opener.len() + code == doc.len();
         let (cut, reopen) = match open_fence && opener.ends_with('\n') {
             true => (doc.len(), Some(opener.trim_end_matches('\n').to_owned())),
-            false => (start, None),
+            false => (from, None),
         };
         let cut = cut.checked_sub(open.map_or(0, |line| line.len()))?;
         (cut > 0).then_some((cut, reopen))

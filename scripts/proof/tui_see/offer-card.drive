@@ -1,0 +1,9 @@
+#! solo --size 100x34 --faux scripts/proof/tui_see/offer-card.jsonl
+# An offer card with a do-here and a start-in-a-new-parent row.
+wait-frame 5000 faux-1
+tick 1
+type offer a next task
+key enter
+wait-frame 30000 Do Tighten greet here
+snap offer-card
+quit

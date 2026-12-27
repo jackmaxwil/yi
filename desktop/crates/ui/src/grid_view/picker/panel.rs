@@ -194,7 +194,7 @@ fn layouts(hub: &Hub, window: WindowId, room: Size, keys: &Map) -> El {
             side: grid.side,
             tokens,
         });
-        row_of.push(drawn.on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        row_of.push(drawn.on_press(move |win: &mut Win, tx: &mut Tx| {
             act(win, tx, Act::Show(pressed));
         }));
     }
@@ -212,7 +212,7 @@ fn layouts(hub: &Hub, window: WindowId, room: Size, keys: &Map) -> El {
             tokens,
         });
         let drawn = drawn
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Wear(id)))
+            .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Wear(id)))
             .on_secondary_press(move |win: &mut Win, _, _: &mut Tx| {
                 naming(win, Naming::Offered(id));
             });
@@ -240,7 +240,7 @@ fn layouts(hub: &Hub, window: WindowId, room: Size, keys: &Map) -> El {
         false => save
             .hover(colour(HOVER.of(tokens)))
             .cursor(Cursor::Pointer)
-            .on_press_tx(|win: &mut Win, tx: &mut Tx| ask_name(win, tx, Naming::New, "")),
+            .on_press(|win: &mut Win, tx: &mut Tx| ask_name(win, tx, Naming::New, "")),
     };
     row_of.push(save);
     row()
@@ -286,7 +286,7 @@ fn asking(win: &Win, hub: &Hub, now: Naming) -> Option<El> {
             let name = kept(id).map(|own| own.name.clone()).unwrap_or_default();
             let rename = button(tokens, Button::Ghost, "Rename", None)
                 .key(format!("{KEY}.rename"))
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                .on_press(move |win: &mut Win, tx: &mut Tx| {
                     let seed = win.hub.try_borrow().ok().and_then(|hub| {
                         let kept = hub.model.grid.own.iter().find(|own| own.id == id);
                         kept.map(|own| own.name.clone())
@@ -295,7 +295,7 @@ fn asking(win: &Win, hub: &Hub, now: Naming) -> Option<El> {
                 });
             let delete = button(tokens, Button::Ghost, "Delete", None)
                 .key(format!("{KEY}.delete"))
-                .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+                .on_press(move |win: &mut Win, _: &mut Tx| {
                     dispatch(win, Msg::Grid(GridMsg::Forget(id)));
                     naming(win, Naming::Idle);
                 });

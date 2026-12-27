@@ -100,7 +100,6 @@ impl Palette {
                 1 => Some(tokens.bad),
                 2 => Some(tokens.ok),
                 4 => Some(tokens.accent),
-                6 => Some(tokens.need),
                 7 => Some(tokens.dim),
                 15 => Some(tokens.fg),
                 _ => None,
@@ -388,10 +387,22 @@ mod tests {
     use std::error::Error;
     use std::rc::Rc;
 
-    use yd_core::tokens::Tokens;
+    use yd_core::tokens::{Tokens, rgb};
 
     use super::{Cell, Palette, Rows, Selection, page};
-    use crate::theme::look::CODE_LINE;
+    use crate::theme::look::{CODE_LINE, colour};
+
+    /// Dies with cyan terminal text drawn in the waits-on-you white: ANSI 6 keeps its own teal
+    /// whatever the need token is.
+    #[test]
+    fn ansi_cyan_keeps_its_own_colour_when_needs_you_is_white() {
+        let tokens = Tokens {
+            need: rgb(0xff, 0xff, 0xff),
+            ..Tokens::default()
+        };
+        let palette = Palette::new(&tokens);
+        assert_eq!(palette.ansi[6], colour(rgb(0x78, 0xd2, 0xc6)));
+    }
 
     fn screen(bytes: &[u8]) -> vt100::Parser {
         let mut p = vt100::Parser::new(4, 12, 0);

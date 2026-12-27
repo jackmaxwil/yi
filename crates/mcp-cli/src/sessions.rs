@@ -97,34 +97,7 @@ pub fn new_record(name: &str, spec: McpServerSpec) -> McpSessionRecord {
     }
 }
 
-/// Default session name from the server reference: config entry name, else
-/// the last path-ish segment (mcp.apify.com -> @apify).
-pub fn default_session_name(server: &str) -> String {
-    let base = server
-        .rsplit_once(':')
-        .map_or(server, |(_, entry)| entry)
-        .trim_end_matches('/');
-    let host = base
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let candidate = host.split('/').next().unwrap_or(host);
-    let candidate = candidate.split('.').next().unwrap_or(candidate);
-    let cleaned: String = candidate
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "session".to_owned()
-    } else {
-        cleaned
-    }
-}
+pub use yi_types::mcp::default_session_name;
 
 pub fn mcp_root(home: &Path) -> PathBuf {
     home.join(".yi").join("mcp")

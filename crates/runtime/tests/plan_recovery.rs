@@ -93,6 +93,7 @@ fn delegated(text: &str) -> Result<TodoSpec, Box<dyn Error>> {
                 budget: None,
                 wall: None,
                 parent_close: None,
+                deadline_s: None,
                 extra: serde_json::Map::new(),
             },
             accept: Check::Stated("it works".to_owned()),

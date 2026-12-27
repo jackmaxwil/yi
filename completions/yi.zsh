@@ -23,15 +23,21 @@ _yi() {
         'memory:list, search, import or forget memories'
         'secret:add, list or remove a stored secret'
         'sessions:list, show, or remove stored sessions'
+        'kill:stop a session, or the daemon when no session is named'
+        'stop:the same as yi kill'
+        'ps:what yi is running, and the command that stops each row'
+        'status:the same as yi ps'
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
+        'attach:carry stdin and stdout to the daemon on this machine, for ssh'
         'host:pair with a host by its code, forget it, connect to it, or write its yi-host file'
-        'daemon:show a pairing code or the relay status on this host, or unpair a client'
         'relay:join paired hosts and laptops by rendezvous id; holds no keys'
         'worker:swap a running worker for a fresh binary'
+        'bind:bind this checkout to the machine its sessions live on'
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
         'version:print the version'
+        'daemon:put a daemon on a machine over ssh, upgrade, show or remove it; on a host, show a pairing code or the relay status, or unpair a client'
         'update:replace this install from the latest release'
         'plugin:list, add, remove or sync pinned programs'
         'local:install, start, stop or remove a local inference engine'
@@ -51,6 +57,7 @@ _yi() {
         '--no-deltas[with ask --json: drop the per-token message_update lines]'
         '--no-tools[with ask: offer the model no tools]'
         '--yolo[run without permission prompts]'
+        '--noclip[no prompts, no sandbox; stops mistakes like deleting home, not a security boundary]'
         '--auto[let the policy judge each call (the default)]'
         '--confirm[ask before every write or command]'
         '--allow-write[let the sandbox write dir too; repeatable]:dir:_files -/'
@@ -60,6 +67,8 @@ _yi() {
         '--deny-url[with ask or acp: wall off fetches of this URL prefix; repeatable]:prefix:'
         '--allow[with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable]:rule:'
         '--name[with ask or acp: store a new session under this title]:title:'
+        '--force[with kill or stop: stop the daemon workers at once, without the settle]'
+        '--turn[with kill or stop: cancel that session turn alone, keeping it loaded]:session:'
         '--tokens[with ask or acp: run no tool call or model request past n fresh tokens]:n:'
         '--session-dir[session storage root]:dir:_files -/'
         '--cwd[working directory]:dir:_files -/'
@@ -70,6 +79,7 @@ _yi() {
         '--if-running[with worker replace: no daemon is a success]'
         '--accept-kernel-loss[with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back]'
         '--socket[daemon socket path]:path:_files'
+        '--on[console: join the daemon on this ssh host, or local; needs --cwd there]:host:_hosts'
         '--relay[with serve: wait at the relay so paired laptops reach this daemon]'
         '--headless[drive the tui or console without a terminal]'
         '--lanes[claim a lane in a headless or cassette run]'
@@ -87,10 +97,13 @@ _yi() {
         '--session[resume this session]:id:'
         '--schema[answer JSON valid against this schema]:schema:_files'
         '--check[after ask: probe, then re-prompt until this command exits 0]:command:_command_names -e'
+        '--match[with debug skills: explain local skill selection]:text:'
+        '--replay[with debug skills: replay distinct messages without loading bodies]:file:_files'
         '--since[after stats: fold the sessions of this window]:span:'
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'
         '--tls-host[print the negotiated TLS group a host presents]:host:'
+        '--show[with bind: print the workspace id and home of this checkout]'
         '--role[after models recommend: only this role]:role:'
     )
     _arguments -C $flags '1: :->command' '*:: :->rest'
@@ -100,8 +113,8 @@ _yi() {
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
                 host) _values 'subcommand' pair forget connect file ;;
-                daemon) _values 'subcommand' pair status unpair ;;
                 worker) _values 'subcommand' replace ;;
+                daemon) _values 'subcommand' pair unpair send status upgrade remove checkout ;;
             esac
             ;;
     esac

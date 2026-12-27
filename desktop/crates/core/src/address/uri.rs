@@ -89,15 +89,21 @@ impl Address {
     }
 }
 
-/// Direction marks and overrides: format characters `is_control` does not cover, which can
-/// make a printed address read as another.
-fn is_bidi(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// Characters `is_control` does not cover that turn a line's direction, break it, or take no
+/// room: text another program wrote loses them before it is shown. The two joiners stay.
+pub fn hidden(c: char) -> bool {
+    let turns = matches!(
+        c,
+        '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+    );
+    let isolates = matches!(c, '\u{2066}'..='\u{2069}');
+    let unseen = matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}');
+    turns || isolates || unseen || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// The characters written `%XX`, so an address is one word and `#` only starts the part.
 fn escaped(c: char) -> bool {
-    c == '%' || c == '#' || c.is_whitespace() || c.is_control() || is_bidi(c)
+    c == '%' || c == '#' || c.is_whitespace() || c.is_control() || hidden(c)
 }
 
 /// How many bytes [`escape`] writes for `text`: three for each byte of an escaped character.
@@ -186,6 +192,19 @@ mod tests {
     use super::*;
 
     type Check = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn each_mark_that_turns_breaks_or_hides_is_hidden_and_plain_text_is_not() {
+        let marks = "\u{61c}\u{200b}\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}\u{202b}\
+                     \u{202c}\u{202d}\u{202e}\u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+        for mark in marks.chars() {
+            assert!(hidden(mark), "U+{:04X}", u32::from(mark));
+        }
+        // The two joiners turn and clear nothing: joined emoji, Persian and Indic text need them.
+        for plain in "a \u{e9}\u{4e2d}\u{1f600}\u{301}-\u{a0}\u{200c}\u{200d}".chars() {
+            assert!(!hidden(plain), "U+{:04X}", u32::from(plain));
+        }
+    }
 
     #[test]
     fn an_address_made_in_the_app_is_held_to_the_limit_a_pasted_one_is() -> Check {

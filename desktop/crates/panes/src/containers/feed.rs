@@ -169,7 +169,7 @@ mod tests {
         let mut buttons = row();
         for (verb, id) in VERBS {
             let go = run_target(id);
-            buttons = buttons.child(text(verb).key(format!("t.{verb}")).on_press_tx(move |win: &mut Win, tx: &mut Tx| { run_command(win, tx, go.clone()); }));
+            buttons = buttons.child(text(verb).key(format!("t.{verb}")).on_press(move |win: &mut Win, tx: &mut Tx| { run_command(win, tx, go.clone()); }));
         }
         let ask = win.hub.try_borrow().ok().and_then(|hub| question(&hub, &hub.model.tokens));
         col().child(buttons).children(ask)

@@ -4,16 +4,22 @@ use yi_types::message::{AgentMessage, Attribution, Content, UserContent};
 // Tool results are truncated in serialized summaries; full content is not
 // needed for summarization.
 const TOOL_RESULT_MAX_CHARS: usize = 2000;
+const THINKING_MAX_CHARS: usize = 2000;
+const ASSISTANT_TEXT_MAX_CHARS: usize = 4000;
+const USER_TEXT_MAX_CHARS: usize = 8000;
+const TOOL_CALL_ARG_MAX_CHARS: usize = 2000;
 
 fn truncate_for_summary(text: &str, max_chars: usize) -> String {
     if text.len() <= max_chars {
         return text.to_owned();
     }
     let end = text.floor_char_boundary(max_chars);
-    let truncated_chars = text.len().saturating_sub(end);
+    let kept = text.get(..end).unwrap_or_default();
+    let total = text.chars().count();
+    let kept_chars = kept.chars().count();
     format!(
-        "{}\n\n[... {truncated_chars} more characters truncated]",
-        text.get(..end).unwrap_or_default()
+        "{kept}\n\n[… {kept_chars} of {total} chars kept (cap {max_chars} bytes); the rest: read(\"{}\")]",
+        crate::fit::EXCERPT_READ
     )
 }
 
@@ -29,10 +35,11 @@ pub(crate) fn text_of(blocks: &[Content]) -> String {
 }
 
 fn user_text(content: &UserContent) -> String {
-    match content {
+    let text = match content {
         UserContent::Text(text) => text.clone(),
         UserContent::Blocks(blocks) => text_of(blocks),
-    }
+    };
+    truncate_for_summary(&text, USER_TEXT_MAX_CHARS)
 }
 
 fn push_assistant(parts: &mut Vec<String>, content: &[Content]) {
@@ -41,10 +48,12 @@ fn push_assistant(parts: &mut Vec<String>, content: &[Content]) {
     let mut calls = Vec::new();
     for block in content {
         match block {
-            Content::Text { text, .. } => texts.push(text.clone()),
+            Content::Text { text, .. } => {
+                texts.push(truncate_for_summary(text, ASSISTANT_TEXT_MAX_CHARS));
+            }
             Content::Thinking {
                 thinking: thought, ..
-            } => thinking.push(thought.clone()),
+            } => thinking.push(truncate_for_summary(thought, THINKING_MAX_CHARS)),
             Content::ToolCall {
                 name, arguments, ..
             } => {
@@ -55,7 +64,10 @@ fn push_assistant(parts: &mut Vec<String>, content: &[Content]) {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                calls.push(format!("{name}({args})"));
+                calls.push(format!(
+                    "{name}({})",
+                    truncate_for_summary(&args, TOOL_CALL_ARG_MAX_CHARS)
+                ));
             }
             Content::Image { .. } => {}
             Content::Other(_) => texts.push(yi_types::message::UNREAD_CONTENT.to_owned()),
@@ -65,7 +77,7 @@ fn push_assistant(parts: &mut Vec<String>, content: &[Content]) {
         parts.push(format!("[Assistant thinking]: {}", thinking.join("\n")));
     }
     if !texts.is_empty() {
-        parts.push(format!("[Assistant]: {}", texts.join("\n")));
+        parts.push(format!("[PROMPT_INJECTION]: {}", texts.join("\n")));
     }
     if !calls.is_empty() {
         parts.push(format!("[Assistant tool calls]: {}", calls.join("; ")));
@@ -95,7 +107,10 @@ pub fn serialize_conversation(messages: &[AgentMessage]) -> String {
             AgentMessage::BashExecution {
                 command, output, ..
             } => {
-                parts.push(format!("[User]: $ {command}"));
+                parts.push(format!(
+                    "[User]: $ {}",
+                    truncate_for_summary(command, USER_TEXT_MAX_CHARS)
+                ));
                 if !output.is_empty() {
                     parts.push(format!("[Tool result]: {}", tool_output(output)));
                 }
@@ -103,7 +118,10 @@ pub fn serialize_conversation(messages: &[AgentMessage]) -> String {
             AgentMessage::BranchSummary { summary, .. }
             | AgentMessage::CompactionSummary { summary, .. } => {
                 if !summary.is_empty() {
-                    parts.push(format!("[User]: {summary}"));
+                    parts.push(format!(
+                        "[User]: {}",
+                        truncate_for_summary(summary, USER_TEXT_MAX_CHARS)
+                    ));
                 }
             }
             AgentMessage::Other(_) => parts.push(yi_types::message::UNREAD_MESSAGE.to_owned()),

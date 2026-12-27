@@ -2,6 +2,7 @@
 //! standard ACP projection beside them, and the child streams the parent adopts.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -88,7 +89,7 @@ pub(crate) struct Parent {
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
     /// Invariant: true between the forwarded AgentStart and AgentEnd, the turn a client saw;
-    /// the session's own status stays Running past AgentEnd while the end checkpoint settles.
+    /// the session settles past AgentEnd while its end checkpoint is stored.
     pub(crate) running: Arc<AtomicBool>,
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,
@@ -96,6 +97,9 @@ pub(crate) struct Parent {
     pub(crate) checks: crate::check::Checks,
     released: tokio::sync::mpsc::UnboundedReceiver<crate::check::Released>,
     held: crate::check::Hold,
+    /// Invariant: a record is written after its message is saved, whose end follows the claim;
+    /// written first, a crash between the two would answer a resend for a prompt never run.
+    unrecorded: Vec<yi_types::acp::PromptRequestRecord>,
 }
 
 impl Parent {
@@ -136,6 +140,7 @@ impl Parent {
             checks,
             released,
             held: crate::check::Hold::default(),
+            unrecorded: Vec::new(),
         }
     }
 
@@ -203,6 +208,17 @@ impl Parent {
             if let Some(update) = crate::update::committed_update(committed) {
                 self.forward.emit(update);
                 self.last_committed_id = Some(id);
+            }
+        }
+    }
+
+    fn record_requests(&mut self) {
+        let Some(store) = self.session.store() else {
+            return;
+        };
+        for record in self.unrecorded.drain(..) {
+            if let Err(error) = lock_session(&store).append_custom_record(&record) {
+                eprintln!("worker: a prompt's request id went unrecorded: {error}");
             }
         }
     }
@@ -298,11 +314,7 @@ impl Parent {
     }
 
     pub(crate) fn watch_workdir(&mut self) {
-        // A released lane hands the session back: say so, or the row names a lane that is gone.
-        let (cwd, lane) = match self.session.lane().and_then(|lane| lane.row()) {
-            Some((path, row)) => (path.to_string_lossy().into_owned(), Some(row)),
-            None => (self.launch_cwd.to_string_lossy().into_owned(), None),
-        };
+        let (cwd, lane) = works_in(&self.session, &self.launch_cwd);
         let now = serde_json::json!({ "cwd": cwd, "lane": lane });
         if changed(&mut self.last_workdir, now) {
             self.forward.emit(crate::update::workdir_update(cwd, lane));
@@ -340,6 +352,13 @@ impl Parent {
         }
         for prompt in self.ids.take_inserted() {
             self.turn.took(&prompt);
+            if let Some(request_id) = prompt.request_id {
+                let message_id = prompt.message_id.clone();
+                (self.unrecorded).push(yi_types::acp::PromptRequestRecord {
+                    request_id,
+                    message_id,
+                });
+            }
             let Some(request) = prompt.request else {
                 continue;
             };
@@ -356,6 +375,7 @@ impl Parent {
             )
         {
             self.committed(message);
+            self.record_requests();
         }
         match event {
             AgentEvent::ChildUpdate { .. } => self.adopt_children(),
@@ -462,6 +482,14 @@ pub(crate) fn session_name(store: &SharedSession) -> Option<String> {
         } => yi_runtime::session_store::session_title(&crate::update::plain(content, " ")),
         _ => None,
     })
+}
+
+/// The folder a session works in and its lane's row; a released lane hands it back to `launch`.
+pub(crate) fn works_in(session: &AgentSession, launch: &Path) -> (String, Option<String>) {
+    match session.lane().and_then(|lane| lane.row()) {
+        Some((path, row)) => (path.to_string_lossy().into_owned(), Some(row)),
+        None => (launch.to_string_lossy().into_owned(), None),
+    }
 }
 
 #[cfg(test)]

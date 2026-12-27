@@ -517,6 +517,7 @@ fn never_ran() -> yi_tools::CommandCapture {
         kill_error: None,
         spill: None,
         cut: None,
+        stdout_cut: false,
         rows: Vec::new(),
     }
 }

@@ -19,6 +19,22 @@ PARITY = ROOT / "tools/parity/parity.py"
 TIMEOUT = 120
 # A scene of a whole window is compared with the whole mockup frame it draws, bars and panes together.
 WHOLE = {"shell/everything": "1"}
+# The scenes drawn at a phone's size, not the default window's.
+PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
+# The iPhone 17 Pro the owner read real sessions on.
+PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
+PRO += ["narrow-work-trail", "narrow-work-trail-thinking"]
+PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
+PRO += ["narrow-again", "narrow-menu"]
+SIZES = {f"shell/{name}": "390x844" for name in PHONE}
+SIZES |= {f"shell/{name}": "402x874" for name in PRO}
+# An iPad's window a point under the grid's floor, and at its full width.
+# The owner's iPhone 17 Pro, where the composer's row ran out of room, and a file changed under words.
+SIZES |= {"shell/narrow-composer": "402x874", "code/changed-under-phone": "402x874"}
+SIZES |= {"code/settle-phone": "402x874", "code/settled-phone": "402x874"}
+SIZES |= {f"code/{name}-phone": "402x874" for name in ["timeline", "timeline-change", "timeline-renamed", "who-wrote"]}
+SIZES |= {f"search/{name}-phone": "402x874" for name in ("chosen", "replaced")}
+SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 
 
 def run(cmd):
@@ -39,7 +55,8 @@ def render(name):
     """One problem line, or None when the scene rendered (and matched the mockup, if it is one)."""
     png, tree = OUT / f"{name}.png", OUT / f"{name}.tree.json"
     png.parent.mkdir(parents=True, exist_ok=True)
-    code, tail = run([str(BIN), "--scene", name, "--snap", str(png), "--tree", str(tree)])
+    size = ["--size", SIZES[name]] if name in SIZES else []
+    code, tail = run([str(BIN), "--scene", name, *size, "--snap", str(png), "--tree", str(tree)])
     if code != 0:
         return f"{name}: exit {code}: {tail}"
     if not (png.is_file() and png.stat().st_size and tree.is_file() and tree.stat().st_size):
@@ -63,7 +80,7 @@ def main():
     parser.add_argument("--only", default="", help="render only scenes whose name starts with this")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     args = parser.parse_args()
-    code, tail = run(["cargo", "build", "-q", "-p", "yi-desktop"])
+    code, tail = run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"])
     if code != 0:
         print(f"scenes: build failed: {tail}")
         return 1

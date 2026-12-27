@@ -1,0 +1,12 @@
+{
+  "id": "task9",
+  "kind": "ask",
+  "subject": "which base branch",
+  "state": {"lost": "the process that opened it ended (run 48213-1765076940000)"},
+  "run": "51207-1765080000000",
+  "openedAt": 1765076950000,
+  "at": 1765080000000,
+  "reference": {"ask": {"index": 2, "tool": "offer"}},
+  "todo": "land the branch",
+  "askedBy": "the review bot"
+}

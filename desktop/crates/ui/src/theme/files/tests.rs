@@ -44,6 +44,11 @@ fn each_built_in_theme_draws_the_values_the_mockup_gives_it() -> Result<(), Box<
                 "surface.pane" => ("glass.pane", value.clone()),
                 "surface.pane_active" => ("glass.pane_in_use", value.clone()),
                 "surface.window" => ("glass.window", value.clone()),
+                // Invariant: the owner chose white for waits-on-you on 2026-12-08 (#2832);
+                // the mockup still draws teal for yi, so this mapping is the deliberate override.
+                "needs_you" if drawn.id == ThemeId::new("yi") => {
+                    ("needs_you", ThemeValue::Text("#ffffff".into()))
+                }
                 "font.text" => match value {
                     ThemeValue::Text(css) if css.contains("Geist Mono") => {
                         ("font.text", ThemeValue::Text("Geist Mono".into()))
@@ -53,6 +58,11 @@ fn each_built_in_theme_draws_the_values_the_mockup_gives_it() -> Result<(), Box<
                 other => (other, value.clone()),
             };
             want.set(name, &value)?;
+        }
+        // Invariant: Yi Dark draws the mockup's four hues as its sky (2026-12-14, the owner's
+        // round 2b); the mockup's file predates the sky, so this value is the deliberate addition.
+        if drawn.id == ThemeId::new("yi") {
+            want.set("wash.scene", &ThemeValue::Text("yi-dark".into()))?;
         }
         let got = theme.tokens();
         assert_eq!(

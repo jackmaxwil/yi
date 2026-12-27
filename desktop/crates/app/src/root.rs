@@ -4,7 +4,10 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, SystemMaterial, Titlebar, Tx, WindowOptions, col};
+use rune::{
+    App, AppSpec, Cx, El, Key, KeyEvent, QuitResponse, SystemMaterial, Titlebar, Tx, WindowOptions,
+    col,
+};
 use yd_core::command::table::{ACTUAL_SIZE, ZOOM_IN, ZOOM_OUT};
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
@@ -67,10 +70,7 @@ pub fn init() -> Win {
         let layout = yd_ui::grid_view::picker::SETTINGS.iter().cloned();
         hub.model.settings.rows.extend(layout);
         hub.model.settings.rows.push(start::SOCKET);
-        hub.model
-            .settings
-            .rows
-            .push(yd_core::settings::store::PROJECTS_ROW);
+        yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model
             .settings
             .rows
@@ -82,6 +82,7 @@ pub fn init() -> Win {
             started.0 = here.filter(|dir| dir != "/");
         }
         command_box::install(&mut hub, shell::view::WINDOWED, shell::view::carry);
+        command_box::limit(&mut hub, &[], shell::view::why);
         // The grid draws nothing for a window it does not hold.
         let show = GridMsg::Show {
             window: MAIN,
@@ -132,12 +133,13 @@ pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: 
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .preserve_focus_on_press(true)
-        .on_paste(paste)
+        .on_paste(yd_ui::term::view::paste)
         .on_drop_files(dropped)
         .accepts_files(Path::is_dir)
         .on_secondary_press_local(context::press)
         .on_pointer_move_local(peek::moved)
         .on_key(peek::key)
+        .on_window_focus(yd_ui::theme::wash::sky::front)
         .child(body);
     match material(&hub.model.tokens) {
         Some(glass) => root.system_material(glass),
@@ -203,13 +205,20 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = yd_ui::shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
+    let orbed = yd_panes::chat::orb::tick(win, tx);
+    let written = yd_panes::chat::pace::tick(win, tx) | yd_panes::chat::pane::tick(win, tx);
     let told = notify::poll(win);
     let hover = yd_ui::code::state::tick(win, tx);
     let followed = yd_panes::lsp::marks::follow(win, tx);
     let pointed = yd_panes::code_view::refs::follow(win, tx);
+    let edited = yd_panes::chat::composer::editor::follow(win, tx);
     // Invariant: one window looks at the themes folder and asks for the next look's wake;
     // the main one, which polls even while it is closed.
     let themed = win.window == MAIN && yd_ui::theme::files::tick(win, seconds, tx);
+    // The one sky every window shows moves on the main window's clock.
+    if win.window == MAIN {
+        yd_ui::theme::wash::sky::tick(tx);
+    }
     // The same window runs the plugins: their folder is looked at and their timers kept once.
     let scripted = win.window == MAIN && yd_panes::script_pane::pane::tick(win, seconds, tx);
     let asked = win.window == MAIN && windows::single::answer(win);
@@ -218,11 +227,17 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
         yd_ui::win::wake_others(&win.hub, win.window);
     }
     let bound = yd_panes::settings::pane::bind::follow(win);
+    let now = yd_sources::server::clock()();
+    let typed = yd_panes::code_view::edit::follow(win, tx, now);
+    let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
     seen::poll(win);
     start::keep(win);
+    if win.window == MAIN {
+        start::share(win, tx);
+    }
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
-    let heard = heard || pointed;
-    heard || themed || scripted || bound || asked || watched
+    let heard = heard || pointed || edited || orbed || written;
+    heard || themed || scripted || bound || asked || watched || typed
 }
 
 /// Ticks the model's clock when a watch pane's job is due to be read, else wakes for when it
@@ -249,11 +264,6 @@ fn dropped(win: &mut Win, paths: &[PathBuf], tx: &mut Tx) {
     if let Some(folder) = paths.first().and_then(|path| path.to_str()) {
         new_chat::pick(win, tx, folder.to_owned());
     }
-}
-
-/// Rune hands a paste only to the root; the terminal with the keyboard takes it.
-fn paste(win: &mut Win, text: &str, tx: &mut Tx) {
-    yd_ui::term::view::paste(win, text, tx);
 }
 
 /// Keys nothing focused took: Esc closes the bell's panel, else leaves New chat; then the
@@ -286,18 +296,24 @@ pub fn app() -> App<Win> {
         on_key: Some(on_key),
         ..AppSpec::new("Yi Desktop", (1200.0, 750.0), init, view)
     };
+    let mut options = WindowOptions::default();
+    options.transparent = true;
     crate::frames::watch(App::new(spec))
         .titlebar(Titlebar::new(TITLEBAR))
-        .window_options(WindowOptions {
-            transparent: true,
-            ..WindowOptions::default()
-        })
+        .window_options(options)
 }
 
 /// The main window's app: the Mac's menus and notices on it before it runs, and the one
 /// ready hook, which starts the live work once the window has drawn.
 pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = notify::install(app(), hub);
+    // The owner, 2026-12-07: closing the last window leaves the app, its agents and its status
+    // item running; the item, the Dock or ⌘Q brings it back or ends it.
+    let app = match native {
+        true => app.keep_running(),
+        // A headless run has no system menu to draw: its picture shows a pop-up in the window.
+        false => yd_ui::menu::popup::install(app),
+    };
     let handle = app.handle();
     app.on_ready(move |window| {
         let (window, app) = (window.clone(), handle.clone());
@@ -309,6 +325,23 @@ pub fn main(native: bool, hub: &Hub) -> App<Win> {
             }
         });
     })
+}
+
+/// Holds a quit once while words typed last are kept nowhere; the status bar says which.
+pub fn may_quit(win: &mut Win, _: &mut Tx) -> QuitResponse {
+    let owed = start::unkept(win);
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return QuitResponse::Quit;
+    };
+    let Some(said) = hub.panes.get_mut::<shell::status_bar::Unkept>(None) else {
+        return QuitResponse::Quit;
+    };
+    let held = owed.is_some() && said.0 != owed;
+    said.0 = owed;
+    match held {
+        true => QuitResponse::Defer,
+        false => QuitResponse::Quit,
+    }
 }
 
 /// The one quit hook, in every window still open: the window layer keeps its places, then
@@ -344,9 +377,13 @@ pub fn run(native: bool) {
     {
         hub.hold();
     }
-    // Invariant: only the native app reads the user's own files; a scene or a test is
-    // given a folder of its own, or none.
-    if native && let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), start::Files::app()) {
+    // Invariant: only the native app reads the user's own files; a headless run is given a
+    // folder of its own with `--files`, or none.
+    let files = match native {
+        true => start::Files::app(),
+        false => start::Files::told(rune::extra_args()),
+    };
+    if let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), files) {
         // The Keys rows go in before the file is read, so a key the user set is found; a
         // scene's settings list would otherwise start with seventy of them.
         let keys = yd_core::command::keys::settings(&command_box::table(&hub));
@@ -404,6 +441,17 @@ mod tests {
         // Holding the top bar moves the window: the title bar is the app's own.
         runtime.pointer_move(400.0, 12.0);
         runtime.pointer_down(400.0, 12.0);
+        // Invariant: on Linux Rune holds the drag until the pointer moves 8 points.
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        {
+            assert_eq!(runtime.take_titlebar_action(), None);
+            runtime.pointer_move(410.0, 12.0);
+        }
         runtime.frame(1.0 / 60.0);
         assert_eq!(
             runtime.take_titlebar_action(),

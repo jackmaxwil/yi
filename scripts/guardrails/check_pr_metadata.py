@@ -218,8 +218,11 @@ def surface_problems(body, added, changed):
     ]
 
 
-def body_problems(transport, api, repo, body, ledger_added, changes_added, src_net):
-    """The whole body rule, pure but for `transport`."""
+def body_problems(transport, api, repo, body, ledger_added, changes_added, src_net, external=False):
+    """The whole body rule, pure but for `transport`. An imported GitHub PR owes no forge issue:
+    its contributor cannot see the forge's register."""
+    if external:
+        return []
     reasons = []
     if ledger_added:
         reasons.append("it adds the feature-ledger row " + ", ".join(f"`{k}`" for k in ledger_added))
@@ -316,6 +319,7 @@ def selfcheck():
     assert seen == [], "an uncited body has nothing to ask the forge about"
     errs = body_problems(transport, api, repo, "", [], [], FREE_BAND + 1)
     assert f"+{FREE_BAND + 1}, past the free band" in errs[0], errs
+    assert body_problems(transport, api, repo, "", ["plan panel"], [], FREE_BAND + 1, external=True) == []
     # A citation of another repository's register does not satisfy this one.
     errs = body_problems(transport, api, repo, "Closes other/repo#3", [], [], 900)
     assert errs and "names no issue" in errs[0], errs
@@ -486,6 +490,7 @@ def main(argv):
         [row_key(row) for row in ledger_added],
         changes_added,
         src_net,
+        external=os.environ.get("PR_EXTERNAL") == "true",
     )
     fail(errs, "pr_metadata")
     return 0

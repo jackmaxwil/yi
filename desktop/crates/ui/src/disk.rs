@@ -3,10 +3,27 @@
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
+use rune::prefs::{Prefs, PrefsError};
+use rune::rune_json;
+use yd_core::json::Kept;
+
 /// Writes that may wait at once.
 const QUEUE: usize = 64;
 
 type Job = Box<dyn FnOnce() + Send>;
+
+/// What `key` holds; none when it is absent or of another shape. Rune's store keeps its own
+/// JSON type and the app's values are serde's, so each side reads the other's text.
+pub fn get<T: Kept>(prefs: &Prefs, key: &str) -> Option<T> {
+    T::from_text(&prefs.get::<rune_json::Value>(key)?.to_string())
+}
+
+pub fn set<T: Kept>(prefs: &mut Prefs, key: &str, value: &T) -> Result<(), PrefsError> {
+    let refused = |error: &dyn std::fmt::Display| PrefsError::Serialize(error.to_string());
+    let text = value.to_text().map_err(|error| refused(&error))?;
+    let json = rune_json::parse_owned(&text).map_err(|error| refused(&error))?;
+    prefs.set(key, &json)
+}
 
 /// The worker, kept in a hub's `panes` under no pane. Until the app starts one there is
 /// none, and a write is done where it is asked for: in a test, in a scene.

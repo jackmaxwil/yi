@@ -253,6 +253,7 @@ impl App {
     pub fn set_theme(&mut self, mut theme: Theme) {
         theme.run = self.theme.run;
         theme.visuals = self.theme.visuals;
+        theme.pictures = self.theme.pictures;
         theme.rows = self.theme.rows;
         theme.preserve_card_colours(&self.theme);
         self.theme = theme;

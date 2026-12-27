@@ -147,7 +147,7 @@ def retry(args):
     if waiting:
         raise RetryError(f"a run is already waiting on {', '.join(waiting)}")
     jobs = forge_pr.jobs_of(pr)
-    failed = [job for job in forge_pr.required() if jobs.get(job) == "failure"]
+    failed = forge_pr.failed_jobs(jobs, forge_pr.required())
     if not failed:
         print(f"#{number}: no failed gate jobs on {pr['head']['sha'][:12]}")
         return 0

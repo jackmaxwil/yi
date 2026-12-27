@@ -306,6 +306,7 @@ mod tests {
             mcp_read: None,
             sessions_dir: None,
             kernels: crate::fetch::KernelServiceMap::new(),
+            compact: Default::default(),
         }
     }
 

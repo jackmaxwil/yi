@@ -67,6 +67,9 @@ impl App {
             cmd: self.cmd_hints,
             running,
             open: self.state.open_apps.clone(),
+            file: matches!(&target, Target::Pane(pane) if matches!(
+                self.state.panes.get(pane).map(|pane| &pane.content),
+                Some(PaneContent::Editor(_)))),
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
@@ -143,7 +146,7 @@ impl App {
     }
 
     /// Invariant: a row shows a pin only once the daemon answers it, so a refused pin never does.
-    fn toggle_pin(&mut self, outbound: &Outbound, id: &SessionId) {
+    pub(super) fn toggle_pin(&mut self, outbound: &Outbound, id: &SessionId) {
         let Some(row) = self.state.sessions.get(id) else {
             return self.note("no session to pin");
         };
@@ -284,8 +287,7 @@ impl App {
                 let Some(name) = self.state.open_apps.get(at).cloned() else {
                     return;
                 };
-                let params = json!({"name": name, "text": source});
-                self.send_request(outbound, RequestKind::Open(name), "_yi/open", params);
+                self.open_with(outbound, name, source);
             }
             (Target::Message { pane, source, .. }, Verb::Quote) => {
                 self.focus_pane(pane);
@@ -560,6 +562,7 @@ mod tests {
             running: false,
             open: Vec::new(),
             last_pane: false,
+            file: false,
             zoomed: false,
             pinned: false,
         };

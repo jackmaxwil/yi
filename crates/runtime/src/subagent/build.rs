@@ -217,14 +217,17 @@ impl SubagentHost {
             .transpose()
             .map_err(|error| error.to_string())?;
         let (parent_model, parent_effort) = (self.options.defaults)();
+        // A child on another host resolves its model, and calls it, with that host's own catalog
+        // and credentials; its local mirror carries the parent's.
+        let remote = matches!(super::remote::host_of(kwargs), Ok(Some(_)));
         let mut model = match super::optional_string(kwargs, "model")? {
-            None => parent_model,
-            Some(selector) => {
+            Some(selector) if !remote => {
                 let (provider, id) = selector.split_once('/').ok_or_else(|| {
                     format!("model selector must be provider/model, got {selector}")
                 })?;
                 select_model(provider, id)?
             }
+            _ => parent_model,
         };
         if let Some(refused) = super::models::loopback_refused(&model.base_url) {
             return Err(format!(
@@ -233,7 +236,7 @@ impl SubagentHost {
             ));
         }
         // Before a lane, a container or a lease is taken: the child would stream with no key.
-        if !self.options.provider.has_credential(&model.provider) {
+        if !remote && !self.options.provider.has_credential(&model.provider) {
             return Err(yi_ai::auth::missing_message(&model.provider));
         }
         model
@@ -244,16 +247,17 @@ impl SubagentHost {
             super::Isolation::None => None,
             super::Isolation::Worktree => Some((Effect::Fork, "isolation=worktree".to_owned())),
             super::Isolation::Container(image) => {
+                let tag = image.tag();
                 // Invariant: a scope binds only a sandbox, and a container child's commands meet
                 // none, so a scoped session starts no container child, as no root holds both.
                 let scope = self.checker().scope_globs();
                 if !scope.is_empty() {
                     return Err(format!(
-                        "isolation=container:{image} cannot hold this session's write scope ({}): a command in the container writes anywhere in its tree, and nothing there reads a scope; spawn with isolation=\"worktree\"",
+                        "isolation={tag} cannot hold this session's write scope ({}): a command in the container writes anywhere in its tree, and nothing there reads a scope; spawn with isolation=\"worktree\"",
                         scope.join(", ")
                     ));
                 }
-                Some((Effect::Container, format!("isolation=container:{image}")))
+                Some((Effect::Container, format!("isolation={tag}")))
             }
         };
         if let Some((effect, shown)) = spawned {
@@ -282,7 +286,7 @@ impl SubagentHost {
         let family = std::sync::OnceLock::new();
         let clock = lease
             .deadline_ms
-            .map(|ends| std::time::Duration::from_millis(ends.saturating_sub(lease.granted_at)));
+            .map(|ends| std::time::Duration::from_millis(ends.saturating_sub(self.lease_now())));
         let child = (self.options.factory)(ChildBuild {
             model,
             thinking: Some(thinking),
@@ -302,8 +306,9 @@ impl SubagentHost {
         })?;
         let bill = Some(std::sync::Arc::clone(&self.options.attribute));
         child.provider().settle_into(child.settle_hook(bill));
+        child.bill_into(std::sync::Arc::clone(&self.options.attribute));
         if let Some(clock) = clock {
-            child.set_deadline(clock);
+            child.set_child_deadline(clock);
         }
         let root = cwd.unwrap_or(self.options.cwd.as_path());
         let store = match kept {
@@ -463,6 +468,10 @@ pub(super) fn under_image(isolation: Isolation, image: Option<crate::node::Image
 }
 
 pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, String> {
+    // A child on another host takes its isolation word there; nothing is claimed here.
+    if matches!(super::remote::host_of(kwargs), Ok(Some(_))) {
+        return Ok(Isolation::None);
+    }
     if kwargs.contains_key("tree") {
         return Ok(Isolation::Worktree);
     }
@@ -474,7 +483,7 @@ pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, 
             other => match crate::node::image_of(other) {
                 Some(image) => Ok(Isolation::Container(image?)),
                 None => Err(format!(
-                    "rlm.run isolation must be \"none\", \"worktree\" or \"container:<image>\", got {other}"
+                    "rlm.run isolation must be \"none\", \"worktree\", \"container:<image>\" or \"boxlite:<image>\", got {other}"
                 )),
             },
         },

@@ -5,9 +5,9 @@ use crate::pane::show_scene;
 use crate::win::Win;
 
 /// How many rows one pool serves. A table longer than this needs a test that says so.
-pub const SLOTS: usize = 256;
+pub const SLOTS: usize = 320;
 
-/// `[slot::<0>, .., slot::<255>]` for a `fn slot<const I: usize>(..)` of any signature.
+/// `[slot::<0>, .., slot::<319>]` for a `fn slot<const I: usize>(..)` of any signature.
 #[macro_export]
 macro_rules! slots {
     ($slot:ident) => {
@@ -268,6 +268,70 @@ macro_rules! slots {
             $slot::<253>,
             $slot::<254>,
             $slot::<255>,
+            $slot::<256>,
+            $slot::<257>,
+            $slot::<258>,
+            $slot::<259>,
+            $slot::<260>,
+            $slot::<261>,
+            $slot::<262>,
+            $slot::<263>,
+            $slot::<264>,
+            $slot::<265>,
+            $slot::<266>,
+            $slot::<267>,
+            $slot::<268>,
+            $slot::<269>,
+            $slot::<270>,
+            $slot::<271>,
+            $slot::<272>,
+            $slot::<273>,
+            $slot::<274>,
+            $slot::<275>,
+            $slot::<276>,
+            $slot::<277>,
+            $slot::<278>,
+            $slot::<279>,
+            $slot::<280>,
+            $slot::<281>,
+            $slot::<282>,
+            $slot::<283>,
+            $slot::<284>,
+            $slot::<285>,
+            $slot::<286>,
+            $slot::<287>,
+            $slot::<288>,
+            $slot::<289>,
+            $slot::<290>,
+            $slot::<291>,
+            $slot::<292>,
+            $slot::<293>,
+            $slot::<294>,
+            $slot::<295>,
+            $slot::<296>,
+            $slot::<297>,
+            $slot::<298>,
+            $slot::<299>,
+            $slot::<300>,
+            $slot::<301>,
+            $slot::<302>,
+            $slot::<303>,
+            $slot::<304>,
+            $slot::<305>,
+            $slot::<306>,
+            $slot::<307>,
+            $slot::<308>,
+            $slot::<309>,
+            $slot::<310>,
+            $slot::<311>,
+            $slot::<312>,
+            $slot::<313>,
+            $slot::<314>,
+            $slot::<315>,
+            $slot::<316>,
+            $slot::<317>,
+            $slot::<318>,
+            $slot::<319>,
         ]
     };
 }

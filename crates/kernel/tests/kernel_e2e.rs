@@ -655,6 +655,7 @@ async fn a_syntax_error_cell_keeps_the_next_pass_incremental() -> TestResult {
         .await?;
     settle(&kernel).await?;
     kernel.execute("x = (", ExecuteOptions::default()).await?;
+    settle(&kernel).await?;
     kernel
         .execute("print(1)", ExecuteOptions::default())
         .await?;
@@ -665,6 +666,20 @@ async fn a_syntax_error_cell_keeps_the_next_pass_incremental() -> TestResult {
     kernel.dispose().await;
     assert_eq!(count.stdout.trim(), "1", "{}", count.stderr);
     Ok(())
+}
+
+/// Incident: a cell that raised counted as unsaved and scheduled no checkpoint, so a daemon worker
+/// kept that session and its kernel loaded until a later cell passed (#2927).
+#[tokio::test]
+async fn a_failed_cell_is_checkpointed() -> TestResult {
+    let dir = Scratch::new("yi-snap-raised")?;
+    let kernel = manager_with_snapshot(debounced(&dir))?;
+    kernel
+        .execute("y = 1\nraise ValueError('boom')", ExecuteOptions::default())
+        .await?;
+    let caught_up = settle(&kernel).await;
+    kernel.dispose().await;
+    caught_up
 }
 
 /// A full pass that outruns the debounce bound must not make every later pass full: the cell

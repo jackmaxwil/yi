@@ -4,11 +4,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yi_types::event::AgentEvent;
+use yi_types::lane::{CommitRow, CommitsResult};
 use yi_types::message::{AgentMessage, ENVIRONMENT_TAG};
 
 use crate::session::{AgentSession, EnvironmentFn};
 use crate::subagent::SubagentHost;
 use crate::wiring::RuntimeWiring;
+
+mod merge;
+pub use merge::merge;
 
 const PROBE: Duration = Duration::from_secs(5);
 
@@ -61,12 +65,22 @@ pub fn tracked(root: &Path, paths: &[String]) -> Vec<bool> {
 }
 
 pub fn branch_diff(root: &Path) -> Option<yi_types::lane::BranchDiff> {
-    branch_diff_capped(root, 4 << 20)
+    branch_diff_of(root, false)
+}
+
+/// `worktree` diffs the base against the working tree: a far client sees the agent's edits
+/// before they are committed, while `/land`'s review keeps to the commits it would push.
+pub fn branch_diff_of(root: &Path, worktree: bool) -> Option<yi_types::lane::BranchDiff> {
+    diffed(root, 4 << 20, worktree)
 }
 
 /// The committed branch only: `/land` pushes commits, so an uncommitted edit is not in it.
 /// `cap` bounds the patch in bytes, and a cut ends it on a whole file with a `[…]` row.
 pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::BranchDiff> {
+    diffed(root, cap, false)
+}
+
+fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::BranchDiff> {
     let git = |args: &[&str]| crate::lane::capture(root, "git", args, PROBE).ok();
     let whole = |args: &[&str]| {
         let label = format!("git {}", args.join(" "));
@@ -86,7 +100,13 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
         .or_else(|| git(&["merge-base", "HEAD", trunk.as_str()]))?
         .trim()
         .to_owned();
-    let numstat = whole(&["diff", "--numstat", &base, "HEAD"])?;
+    let to = if worktree { None } else { Some("HEAD") };
+    let numstat = whole(
+        &["diff", "--numstat", &base]
+            .into_iter()
+            .chain(to)
+            .collect::<Vec<_>>(),
+    )?;
     let listed = if numstat.truncated {
         let head = prefix(&numstat.stdout, cap);
         head.rfind('\n')
@@ -102,7 +122,13 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
                 .map(|(path, added, removed)| (path.to_owned(), added, removed))
         })
         .collect();
-    let mut patch = whole(&["diff", "--no-color", &base, "HEAD"])?.stdout;
+    let mut patch = whole(
+        &["diff", "--no-color", &base]
+            .into_iter()
+            .chain(to)
+            .collect::<Vec<_>>(),
+    )?
+    .stdout;
     if patch.len() > cap {
         // Invariant: a patch line is prefixed, so only a file header starts a line with `diff --git `.
         let head = prefix(&patch, cap);
@@ -115,17 +141,206 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
             .filter(|line| line.starts_with("diff --git "))
             .count();
         let over = if numstat.truncated { "over " } else { "" };
+        let ran = to.map_or_else(|| base.clone(), |head| format!("{base} {head}"));
         patch = format!(
-            "{head}[… {shown} of {over}{} files shown: the review's patch cap is {cap} bytes; `git diff {base} HEAD` in the lane has the rest]\n",
+            "{head}[… {shown} of {over}{} files shown: the review's patch cap is {cap} bytes; `git diff {ran}` in the lane has the rest]\n",
             files.len()
         );
     }
+    // Invariant: the NUL forms are read whole or not sent; a cut one would misname the last file.
+    let raw = |args: &[&str]| {
+        whole(args)
+            .filter(|out| !out.truncated)
+            .map(|out| out.stdout)
+    };
+    let z = |form: &str| {
+        worktree
+            .then(|| raw(&["diff", form, "-z", &base]))
+            .flatten()
+    };
+    let listing = ["ls-files", "--others", "--exclude-standard"];
+    let untracked = crate::lane::hostgit::capture_named(
+        root,
+        "git ls-files",
+        "git",
+        &listing,
+        PROBE,
+        yi_tools::OUTPUT_CAP,
+        None,
+    );
+    let untracked_cut = untracked.as_ref().map_or(true, |out| out.truncated);
+    let untracked_patch = untracked
+        .as_ref()
+        .ok()
+        .filter(|_| worktree)
+        .map(|out| new_files(root, &out.stdout, cap));
     Some(yi_types::lane::BranchDiff {
         base: base.chars().take(8).collect(),
         files,
         patch,
-        untracked: git(&["ls-files", "--others", "--exclude-standard"])
-            .map_or(0, |listed| listed.lines().count()),
+        untracked: untracked.map_or(0, |out| out.stdout.lines().count()),
+        worktree,
+        numstat_z: z("--numstat"),
+        name_status_z: z("--name-status"),
+        untracked_cut,
+        untracked_patch,
+    })
+}
+
+/// The files `listed` names as new-file patches against nothing, as `git diff` writes one; a
+/// file holding a NUL is named binary. Past `cap` bytes it ends on a whole file with a `[…]` row.
+fn new_files(root: &Path, listed: &str, cap: usize) -> String {
+    let names: Vec<&str> = listed.lines().filter(|name| !name.is_empty()).collect();
+    let mut out = String::new();
+    for (shown, name) in names.iter().enumerate() {
+        match new_file(root, name, cap.saturating_sub(out.len())) {
+            Some(one) if out.len().saturating_add(one.len()) <= cap => out.push_str(&one),
+            _ => {
+                out.push_str(&format!(
+                    "[… {shown} of {} untracked files shown: the patch cap is {cap} bytes; `git status` in the folder lists the rest]\n",
+                    names.len()
+                ));
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn new_file(root: &Path, name: &str, remaining: usize) -> Option<String> {
+    let head = format!("diff --git a/{name} b/{name}\nnew file mode 100644\n");
+    let path = root.join(name);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) => return Some(format!("{head}[… b/{name} was not read: {error}]\n")),
+    };
+    if !meta.is_file() {
+        return Some(format!(
+            "{head}[… b/{name} is not a regular file, so it was not read]\n"
+        ));
+    }
+    if meta.len() > remaining as u64 {
+        return None;
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes.contains(&0) => Some(format!(
+            "{head}Binary files /dev/null and b/{name} differ\n"
+        )),
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            let added: String = lines.iter().map(|line| format!("+{line}\n")).collect();
+            let at = format!("@@ -0,0 +1,{} @@\n", lines.len());
+            Some(format!("{head}--- /dev/null\n+++ b/{name}\n{at}{added}"))
+        }
+        Err(error) => Some(format!("{head}[… b/{name} was not read: {error}]\n")),
+    }
+}
+
+/// Puts back the hunk of `path`'s change against the base whose lines are `shown`, in the
+/// working tree; a hunk that changed since is refused, and a new file is never deleted.
+pub fn revert_hunk(root: &Path, path: &str, shown: &str) -> Result<(), String> {
+    let git = |args: &[&str]| crate::lane::capture(root, "git", args, PROBE);
+    let trunk = crate::lane::hostgit::trunk(root);
+    let base = git(&["merge-base", "HEAD", &format!("origin/{trunk}")])
+        .or_else(|_| git(&["merge-base", "HEAD", trunk.as_str()]))?;
+    let patch = git(&["diff", "--no-color", base.trim(), "--", path])?;
+    if patch.lines().any(|line| line == "--- /dev/null") {
+        return Err("a new file has no earlier version to put back".to_owned());
+    }
+    let one = (0..)
+        .map_while(|n| hunk(&patch, n))
+        .find(|one| hunk_lines(one) == shown)
+        .ok_or("the hunk changed since it was shown; nothing was put back")?;
+    crate::lane::hostgit::git_fed(root, &["apply", "-R", "--whitespace=nowarn"], &one, None)
+        .map(drop)
+        .map_err(|why| format!("the hunk was not put back: {why}"))
+}
+
+/// The file header of `patch` with its `n`th hunk alone.
+fn hunk(patch: &str, n: usize) -> Option<String> {
+    let (head, hunks) = patch.split_once("\n@@")?;
+    let body = ["@@", hunks].concat();
+    let piece = body
+        .split("\n@@")
+        .map(|p| p.trim_start_matches("@@"))
+        .nth(n)?;
+    let end = if piece.ends_with('\n') { "" } else { "\n" };
+    Some([head, "\n@@", piece, end].concat())
+}
+
+/// A hunk's lines past its `@@` header, each with its sign, as a client shows them.
+fn hunk_lines(hunk: &str) -> String {
+    let lines = hunk
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .skip(1);
+    let lines: Vec<&str> = lines.filter(|line| !line.starts_with('\\')).collect();
+    lines.join("\n")
+}
+
+/// Commits one `_yi/commits` page lists; `more` says older ones remain.
+pub const COMMITS_PAGE: usize = 50;
+
+/// The commits on `root`'s HEAD made since `since` (unix milliseconds), newest first, past the
+/// `skip` newest: a page of [`COMMITS_PAGE`]. None where git cannot read `root`.
+pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResult> {
+    let (count, skip) = (format!("-n{}", COMMITS_PAGE + 1), format!("--skip={skip}"));
+    let format = "--format=%x1e%h%x1f%ct%x1f%s";
+    let args = ["log", "--no-color", format, "--name-only", &count, &skip];
+    let out = crate::lane::capture(root, "git", &args, PROBE).ok()?;
+    let row = |record: &str| {
+        let (head, files) = record.split_once('\n').unwrap_or((record, ""));
+        let mut parts = head.split('\x1f');
+        let (sha, at, subject) = (parts.next()?, parts.next()?, parts.next()?);
+        let files = files
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned);
+        Some(CommitRow {
+            sha: sha.to_owned(),
+            subject: subject.to_owned(),
+            at: at.trim().parse().ok()?,
+            files: files.collect(),
+            ahead: false,
+        })
+    };
+    let listed: Vec<CommitRow> = out.split('\x1e').filter_map(row).collect();
+    // Invariant: git's `--since` reads no bare epoch, so the time is cut here, newest first.
+    let since = since.map_or(0, |ms| ms / 1000);
+    let mut commits: Vec<CommitRow> = listed
+        .iter()
+        .take_while(|c| c.at >= since)
+        .cloned()
+        .collect();
+    let base = crate::lane::hostgit::trunk(root).to_string();
+    let (ahead, _) = crate::lane::sides(root, &base, std::time::Instant::now() + PROBE).ok()?;
+    yi_types::lane::mark_ahead(&mut commits, &ahead);
+    let more = commits.len() > COMMITS_PAGE;
+    commits.truncate(COMMITS_PAGE);
+    Some(CommitsResult {
+        commits,
+        more,
+        patch: None,
+    })
+}
+
+/// The patch commit `sha` made in `root`, cut at 4 MiB with a `[…]` row naming the rest; None
+/// for a name that is not a hash, or one git does not know.
+pub fn commit_patch(root: &Path, sha: &str) -> Option<String> {
+    if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let cap = 4 << 20;
+    let args = ["show", "--no-color", "--format=", sha];
+    let label = format!("git show {sha}");
+    let out = crate::lane::capture_named(root, &label, "git", &args, PROBE, cap, None).ok()?;
+    Some(match out.truncated {
+        false => out.stdout,
+        true => format!(
+            "{}\n[… the patch is cut at its cap of {cap} bytes; `git show {sha}` on the host has the rest]\n",
+            prefix(&out.stdout, cap)
+        ),
     })
 }
 
@@ -136,8 +351,6 @@ fn prefix(text: &str, cap: usize) -> &str {
         .unwrap_or(0);
     text.get(..end).unwrap_or("")
 }
-
-const WRITERS: [&str; 4] = ["bash", "edit", "write", "ipython"];
 
 /// [`git_summary`] read again only once a run starts or a writing tool ends: the model's own
 /// change shows at the next request; a same-tree child's or one made outside Yi, later.
@@ -165,8 +378,7 @@ impl GitSummary {
     /// Whether this event's tool call changed the workspace, which a spec run no longer covers.
     pub fn wrote(event: &AgentEvent) -> bool {
         matches!(event, AgentEvent::ToolExecutionEnd { tool_name, result, .. }
-            if WRITERS.contains(&tool_name.as_str())
-                || result.details.get("applied").and_then(serde_json::Value::as_u64) > Some(0))
+            if yi_types::event::writes(tool_name, &result.details))
     }
 
     /// Invariant: the lock is held across the read, so callers at once run `git status` once.
@@ -382,10 +594,7 @@ pub fn hook(
         if let Some(list) = todos().map(|store| store.list())
             && list.progress().total > 0
         {
-            lines.push(format!(
-                "todos: {}",
-                crate::todo::text::header(&list).trim_start_matches("Todos ")
-            ));
+            lines.push(format!("todos: {}", crate::todo::text::env_line(&list)));
         }
         if let Some(line) = secrets
             .as_ref()

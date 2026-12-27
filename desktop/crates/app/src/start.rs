@@ -12,33 +12,34 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
-use yd_core::feed::{
-    CHAT_PAGE, FeedEvent, FeedStatus, NOTEBOOK, REMOTE, REPORT, SourceCmd, TERMINAL, WEB,
-};
+use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
 use yd_core::ids::{FeedId, SettingKey};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL_ASKS;
+use yd_core::row::Rows;
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
-use yd_core::wire::client::{Client, Clock, Config};
+use yd_core::wire::client::{Client, Clock, Config, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
+use yd_core::wire::request::{FEED_PUT, FEED_PUT_EVERY_MS, feed_put};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::browser::{self, Chrome};
-use yd_sources::machines;
 use yd_sources::pty::{self, Screen, Spawn};
 use yd_sources::{registry, server};
 use yd_ui::disk::Disk;
 use yd_ui::term::view::state::Shells;
 use yd_ui::theme;
-use yd_ui::win::{Hub, Win, dispatch};
+use yd_ui::win::{Hub, Win, dispatch, hand_over};
 
 mod asks;
 mod folder;
 
 /// The flag that points the app at another server; a journey's private one, say.
 pub const SOCKET_FLAG: &str = "--socket";
+/// A headless run's own folder of user files, as `--files <folder>`: a journey's, never the user's.
+pub const FILES_FLAG: &str = "--files";
 pub const SOCKET_KEY: &str = "app.socket";
 /// Where Yi's daemon listens unless the setting or the flag says otherwise.
 pub const SOCKET_DEFAULT: &str = "~/.yi/daemon.sock";
@@ -74,6 +75,8 @@ pub struct Running {
     inbox: Sender,
     clock: Clock,
     hub: Weak<RefCell<Hub>>,
+    /// Each shared feed's table version last put on the daemon (none when the send failed), and when.
+    shared: HashMap<FeedId, (Option<u64>, Instant)>,
 }
 
 /// Where the hub keeps the running app, so the sink, `poll` and quitting share it.
@@ -104,10 +107,17 @@ impl Files {
         })
     }
 
+    /// The folder a headless run was told with `--files <folder>`, if it was.
+    pub fn told(args: &[String]) -> Option<Self> {
+        let at = args.iter().position(|arg| arg == FILES_FLAG)?;
+        let folder = args.get(at.saturating_add(1))?;
+        Some(Self::under(Path::new(folder)))
+    }
+
     /// All of them in `folder`: what a test keeps under the lane's `target/`.
     pub fn under(folder: &Path) -> Self {
         Self {
-            settings: file::Disk::at(folder.join("settings.json")),
+            settings: file::Disk::in_folder(folder),
             themes: folder.join("themes"),
             triage: folder.join("findings.json"),
             panes: folder.join("panes"),
@@ -269,12 +279,11 @@ pub fn start(win: &mut Win, app: AppHandle<Win>, native: bool) {
         sender.clone(),
         server::clock(),
     )));
+    let start = server::starter(server::installed_yi().unwrap_or_else(|missing| missing.fallback));
     let config = Config {
-        socket,
+        link: Box::new(UnixLink::new(socket, Some(start))),
         poll: Some(POLL),
-        start: Some(server::starter(
-            server::installed_yi().unwrap_or_else(|missing| missing.fallback),
-        )),
+        client: APP,
     };
     if let Ok(mut run) = running.try_borrow_mut() {
         match Client::spawn(config, sender, run.clock.clone()) {
@@ -310,9 +319,15 @@ pub fn settle(win: &mut Win) -> bool {
     any
 }
 
-/// Answers every waiting ask `cancelled`, writes the user's files, then stops the client and
-/// every source the app started. The daemon is left running: other clients share it.
+/// The file whose words the server does not have, after giving it a moment to take them.
+pub fn unkept(win: &mut Win) -> Option<(String, u64)> {
+    hand_over(win, GRACE)
+}
+
+/// Hands over unsaved words, answers every waiting ask `cancelled`, writes the user's files, then
+/// stops the client and every source the app started. The daemon is left running: others share it.
 pub fn quit(win: &mut Win) {
+    hand_over(win, GRACE);
     dispatch(win, Msg::Command(Route::Wire, Run::new(CANCEL_ASKS)));
     settle_files(win);
     let Some(running) = running(win) else { return };
@@ -343,6 +358,37 @@ fn join_within(mut threads: Vec<JoinHandle<Option<()>>>, grace: Duration) -> usi
     }
 }
 
+/// Puts each shared feed's rows on the daemon when its table changed, at most once per
+/// `FEED_PUT_EVERY_MS`, the daemon's own limit; a change inside it is put when the wait ends.
+pub fn share(win: &Win, tx: &mut rune::Tx) {
+    let (Some(run), Ok(hub)) = (running(win), win.hub.try_borrow()) else {
+        return;
+    };
+    let Ok(mut run) = run.try_borrow_mut() else {
+        return;
+    };
+    let (now, every) = (Instant::now(), Duration::from_millis(FEED_PUT_EVERY_MS));
+    for (_, feed) in yd_core::feed::SHARED {
+        let Some(table) = hub.model.tables.get(feed) else {
+            continue;
+        };
+        let last = run.shared.get(&feed).copied();
+        if last.is_some_and(|(version, _)| version == Some(table.version())) {
+            continue;
+        }
+        if let Some(wait) = last.and_then(|(_, at)| every.checked_sub(now.duration_since(at))) {
+            tx.wake_after(wait);
+            continue;
+        }
+        let Some(client) = run.client.as_ref() else {
+            continue;
+        };
+        let sent = client.asker().notify(FEED_PUT, feed_put(feed, table));
+        run.shared
+            .insert(feed, (sent.is_ok().then_some(table.version()), now));
+    }
+}
+
 fn running(win: &Win) -> Option<Rc<RefCell<Running>>> {
     let hub = win.hub.try_borrow().ok()?;
     hub.panes.get::<Started>(None)?.0.clone()
@@ -358,6 +404,7 @@ impl Running {
             inbox,
             clock,
             hub,
+            shared: HashMap::new(),
         }
     }
 
@@ -435,12 +482,12 @@ impl Running {
             let chrome = Chrome::installed();
             let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
             // The frame is decoded here, on the source's thread, into the pane's own picture.
-            let show = move |png: Vec<u8>| screen.push_png(&png).map_err(|why| why.to_string());
-            builder.spawn(move || browser::serve(launch, show, out, rx).ok())
-        } else if feed.source == REMOTE.source {
-            let screen = self.page(feed).ok_or("no pane shows this screen")?;
-            let show = move |w, h, rgba| screen.push(w, h, rgba).map_err(|why| why.to_string());
-            builder.spawn(move || machines::remote_screen(out, rx, &show).ok())
+            let laid = screen.clone();
+            let show = move |png: Vec<u8>, points| {
+                let shown = screen.push_page(&png, points);
+                shown.map_err(|why| why.to_string())
+            };
+            builder.spawn(move || browser::serve(launch, show, || laid.glass(), out, rx).ok())
         } else {
             let def = registry::find(feed).ok_or("no source fills this feed")?;
             builder.spawn(move || (def.run)(out, rx).ok())
@@ -452,34 +499,9 @@ impl Running {
     /// The screen a page is drawn to: the web pane's for the first page of the browser
     /// source, the report pane's for its second. The first pane of the kind has the page.
     fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
-        use yd_panes::{live_page, remote, report, web};
         let hub = self.hub.upgrade()?;
         let hub = hub.try_borrow().ok()?;
-        let kind = match feed {
-            WEB => PaneKind::Web,
-            REPORT => PaneKind::Report,
-            REMOTE => PaneKind::Remote,
-            NOTEBOOK => PaneKind::IPython,
-            CHAT_PAGE => PaneKind::Chat,
-            _ => return None,
-        };
-        // ponytail: one page a kind; a page a pane when two web panes are wanted at once.
-        let panes = hub.model.grid.panes.iter();
-        let ids = panes.filter(|pane| pane.kind == kind).map(|pane| pane.id);
-        ids.chain([yd_ui::pane::SCENE_PANE]).find_map(|pane| {
-            let pane = Some(pane);
-            match kind {
-                PaneKind::Report => {
-                    Some(hub.panes.get::<report::pane::State>(pane)?.screen.clone())
-                }
-                PaneKind::Remote => {
-                    Some(hub.panes.get::<remote::pane::State>(pane)?.screen.clone())
-                }
-                PaneKind::IPython => Some(hub.panes.get::<live_page::Page>(pane)?.screen.clone()),
-                PaneKind::Chat => Some(hub.panes.get::<live_page::Page>(None)?.screen.clone()),
-                _ => Some(hub.panes.get::<web::pane::State>(pane)?.screen.clone()),
-            }
-        })
+        yd_panes::live_page::screen_of(&hub, feed)
     }
 
     /// The screen a terminal tab draws and how to start its shell: a terminal ask names
@@ -489,7 +511,7 @@ impl Running {
         if let Ok(mut hub) = shared.try_borrow_mut() {
             yd_ui::term::view::state::hand_off(&mut hub, feed);
         }
-        let (pane, screen, cwd, project) = {
+        let (pane, screen, cwd, project, args) = {
             let hub = shared.try_borrow().ok()?;
             let panes = hub.model.grid.panes.iter();
             let terminals = panes.filter(|pane| pane.kind == PaneKind::Terminal);
@@ -508,7 +530,8 @@ impl Running {
                     cwd => Some(cwd.to_owned()),
                 };
                 let project = yd_ui::shown::of_pane(&hub, pane).map(|t| t.cwd.clone());
-                Some((pane, screen, cwd.unwrap_or_default(), project))
+                let args = shell.args.iter().map(Into::into).collect();
+                Some((pane, screen, cwd.unwrap_or_default(), project, args))
             })?
         };
         let cwd = folder::start_in(&screen, cwd, project);
@@ -521,7 +544,8 @@ impl Running {
         {
             shell.cwd.clone_from(&cwd);
         }
-        Some((screen, Spawn::installed(PathBuf::from(cwd))))
+        let spawn = Spawn::installed(PathBuf::from(cwd));
+        Some((screen, Spawn { args, ..spawn }))
     }
 }
 
@@ -558,7 +582,7 @@ mod tests {
     use std::error::Error;
     use std::time::Instant;
 
-    use yd_core::feed::FILES;
+    use yd_core::feed::{FILES, LSP, REPORT};
     use yd_core::ids::Millis;
 
     use super::*;
@@ -716,6 +740,46 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with words typed while no server is there gone at ⌘Q with nothing said, or an app
+    /// that never quits.
+    #[test]
+    fn a_quit_waits_once_for_words_that_are_kept_nowhere() -> Result<(), Box<dyn Error>> {
+        use crate::root::may_quit;
+        use rune::{QuitResponse, Tx};
+        use yd_core::ids::ThreadId;
+        use yd_core::msg::step;
+        use yd_core::reduce::drafts::stand_in::Host;
+        use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+        use yd_core::reduce::state::Link;
+
+        let mut win = crate::root::init();
+        let id = DraftId {
+            thread: ThreadId::new("s"),
+            path: "/repo/limit.rs".to_owned(),
+        };
+        let act = |act| Msg::Draft(DraftMsg::Act(id.clone(), act));
+        {
+            let mut hub = win.hub.try_borrow_mut()?;
+            hub.model.wire.link = Link::Up {
+                server: "1".to_owned(),
+                since: Millis(1),
+                latency: None,
+            };
+            let _asks_go_with_the_clock = step(&mut hub.model, act(DraftAct::Open));
+            let asked = step(&mut hub.model, Msg::Draft(DraftMsg::Now(Millis(1))));
+            Host::on(&id, "limit.rs", "fn limit() {}\n").answer(&mut hub.model, asked);
+        }
+        let tx = &mut Tx::default();
+        assert_eq!(may_quit(&mut win, tx), QuitResponse::Quit);
+        win.hub.try_borrow_mut()?.model.wire.link = Link::Starting;
+        for words in ["fn mine() {}\n", "fn mine_again() {}\n"] {
+            dispatch(&mut win, act(DraftAct::Type(words.to_owned())));
+            assert_eq!(may_quit(&mut win, tx), QuitResponse::Defer, "{words}");
+        }
+        assert_eq!(may_quit(&mut win, tx), QuitResponse::Quit);
+        Ok(())
+    }
+
     #[test]
     fn quitting_writes_a_cancelled_answer_for_the_ask_that_waits() -> Result<(), Box<dyn Error>> {
         use std::io::{BufRead, BufReader, Write};
@@ -749,9 +813,9 @@ mod tests {
         let clock: Clock = std::sync::Arc::new(|| Millis(0));
         let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());
         let config = Config {
-            socket: socket.clone(),
+            link: Box::new(UnixLink::new(socket.clone(), None)),
             poll: None,
-            start: None,
+            client: APP,
         };
         running.client = Some(Client::spawn(config, sender, clock)?);
         let running = Rc::new(RefCell::new(running));
@@ -795,5 +859,97 @@ mod tests {
             [Msg::Wire(WireEvent::Unsent { at: Millis(7), .. })]
         );
         assert!(unsent, "the model hears it never left");
+    }
+
+    /// The main window puts a shared feed's rows on the daemon when its table changes.
+    #[test]
+    fn a_changed_lsp_table_is_put_on_the_daemon_by_the_main_windows_poll()
+    -> Result<(), Box<dyn Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        use yd_core::row::Row;
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/share");
+        std::fs::create_dir_all(&dir)?;
+        let socket = dir.join(format!("share-{}.sock", std::process::id()));
+        if socket.exists() {
+            std::fs::remove_file(&socket)?;
+        }
+        let listener = UnixListener::bind(&socket)?;
+        let (puts, heard) = std::sync::mpsc::channel();
+        let server = std::thread::Builder::new()
+            .name("fake-daemon".to_owned())
+            .spawn(move || {
+                let serve = || -> Option<()> {
+                    let (stream, _) = listener.accept().ok()?;
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .ok()?;
+                    let mut writer = stream.try_clone().ok()?;
+                    let mut lines = BufReader::new(stream).lines();
+                    let hello = lines.next()?.ok()?;
+                    let id = hello.split("\"id\":").nth(1)?.split([',', '}']).next()?;
+                    let agent = r#"{"protocolVersion":2,"agentInfo":{"name":"yi","version":"0"}}"#;
+                    writeln!(writer, r#"{{"jsonrpc":"2.0","id":{id},"result":{agent}}}"#).ok()?;
+                    for line in lines.map_while(Result::ok) {
+                        if line.contains(FEED_PUT) {
+                            puts.send(line).ok();
+                        }
+                    }
+                    Some(())
+                };
+                serve();
+            })?;
+
+        let win = crate::root::init();
+        let (sender, _inbox) = inbox(|| {});
+        let clock: Clock = std::sync::Arc::new(|| Millis(0));
+        let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());
+        let config = Config {
+            link: Box::new(UnixLink::new(socket.clone(), None)),
+            poll: None,
+            client: APP,
+        };
+        running.client = Some(Client::spawn(config, sender, clock)?);
+        let running = Rc::new(RefCell::new(running));
+        {
+            let mut hub = win.hub.try_borrow_mut()?;
+            hub.panes.get_mut::<Started>(None).ok_or("no slot")?.0 = Some(running);
+        }
+        let mut runtime = rune::Runtime::new(
+            win,
+            crate::root::view,
+            (1200.0, 750.0),
+            rune::Env::new(true, 1.0),
+        );
+        let row = Row::new("lsp-1").text("name", "rust-analyzer");
+        runtime.update(|win, tx| {
+            dispatch(win, Msg::Feed(LSP, FeedEvent::Reset(vec![row])));
+            crate::root::poll(win, 0.0, tx);
+        });
+        let first = heard.recv_timeout(Duration::from_secs(10))?;
+        assert!(
+            first.contains("\"lsp\"") && first.contains("rust-analyzer"),
+            "the rows reached the daemon: {first}"
+        );
+
+        let changed = Row::new("lsp-1").text("name", "rust-analyzer (changed)");
+        runtime.update(|win, _| {
+            dispatch(win, Msg::Feed(LSP, FeedEvent::Upsert(changed)));
+        });
+        std::thread::sleep(Duration::from_millis(FEED_PUT_EVERY_MS.saturating_add(100)));
+        runtime.update(|win, tx| {
+            crate::root::poll(win, 0.0, tx);
+        });
+        let second = heard.recv_timeout(Duration::from_secs(10))?;
+        assert!(
+            second.contains("rust-analyzer (changed)"),
+            "the changed row reached the daemon: {second}"
+        );
+        drop(runtime);
+        let _ = server.join();
+        std::fs::remove_file(&socket)?;
+        Ok(())
     }
 }

@@ -124,7 +124,7 @@ impl Chase {
         let scoped = (session.permission_broker()).is_some_and(|broker| broker.holds_scope());
         let contained = wall.container.is_some();
         let checker = match wall.binding() && !wall.is_empty() || scoped || contained {
-            true => Checker::new(None, session.permission_broker(), wall),
+            true => Checker::new(session.permission_broker(), wall),
             false => Checker::default(),
         };
         let (abort, halt) = (session.abort_flag(), Arc::<AtomicBool>::default());
@@ -346,7 +346,7 @@ pub(super) fn run_check_typed_under(
 fn reserved_end(session: &crate::AgentSession) -> Option<Instant> {
     let deadline = session.deadline()?;
     let reserve = crate::lease::SHUTDOWN_GRACE.min(deadline.total / 16);
-    let ends = deadline.started.checked_add(deadline.total)?;
+    let ends = deadline.ends()?;
     ends.checked_sub(reserve)
 }
 

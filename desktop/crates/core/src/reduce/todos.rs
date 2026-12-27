@@ -66,6 +66,7 @@ fn humanised(name: &str) -> String {
 fn rows(items: &[Todo]) -> Vec<&Todo> {
     (items.iter())
         .flat_map(|item| std::iter::once(item).chain(item.children.iter()))
+        .filter(|item| !dropped(item))
         .collect()
 }
 
@@ -77,7 +78,7 @@ impl Work {
         (progress.open.saturating_add(progress.blocked) > 0).then_some(list)
     }
 
-    /// The list's phases that hold a row, each with its rows.
+    /// The list's phases that hold a row still in the plan, each with those rows.
     pub fn groups(&self) -> Vec<Group<'_>> {
         let phases = self.todos.iter().flat_map(|list| &list.phases);
         let groups = phases.map(|phase| Group {

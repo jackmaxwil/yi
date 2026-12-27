@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
+import check_commit_style
 import check_public_surface as surface
 import checkout_guard
 import forge
@@ -143,9 +144,9 @@ def check_02_signatures(case: Case) -> Any:
 
 
 def check_03_identities(case: Case) -> Any:
-    emails = set(case.contributor["emails"])
+    emails = {email.casefold() for email in case.contributor["emails"]}
     for commit in case.commits:
-        if commit.author not in emails or commit.committer not in emails:
+        if commit.author.casefold() not in emails or commit.committer.casefold() not in emails:
             return refusal("identity", f"commit {commit.sha} author '{commit.author}' or committer '{commit.committer}' is not pinned to {case.login}")
     return ALLOW
 
@@ -819,7 +820,8 @@ def remap_signoff(message: str, original: str, mapping: dict[str, str]) -> str:
 
 
 def imported_message(case: Case) -> str:
-    message = f"Import GitHub PR #{case.number}\n\nGitHub-Head: {case.head}\nMirror-Base: {case.merge_base}\nForge-Base: {case.forge_base}\n"
+    trailers = zip(check_commit_style.INTAKE, (case.head, case.merge_base, case.forge_base), strict=True)
+    message = f"Import GitHub PR #{case.number}\n\n" + "".join(f"{key}: {value}\n" for key, value in trailers)
     mapping = case.contributor.get("import_as")
     return remap_signoff(message, case.contributor["emails"][0], mapping) if mapping else message
 
@@ -849,8 +851,9 @@ class RealTransport:
         self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge.HOST}:2222/apex/yi.git")
         self.source_repo = self.work / "source.git"
         self.mirror_repo = self.work / "mirror.git"
-        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], secs=CLONE_SECS)
-        cloned = subprocess.run(["bash", str(ROOT / "scripts/mirror/rewrite.sh"), self.source, str(self.mirror_repo)], capture_output=True, text=True, check=True).stdout.strip()
+        self.env = forge_pr.forge_env(self.source)
+        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], env=self.env, secs=CLONE_SECS)
+        cloned = subprocess.run(["bash", str(ROOT / "scripts/mirror/rewrite.sh"), self.source, str(self.mirror_repo)], capture_output=True, text=True, check=True, env=self.env).stdout.strip()
         self.current_main = cloned
         git(["-C", str(self.mirror_repo), "fetch", "--quiet", f"https://github.com/{GITHUB_REPO}.git", "main"], secs=CLONE_SECS)
         self.mirror_tip = git_text(["-C", str(self.mirror_repo), "rev-parse", "FETCH_HEAD"])
@@ -894,7 +897,7 @@ class RealTransport:
         return (row.get("commit") or {}).get("id")
 
     def push(self, imported: str, branch: str) -> None:
-        git(["-C", str(self.source_repo), "push", "--quiet", "origin", f"{imported}:refs/heads/{branch}"])
+        git(["-C", str(self.source_repo), "push", "--quiet", "origin", f"{imported}:refs/heads/{branch}"], env=self.env)
 
     def rerun(self, number: int) -> None:
         self.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "closed"})

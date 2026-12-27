@@ -10,7 +10,7 @@ use yi_types::cdp::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// A screencast frame, base64 PNG as Chrome sent it.
+    /// A screencast frame as Chrome sent it, base64: PNG, or JPEG after [`Router::lossy`].
     Frame(String),
     Url(String),
     /// A navigation Chrome could not finish; the page stays usable.
@@ -25,6 +25,11 @@ pub enum Update {
     Answer(u64, Result<Value, String>),
 }
 
+/// The JPEG quality a lossy screencast is sent at.
+const JPEG_QUALITY: u8 = 50;
+/// What a page opened for a phone is told it runs in, so a site serves its phone layout.
+const PHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
+AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 /// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
 /// router only as this listener's `console.error`, installed before the page's own scripts.
 const LISTENER: &str = "addEventListener('error',e=>console.error('uncaught: '+e.message));\
@@ -37,6 +42,10 @@ enum Waiting {
     Navigate,
     History(i64),
     Raw,
+    /// The request pause a gated page asked for.
+    Gate,
+    /// One picture at the device's own pixels.
+    Still,
     Other,
 }
 
@@ -49,6 +58,12 @@ pub struct Router {
     scale: u32,
     watching: bool,
     frozen: bool,
+    gated: bool,
+    phone: bool,
+    /// The JPEG quality frames are asked for at; none asks for PNG.
+    jpeg: bool,
+    /// The engine answered that it pauses requests.
+    pausing: bool,
 }
 
 impl Router {
@@ -64,6 +79,10 @@ impl Router {
             scale: scale.max(1),
             watching: false,
             frozen: false,
+            gated: false,
+            phone: false,
+            jpeg: false,
+            pausing: false,
         };
         router.call(
             Waiting::Target,
@@ -76,6 +95,36 @@ impl Router {
     /// Reports the page's script errors as [`Update::PageError`]; set before the page attaches.
     pub fn watch(&mut self) {
         self.watching = true;
+    }
+
+    /// Pauses every request the page makes, for the launcher's gate to answer; set before the
+    /// page attaches. An engine that refuses fails the page: nothing loads ungated.
+    pub fn gate(&mut self) {
+        self.gated = true;
+    }
+
+    /// Tells every site the page is on a phone; set before the page attaches.
+    pub fn phone(&mut self) {
+        self.phone = true;
+    }
+
+    /// Asks for one picture at the device's own pixels, which comes as an [`Update::Frame`].
+    pub fn still(&mut self) {
+        if !self.frozen && self.scale > 1 {
+            let mut still = json!({"format": "png"});
+            if self.jpeg {
+                still = json!({"format": "jpeg", "quality": JPEG_QUALITY});
+            }
+            self.page_call(Waiting::Still, "Page.captureScreenshot", still);
+        }
+    }
+
+    /// Asks for JPEG frames until the next page view, which starts as PNG again: a photograph
+    /// is a tenth the bytes as JPEG, a flat page fewer as PNG. The screencast restarts once.
+    pub fn lossy(&mut self) {
+        if !std::mem::replace(&mut self.jpeg, true) && self.session.is_some() {
+            self.cast();
+        }
     }
 
     /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
@@ -94,6 +143,13 @@ impl Router {
     }
     pub fn take(&mut self) -> Vec<CdpCommand> {
         std::mem::take(&mut self.queued)
+    }
+
+    /// True once the page is attached and, when gated, the engine has answered that it pauses
+    /// every request: a page sent anywhere before then could load one unjudged.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.session.is_some() && (!self.gated || self.pausing)
     }
 
     /// True once the page target is attached and page commands can be sent.
@@ -141,6 +197,10 @@ impl Router {
                 if waiting == Waiting::Navigate {
                     return Some(Update::NavigateFailed(error.message));
                 }
+                // The screencast's own frame stays when the sharper one is refused.
+                if waiting == Waiting::Still {
+                    return None;
+                }
                 return Some(Update::Failed(format!("{method}: {}", error.message)));
             }
             return self.answered(waiting, &message.result);
@@ -158,6 +218,8 @@ impl Router {
                     return None;
                 }
                 let url = frame.get("url")?.as_str()?.to_owned();
+                // One restart a page view: the new page starts as PNG whatever the last was.
+                self.jpeg = false;
                 self.cast();
                 Some(Update::Url(url))
             }
@@ -196,6 +258,10 @@ impl Router {
             }
             Waiting::Attach => {
                 self.session = Some(result.get("sessionId")?.as_str()?.to_owned());
+                if self.gated {
+                    let all = json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]});
+                    self.call(Waiting::Gate, "Fetch.enable", all);
+                }
                 self.call(Waiting::Other, "Page.enable", json!({}));
                 if self.watching {
                     self.call(Waiting::Other, "Runtime.enable", json!({}));
@@ -206,7 +272,16 @@ impl Router {
                         script,
                     );
                 }
+                if self.phone {
+                    let agent = json!({"userAgent": PHONE, "platform": "iPhone"});
+                    self.call(Waiting::Other, "Emulation.setUserAgentOverride", agent);
+                    let touch = json!({"enabled": true, "maxTouchPoints": 5});
+                    self.call(Waiting::Other, "Emulation.setTouchEmulationEnabled", touch);
+                }
                 self.resize(self.size, self.scale);
+            }
+            Waiting::Still => {
+                return Some(Update::Frame(result.get("data")?.as_str()?.to_owned()));
             }
             Waiting::Navigate => {
                 let error = result.get("errorText").and_then(Value::as_str);
@@ -221,6 +296,7 @@ impl Router {
                 let params = json!({ "entryId": entry });
                 self.call(Waiting::Other, "Page.navigateToHistoryEntry", params);
             }
+            Waiting::Gate => self.pausing = true,
             Waiting::Raw | Waiting::Other => {}
         }
         None
@@ -233,9 +309,13 @@ impl Router {
         if self.session.is_none() {
             return;
         }
-        let metrics = json!({
+        // Never `mobile`: a page with no viewport tag would be laid out 980 wide and shrunk to fit.
+        let mut metrics = json!({
             "width": width, "height": height, "deviceScaleFactor": self.scale, "mobile": false,
         });
+        if self.phone {
+            (metrics["screenWidth"], metrics["screenHeight"]) = (json!(width), json!(height));
+        }
         self.call(
             Waiting::Other,
             "Emulation.setDeviceMetricsOverride",
@@ -255,9 +335,12 @@ impl Router {
             self.size.1.saturating_mul(self.scale),
         );
         self.call(Waiting::Other, "Page.stopScreencast", json!({}));
-        let cast = json!({
+        let mut cast = json!({
             "format": "png", "maxWidth": width, "maxHeight": height, "everyNthFrame": 1,
         });
+        if self.jpeg {
+            (cast["format"], cast["quality"]) = (json!("jpeg"), json!(JPEG_QUALITY));
+        }
         self.call(Waiting::Other, "Page.startScreencast", cast);
     }
 

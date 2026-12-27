@@ -57,7 +57,7 @@ impl PermissionBroker {
         else {
             return decision;
         };
-        if self.mode() == yi_permission::PermissionMode::Yolo
+        if self.mode() != yi_permission::PermissionMode::Ask
             || matches!(decision, Decision::Deny { .. })
         {
             return decision;
@@ -81,7 +81,7 @@ impl PermissionBroker {
     /// followed the recipe would leave with it.
     pub(super) fn host_recipe(&self, command: Option<&str>) -> Option<CallOutcome> {
         let command = command?;
-        if self.mode() == yi_permission::PermissionMode::Yolo
+        if self.mode() != yi_permission::PermissionMode::Ask
             || self.sandbox.is_none()
             || self.kept_inside()
         {

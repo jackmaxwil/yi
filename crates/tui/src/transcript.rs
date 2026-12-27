@@ -40,7 +40,7 @@ pub fn show_controls(text: &str) -> String {
 /// the screen. A diff carries neither the `syntax:` verdicts nor the trailing ripwire block.
 pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
     if details.get("patch").is_none() {
-        return preview_lines(text, 80, 40);
+        return preview_lines(text, 4_000, 2_000);
     }
     let header = |line: &str| line.starts_with('[') && line.ends_with(']') && line.contains('#');
     let files = text.lines().filter(|line| header(line)).count();
@@ -57,6 +57,40 @@ pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
         }
     }
     rows.into_iter().map(show_controls).collect()
+}
+
+/// The tool's own picks beat the view's window: the same lines the model read, cut to what a
+/// card can show, with each hidden run counted. Absent for every tool that picks nothing.
+pub(crate) fn card_rows(details: &Value) -> Option<Vec<String>> {
+    let card = details.get("card")?;
+    let mut rows = Vec::new();
+    for window in card.get("windows")?.as_array()? {
+        let gap = window.get("gap").and_then(Value::as_u64).unwrap_or(0);
+        if gap > 0 {
+            rows.push(hidden_notice(gap));
+        }
+        for line in window.get("lines")?.as_array()? {
+            if let Some(line) = line.as_str() {
+                rows.push(show_controls(line));
+            }
+        }
+    }
+    let tail = card.get("tail").and_then(Value::as_u64).unwrap_or(0);
+    if tail > 0 {
+        rows.push(hidden_notice(tail));
+    }
+    Some(rows)
+}
+
+pub(crate) fn hidden_notice(hidden: impl std::fmt::Display) -> String {
+    format!("… {hidden} more lines")
+}
+
+pub(crate) fn hidden_count(row: &str) -> Option<usize> {
+    row.strip_prefix("… ")?
+        .strip_suffix(" more lines")?
+        .parse()
+        .ok()
 }
 
 /// The tool whose call ends a turn; its draft becomes the reply, so it draws no card.
@@ -80,22 +114,55 @@ pub(crate) fn preview_lines(text: &str, head: usize, tail: usize) -> Vec<String>
         .and_then(|value| serde_json::to_string_pretty(&value).ok());
     let text = pretty.as_deref().unwrap_or(text);
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= head.saturating_add(tail) {
-        return lines.into_iter().map(show_controls).collect();
+    ends(&lines, head, tail)
+}
+
+fn ends(lines: &[&str], head: usize, tail: usize) -> Vec<String> {
+    let last = lines.len().saturating_sub(tail);
+    let shown = |rows: &[&str]| {
+        rows.iter()
+            .map(|row| show_controls(row))
+            .collect::<Vec<_>>()
+    };
+    match (lines.get(..head), lines.get(head..last), lines.get(last..)) {
+        (Some(first), Some(middle), Some(rest)) if !middle.is_empty() => {
+            let mut rows = shown(first);
+            rows.push(hidden_notice(rows_total(middle)));
+            rows.extend(shown(rest));
+            rows
+        }
+        _ => shown(lines),
     }
-    let omitted = lines.len().saturating_sub(head.saturating_add(tail));
-    lines
-        .iter()
-        .take(head)
-        .map(|line| show_controls(line))
-        .chain(std::iter::once(format!("… {omitted} more lines")))
-        .chain(
-            lines
-                .iter()
-                .skip(lines.len().saturating_sub(tail))
-                .map(|line| show_controls(line)),
-        )
-        .collect()
+}
+
+/// What a folded card draws from: the tool's own picks, else both ends of the kept rows.
+pub(crate) fn folded_rows(kept: &[String], details: &Value) -> Vec<String> {
+    let Some(mut rows) = card_rows(details) else {
+        let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+        return ends(&kept, 80, 40);
+    };
+    drop_told(&mut rows, details);
+    rows
+}
+
+/// Drops the rows the card says elsewhere, and the blanks they leave at the end.
+pub(crate) fn drop_told(rows: &mut Vec<String>, details: &Value) {
+    let code = details.get("exitCode").and_then(Value::as_i64);
+    let told = code
+        .filter(|code| *code != 0)
+        .map(|code| format!("exit code: {code}"));
+    rows.retain(|row| {
+        !row.starts_with(yi_types::todo_row::OPEN) && Some(row.trim()) != told.as_deref()
+    });
+    while rows.last().is_some_and(|row| row.trim().is_empty()) {
+        rows.pop();
+    }
+}
+
+pub(crate) fn rows_total(rows: &[impl AsRef<str>]) -> usize {
+    rows.iter().fold(0usize, |total, row| {
+        total.saturating_add(hidden_count(row.as_ref()).unwrap_or(1))
+    })
 }
 
 pub(crate) fn thinking_of(content: &[Content]) -> String {
@@ -126,13 +193,18 @@ pub(crate) fn user_text(content: &UserContent) -> String {
 
 /// The edit tool takes only a `patch`; its target lives in the patch's own `[path#TAG]`
 /// headers. Without this the cell renders a bare `edit` naming nothing it touched.
-fn patch_targets(patch: &str) -> String {
+pub(crate) fn patch_paths(patch: &str) -> Vec<&str> {
     let mut paths: Vec<&str> = patch
         .lines()
         .filter_map(|line| line.strip_prefix('[')?.split_once('#'))
         .map(|(path, _)| path)
         .collect();
     paths.dedup();
+    paths
+}
+
+fn patch_targets(patch: &str) -> String {
+    let paths = patch_paths(patch);
     match paths.split_first() {
         None => String::new(),
         Some((first, [])) => (*first).to_owned(),
@@ -157,7 +229,15 @@ pub(crate) fn settled(called: &Value, result: Value) -> Value {
         Value::Null => Value::Object(serde_json::Map::new()),
         result => result,
     };
-    for key in ["command", "job", "wait", "kill", "jobCall", "jobCommand"] {
+    for key in [
+        "command",
+        "job",
+        "wait",
+        "kill",
+        "jobCall",
+        "jobCommand",
+        crate::links::KEY,
+    ] {
         let asked = called.get(key).filter(|asked| !asked.is_null());
         if let (Some(asked), Some(kept)) = (asked, details.as_object_mut()) {
             kept.entry(key).or_insert(asked.clone());
@@ -450,9 +530,42 @@ pub(crate) struct AnswerTrack {
     message: Vec<usize>,
     /// Invariant: only uncut cells of this run's drafts: replies beside an `answer` or plain stops.
     withheld: Vec<usize>,
+    canonical: Vec<usize>,
+    candidate: Vec<usize>,
+    reconciling: bool,
 }
 
 impl AnswerTrack {
+    pub(crate) fn reconciling(&self) -> bool {
+        self.reconciling
+    }
+    pub(crate) fn reconcile(&mut self) {
+        if !self.canonical.is_empty() {
+            self.reconciling = true;
+        }
+    }
+
+    pub(crate) fn seal(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn canonical(&self) -> &[usize] {
+        &self.canonical
+    }
+
+    pub(crate) fn projection(&mut self, outcome: &str) -> Option<(Vec<usize>, Vec<usize>, bool)> {
+        self.reconciling = false;
+        let candidate = std::mem::take(&mut self.candidate);
+        if outcome == "candidate" {
+            self.canonical = candidate;
+            return None;
+        }
+        if matches!(outcome, "revised" | "unchanged") {
+            return Some((self.canonical.clone(), candidate, outcome == "revised"));
+        }
+        None
+    }
+
     pub(super) fn turn(&mut self) {
         (self.turned, self.spoke) = (true, false);
     }
@@ -492,6 +605,7 @@ impl AnswerTrack {
     }
 
     pub(crate) fn close_message(&mut self, message: &AgentMessage) {
+        self.candidate = self.message.clone();
         if let AgentMessage::Assistant {
             content,
             stop_reason,
@@ -516,5 +630,47 @@ impl AnswerTrack {
         }
         self.message.clear();
         (self.parent, self.appended) = (false, false);
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::card_rows;
+    use serde_json::json;
+
+    #[test]
+    fn the_tools_picks_are_what_the_card_draws() {
+        let details = json!({
+            "exitCode": 1,
+            "card": {
+                "windows": [
+                    {"gap": 0, "lines": [
+                        "FAILED tests/test_card.py::test_rows",
+                        "E       AssertionError: 1 != 2",
+                    ]},
+                    {"gap": 226, "lines": ["3 failed, 211 passed in 42.10s"]},
+                ],
+                "tail": 0,
+            },
+        });
+        let rows = card_rows(&details).unwrap_or_default();
+        assert_eq!(
+            rows,
+            vec![
+                "FAILED tests/test_card.py::test_rows",
+                "E       AssertionError: 1 != 2",
+                "… 226 more lines",
+                "3 failed, 211 passed in 42.10s",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trailing_gap_is_counted_after_the_last_window() {
+        let details = json!({"card": {"windows": [{"gap": 0, "lines": ["ok"]}], "tail": 17}});
+        assert_eq!(
+            card_rows(&details).unwrap_or_default(),
+            vec!["ok", "… 17 more lines"]
+        );
     }
 }

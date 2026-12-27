@@ -632,11 +632,18 @@ async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     serialized into its brief and nothing else of this namespace reaches it.
     ``check`` makes a ``role="root"`` child a protocol child (a reader refuses it) — it owes a ``{"value": …, "discoveries":
     […]}`` answer, and ``result`` withholds that answer while the check is red.
+    ``host="build-box"`` (with ``role="root"``) runs the whole child on that machine as
+    ``ssh build-box yi acp ...``, at this session's checkout path, with that machine's own model
+    login; ``tokens``, ``deadline_s`` and this session's scope hold there, and ``fork``, ``tree``,
+    ``carry`` and ``check`` are refused with it. ``host="local"`` is this machine.
     ``deadline_s`` and ``tokens`` are the child's lease, drawn from this session's own: an
-    ask past what is left here is refused with both numbers, never clamped, and a ``tokens``
-    cap stops the child after the reply that crosses it, reading ``failed`` with
-    ``class: "lease_spent"``. ``parent_close``
-    is ``"terminate"`` (default, 30 s grace) or ``"request_cancel"``; work is kept either way.
+    ask past what is left here is refused with both numbers, never clamped. With no
+    ``deadline_s`` the child inherits this session's remaining deadline less 30 s kept for
+    cleanup, and an inherited window under 60 s is refused. An explicit ``deadline_s`` may be
+    shorter. With no parent deadline and no ``deadline_s`` the child has no deadline. A
+    ``tokens`` cap stops the child after the reply that crosses it, reading ``failed`` with
+    ``class: "lease_spent"``. ``parent_close`` is ``"terminate"`` (default, 30 s stop grace) or
+    ``"request_cancel"``; stop grace is not a work deadline and work is kept either way.
     A bare call makes a question-child (``role="reader"``, the default; ``role="root"`` is a
     full child with this session's prompt and tools): a short reader prompt instead of this session's,
     ``tools`` from ``["read", "grep"]`` (both by default, ``[]`` for one request), at most
@@ -1194,11 +1201,12 @@ async def status(name: str | None = None) -> "list[Reply] | Reply":
     Each entry is ``{name, state, note, tools, tokens, cost, idle_s, worktree}`` (``cost`` the
     USD its turns' usage records sum to) with ``state``
     one of ``queued`` (admitted, not yet started), ``running``, ``finished``, ``failed``
-    (its run ended badly, or it sent you a ``failure`` of its own while still running),
+    (its run ended badly, ``note`` ending in the call that carries it on; or it sent you a
+    ``failure`` of its own while still running),
     ``needs_you`` (it waits on your answer, ``note`` reading ``asks <id>: <question>``:
     reply with ``send(name, text, reply_to=id)``; or it blocked a todo on you),
     ``stuck`` (a repeat break, a length re-drive at rung two or more, a let-go
-    intercept, or five idle minutes; ``note`` names which) and ``repossession_pending``
+    intercept, or 16 idle minutes; ``note`` names which) and ``repossession_pending``
     (``revoke`` took its lease back but the stop, settle or record failed; everything it
     held is kept and the host retries). An entry reads by key or attribute. With
     ``name`` (a plan child's todo label names it too) it returns that one child's entry,
@@ -1317,6 +1325,20 @@ async def revoke(
     """
     payload = {"target": _worktree_target(target), "grace_ms": int(grace_s * 1000), "reason": reason}
     return await host_request("rlm.revoke", payload)
+
+
+@_public
+async def extend(target: "str | RLMSubagent", *, by_s: float) -> dict[str, Any]:
+    """Extend a live local child's work deadline by ``by_s`` seconds.
+
+    The extension is bounded by this session's own remaining clock less the cleanup reserve.
+    A child with no deadline, a child that has ended or passed its deadline, and a remote child
+    are refused.
+    """
+    if by_s <= 0:
+        raise ValueError("by_s must be positive")
+    payload = {"target": _worktree_target(target), "by_ms": int(by_s * 1000)}
+    return await host_request("rlm.extend", payload)
 
 
 @_public

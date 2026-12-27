@@ -1,0 +1,4 @@
+# The one advisory deny.toml also ignores, with its reason there: curve25519-dalek's AVX-512
+# backend, which this workspace's stable toolchain never builds.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]

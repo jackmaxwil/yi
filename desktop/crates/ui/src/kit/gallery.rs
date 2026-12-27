@@ -118,12 +118,17 @@ fn controls(tokens: &Tokens) -> Vec<El> {
         group(
             tokens,
             "Slider and keys",
-            vec![
-                slider(tokens, "kit.slider", 0.6, "60%", |_: &mut Win, _| {}),
-                key_hint(tokens, "⌘K").key("kit.hint"),
-                key_hint(tokens, "esc"),
-                key_hint(tokens, "↵"),
-            ],
+            std::iter::once(slider(
+                tokens,
+                "kit.slider",
+                0.6,
+                "60%",
+                |_: &mut Win, _| {},
+            ))
+            .chain(key_hint(tokens, "⌘K").map(|cap| cap.key("kit.hint")))
+            .chain(key_hint(tokens, "esc"))
+            .chain(key_hint(tokens, "↵"))
+            .collect(),
         ),
         group(
             tokens,

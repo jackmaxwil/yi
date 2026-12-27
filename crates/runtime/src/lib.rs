@@ -13,20 +13,25 @@ pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
-pub mod claude_hooks;
+
 mod client_tool;
 pub mod compaction;
+pub mod draft;
 pub mod egress;
 pub mod environment;
 pub mod ext;
 pub mod family;
 pub mod fetch;
 mod file_cache;
+pub mod find;
 pub mod gate;
 pub mod goal;
 pub mod handoff;
+pub mod harness;
 pub mod history;
 pub mod host;
+pub mod hosts;
+pub mod image;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;
@@ -46,13 +51,18 @@ pub mod mcp_page;
 pub mod memory;
 pub mod node;
 mod packed;
+pub mod page_host;
 pub mod permission;
+pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod post;
 pub mod provider;
+pub mod push;
 pub mod quota_view;
+pub mod recap;
 mod reclaim;
+pub mod reload;
 pub mod retention;
 pub mod rewind;
 pub mod rewrite;
@@ -68,6 +78,7 @@ mod scratch;
 pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_tools;
 pub mod settings;
 mod show;
 pub mod skills;
@@ -77,10 +88,13 @@ pub mod spend;
 pub mod subagent;
 pub use subagent::tree::discard_session_forks;
 pub mod suggest;
+pub mod tailnet;
+pub mod task;
 pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
 mod test_archive;
+pub mod timeline;
 pub mod title;
 pub mod todo;
 pub mod tools;
@@ -88,14 +102,17 @@ mod visual_check;
 pub use visual_check::snapshot as visual_snapshot;
 pub use yi_browser::{MAX_FENCE, fits as fence_fits, visual_fences};
 pub mod wait;
+pub use tools::{DEFERRED, is_deferred};
 mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;
+pub mod workspace;
 
 pub use checkpoint::{
-    RecordedCheckpoint, UndoOutcome, describe_undo, over_budget, recorded, snapshots_off_row,
-    take_snapshots_off_row, undo, undo_notes, undo_to, wire_turn_checkpoints,
+    RecordedCheckpoint, Scope, Turn, UndoOutcome, describe_undo, over_budget, preview, recorded,
+    restore_files, restore_scoped, snapshots_off_row, take_snapshots_off_row, turns, undo,
+    undo_notes, undo_to, wire_turn_checkpoints,
 };
 pub use compaction::{CompactStatus, Compactor};
 
@@ -116,9 +133,9 @@ pub use permission::{AskOutcome, Asker, PermissionAsk, PermissionBroker};
 pub use provider::{
     CATALOG_PROVIDERS, DEFAULT_REFRESH_HOURS, MODELS_DEV, ProviderStream, available_models,
     catalog_age, catalog_cache_dir, catalog_is_stale, catalog_list_url, catalog_needs_credential,
-    catalog_rejected, dynamic_model_count, listed_models, pickable_models, proxy_from_env,
-    refresh_catalog, resolve_model, select_model, set_catalog_cache_dir, set_custom_providers,
-    usable_routes,
+    catalog_rejected, dynamic_model_count, listed_models, pickable_models, pickable_models_cached,
+    proxy_from_env, refresh_catalog, resolve_model, select_model, set_catalog_cache_dir,
+    set_custom_providers, unlisted_providers, usable_routes, warm_routes,
 };
 pub use rewind::{BranchStub, Rewound, ensure_idle, rewind_to, summarize_branch};
 pub use session::{AgentSession, SessionConfig, SessionError, Status, next_event};

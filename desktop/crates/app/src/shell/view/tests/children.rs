@@ -95,6 +95,42 @@ fn asked_for(lines: &Rc<RefCell<Vec<String>>>, method: &str, child: &str) -> usi
     mine.count()
 }
 
+/// Whether the reducer holds the whole of a child's branch.
+fn whole(runtime: &Runtime<Win>, recording: &str, child: &str) -> Result<bool, Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let thread = hub
+        .model
+        .wire
+        .threads
+        .get(&made(recording)?)
+        .ok_or("no thread")?;
+    let agent = thread
+        .agents
+        .iter()
+        .find(|agent| agent.id.as_str() == child);
+    Ok(agent.is_some_and(|agent| agent.transcript.fresh.whole))
+}
+
+/// Closes the child's pane and opens it again from its agent's address: a new pane, same child.
+fn reopen(runtime: &mut Runtime<Win>, recording: &str, agent: &str) -> Check {
+    let address = yd_core::reduce::step::commands::child_address;
+    let about = address(&made(recording)?, &yd_core::ids::AgentId::new(agent))?;
+    let pane = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let mut bound = hub.model.grid.panes.iter();
+        let bound = bound.find(|pane| pane.thing.as_ref() == Some(&about));
+        bound.map(|pane| pane.id).ok_or("no pane about the child")?
+    };
+    runtime.update(move |win, tx| act(win, tx, Act::Close(pane)));
+    rest(runtime);
+    let target = Target::Thing(about);
+    runtime.update(move |win, tx| {
+        yd_ui::menu::command_box::run(win, tx, Run::new(OPEN).on(target.clone()));
+    });
+    rest(runtime);
+    Ok(())
+}
+
 #[test]
 fn a_child_row_in_the_agents_pane_opens_its_own_chat_beside_the_parents() -> Check {
     let mut runtime = window(STOPPED, 129)?;
@@ -113,7 +149,7 @@ fn a_child_row_in_the_agents_pane_opens_its_own_chat_beside_the_parents() -> Che
     assert_eq!(
         asked_for(&sent, "_yi/child_replay", SLEEPER),
         1,
-        "its turns asked for"
+        "its turns asked for: the reducer held only what streamed live"
     );
     let (px, _) = centre(&runtime, &format!("{parent}.conversation"))?;
     let (cx, _) = centre(&runtime, &format!("{child}.conversation"))?;
@@ -130,6 +166,16 @@ fn a_child_row_in_the_agents_pane_opens_its_own_chat_beside_the_parents() -> Che
         bound(&runtime)?,
         1,
         "asked again, the open pane comes forward"
+    );
+    assert!(
+        whole(&runtime, STOPPED, SLEEPER)?,
+        "its branch is whole now"
+    );
+    reopen(&mut runtime, STOPPED, SLEEPER)?;
+    assert_eq!(
+        asked_for(&sent, "_yi/child_replay", SLEEPER),
+        1,
+        "opened again, a branch the reducer holds is no second transfer"
     );
     Ok(())
 }
@@ -239,6 +285,8 @@ fn stop_aborts_the_child_and_the_ended_child_keeps_its_pane_read_only() -> Check
     let note = row_text(&runtime.elements(), &format!("{child}.driven"))?;
     assert!(note.contains("parent thread drives"), "{note:?}");
     tap(&mut runtime, &format!("{child}.stop"))?;
+    assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 0, "it asks");
+    tap(&mut runtime, &format!("{child}.stop"))?;
     assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 1);
     feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
     let header = row_text(&runtime.elements(), &format!("{child}.child"))?;
@@ -344,10 +392,20 @@ fn a_restart_reopens_a_childs_pane_and_asks_for_its_turns_again() -> Check {
         child,
         "the same pane, bound to the same child"
     );
-    let header = row_text(&again.elements(), &format!("{child}.child"))?;
-    assert!(header.contains("sleeper"), "{header:?}");
-    let replays = asked_for(&sent, "_yi/child_replay", SLEEPER);
-    assert_eq!(replays, 1, "its turns asked for again");
+    assert_eq!(
+        asked_for(&sent, "_yi/child_replay", SLEEPER),
+        1,
+        "a window that holds no branch asks for it once"
+    );
+    assert!(!whole(&again, STOPPED, SLEEPER)?, "it held nothing of it");
+    feed(&mut again, STOPPED, 129, 141);
+    assert!(whole(&again, STOPPED, SLEEPER)?, "its replay made it whole");
+    reopen(&mut again, STOPPED, SLEEPER)?;
+    assert_eq!(
+        asked_for(&sent, "_yi/child_replay", SLEEPER),
+        1,
+        "opened again, the branch it holds is no second transfer"
+    );
     let _ = std::fs::remove_file(&file);
     Ok(())
 }
@@ -373,7 +431,7 @@ fn a_child_the_server_no_longer_holds_says_so_in_its_pane() -> Check {
     Ok(())
 }
 
-/// The Stop in an opened Agents row aborts that child, as the child pane's own Stop does.
+/// The Stop in an opened Agents row aborts that child at the second press, as the child pane's own Stop does.
 #[test]
 fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
     let mut runtime = window(STOPPED, 129)?;
@@ -386,10 +444,73 @@ fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
         .find(|key| key.starts_with(&detail) && key.ends_with("stop"));
     let stop = stop.ok_or_else(|| format!("no Stop in the detail: {:?}", keys(&runtime)))?;
     tap(&mut runtime, &stop)?;
+    assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 0, "it asks");
+    tap(&mut runtime, &stop)?;
     assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 1);
     feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
     let left = keys(&runtime).into_iter();
     let left = left.filter(|key| key.starts_with(&detail) && key.ends_with("stop"));
     assert_eq!(left.count(), 0, "an ended child has no Stop");
+    Ok(())
+}
+
+/// The child agent the window's focused pane shows, if it shows one.
+fn focused_child(runtime: &Runtime<Win>) -> Result<Option<String>, Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let pane = yd_ui::grid_view::view::focused(&hub, root::MAIN).ok_or("no focused pane")?;
+    let child = yd_panes::chat::pane::child::bound(&hub, pane);
+    Ok(child.map(|child| child.agent.as_str().to_owned()))
+}
+
+/// The terminal's Option-arrows: down to a child, across its siblings with wrap, up back.
+#[test]
+fn option_arrows_walk_from_the_thread_to_its_children_and_back() -> Check {
+    let mut runtime = runtime("shell/mockup")?;
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    assert_eq!(focused_child(&runtime)?, None);
+    let mut walk = Vec::new();
+    for key in [Key::Down, Key::Right, Key::Left, Key::Left, Key::Up] {
+        strike(&mut runtime, key, alt);
+        walk.push(focused_child(&runtime)?);
+    }
+    let agent = |n: u8| Some(format!("agent-{n}"));
+    assert_eq!(walk, [agent(1), agent(2), agent(1), agent(6), None]);
+    assert_eq!(
+        bound(&runtime)?,
+        1,
+        "a step across siblings takes the place of the pane it left"
+    );
+    // The composer takes keys first; with the keyboard in it Option-Down still opens a child.
+    let composer = pane_of(&runtime, "chat-", ".composer.input")?;
+    tap(&mut runtime, &format!("{composer}.composer.input"))?;
+    strike(&mut runtime, Key::Down, alt);
+    assert_eq!(focused_child(&runtime)?, agent(1));
+    Ok(())
+}
+
+/// Dies with an agent that ended by itself still said to lose its work at another press, in its
+/// opened row, where no Stop is left. A phone opens no row there.
+#[test]
+fn an_agent_that_ended_by_itself_is_asked_about_no_more() -> Check {
+    let mut runtime = window(STOPPED, 129)?;
+    let agents = pane_of(&runtime, "agents-", ".pane-header")?;
+    tap(&mut runtime, &format!("{agents}.row.{SLEEPER}"))?;
+    let detail = format!("{agents}.detail.{SLEEPER}");
+    let mut stops = keys(&runtime).into_iter();
+    let stop = stops.find(|key| key.starts_with(&detail) && key.ends_with("stop"));
+    let stop = stop.ok_or("no Stop in the detail")?;
+    let asks = |runtime: &Runtime<Win>| {
+        let all = runtime.elements();
+        let mut texts = all.iter().filter_map(|element| element.text.as_deref());
+        texts.any(|text| text == yd_ui::menu::context::LOST)
+    };
+    tap(&mut runtime, &stop)?;
+    assert!(asks(&runtime), "the first press asks");
+    feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
+    assert!(!live(&runtime, &stop), "it ended");
+    assert!(!asks(&runtime), "said with no Stop to press");
     Ok(())
 }

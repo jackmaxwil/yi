@@ -1,20 +1,22 @@
 //! The plan panel above the composer: a row a group, so a long plan keeps its shape, with the
 //! step in hand and any trouble on it spelled out under its group.
 
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{Cursor, El, TextStyle, col, el, row, text};
 use yd_core::ids::PaneId;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::todos::{
     BlockedOn, Change, Group, PlanCall, Standing, Todo, TodoLabel, TodoState, TodoStateName, done,
-    dropped,
 };
 use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::kit::status::dot;
 use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale::{line_hit, zoom};
+use yd_ui::win::Win;
 
 use super::BEADS_MAX;
 use super::rows::{BOLD, chip, options, state_mark};
+use crate::chat::pane::chat_mut;
 
 const LATER_SHOWN: usize = 2;
 /// Where the lines under a group start: under its name.
@@ -30,7 +32,7 @@ enum Stand {
 }
 
 fn stands(groups: &[Group<'_>]) -> Vec<Stand> {
-    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item) || dropped(item));
+    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item));
     let busy = |g: &Group<'_>| {
         (g.rows.iter()).any(|item| {
             matches!(
@@ -91,8 +93,7 @@ pub fn refusal(thread: &Thread) -> Option<Change> {
 }
 
 fn tally<'a>(rows: impl IntoIterator<Item = &'a Todo>) -> (usize, usize) {
-    let counted = rows.into_iter().filter(|item| !dropped(item));
-    counted.fold((0, 0), |(d, t), item| {
+    rows.into_iter().fold((0, 0), |(d, t), item| {
         (
             d.saturating_add(usize::from(done(item))),
             t.saturating_add(1),
@@ -103,16 +104,15 @@ fn tally<'a>(rows: impl IntoIterator<Item = &'a Todo>) -> (usize, usize) {
 /// A bead a step, finished first: the engine lists a row a call named first, so beads in list
 /// order read ◉●○○○.
 fn beads(tokens: &Tokens, key: &str, rows: &[&Todo], quiet: bool) -> Option<El> {
-    let shown: Vec<&&Todo> = rows.iter().filter(|item| !dropped(item)).collect();
-    if shown.len() > BEADS_MAX || shown.is_empty() {
+    if rows.len() > BEADS_MAX || rows.is_empty() {
         return None;
     }
+    let mut shown: Vec<&&Todo> = rows.iter().collect();
     let rank = |item: &&&Todo| match item.state {
         TodoState::Done { .. } => 0_u8,
         TodoState::Running { .. } | TodoState::Blocked { .. } => 1,
         _ => 2,
     };
-    let mut shown = shown;
     shown.sort_by_key(rank);
     let bead = |item: &&&Todo| match (rank(item), quiet) {
         (0, false) => dot(tokens, Dot::Done),
@@ -167,11 +167,11 @@ fn step(
         .key(format!("{key}.step"))
         .font(BOLD)
         .color(colour(tokens.fg));
-    let mut out = row().gap(6.0).center_y().min_w(0.0);
+    let mut out = row().gap(6.0).center_y().min_w(0.0).shrink();
     if let Some((lead, _)) = lead {
         out = out.child(lead);
     }
-    (out.child(named.wrap().min_w(0.0)), room)
+    (out.child(named.wrap().min_w(0.0).shrink()), room)
 }
 
 /// Under the group in hand: its question and options, else the refusal standing on its step.
@@ -211,40 +211,90 @@ fn trouble(
     out
 }
 
-/// The dropped rows of a group, each with its reason.
-fn drops(tokens: &Tokens, key: &str, rows: &[&Todo]) -> Vec<El> {
-    let mut out = Vec::new();
-    for (n, gone) in rows.iter().filter(|row| dropped(row)).enumerate() {
-        let said = text(gone.label.as_str().to_owned())
-            .font(BODY)
-            .color(colour(tokens.dim));
-        out.push(
-            row()
-                .key(format!("{key}.dropped.{n}"))
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(state_mark(tokens, &TodoStateName::Abandoned))
-                .child(text("Dropped").font(BOLD).color(colour(tokens.dim)))
-                .child(said.wrap().grow(1.0).min_w(0.0)),
-        );
-        if let Some(why) = gone.note.as_ref().filter(|_| !gone.is_cut()) {
-            let why = text(why.as_str().to_owned())
-                .font(BODY)
-                .color(colour(tokens.dim))
-                .wrap();
-            out.push(row().w_full().pl(HANG).child(why.grow(1.0).min_w(0.0)));
-        }
-    }
-    out
-}
-
 fn quiet(tokens: &Tokens, words: String) -> El {
     text(words).font(BODY).color(colour(tokens.dim))
 }
 
+/// The thread's goal over its plan, as the terminal heads its plan panel: the objective, its
+/// state, and the tokens spent of a budget it has.
+pub fn goal(tokens: &Tokens, key: &str, thread: &Thread) -> Option<El> {
+    let goal = thread.work.goal.as_deref()?;
+    let mut words = format!(
+        "Goal {} · {}",
+        crate::chat::messages::line(&goal.objective, 200),
+        goal.status.as_str()
+    );
+    if let Some(budget) = goal.token_budget {
+        words.push_str(&format!(
+            " · {}k/{}k",
+            goal.tokens_used / 1000,
+            budget / 1000
+        ));
+    }
+    Some(
+        text(words)
+            .key(format!("{key}.goal"))
+            .font(BOLD)
+            .color(colour(tokens.accent))
+            .truncate(),
+    )
+}
+
+/// A phone's plan: one line of how far it is and the step in hand, which a press opens over
+/// [`view`]. Incident: a plan of two groups with a question each took a third of the screen.
+pub fn folding(
+    tokens: &Tokens,
+    key: &str,
+    thread: &Thread,
+    pane: PaneId,
+    open: bool,
+) -> Option<El> {
+    if zoom(tokens) <= 1.0 {
+        return view(tokens, key, thread, pane);
+    }
+    thread.work.open()?;
+    let (done_rows, total) = thread.work.count()?;
+    let refusal = refusal(thread);
+    let rows: Vec<&Todo> = (thread.work.groups().iter())
+        .flat_map(|group| group.rows.iter().copied())
+        .collect();
+    let item = in_hand(&rows, refusal.as_ref()).filter(|_| !open);
+    let key = format!("{key}.plan-fold");
+    let asked = item.filter(|item| asks(item).is_some());
+    let line = row()
+        .key(key.clone())
+        .w_full()
+        .h(line_hit(tokens))
+        .gap(6.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .label(format!(
+            "{} the plan, {done_rows} of {total} done",
+            if open { "Close" } else { "Open" }
+        ))
+        .child(quiet(tokens, if open { "▾" } else { "▸" }.to_owned()))
+        .child(text("Plan").font(BOLD).color(colour(tokens.fg)))
+        .child(quiet(tokens, format!("{done_rows}/{total}")))
+        .children(asked.map(|_| {
+            let named = format!("{key}.chip");
+            chip(tokens, named, Standing::Asks, "Needs you")
+        }))
+        .children(item.map(|item| {
+            quiet(tokens, item.label.as_str().to_owned())
+                .key(format!("{key}.step"))
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+        }))
+        .on_press(move |win: &mut Win| {
+            chat_mut(win, pane, |chat| chat.plan_open = !chat.plan_open);
+        });
+    let whole = open.then(|| view(tokens, key.trim_end_matches(".plan-fold"), thread, pane));
+    Some(col().w_full().child(line).children(whole.flatten()))
+}
+
 /// The panel over `thread`'s list while any of it is open; `pane` sends an option as a reply.
-pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
+fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
     thread.work.open()?;
     let groups = thread.work.groups();
     let (done_rows, total) = thread.work.count()?;
@@ -262,11 +312,11 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
     if let [group] = groups.as_slice() {
         let item = in_hand(&group.rows, refusal);
         let beads = beads(tokens, &key, &group.rows, false);
-        let kept = group
-            .rows
-            .iter()
-            .filter(|item| !dropped(item) && beads.is_some());
-        let bead_room: f32 = kept.map(|_| 10.0).sum();
+        let bead_room: f32 = if beads.is_some() {
+            group.rows.iter().map(|_| 10.0).sum()
+        } else {
+            0.0
+        };
         let mut used = width("Plan", BOLD) + GAP + width(&count, BODY) + GAP + bead_room + GAP;
         let mut line = head.flex_wrap().w_full().children(beads);
         if let Some(item) = item {
@@ -295,7 +345,6 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
         } else {
             out.push(line);
         }
-        out.extend(drops(tokens, &key, &group.rows));
         return Some(col().key(key).w_full().gap(4.0).children(out));
     }
     out.push(head);
@@ -355,7 +404,6 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
         if let Some(item) = item {
             out.extend(trouble(tokens, &gkey, pane, item, refusal));
         }
-        out.extend(drops(tokens, &gkey, &group.rows));
     }
     for (n, group) in later.iter().take(LATER_SHOWN).enumerate() {
         let gkey = format!("{key}.later.{n}");

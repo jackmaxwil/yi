@@ -1,0 +1,9 @@
+#! solo --size 140x36 --faux scripts/proof/tui_see/agent-table.jsonl
+wait-frame 10000 faux-1
+type show the agent table
+key enter
+wait-frame 40000 leaves in 20s
+snap agents-countdown
+tick 20000
+snap agents-cleared
+quit

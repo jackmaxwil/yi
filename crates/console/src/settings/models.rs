@@ -3,15 +3,18 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use serde_json::Value;
 use yi_tui::colors::Theme;
 use yi_types::settings::{OFF_WHEN_UNSET, SettingRow, off_when_unset};
 
-use super::{Control, Edit, Settings, clip, control, search, shown, shown_value};
+use super::{
+    Control, Edit, Settings, clip, control, effective, live_of, search, shown, shown_value,
+};
+
+use agent_client_protocol_schema::v2 as acp;
 
 pub(super) const TAB: &str = "Models";
-const MAIN: &str = "model";
-const PRIMARY: &str = "models.primary";
+pub(super) const MAIN: &str = "model";
+pub(super) const PRIMARY: &str = "models.primary";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -129,18 +132,6 @@ pub(super) fn active(settings: &Settings) -> bool {
     super::tab_name(settings.tab) == TAB && settings.rows.is_some() && settings.wizard.is_none()
 }
 
-fn effective<'a>(settings: &'a Settings, row: &'a SettingRow) -> &'a Value {
-    if row.id != MAIN {
-        return &row.value;
-    }
-    settings
-        .rows
-        .iter()
-        .flatten()
-        .find(|other| other.id == PRIMARY && !other.value.is_null())
-        .map_or(&row.value, |primary| &primary.value)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Set,
@@ -148,7 +139,14 @@ enum State {
     Default,
 }
 
-fn state_of(settings: &Settings, row: &SettingRow) -> (String, State) {
+fn state_of(
+    settings: &Settings,
+    options: &[acp::SessionConfigOption],
+    row: &SettingRow,
+) -> (String, State) {
+    if let Some(live) = live_of(settings, options, row) {
+        return (live, State::Set);
+    }
     let value = effective(settings, row);
     if !value.is_null() {
         let text = if row.id == MAIN {
@@ -347,12 +345,16 @@ fn toggle(settings: &Settings, theme: &Theme, width: usize) -> Vec<Line<'static>
 
 fn card_lines(
     settings: &Settings,
+    options: &[acp::SessionConfigOption],
     theme: &Theme,
     width: usize,
     row: &SettingRow,
     selected: bool,
 ) -> Vec<Line<'static>> {
-    let (mut value, state) = state_of(settings, row);
+    let (mut value, state) = state_of(settings, options, row);
+    if live_of(settings, options, row).is_some() {
+        value = format!("{value} · this session · default {}", shown(row));
+    }
     let mut state = state;
     let mut editing = false;
     if selected {
@@ -443,7 +445,13 @@ fn card_lines(
     out
 }
 
-fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Vec<Line<'static>> {
+fn cards(
+    settings: &Settings,
+    options: &[acp::SessionConfigOption],
+    theme: &Theme,
+    width: usize,
+    visible: usize,
+) -> Vec<Line<'static>> {
     let rows = rows(settings);
     let (slots, first, room) = window(settings, width, visible);
     let mut all: Vec<Line<'static>> = Vec::new();
@@ -460,6 +468,7 @@ fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Ve
                 if let Some(row) = rows.get(*index) {
                     all.extend(card_lines(
                         settings,
+                        options,
                         theme,
                         width,
                         row,
@@ -515,17 +524,37 @@ fn picker(
         format!("  {}", "─".repeat(width.saturating_sub(4))),
         theme.dim_style(),
     ));
+    if !settings.asking.is_empty() {
+        let asking = settings.asking.join(", ");
+        let said = format!("  still asking {asking} · a full provider/id saves as typed");
+        out.push(Line::styled(clip(&said, width), theme.dim_style()));
+    }
+    let typed = search::typed(settings, query);
+    let above = usize::from(typed.is_some());
+    if let Some(id) = typed {
+        let (bar, base, fg) = if cursor == 0 {
+            let lit = Style::default().bg(theme.selection_bg());
+            (" ▌ ", lit, theme.accent)
+        } else {
+            ("   ", Style::default(), theme.text)
+        };
+        let spans = vec![
+            Span::styled(bar, base.fg(theme.accent)),
+            Span::styled(format!("{id} · as typed"), base.fg(fg)),
+        ];
+        out.push(full(spans, width, base));
+    }
     let found = search::hits(&settings.models, query);
     let (_, most) = yi_tui::popup::window(0, found.len());
     let room = most.min(visible.saturating_sub(out.len().saturating_add(5)).max(1));
-    let start = crate::panes::first_row(cursor, room);
+    let start = crate::panes::first_row(cursor.saturating_sub(above), room);
     let shown_rows = found.len().saturating_sub(start).min(room);
     let mark = Style::default()
         .fg(theme.warning)
         .add_modifier(Modifier::BOLD);
     for (at, route) in found.iter().enumerate().skip(start).take(shown_rows) {
         let hits = yi_tui::fuzzy::match_query(query, route).map_or_else(Vec::new, |m| m.indices);
-        let chosen = at == cursor;
+        let chosen = at.saturating_add(above) == cursor;
         let base = if chosen {
             Style::default().bg(theme.selection_bg())
         } else {
@@ -607,16 +636,18 @@ fn hint(settings: &Settings) -> String {
 /// two footer lines.
 pub(super) fn body(
     settings: &Settings,
+    options: &[acp::SessionConfigOption],
     theme: &Theme,
     width: usize,
     visible: usize,
 ) -> Vec<Line<'static>> {
-    let mut out = match &settings.edit {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    out.extend(match &settings.edit {
         Some(Edit::Search { query, cursor }) => {
             picker(settings, theme, (width, visible), (query, *cursor))
         }
-        _ => cards(settings, theme, width, visible),
-    };
+        _ => cards(settings, options, theme, width, visible),
+    });
     out.push(info(settings, theme, width));
     out.push(Line::styled(
         clip(&hint(settings), width),

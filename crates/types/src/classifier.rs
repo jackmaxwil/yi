@@ -71,13 +71,13 @@ pub struct Routing {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// One classifier decision as the session journals it. `fired` says a pointer was delivered.
+/// One classifier decision as the session journals it. `fired` says the decision was acted on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClassifyRecord {
     pub consumer: String,
-    /// The typed message this answers: the first 12 hex of the sha256 of its bytes with ASCII
-    /// whitespace collapsed and ASCII letters lowered, the id `evals/skill_labels.py` gives it.
+    /// The message or call this answers: the first 12 hex of the sha256 of its bytes with ASCII
+    /// whitespace collapsed and ASCII letters lowered.
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,

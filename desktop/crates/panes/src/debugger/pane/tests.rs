@@ -19,6 +19,7 @@ use yd_ui::win::{Hub, Win};
 use super::session::{Control, Session, Status};
 use super::{DEF, scenes};
 use crate::debugger::desc::{self, variable_row};
+use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
 type Window = Runtime<Win>;
@@ -54,14 +55,8 @@ fn scene(name: &str) -> Result<(Window, Sent), Box<dyn Error>> {
         (629.0, 700.0),
         Env::new(true, 1.0),
     );
-    settle(&mut rt);
+    settle(&mut rt, 12, 1.0 / 60.0);
     Ok((rt, sent))
-}
-
-fn settle(rt: &mut Window) {
-    for _ in 0..12 {
-        rt.frame(1.0 / 60.0);
-    }
 }
 
 fn find(rt: &Window, key: &str) -> Result<ElementInfo, String> {
@@ -124,7 +119,7 @@ fn tap_at(rt: &mut Window, (x, y): (f32, f32)) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(rt);
+    settle(rt, 12, 1.0 / 60.0);
 }
 
 fn tap(rt: &mut Window, key: &str) -> Check {
@@ -160,7 +155,7 @@ fn feed(rt: &mut Window, events: Vec<FeedEvent>) {
             }
         }
     });
-    settle(rt);
+    settle(rt, 12, 1.0 / 60.0);
 }
 
 #[test]
@@ -354,7 +349,7 @@ fn pressing_a_frame_shows_that_frames_source() -> Check {
             );
         }
     });
-    settle(&mut rt);
+    settle(&mut rt, 12, 1.0 / 60.0);
     assert_eq!(
         words(&rt, &format!("{PANE}.source.L3"))?,
         "3 fn upload() {}"

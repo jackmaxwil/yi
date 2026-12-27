@@ -3,6 +3,7 @@
 
 use crate::common;
 use crate::common::flat_trimmed as flat;
+use crate::dice::Dice;
 
 use serde_json::json;
 use yi_tui::app::{App, TuiOptions};
@@ -768,28 +769,50 @@ const PIECES: &[&str] = &[
     "a | b\n-- | --\nc | d\n",
 ];
 
-fn next(state: &mut u64) -> u64 {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    *state >> 33
-}
+/// Headings, bold lines and what a model writes under them.
+const HEADED: &[&str] = &[
+    "## Heading\n",
+    "#### Small\n\n",
+    "**Bold line**\n",
+    "**Bold line**\n\n",
+    "**Lead** then words\n",
+    "\n",
+    "\n\n",
+    "lorem ipsum dolor sit amet consectetur adipiscing elit ",
+    "- item one\n",
+    "1. first\n",
+    "```rust\nfn main() {}\nlet x = 1;\n```\n",
+    "> quoted text line\n",
+    "| a | b |\n|---|---|\n| 1 | 2 |\n",
+    "---\n",
+];
 
 /// Two thousand generated streams at random heights and widths: scrollback equals its rebuild
 /// in all but the known seeds, where text still to arrive re-reads text already cut (a span
 /// closed later, a tab-indented fence in an item). A new mismatch or a fixed one both fail.
 #[test]
 fn generated_streams_rebuild_as_they_scrolled() {
-    let pick = |state: &mut u64, len: usize| usize::try_from(next(state)).unwrap_or(0) % len;
+    assert_eq!(parted(PIECES), [557, 855]);
+}
+
+/// Dies with a cut between a heading, or a line that is only bold, and the block it heads: the
+/// slice below it opened on a blank row the rebuild does not have.
+#[test]
+fn a_heading_scrolls_away_against_the_block_it_heads() {
+    assert_eq!(parted(HEADED), Vec::<u64>::new());
+}
+
+/// The seeds of two thousand streams whose scrollback is not their rebuild.
+fn parted(pieces: &[&str]) -> Vec<u64> {
     let mut known = Vec::new();
     for seed in 0..2000u64 {
-        let mut state = seed + 1;
-        let count = 3 + pick(&mut state, 14);
+        let mut dice = Dice(seed + 1);
+        let count = 3 + dice.roll(14);
         let source: String = (0..count)
-            .map(|_| PIECES[pick(&mut state, PIECES.len())])
+            .map(|_| pieces[dice.roll(pieces.len())])
             .collect();
-        let rows = [6, 12, 40][pick(&mut state, 3)];
-        let width = [30, 60, 80, 120][pick(&mut state, 4)];
+        let rows = [6, 12, 40][dice.roll(3)];
+        let width = [30, 60, 80, 120][dice.roll(4)];
         let mut app = app(rows);
         app.set_width(width);
         let scroll = stream(&mut app, &source);
@@ -798,7 +821,7 @@ fn generated_streams_rebuild_as_they_scrolled() {
             known.push(seed);
         }
     }
-    assert_eq!(known, [557, 855]);
+    known
 }
 
 /// Incident: a cut before `` `cargo test` `` escaped the backtick, and the stray one left

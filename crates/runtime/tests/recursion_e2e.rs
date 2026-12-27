@@ -3889,6 +3889,24 @@ fn wired_root(
         0,
         1,
         vec![child_reply(PROTOCOL_ANSWER); 8],
+        None,
+    )
+}
+
+fn wired_probe_root(
+    root: &std::path::Path,
+    wall: yi_runtime::Wall,
+    sandbox: Option<yi_tools::Sandbox>,
+) -> (AgentSession, Arc<ProviderStream>, Arc<SubagentHost>) {
+    let approve: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::AllowOnce);
+    wired_scripted(
+        root,
+        wall,
+        sandbox,
+        0,
+        1,
+        vec![child_reply(PROTOCOL_ANSWER); 8],
+        Some(approve),
     )
 }
 
@@ -3899,6 +3917,7 @@ fn wired_scripted(
     depth: u8,
     max_depth: u8,
     script: Vec<AgentMessage>,
+    asker: Option<yi_runtime::Asker>,
 ) -> (AgentSession, Arc<ProviderStream>, Arc<SubagentHost>) {
     let provider = Arc::new(ProviderStream::new(None));
     provider.queue_faux(script);
@@ -3911,15 +3930,20 @@ fn wired_scripted(
         },
         Arc::clone(&provider),
     );
-    let mode = match sandbox {
-        Some(_) => yi_permission::PermissionMode::Auto,
-        None => yi_permission::PermissionMode::Yolo,
+    let mode = if asker.is_some() {
+        yi_permission::PermissionMode::Ask
+    } else {
+        match sandbox {
+            // Yolo ignores the wall, so a walled run is judged by auto.
+            None if wall.is_empty() => yi_permission::PermissionMode::Yolo,
+            _ => yi_permission::PermissionMode::Auto,
+        }
     };
     let broker = yi_runtime::PermissionBroker::new(
         mode,
         root.join("project"),
         Vec::new(),
-        None,
+        asker,
         session.events_sender(),
     )
     .with_sandbox(sandbox);
@@ -3938,6 +3962,7 @@ pub(crate) fn root_wiring(
     (depth, max_depth): (u8, u8),
 ) -> yi_runtime::RuntimeWiring {
     yi_runtime::RuntimeWiring {
+        compact: Default::default(),
         provider,
         system_prompt: String::new(),
         tool_execution: ExecutionMode::Sequential,
@@ -4139,8 +4164,10 @@ async fn a_sandboxed_session_admits_a_check_it_would_only_contain() -> TestResul
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
-    let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
+    let (_session, _provider, host) =
+        wired_probe_root(&root, yi_runtime::Wall::default(), Some(sandbox));
     let outside = root.join("outside-marker");
     let address = root.join("project/escape-target");
     std::fs::write(&address, outside.display().to_string())?;
@@ -4183,12 +4210,13 @@ async fn a_wired_sessions_check_runs_in_its_sandbox_under_its_wall() -> TestResu
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
     let wall = yi_runtime::Wall {
         deny_write: vec![walled.clone()],
         ..yi_runtime::Wall::default()
     };
-    let (_session, _provider, host) = wired_root(&root, wall, Some(sandbox));
+    let (_session, _provider, host) = wired_probe_root(&root, wall, Some(sandbox));
     let outside = root.join("outside-marker");
     let inside = walled.join("marker");
     for (name, target) in [("escape", &outside), ("walled", &inside)] {
@@ -4246,8 +4274,8 @@ async fn a_gated_host_still_runs_an_allowed_check_and_holds_a_red_one() -> TestR
     Ok(())
 }
 
-/// Dies with a merge's check reaching the host past the gate: a sandboxed auto session only
-/// contains `rm -rf ..`, so it is refused before it runs and the lane is still there to merge.
+/// Dies with a merge's check reaching the host past the gate: auto denies the
+/// metadata address, so the check is refused before it runs and the lane is still there to merge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
     use yi_kernel::client::HostHandlers as _;
@@ -4275,6 +4303,7 @@ async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
     let asked = kwargs(&[("name", "lane"), ("isolation", "worktree")]);
@@ -4286,7 +4315,7 @@ async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
     let mut registry = yi_runtime::HostRegistry::default();
     host.register(&mut registry);
     let marker = root.join("check-marker");
-    let check = format!("touch {}; rm -rf ..", marker.display());
+    let check = format!("touch {}; curl http://169.254.169.254/", marker.display());
     let mut merges = Vec::new();
     for asked in [
         json!({"target": "lane", "check": check}),
@@ -4387,6 +4416,7 @@ fn write_canonical_plan(cwd: &std::path::Path, todos: &[(&str, &str)]) -> TestRe
                         budget: None,
                         wall: None,
                         parent_close: None,
+                        deadline_s: None,
                         extra: Map::new(),
                     },
                     accept: Check::Command((*check).to_owned()),
@@ -5203,7 +5233,8 @@ async fn a_tui_stop_is_a_host_interrupt() -> TestResult {
     }
     let notices = harness.notices.lock().map_err(|_| "poisoned")?.clone();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].ends_with("interrupted]"), "{notices:?}");
+    let first = notices[0].lines().next().unwrap_or_default();
+    assert!(first.ends_with("interrupted]"), "{notices:?}");
     Ok(())
 }
 
@@ -5773,7 +5804,9 @@ async fn a_failure_from_a_child_reads_failed_in_wait() -> TestResult {
     harness.host.send("sorry", &payload)?;
     let waited = harness.host.wait(1_000, None).await?;
     assert_eq!(waited["states"]["sorry"], json!("failed"), "{waited:?}");
-    assert_eq!(waited["notes"]["sorry"], json!("the fixture is missing"));
+    let note = waited["notes"]["sorry"].as_str().unwrap_or_default();
+    let words = "the fixture is missing; next: await rlm.send('sorry', '<your correction>'";
+    assert!(note.starts_with(words), "{note}");
     Ok(())
 }
 
@@ -5825,7 +5858,7 @@ async fn a_childs_host_expires_its_grandchilds_lease() -> TestResult {
         StopReason::ToolUse,
     )];
     let (session, _provider, host) =
-        wired_scripted(&root, yi_runtime::Wall::default(), None, 1, 3, script);
+        wired_scripted(&root, yi_runtime::Wall::default(), None, 1, 3, script, None);
     let store = support::memory_store("yi-lease-depth");
     session.attach_store(Arc::clone(&store))?;
     host.spawn("hold the lane".to_owned(), protocol_kwargs("held", &[]))?;

@@ -29,9 +29,11 @@ pub struct OpenAiOptions {
     pub routing: Option<Value>,
     /// The upstream the session ledger pinned: a router is asked for that host first (#748).
     pub pin: Option<String>,
-    /// The upstream the session ledger saw write and never read: a router is asked to skip it.
-    pub avoid: Option<String>,
+    /// The upstreams the session ledger convicted: a router is asked to skip them.
+    pub avoid: Vec<String>,
     pub extra_headers: Vec<(String, String)>,
+    pub codex_turn_state: Option<crate::request::CodexTurnState>,
+    pub codex_compress_body: bool,
     /// A stored OAuth credential is on the wire (D191): a 401 names `yi login`.
     pub oauth: bool,
     /// The loop's cut of this request (D163): set, the pump stops at the next event.
@@ -39,6 +41,16 @@ pub struct OpenAiOptions {
     /// Set, a turn owed a settlement ends at once and its usage reaches here once the record
     /// lands; unset, the turn waits for the record as before.
     pub settle: Option<crate::settle::Settle>,
+    pub prompt_cache_key: Option<String>,
+    pub prompt_cache_ttl: Option<String>,
+    pub previous_response_id: Option<String>,
+    pub incremental_input: Option<Value>,
+    pub generate: Option<bool>,
+    pub reasoning_summary: Option<String>,
+    pub verbosity: Option<String>,
+    pub include_output_encrypted_content: bool,
+    pub continuation:
+        Option<std::sync::Arc<std::sync::Mutex<crate::openai_responses::ResponseContinuation>>>,
 }
 
 /// OpenRouter routes by default: Auto Exacto ranks hosts on tool calls and `session_id` keeps a
@@ -56,11 +68,10 @@ pub fn routing_params(model: &Model, options: &OpenAiOptions, schema: bool) -> O
         .as_deref()
         .and_then(slug)
         .filter(|_| !names("order"));
-    let avoid = options
-        .avoid
-        .as_deref()
-        .and_then(slug)
-        .filter(|_| !names("order") && !names("only"));
+    let avoid: Vec<String> = (options.avoid.iter())
+        .filter_map(|host| slug(host))
+        .filter(|_| !names("order") && !names("only"))
+        .collect();
     // Invariant: a schema only reaches a host that takes `response_format`; the rest ignore it.
     let schema = schema.then(|| ("require_parameters", json!(true)));
     for (key, value) in [schema, pin.map(|slug| ("order", json!([slug])))]
@@ -71,11 +82,14 @@ pub fn routing_params(model: &Model, options: &OpenAiOptions, schema: bool) -> O
             *slot = value;
         }
     }
-    if let Some(slug) = avoid
+    if !avoid.is_empty()
         && let Some(list) = field(&mut routing, "ignore", json!([])).and_then(Value::as_array_mut)
-        && !list.iter().any(|known| known == slug.as_str())
     {
-        list.push(json!(slug));
+        for slug in avoid {
+            if !list.iter().any(|known| known == slug.as_str()) {
+                list.push(json!(slug));
+            }
+        }
     }
     routing
 }
@@ -440,14 +454,17 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
 /// Invariant: callers clamp through [`Model::clamp_effort`] first, so the `null` arm is
 /// unreachable; it stays as the safe answer rather than sending a rejected level.
 pub(crate) fn mapped_effort(model: &Model, effort: Effort) -> Option<&str> {
-    let Some(map) = model.thinking_level_map.as_ref() else {
-        return Some(effort.as_str());
-    };
-    match map.get(effort.as_str()) {
-        Some(Value::Null) => None,
-        Some(value) => Some(value.as_str().unwrap_or(effort.as_str())),
-        None => Some(effort.as_str()),
+    if let Some(map) = model.thinking_level_map.as_ref() {
+        match map.get(effort.as_str()) {
+            Some(Value::Null) => return None,
+            Some(value) => return Some(value.as_str().unwrap_or(effort.as_str())),
+            None => {}
+        }
     }
+    if model.codex_meta().is_some() && effort == Effort::Persistent {
+        return Some("disabled");
+    }
+    Some(effort.as_str())
 }
 
 fn apply_reasoning_params(model: &Model, options: &OpenAiOptions, params: &mut Value) {
@@ -492,7 +509,8 @@ fn apply_reasoning_params(model: &Model, options: &OpenAiOptions, params: &mut V
     }
 }
 
-/// OpenRouter's mid-stream error rides at the chunk's top level beside the upstream's name.
+/// OpenRouter's mid-stream error rides at the chunk's top level beside the upstream's name; its
+/// body follows whole, as a status error's does, since a 402's `metadata.reason` says which 402.
 fn error_chunk_text(chunk: &Value, error: &Value) -> String {
     let field = |key: &str| {
         error.get(key).map(|value| {
@@ -509,17 +527,11 @@ fn error_chunk_text(chunk: &Value, error: &Value) -> String {
     if let Some(code) = field("code") {
         tail.push(format!("code {code}"));
     }
-    if let Some(kind) = error
-        .get("metadata")
-        .and_then(|m| m.get("error_type"))
-        .and_then(Value::as_str)
-    {
-        tail.push(kind.to_owned());
-    }
+    let body = json!({ "error": error });
     if tail.is_empty() {
-        message
+        format!("{message}: {body}")
     } else {
-        format!("{message} ({})", tail.join(", "))
+        format!("{message} ({}): {body}", tail.join(", "))
     }
 }
 
@@ -580,9 +592,51 @@ pub(crate) fn parse_chunk_usage(raw: &Value, model: &Model) -> Usage {
         && let Some(total) = serde_json::Number::from_f64(cost)
     {
         usage.cost.total = total;
+        split_charge(raw, cost, &mut usage);
     }
     usage.unknown = crate::request::nothing_reported(&usage);
     usage
+}
+
+/// Incident: Bedrock billed Kimi's cache writes while the catalog priced them at nothing, so the
+/// parts said $0 of a $1.69 charge; the host's own prompt and completion costs set the parts.
+fn split_charge(raw: &Value, charge: f64, usage: &mut Usage) {
+    let part = |number: &serde_json::Number| number.as_f64().unwrap_or(0.0);
+    let upstream = |key: &str| {
+        raw.get("cost_details")
+            .and_then(|details| details.get(key))
+            .and_then(Value::as_f64)
+    };
+    let (prompt, output) = match (
+        upstream("upstream_inference_prompt_cost"),
+        upstream("upstream_inference_completions_cost"),
+    ) {
+        (Some(prompt), Some(output)) => (prompt, output),
+        _ if usage.cache_write > 0 => {
+            let output = part(&usage.cost.output);
+            (charge - output, output)
+        }
+        _ => return,
+    };
+    let read = part(&usage.cost.cache_read).clamp(0.0, prompt.max(0.0));
+    let rest = (prompt - read).max(0.0);
+    // An unpriced write takes what input leaves; with no write, input is the whole rest.
+    let input = if usage.cache_write > 0 {
+        part(&usage.cost.input).min(rest)
+    } else {
+        rest
+    };
+    let cost = &mut usage.cost;
+    for (slot, value) in [
+        (&mut cost.input, input),
+        (&mut cost.output, output),
+        (&mut cost.cache_read, read),
+        (&mut cost.cache_write, rest - input),
+    ] {
+        if let Some(number) = serde_json::Number::from_f64(value.max(0.0)) {
+            *slot = number;
+        }
+    }
 }
 
 struct ToolSlot {
@@ -873,6 +927,8 @@ pub fn stream(
             proxy: options.proxy.clone(),
             stop: options.stop.clone(),
             extra: options.extra_headers.clone(),
+            codex_turn_state: options.codex_turn_state.clone(),
+            codex_compress_body: options.codex_compress_body,
             oauth: options.oauth,
             settle: options.settle.clone(),
         },

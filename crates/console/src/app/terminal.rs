@@ -68,7 +68,7 @@ impl App {
         workdir
             .into_iter()
             .chain(root)
-            .find(|dir| Path::new(dir).is_dir())
+            .find(|dir| self.state.remote.is_some() || Path::new(dir).is_dir())
             .unwrap_or_else(|| self.state.root.clone())
     }
 
@@ -96,7 +96,17 @@ impl App {
     }
 
     pub(super) fn spawn_shell(&self, cwd: &str) -> std::io::Result<Pty> {
-        std::env::current_exe().and_then(|exe| Pty::spawn(&exe, &shell(), cwd, self.wake.clone()))
+        let argv = self.shell_argv(cwd, shell());
+        let here = match self.state.remote {
+            Some(_) => "/",
+            None => cwd,
+        };
+        let mut pty = std::env::current_exe()
+            .and_then(|exe| Pty::spawn(&exe, &argv, here, self.wake.clone()))?;
+        if let Some(host) = self.joined() {
+            pty.set_title(format!(">_ {host} · {cwd}"));
+        }
+        Ok(pty)
     }
 
     pub(super) fn place_terminal(&mut self, from: PaneId, pty: Pty) -> Option<PaneId> {

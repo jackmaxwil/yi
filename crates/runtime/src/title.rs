@@ -12,6 +12,14 @@ const ASK: &str = "Name this coding session in three to six words: a plain title
 pub(crate) fn main_messages(
     store: &yi_session::SharedSession,
 ) -> Result<Vec<AgentMessage>, String> {
+    let keyed = keyed_messages(store)?;
+    Ok(keyed.into_iter().map(|(_, message)| message).collect())
+}
+
+/// The main lane's messages, oldest first, each with its entry id.
+pub(crate) fn keyed_messages(
+    store: &yi_session::SharedSession,
+) -> Result<Vec<(String, AgentMessage)>, String> {
     let entries = lock_session(store)
         .find_entries_on_branch(
             "main",
@@ -25,7 +33,7 @@ pub(crate) fn main_messages(
     Ok(entries
         .into_iter()
         .filter_map(|entry| match entry {
-            Entry::Message { message, .. } => Some(message),
+            Entry::Message { id, message, .. } => Some((id, message)),
             _ => None,
         })
         .collect())
@@ -92,7 +100,7 @@ pub async fn title_session(session: &AgentSession) -> Result<Option<String>, Str
     Ok(Some(title))
 }
 
-const TITLE_CAP: usize = 48;
+pub const TITLE_CAP: usize = 48;
 
 pub fn clean(text: &str) -> Option<String> {
     clean_within(text, TITLE_CAP)
@@ -153,12 +161,11 @@ pub(crate) fn first_line<'a>(
         .map(|line| line.trim_start_matches(markers).trim_matches(wrappers))
 }
 
-/// Invariant: a title never carries a character that reorders or hides text; controls are
-/// the sink's to drop.
-pub(crate) fn invisible(ch: char) -> bool {
-    matches!(ch, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
-        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+pub use yi_types::encoding::invisible;
+
+/// A character a person sees: neither a control nor one [`invisible`] names.
+pub fn shown(ch: char) -> bool {
+    !ch.is_control() && !invisible(ch)
 }
 
 #[cfg(test)]

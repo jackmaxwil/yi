@@ -98,11 +98,15 @@ pub(crate) fn scratch(tag: &str) -> Result<Scratch, Box<dyn Error>> {
 impl Worker {
     /// `yi acp` on the stand-in model, replaying `turns` one model request each.
     pub(crate) fn start(dir: &std::path::Path, turns: &[Value]) -> Result<Self, Box<dyn Error>> {
+        let faux = Self::cassette(dir, turns)?;
+        Self::spawn(dir, &["--model", "faux/faux-1", "--faux", &faux])
+    }
+
+    fn cassette(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn Error>> {
         let cassette = dir.join("cassette.jsonl");
         let lines: Vec<String> = turns.iter().map(Value::to_string).collect();
         std::fs::write(&cassette, lines.join("\n"))?;
-        let faux = cassette.display().to_string();
-        Self::spawn(dir, &["--model", "faux/faux-1", "--faux", &faux])
+        Ok(cassette.display().to_string())
     }
 
     pub(crate) fn spawn(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
@@ -254,9 +258,17 @@ fn tool_results(frames: &[Value]) -> Vec<(String, bool)> {
         .map(|event| &event["message"])
         .map(|message| {
             let text = message["content"][0]["text"].as_str().unwrap_or_default();
-            (text.to_owned(), message["isError"] == true)
+            (tool_text(text), message["isError"] == true)
         })
         .collect()
+}
+
+/// Incident: a capture past 500 ms appended the snapshots-off row, and an exact lent-tool
+/// answer then failed `ends_with` on the gone sentence.
+fn tool_text(text: &str) -> String {
+    text.rsplit_once('\n')
+        .filter(|(_, last)| last.starts_with("[… per-call snapshots off:"))
+        .map_or_else(|| text.to_owned(), |(head, _)| head.to_owned())
 }
 
 pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Error>> {
@@ -269,7 +281,9 @@ pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Er
 fn calling(tag: &str, tools: Value, args: Value, method: &str) -> Result<Calling, Box<dyn Error>> {
     let dir = scratch(tag)?;
     let turns = [reply(Some(("lookup", args))), reply(None)];
-    let mut worker = Worker::start(&dir, &turns)?;
+    let faux = Worker::cassette(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--faux", &faux, "--confirm"];
+    let mut worker = Worker::spawn(&dir, &model)?;
     let session = session_id(&worker.new_session(&dir, tools)?)?;
     worker.prompt(&session)?;
     let frames = worker.asked(method)?;
@@ -354,8 +368,8 @@ fn a_lent_tool_asks_permission_and_a_refusal_stops_the_call() -> TestResult {
     Ok(())
 }
 
-/// Dies with a lent tool's `path` argument read as a file in the tree, which `auto` lets pass
-/// unasked as a write a checkpoint can undo, though the client's effect is nothing Yi can undo.
+/// Dies with a lent tool's `path` argument read as a file in the tree, which `ask` lets pass
+/// unasked as a read or an edit a checkpoint can undo, though the client's effect is nothing Yi can undo.
 #[test]
 fn a_path_argument_does_not_pass_a_lent_tool_unasked() -> TestResult {
     let mut tool = quick();
@@ -1127,7 +1141,7 @@ fn one_client_lends_a_session_and_no_other_takes_or_strips_its_tools() -> TestRe
 }
 
 /// Dies with a session that lends nothing answered off the bytes recorded before lending
-/// existed (crates/types/tests/fixtures/acp/methods at e90d332b6), the session id aside.
+/// existed (crates/types/tests/fixtures/acp/methods at e90d332b6), but for its id and noclip.
 #[test]
 fn a_session_that_lends_nothing_is_answered_as_recorded_before() -> TestResult {
     let dir = scratch("plain")?;
@@ -1145,7 +1159,13 @@ fn a_session_that_lends_nothing_is_answered_as_recorded_before() -> TestResult {
     let frames = worker.until(|frame| frame["id"] == "r2" && frame.get("method").is_none())?;
     let answer = frames.last().ok_or("no reply")?;
     let id = session_id(answer)?;
-    let recorded = recorded.replace("01a22be3-5766-78a5-8871-d142132c58d9", &id);
+    let yolo = r#"{"value":"yolo","name":"yolo"}"#;
+    let recorded = recorded
+        .replace("01a22be3-5766-78a5-8871-d142132c58d9", &id)
+        .replace(
+            yolo,
+            &format!(r#"{yolo},{{"value":"noclip","name":"noclip"}}"#),
+        );
     assert_eq!(answer.to_string(), recorded);
     Ok(())
 }

@@ -25,6 +25,14 @@ pub struct HostRegistry {
 }
 
 impl HostRegistry {
+    /// A job a cell of this kernel started is still running; stopping the kernel would kill it.
+    pub(crate) fn busy(&self) -> bool {
+        let registry = yi_tools::jobs::registry();
+        lock(&self.handles).iter().any(|id| {
+            (registry.report(*id)).is_some_and(|job| job.state == yi_tools::jobs::JobState::Running)
+        })
+    }
+
     /// Every request type this registry answers, which the wall table is held complete against.
     pub fn verbs(&self) -> Vec<String> {
         self.handlers.keys().cloned().collect()
@@ -63,15 +71,18 @@ impl HostRegistry {
         &mut self,
         (cwd, spawn): (PathBuf, Option<yi_tools::SpawnFn>),
         sandbox: impl Fn() -> Result<Option<yi_tools::Sandbox>, String> + Send + Sync + 'static,
+        tasks: Option<yi_tools::task::TaskSink>,
     ) {
         let (spawned, trees) = (Arc::clone(&self.handles), Arc::clone(&self.trees));
         let container = Arc::clone(&self.container);
+        let spawn_tasks = tasks.clone();
         self.register("exec.spawn", move |payload| {
             let (cwd, trees) = (cwd.clone(), trees.get().cloned());
             let container = container.get().cloned();
             let sandbox = sandbox();
             let spawn = spawn.clone();
             let spawned = Arc::clone(&spawned);
+            let tasks = spawn_tasks.clone();
             Box::pin(async move {
                 let sandbox = sandbox?;
                 let command = payload
@@ -83,6 +94,7 @@ impl HostRegistry {
                 let cancelled: CancelFlag = Arc::new(|| false);
                 // A fork's first command carries its units and syncs its toolchain, which blocks.
                 let command = command.to_owned();
+                let subject = command.clone();
                 let tree = payload.str_of("tree").map(str::to_owned);
                 let id = tokio::task::spawn_blocking(move || {
                     // Invariant: a contained session's cell starts no command on the host (D286).
@@ -119,6 +131,9 @@ impl HostRegistry {
                 })
                 .await
                 .map_err(|error| error.to_string())??;
+                if let Some(sink) = &tasks {
+                    let _row = sink.register_shell(&subject, id);
+                }
                 lock(&spawned).push(id);
                 let mut reply = Map::new();
                 reply.insert("job_id".to_owned(), Value::from(id.0));
@@ -142,13 +157,18 @@ impl HostRegistry {
             })
         });
         let held = Arc::clone(&self.handles);
+        let poll_tasks = tasks.clone();
         self.register("exec.poll", move |payload| {
             let id = job_id_of(&payload, "exec.poll", &held);
+            let tasks = poll_tasks.clone();
             Box::pin(async move {
                 let id = id?;
                 let report = yi_tools::jobs::registry()
                     .report(id)
                     .ok_or_else(|| format!("no such job: {id}"))?;
+                if let Some(sink) = &tasks {
+                    sink.settle_job(&report);
+                }
                 Ok(job_report_reply(&report))
             })
         });
@@ -170,14 +190,19 @@ impl HostRegistry {
             })
         });
         let released = Arc::clone(&self.handles);
+        let release_tasks = tasks;
         self.register("exec.release", move |payload| {
             let id = job_id_of(&payload, "exec.release", &released);
             let released = Arc::clone(&released);
+            let tasks = release_tasks.clone();
             Box::pin(async move {
                 let id = id?;
                 let report = yi_tools::jobs::registry()
                     .release(id)
                     .map_err(|error| error.to_string())?;
+                if let Some(sink) = &tasks {
+                    sink.settle_job(&report);
+                }
                 lock(&released).retain(|held| *held != id);
                 Ok(job_report_reply(&report))
             })

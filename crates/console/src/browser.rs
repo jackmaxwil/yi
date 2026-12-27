@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use yi_browser::{Browser, BrowserEngine, Update};
 use yi_tui::colors::Theme;
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind as CdpMouse};
+use yi_types::cdp::{KeyInput, MouseButton, MouseInput, MouseKind as CdpMouse};
 
 use crate::app::{App, MouseKind};
 use crate::layout::PaneId;
@@ -242,6 +242,10 @@ pub struct BrowserPane {
     scale: u32,
     clicks: Clicks,
     pressed: bool,
+    /// A picture pane: its own bytes sit in the frame, with no page engine to fail to paint it.
+    still: bool,
+    /// The still picture's pixel size, so its placement fits the pane keeping its aspect ratio.
+    dims: Option<(u32, u32)>,
 }
 
 impl BrowserPane {
@@ -252,6 +256,8 @@ impl BrowserPane {
             url: url.unwrap_or_else(|| "about:blank".to_owned()),
             engine: Engine::Idle,
             frame: None,
+            still: false,
+            dims: None,
             notice: None,
             page: Rect::default(),
             size: (0, 0),
@@ -260,7 +266,6 @@ impl BrowserPane {
             pressed: false,
         }
     }
-
     pub fn view(
         &mut self,
         inner: Rect,
@@ -300,10 +305,32 @@ impl BrowserPane {
         )
     }
 
+    pub fn picture(path: &std::path::Path) -> Self {
+        let mut pane = Self::new(None);
+        pane.editing = None;
+        pane.url = path.display().to_string();
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let data = yi_types::encoding::base64(&bytes);
+                let extension = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let mime = yi_browser::mime(&path.with_extension(&extension));
+                pane.dims = yi_types::image::image_side(mime, &bytes);
+                pane.frame = Some((1, data));
+                pane.still = true;
+            }
+            Err(error) => pane.fail(error.to_string()),
+        }
+        pane
+    }
+
     /// Starts Chrome once the page has a size, follows it, and drains its updates; true when
     /// the pane needs a redraw.
     pub fn pump(&mut self, kitty: bool, cell: (usize, usize), chrome: &mut Chrome) -> bool {
-        if !kitty || self.page.width == 0 || self.page.height == 0 {
+        if self.still || !kitty || self.page.width == 0 || self.page.height == 0 {
             return false;
         }
         let scale = device_scale(cell);
@@ -682,42 +709,29 @@ impl Clicks {
 pub fn key_inputs(key: &KeyEvent) -> Vec<KeyInput> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let modifiers = u8::from(ctrl) * 2 + u8::from(key.modifiers.contains(KeyModifiers::SHIFT)) * 8;
-    let named = |name: &str, vk: u32| (name.to_owned(), None, vk);
-    let (name, text, vk) = match key.code {
+    let name = match key.code {
         KeyCode::Char(c) => {
-            let upper = c.to_ascii_uppercase();
             let typed = c.is_ascii_alphanumeric() || c == ' ';
-            let vk = if typed { u32::from(upper) } else { 0 };
-            (c.to_string(), (!ctrl).then(|| c.to_string()), vk)
+            let vk = u32::from(c.to_ascii_uppercase());
+            let (text, vk) = ((!ctrl).then(|| c.to_string()), if typed { vk } else { 0 });
+            return KeyInput::pair(&c.to_string(), text, vk, modifiers).into();
         }
-        KeyCode::Enter => ("Enter".to_owned(), Some("\r".to_owned()), 13),
-        KeyCode::Backspace => named("Backspace", 8),
-        KeyCode::Tab => named("Tab", 9),
-        KeyCode::Esc => named("Escape", 27),
-        KeyCode::PageUp => named("PageUp", 33),
-        KeyCode::PageDown => named("PageDown", 34),
-        KeyCode::End => named("End", 35),
-        KeyCode::Home => named("Home", 36),
-        KeyCode::Left => named("ArrowLeft", 37),
-        KeyCode::Up => named("ArrowUp", 38),
-        KeyCode::Right => named("ArrowRight", 39),
-        KeyCode::Down => named("ArrowDown", 40),
-        KeyCode::Delete => named("Delete", 46),
+        KeyCode::Enter => "Enter",
+        KeyCode::Backspace => "Backspace",
+        KeyCode::Tab => "Tab",
+        KeyCode::Esc => "Escape",
+        KeyCode::PageUp => "PageUp",
+        KeyCode::PageDown => "PageDown",
+        KeyCode::End => "End",
+        KeyCode::Home => "Home",
+        KeyCode::Left => "ArrowLeft",
+        KeyCode::Up => "ArrowUp",
+        KeyCode::Right => "ArrowRight",
+        KeyCode::Down => "ArrowDown",
+        KeyCode::Delete => "Delete",
         _ => return Vec::new(),
     };
-    let down = KeyInput {
-        kind: KeyKind::KeyDown,
-        key: name,
-        text,
-        windows_virtual_key_code: vk,
-        modifiers,
-    };
-    let up = KeyInput {
-        kind: KeyKind::KeyUp,
-        text: None,
-        ..down.clone()
-    };
-    vec![down, up]
+    KeyInput::named(name, modifiers).map_or_else(Vec::new, Vec::from)
 }
 
 fn frame_ids(pane: PaneId) -> [u32; 2] {
@@ -737,7 +751,9 @@ pub fn place(app: &mut App, out: &mut impl Write) {
             };
             let covered = hits.covered(pane.page);
             if let (Some((seq, png)), false) = (&pane.frame, covered || pane.page.is_empty()) {
-                want.insert(*id, (pane.page, *seq, png.as_str()));
+                let dims = pane.still.then_some(pane.dims).flatten();
+                let rect = fitted(pane.page, dims, crate::chrome::cell_pixels());
+                want.insert(*id, (rect, *seq, png.as_str()));
             }
         }
         if let Some((id, page)) = &app.state.chat_page
@@ -782,9 +798,142 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// The cell rect a picture of `dims` pixels fills inside `page`, its aspect ratio kept and the
+/// rest of the pane left around it; the whole page when its size is unknown.
+pub fn fitted(page: Rect, dims: Option<(u32, u32)>, (cell_w, cell_h): (usize, usize)) -> Rect {
+    let Some((w, h)) = dims else {
+        return page;
+    };
+    if page.is_empty() || w == 0 || h == 0 || cell_w == 0 || cell_h == 0 {
+        return page;
+    }
+    let avail_w = f64::from(page.width) * cell_w as f64;
+    let avail_h = f64::from(page.height) * cell_h as f64;
+    let scale = (avail_w / f64::from(w)).min(avail_h / f64::from(h));
+    let cols = ((f64::from(w) * scale) / cell_w as f64)
+        .round()
+        .clamp(1.0, f64::from(page.width)) as u16;
+    let rows = ((f64::from(h) * scale) / cell_h as f64)
+        .round()
+        .clamp(1.0, f64::from(page.height)) as u16;
+    Rect {
+        x: page.x + (page.width.saturating_sub(cols)) / 2,
+        y: page.y + (page.height.saturating_sub(rows)) / 2,
+        width: cols,
+        height: rows,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_pane_carries_the_files_own_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-picture-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let shot = dir.join("shot.png");
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        std::fs::write(&shot, &png)?;
+        let pane = BrowserPane::picture(&shot);
+        assert_eq!(pane.url, shot.display().to_string());
+        assert!(pane.editing.is_none());
+        let (_, frame) = pane.frame.as_ref().ok_or("a frame")?;
+        assert_eq!(frame, &yi_types::encoding::base64(&png));
+        assert!(pane.still);
+        assert!(matches!(pane.engine, Engine::Idle));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Dies with a picture stretched to fill its pane (filling both sides regardless of its
+    /// own shape) or placed off-centre: the rect keeps the image's aspect ratio inside the
+    /// pane's width and height, and shrinks when the pane does.
+    #[test]
+    fn a_picture_pane_fits_its_image_to_the_pane_keeping_its_aspect_ratio() {
+        let cell = (10, 20);
+        let page = Rect::new(0, 1, 40, 20);
+        assert_eq!(
+            fitted(page, Some((400, 100)), cell),
+            Rect::new(0, 8, 40, 5),
+            "a wide image on a wide page keeps its 4:1 shape, centred vertically"
+        );
+        let narrow = Rect::new(2, 3, 20, 20);
+        assert_eq!(
+            fitted(narrow, Some((400, 100)), cell),
+            Rect::new(2, 11, 20, 3),
+            "narrower pane: the same picture resizes"
+        );
+        let tall = Rect::new(0, 1, 20, 20);
+        assert_eq!(
+            fitted(tall, Some((100, 400)), cell),
+            Rect::new(5, 1, 10, 20),
+            "a tall image fits the page's height and is centred"
+        );
+        assert_eq!(
+            fitted(page, None, cell),
+            page,
+            "an unknown size keeps the whole page"
+        );
+    }
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        bytes.extend(b"IHDR");
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes.extend([8, 6, 0, 0, 0, 0]);
+        bytes
+    }
+
+    /// Dies with a picture placed over the whole pane rect: the placement rect is the fitted
+    /// one, so it follows the pane's width and height at the image's own aspect ratio.
+    #[test]
+    fn a_picture_is_placed_at_its_fitted_rect() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-picture-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let shot = dir.join("wide.png");
+        std::fs::write(&shot, png_header(400, 100))?;
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let pane = app.state.focused_pane_id().ok_or("a pane")?;
+        let mut browser = BrowserPane::picture(&shot);
+        browser.page = Rect::new(2, 3, 40, 20);
+        let expect = fitted(browser.page, Some((400, 100)), crate::chrome::cell_pixels());
+        if let Some(slot) = app.state.panes.get_mut(&pane) {
+            slot.content = PaneContent::Browser(Box::new(browser));
+        }
+        app.hits = Some(crate::render::Hits {
+            panes: vec![(pane, Rect::new(0, 0, 50, 30))],
+            ..crate::render::Hits::default()
+        });
+        let mut out = Vec::new();
+        place(&mut app, &mut out);
+        let placed = String::from_utf8_lossy(&out).into_owned();
+        assert!(
+            placed.contains(&format!(",c={},r={}", expect.width, expect.height)),
+            "the placement rect is the fitted one: {placed:?}"
+        );
+        assert!(
+            placed.contains(&format!("\u{1b}[{};{}H", expect.y + 1, expect.x + 1)),
+            "the placement starts at the fitted corner: {placed:?}"
+        );
+        let smaller = Rect::new(2, 3, 20, 20);
+        let refit = fitted(smaller, Some((400, 100)), crate::chrome::cell_pixels());
+        if let Some(PaneContent::Browser(browser)) =
+            app.state.panes.get_mut(&pane).map(|p| &mut p.content)
+        {
+            browser.page = smaller;
+        }
+        out.clear();
+        place(&mut app, &mut out);
+        let resized = String::from_utf8_lossy(&out).into_owned();
+        assert!(
+            resized.contains(&format!(",c={},r={}", refit.width, refit.height)),
+            "a resized pane refits the picture: {resized:?}"
+        );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 
     /// Dies with a linked picture drawn as its bytes rather than fitted into its rows, typed as
     /// the wrong image, or a linked page wrapped as a picture instead of run as itself.
@@ -803,7 +952,7 @@ mod tests {
             html.contains(&data) && html.contains("max-width:100%"),
             "{html:.80}"
         );
-        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yi-picture-linked-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let page = dir.join("report.HTML");
         std::fs::write(&page, "<h1>made by the model</h1>")?;

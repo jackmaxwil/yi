@@ -21,7 +21,8 @@ use yd_core::row::{Dot, Row, Value};
 
 pub use yd_core::feed::CONTAINERS as FEED;
 
-/// Where the `docker` binary may be; the first that exists is used, never a shell lookup.
+/// Where the `docker` binary may be; the first that exists is used, never a shell lookup. The host
+/// keeps the same list in `crates/runtime/src/fetch/host.rs` (separate workspaces).
 const BINS: &[&str] = &[
     "/usr/local/bin/docker",
     "/opt/homebrew/bin/docker",

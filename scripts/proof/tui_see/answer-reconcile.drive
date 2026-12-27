@@ -1,0 +1,4 @@
+#! solo --size 100x34 --seed scripts/proof/tui_see/answer-reconcile.seed.jsonl
+wait-frame 5000 356
+snap corrected
+quit

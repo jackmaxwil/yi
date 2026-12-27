@@ -13,7 +13,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn scoped(project: &Path) -> Result<PermissionBroker, Box<dyn Error>> {
     let broker = PermissionBroker::new(
-        PermissionMode::Yolo,
+        PermissionMode::Auto,
         project.to_path_buf(),
         Vec::new(),
         None,
@@ -121,7 +121,7 @@ fn a_scope_is_listed_but_never_written_to_the_session_ledger() -> TestResult {
     let scratch = Scratch::new("yi-write-scope-ledger")?;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let broker = PermissionBroker::new(
-        PermissionMode::Yolo,
+        PermissionMode::Auto,
         scratch.to_path_buf(),
         Vec::new(),
         None,

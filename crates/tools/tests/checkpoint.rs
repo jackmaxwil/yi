@@ -32,6 +32,108 @@ fn undo_restores_and_removes_non_ascii_paths() -> TestResult {
     Ok(())
 }
 
+mod preview {
+    use super::*;
+    use yi_tools::{Change, ChangeKind, Checkpoints, TreeId};
+
+    struct Fixture {
+        _root: Scratch,
+        project: std::path::PathBuf,
+        checkpoints: Checkpoints,
+        start: TreeId,
+        end: TreeId,
+    }
+
+    /// One turn that changed a file, added one and deleted one, then a hand edit after it ended.
+    fn fixture() -> TestResult2<Fixture> {
+        let root = Scratch::new("yi-checkpoint-preview")?;
+        let project = root.join("project");
+        fs::create_dir_all(&project)?;
+        for (name, body) in [
+            ("restored.txt", "v1\n"),
+            ("gone.txt", "g1\n"),
+            ("kept.txt", "k1\n"),
+        ] {
+            fs::write(project.join(name), body)?;
+        }
+        let checkpoints = Checkpoints::open(&root.join("store"), &project)?;
+        let start = checkpoints.capture()?;
+        fs::write(project.join("restored.txt"), "v2\n")?;
+        fs::write(project.join("added.txt"), "a1\n")?;
+        fs::remove_file(project.join("gone.txt"))?;
+        fs::write(project.join("kept.txt"), "k2\n")?;
+        let end = checkpoints.capture()?;
+        fs::write(project.join("kept.txt"), "k3\n")?;
+        Ok(Fixture {
+            _root: root,
+            project,
+            checkpoints,
+            start,
+            end,
+        })
+    }
+
+    type TestResult2<T> = Result<T, Box<dyn std::error::Error>>;
+
+    fn named(changes: &[Change]) -> Vec<(String, ChangeKind)> {
+        let mut named: Vec<(String, ChangeKind)> = changes
+            .iter()
+            .map(|change| (change.path.display().to_string(), change.kind))
+            .collect();
+        named.sort_by(|left, right| left.0.cmp(&right.0));
+        named
+    }
+
+    fn read(fixture: &Fixture, file: &str) -> Option<String> {
+        fs::read_to_string(fixture.project.join(file)).ok()
+    }
+
+    /// Dies with a preview that promises a path the act leaves alone, or writes one: the picker's
+    /// whole promise is that the two are the same list.
+    #[test]
+    fn a_preview_names_exactly_what_a_restore_moves() -> TestResult {
+        let fixture = fixture()?;
+        let preview = fixture
+            .checkpoints
+            .plan(&fixture.start, Some(&fixture.end))?;
+        assert_eq!(
+            read(&fixture, "restored.txt").as_deref(),
+            Some("v2\n"),
+            "the preview wrote the work tree"
+        );
+        assert!(fixture.project.join("added.txt").exists());
+        assert!(!fixture.project.join("gone.txt").exists());
+        let acted = fixture
+            .checkpoints
+            .restore(&fixture.start, Some(&fixture.end))?;
+        assert_eq!(named(&preview), named(&acted));
+        Ok(())
+    }
+
+    /// Dies with a preview that reports a hand-edited path as moved: the act would then be read as
+    /// safe for a file it keeps, which is D248's rule seen from the preview side.
+    #[test]
+    fn a_path_changed_after_the_turn_is_previewed_as_kept_and_the_file_is_left_alone() -> TestResult
+    {
+        let fixture = fixture()?;
+        let preview = fixture
+            .checkpoints
+            .plan(&fixture.start, Some(&fixture.end))?;
+        assert!(
+            named(&preview).contains(&("kept.txt".to_owned(), ChangeKind::Kept)),
+            "{preview:?}"
+        );
+        fixture
+            .checkpoints
+            .restore(&fixture.start, Some(&fixture.end))?;
+        assert_eq!(read(&fixture, "kept.txt").as_deref(), Some("k3\n"));
+        assert_eq!(read(&fixture, "restored.txt").as_deref(), Some("v1\n"));
+        assert_eq!(read(&fixture, "gone.txt").as_deref(), Some("g1\n"));
+        assert!(!fixture.project.join("added.txt").exists());
+        Ok(())
+    }
+}
+
 #[test]
 fn a_capture_leaves_the_callers_git_index_untouched() -> TestResult {
     let foreign = std::env::var_os("GIT_INDEX_FILE")
@@ -233,15 +335,25 @@ mod deadline {
     /// A git ahead of the real one on PATH, slow only for `add`. nextest gives each test its own
     /// process, so it reaches no other test.
     fn slow_add(dir: &Scratch) -> Result<(), Box<dyn Error>> {
+        let marker = dir.join("slow");
+        shimmed(
+            dir,
+            &format!(
+                "if [ -e '{}' ]; then case \"$*\" in *' add '*) touch \"$GIT_INDEX_FILE.lock\"; sleep 30;; esac; fi",
+                marker.display()
+            ),
+        )
+    }
+
+    /// `before` runs ahead of every git, with the real one in `$real` and git's own arguments.
+    fn shimmed(dir: &Scratch, before: &str) -> Result<(), Box<dyn Error>> {
         use std::os::unix::fs::PermissionsExt;
         let path = std::env::var_os("PATH").ok_or("no PATH")?;
         let real = (std::env::split_paths(&path).map(|dir| dir.join("git")))
             .find(|candidate| candidate.is_file())
             .ok_or("no git on PATH")?;
-        let marker = dir.join("slow");
         let body = format!(
-            "#!/bin/sh\nif [ -e '{}' ]; then case \"$*\" in *' add '*) touch \"$GIT_INDEX_FILE.lock\"; sleep 30;; esac; fi\nexec '{}' \"$@\"\n",
-            marker.display(),
+            "#!/bin/sh\nreal='{}'\n{before}\nexec \"$real\" \"$@\"\n",
             real.display()
         );
         let shim = dir.join("git");
@@ -385,4 +497,88 @@ mod deadline {
         assert_eq!(bound, checkpoints.capture()?);
         Ok(())
     }
+
+    /// Dies with the drop refused once a journal grew past what was staged, and with the tree
+    /// read from the index a turn's own capture stages into, which puts the plan store back.
+    #[test]
+    fn a_turn_capture_between_the_drop_and_the_tree_puts_nothing_back() -> Result<(), Box<dyn Error>>
+    {
+        let (root, shim) = (
+            Scratch::new("yi-capture-excluding")?,
+            Scratch::new("yi-capture-shim4")?,
+        );
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".yi/plans"))?;
+        std::fs::write(project.join("a.txt"), "a\n")?;
+        let bare = Checkpoints::open(&root.join("bare"), &project)?.capture()?;
+        let ops = project.join(".yi/plans/ops.jsonl");
+        std::fs::write(&ops, "init\n")?;
+        let store = root.join("store");
+        let checkpoints = Checkpoints::open(&store, &project)?;
+        assert_ne!(checkpoints.capture()?, bare, "a turn's tree has the plans");
+        let repo = store_dir(&store)?;
+        let shared = repo.join(index_name(&repo)?);
+        shimmed(
+            &shim,
+            &format!(
+                "case \"$*\" in *' rm '*) echo grew >> '{}'; \"$real\" \"$@\" || exit; \
+                 GIT_INDEX_FILE='{}' exec \"$real\" --git-dir '{}' --work-tree . add --all -- . ;; esac",
+                ops.display(),
+                shared.display(),
+                repo.display()
+            ),
+        )?;
+        let tree = checkpoints.capture_excluding(&[std::path::Path::new(".yi/plans")])?;
+        assert_eq!(tree, bare, "the plan store came back into the tree");
+        assert!(std::fs::read_to_string(&ops)?.contains("grew"));
+        let indexes = (std::fs::read_dir(&repo)?.flatten())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("index-"));
+        assert_eq!(indexes.count(), 1, "the capture's own index is gone");
+        Ok(())
+    }
+}
+
+/// Dies with a person's save waiting out a snapshot of the whole project.
+#[test]
+fn a_kept_file_waits_for_no_capture() -> TestResult {
+    let root = Scratch::new("yi-checkpoint-keep")?;
+    let project = root.join("project");
+    fs::create_dir_all(&project)?;
+    // Bytes that do not compress, so the capture is at it far longer than a few git calls.
+    let mut seed = 1_u32;
+    let noise = (0..96 << 20).map(|_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed.to_le_bytes()[3]
+    });
+    fs::write(project.join("big.bin"), noise.collect::<Vec<u8>>())?;
+    let shadow = root.join("shadow");
+    let store = yi_tools::Checkpoints::open(&shadow, &project)?;
+    let locked = || {
+        let stores = fs::read_dir(&shadow).into_iter().flatten().flatten();
+        let mut files = stores
+            .flat_map(|store| fs::read_dir(store.path()))
+            .flatten();
+        files
+            .any(|file| file.is_ok_and(|file| file.path().extension().is_some_and(|e| e == "lock")))
+    };
+    std::thread::scope(|scope| -> TestResult {
+        let capture = scope.spawn(|| store.capture().is_ok());
+        while !locked() && !capture.is_finished() {
+            std::thread::yield_now();
+        }
+        let kept = store.keep("src/日本.rs", b"mine\n")?;
+        assert!(locked(), "the save was kept only once the capture was done");
+        let name = store.spelled("src/cafe\u{301}.rs");
+        assert!(
+            locked(),
+            "{name} was spelled only once the capture was done"
+        );
+        assert_eq!(store.show(&kept, "src/日本.rs")?, "mine\n");
+        assert!(
+            store.show(&kept, "big.bin").is_err(),
+            "it holds that file alone"
+        );
+        assert!(capture.join().is_ok_and(|done| done));
+        Ok(())
+    })
 }

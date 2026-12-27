@@ -728,6 +728,7 @@ fn a_thoughts_row_leads_the_call_under_it() -> TestResult {
 #[test]
 fn a_pressed_card_opens_whole_where_it_stands_and_folds_back() -> TestResult {
     let mut app = app();
+    let (tx, _rx) = yi_tui::app::command_channel();
     app.commit_cell(&tool("t", 9));
     let mut scroll = 0;
     let shows = |app: &mut App, scroll: &mut usize| {
@@ -736,18 +737,112 @@ fn a_pressed_card_opens_whole_where_it_stands_and_folds_back() -> TestResult {
     };
     let (whole, rows) = shows(&mut app, &mut scroll);
     assert!(!whole, "the card is cut to its budget: {rows:#?}");
-    let y = (0u16..).zip(&rows).find(|(_, row)| row.contains("out t 0"));
-    let cell = y
-        .and_then(|(y, _)| app.pane_row(y).flatten())
-        .map(|row| row.0);
-    app.toggle_open(cell.ok_or("no cell under the card's row")?);
+    let y = (0u16..)
+        .zip(&rows)
+        .find(|(_, row)| row.contains("out t 0"))
+        .map(|(y, _)| y)
+        .ok_or("no card row was drawn")?;
+    press(&mut app, &tx, 3, y);
     let (whole, rows) = shows(&mut app, &mut scroll);
     assert!(
         whole && !rows.iter().any(|row| row.contains("more lines")),
         "{rows:#?}"
     );
-    app.toggle_open(cell.ok_or("no cell under the card's row")?);
+    press(&mut app, &tx, 3, y);
     let (whole, rows) = shows(&mut app, &mut scroll);
     assert!(!whole, "a second press folds it: {rows:#?}");
+    Ok(())
+}
+
+/// Dies when a row a press can open has no hover state: nothing on screen says the result
+/// under the pointer is a target, so a reader has no way to learn the click exists.
+#[test]
+fn a_hovered_result_row_lights_across_the_pane() -> TestResult {
+    let mut app = app();
+    app.commit_cell(&tool("h", 9));
+    let mut scroll = 0;
+    let (rows, _) = paint(&mut app, &mut scroll);
+    let y = (0u16..)
+        .zip(&rows)
+        .find(|(_, row)| row.contains("out h 0"))
+        .map(|(y, _)| y)
+        .ok_or("no card row was drawn")?;
+    let ground = |buffer: &Buffer, y: u16| {
+        (0..AREA.right())
+            .map(|x| buffer.cell((x, y)).map(|cell| cell.bg))
+            .collect::<Vec<_>>()
+    };
+    let mut plain = Buffer::empty(Rect::new(0, 0, AREA.right(), AREA.bottom()));
+    yi_tui::render::paint_pane(&mut app, None, &mut plain, AREA, &mut scroll);
+    let before = ground(&plain, y);
+    assert!(app.hover_at(Some((3, y))), "the pointer moved onto the row");
+    let mut lit = Buffer::empty(Rect::new(0, 0, AREA.right(), AREA.bottom()));
+    yi_tui::render::paint_pane(&mut app, None, &mut lit, AREA, &mut scroll);
+    let after = ground(&lit, y);
+    let want = after.first().copied().flatten();
+    assert!(want.is_some(), "no cell was drawn on row {y}: {rows:#?}");
+    assert!(
+        after.iter().all(|bg| *bg == want),
+        "the whole row lights: {before:?} -> {after:?}"
+    );
+    assert!(
+        after != before,
+        "the hovered row differs from its plain paint: {before:?}"
+    );
+    Ok(())
+}
+
+fn offer_card() -> Cell {
+    Cell::Tool(ToolCell {
+        name: "offer".to_owned(),
+        call_id: "o1".to_owned(),
+        status: ToolStatus::Done,
+        summary: ToolCell::summary_of("offer", "next"),
+        digest: None,
+        preview: Vec::new(),
+        elapsed_ms: 0,
+        calls: 1,
+        details: serde_json::json!({"offers": [
+            {"title": "Fix the flaky test", "prompt": "Fix it", "why": "It fails"}
+        ]}),
+        pictures: Vec::new(),
+    })
+}
+
+fn press(app: &mut App, tx: &yi_tui::app::CommandSender, column: u16, row: u16) {
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    yi_tui::input::handle_terminal_event(
+        app,
+        tx,
+        CtEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+}
+
+/// Dies with a card whose rows draw but never hit-test: the click on an offer row sends the
+/// choice, and a click anywhere else sends nothing.
+#[test]
+fn a_press_on_an_offer_row_sends_the_choice_and_a_press_elsewhere_sends_nothing() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = yi_tui::app::command_channel();
+    app.commit_cell(&offer_card());
+    let mut scroll = 0;
+    let _ = paint_in(&mut app, AREA, &mut scroll);
+    let hits = app.chat_hits();
+    let (rect, _) = hits.offers.first().ok_or("no offer row was drawn")?;
+    press(&mut app, &tx, rect.x, rect.y.saturating_add(8));
+    assert!(rx.try_recv().is_err(), "a press off the row sent a command");
+    press(&mut app, &tx, rect.x, rect.y);
+    let sent = rx
+        .try_recv()
+        .map_err(|_| "the press on the row sent nothing")?;
+    let yi_tui::Command::Prompt(text) = sent else {
+        return Err("the press did not prompt".into());
+    };
+    assert!(text.contains("Fix the flaky test"), "{text}");
     Ok(())
 }

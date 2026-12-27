@@ -23,8 +23,8 @@ use super::pointer::{CodeEvent, Token};
 use super::rows::{Lines, Row, line_key, line_of, row_at, row_count};
 use super::state::{self, Hear, Pointer};
 use crate::pane::Scene;
-use crate::theme::look::{CODE, CODE_LINE, colour};
-use crate::theme::scale::{BREAKPOINT, CODE_INLAY, CODE_VALUE};
+use crate::theme::look::{CODE, colour};
+use crate::theme::scale::{BREAKPOINT, CODE_INLAY, CODE_VALUE, code_line};
 use crate::win::{Hub, Win};
 
 #[cfg(test)]
@@ -125,7 +125,7 @@ impl Look {
         }
     }
 
-    fn tone(&self, tone: Tone) -> Color {
+    pub(super) fn tone(&self, tone: Tone) -> Color {
         match tone {
             Tone::Fg => self.fg,
             Tone::Dim => self.dim,
@@ -151,13 +151,14 @@ struct Geometry {
     /// Where a line's text starts across its row.
     code_x: f32,
     line_h: f32,
+    face: TextStyle,
 }
 
 impl Geometry {
-    fn of(doc: &Doc, gutter: Gutter, line_h: f32) -> Geometry {
+    fn of(doc: &Doc, gutter: Gutter, face: TextStyle) -> Geometry {
         let cell = |style: TextStyle| rune::text::advance("0000000000000000", style) / 16.0;
         let adv = Advance {
-            code: cell(CODE_LINE),
+            code: cell(face),
             hint: cell(HINT),
         };
         let digits = doc.lines().checked_ilog10().unwrap_or(0).saturating_add(1);
@@ -170,7 +171,8 @@ impl Geometry {
             marks_w,
             digits_w,
             code_x: marks_w + NUMBER_W.max(digits_w + 2.0) + sign_w,
-            line_h,
+            line_h: face.line_px(),
+            face,
         }
     }
 
@@ -194,6 +196,9 @@ impl Geometry {
 /// Who hears which lines the viewport holds.
 type Seen = Rc<dyn Fn(&mut Win, Lines)>;
 
+/// Who hears a press on the code that follows no name: the line, and the byte of it nearest.
+type Place = Rc<dyn Fn(&mut Win, LineNo, usize, &mut Tx)>;
+
 struct Slot {
     name: String,
     build: Rc<dyn Fn(&Hub) -> El>,
@@ -210,6 +215,7 @@ pub struct CodeView {
     after: Vec<usize>,
     hear: Hear,
     seen: Seen,
+    place: Option<Place>,
     look: Look,
     gutter: Gutter,
     geo: Geometry,
@@ -223,7 +229,7 @@ impl CodeView {
         let gutter = Gutter::default();
         CodeView {
             key: key.into(),
-            geo: Geometry::of(&doc, gutter, tokens.line),
+            geo: Geometry::of(&doc, gutter, code_line(tokens)),
             doc,
             colours,
             marks: Rc::default(),
@@ -231,6 +237,7 @@ impl CodeView {
             after: Vec::new(),
             hear: Rc::new(|_, _, _| {}),
             seen: Rc::new(|_, _| {}),
+            place: None,
             look: Look::of(tokens),
             gutter,
             stamp: 0,
@@ -244,7 +251,7 @@ impl CodeView {
     }
 
     pub fn gutter(mut self, gutter: Gutter) -> CodeView {
-        self.geo = Geometry::of(&self.doc, gutter, self.geo.line_h);
+        self.geo = Geometry::of(&self.doc, gutter, self.geo.face);
         self.gutter = gutter;
         self
     }
@@ -252,6 +259,12 @@ impl CodeView {
     /// Hears the surface: hovers, presses and the selection.
     pub fn on_event(mut self, f: impl Fn(&mut Win, CodeEvent, &mut Tx) + 'static) -> CodeView {
         self.hear = Rc::new(f);
+        self
+    }
+
+    /// Hears a plain press on the code, on a word or past a line's end: where typing would begin.
+    pub fn on_place(mut self, f: impl Fn(&mut Win, LineNo, usize, &mut Tx) + 'static) -> CodeView {
+        self.place = Some(Rc::new(f));
         self
     }
 
@@ -409,7 +422,7 @@ impl CodeView {
         let key = line_key(&self.key, no);
         let none = LineMarks::default();
         let marks = self.marks.line(no).unwrap_or(&none);
-        let face = CODE_LINE.lh(g.line_h);
+        let face = g.face;
         let number = text(no.get().to_string())
             .font(face)
             .color(l.faint)
@@ -419,7 +432,7 @@ impl CodeView {
             .ml(g.marks_w)
             .mr(g.code_x - g.marks_w - g.digits_w);
         let shown = self.shown(no);
-        let end = shown.x_of(shown.text().len(), g.adv, |at| measured(&shown, at));
+        let end = shown.x_of(shown.text().len(), g.adv, |at| measured(&shown, at, g.face));
         let mut line = row()
             .w_full()
             .h(g.line_h)
@@ -495,7 +508,7 @@ impl CodeView {
                 state::leave(win, &left.key, no, &left.hear, tx);
             }
         })
-        .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| pressed.press(win, no, tx))
+        .on_background_press(move |win: &mut Win, tx: &mut Tx| pressed.press(win, no, tx))
         .on_secondary_press_local(move |win: &mut Win, p: PointerEvent, tx: &mut Tx| {
             let event = CodeEvent::SecondaryPress {
                 line: no,
@@ -520,7 +533,7 @@ impl CodeView {
         let (l, g) = (&self.look, &self.geo);
         let source = self.doc.line(no).unwrap_or("");
         let place = |cols: Cols| shown.drawn(source, cols.within(source)?);
-        let x = |at: usize| shown.x_of(at, g.adv, |at| measured(shown, at));
+        let x = |at: usize| shown.x_of(at, g.adv, |at| measured(shown, at, g.face));
         let lit = l.context.alpha(0.2);
 
         let toks = self.colours.get().map_or(&[][..], |c| c.line(no)).iter();
@@ -564,7 +577,7 @@ impl CodeView {
         }
 
         let mut code = rich(shown.text(), spans)
-            .font(CODE_LINE.lh(g.line_h))
+            .font(g.face)
             .color(l.fg)
             .truncate_fade_width(0.0)
             .grow(1.0)
@@ -589,8 +602,16 @@ impl CodeView {
     /// Where the pointer is, `x` points along the row of `line`.
     fn pointer(&self, line: LineNo, x: f32) -> Pointer {
         let gutter = x < self.geo.code_x;
+        let source = self.doc.line(line).unwrap_or("");
+        let shown = self.shown(line);
+        let on = shown.at_x(x - self.geo.code_x, self.geo.adv, |at| {
+            measured(&shown, at, self.geo.face)
+        });
         Pointer {
             line,
+            col: on
+                .and_then(|at| shown.to_source(at))
+                .unwrap_or(source.len()),
             token: (!gutter)
                 .then(|| self.token_at(line, x - self.geo.code_x))
                 .flatten(),
@@ -615,13 +636,19 @@ impl CodeView {
         if let Some(event) = event {
             (self.hear)(win, event, tx);
         }
+        let plain = |at: &Pointer| !at.gutter && !at.token.is_some_and(|token| token.follows);
+        if let (Some(at), Some(place)) = (seen.filter(plain), &self.place)
+            && !tx.mods().cmd
+        {
+            place(win, line, at.col, tx);
+        }
     }
 
     /// The token `x` points along the text of `line`: a name to follow, else the word there.
     fn token_at(&self, line: LineNo, x: f32) -> Option<Token> {
         let source = self.doc.line(line)?;
         let shown = self.shown(line);
-        let at = shown.at_x(x, self.geo.adv, |at| measured(&shown, at))?;
+        let at = shown.at_x(x, self.geo.adv, |at| measured(&shown, at, self.geo.face))?;
         let col = shown.to_source(at)?;
         let follows = self
             .marks
@@ -679,7 +706,7 @@ fn shown(doc: &Doc, marks: &Marks, line: LineNo) -> Shown {
 
 /// How far along a line drawn byte `at` starts, from the shaper: for a line whose characters
 /// are not all one cell wide.
-fn measured(shown: &Shown, at: usize) -> f32 {
+fn measured(shown: &Shown, at: usize, face: TextStyle) -> f32 {
     let Some(before) = shown.text().get(..at) else {
         return 0.0;
     };
@@ -690,7 +717,7 @@ fn measured(shown: &Shown, at: usize) -> f32 {
     let sizes: Vec<Span> = hints
         .map(|(put, _)| Span::new(put.start, put.end.min(at)).size(HINT_SIZE))
         .collect();
-    rune::text::measure(before, &sizes, CODE_LINE, None).0
+    rune::text::measure(before, &sizes, face, None).0
 }
 
 /// The line a selected text belongs to and the bytes of it that are selected, as drawn.

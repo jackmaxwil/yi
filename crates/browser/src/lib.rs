@@ -4,6 +4,8 @@
 //! The page engine for the browser pane: Moli, or a Chrome or Chromium, driven by CDP over
 //! `--remote-debugging-pipe`, frames as base64 PNG.
 
+mod ask;
+mod gate;
 mod origin;
 mod router;
 mod trace_sink;
@@ -14,6 +16,8 @@ pub use origin::{
 
 pub use trace_sink::install_from_env;
 
+pub use ask::MAX_ELEMENTS;
+pub use gate::Allow;
 pub use router::{Router, Update};
 
 use std::ffi::{OsStr, OsString};
@@ -23,6 +27,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
 use yi_types::cdp::CdpMessage;
@@ -61,9 +66,11 @@ fn no_sandbox(root: bool, chrome: &Path, pinned: Option<&Path>) -> bool {
 }
 
 /// `--layout` builds the frames a screencast sends; without it Moli paints nothing.
-const MOLI_FLAGS: [&str; 5] = [
+/// Incident: without `--resource` Moli fetches no image, font, audio or video, and an `<img>` still fires `load` at 0x0.
+const MOLI_FLAGS: [&str; 6] = [
     "serve",
     "--layout",
+    "--resource",
     "--remote-debugging-pipe",
     "--screencast-interval-ms",
     "100",
@@ -232,7 +239,14 @@ pub struct Browser {
     outbox: Option<SyncSender<Vec<u8>>>,
     profile: PathBuf,
     origins: Vec<(PathBuf, Origin)>,
+    gate: std::sync::Arc<gate::Gate>,
+    /// When the last frame came that the engine drew at one pixel a point.
+    soft: Option<Instant>,
 }
+
+/// Incident: Moli's screencast is one pixel a point whatever the page's scale, so words were
+/// blurred on every sharper screen; a page this long unchanged is drawn once more, sharp.
+const SETTLED: Duration = Duration::from_millis(200);
 
 /// Files a page keeps served at once; the oldest stops when another is opened.
 const ORIGINS: usize = 4;
@@ -345,8 +359,10 @@ impl Browser {
             return Err(std::io::Error::other("Chrome's pipe was not opened"));
         };
         let (frames, inbox) = sync_channel(64);
-        std::thread::spawn(move || read_frames(stdout, &frames));
         let (outbox, commands) = sync_channel::<Vec<u8>>(256);
+        let gate = std::sync::Arc::new(gate::Gate::default());
+        let (judging, answers) = (std::sync::Arc::clone(&gate), outbox.clone());
+        std::thread::spawn(move || read_frames(stdout, &frames, &judging, &answers));
         std::thread::spawn(move || {
             for bytes in commands {
                 if stdin
@@ -368,7 +384,22 @@ impl Browser {
             outbox: Some(outbox),
             profile: profile.to_owned(),
             origins,
+            gate,
+            soft: None,
         })
+    }
+
+    /// Pauses every request the page makes until `allow` judges its address; one it refuses, or
+    /// one that cannot be judged, never leaves. Call before the page attaches.
+    pub fn gate(&mut self, allow: Allow) {
+        self.gate.set(allow);
+        self.router.gate();
+    }
+
+    /// Requests the gate refused since the last look.
+    #[must_use]
+    pub fn blocked(&self) -> u64 {
+        self.gate.blocked()
     }
 
     /// Opens `url` in the page; a `file://` one under Moli through its file's origin.
@@ -381,10 +412,21 @@ impl Browser {
         let mut updates = Vec::new();
         while let Ok(message) = self.inbox.try_recv() {
             match message {
-                Inbound::Message(message) => updates.extend(self.router.feed(*message)),
+                Inbound::Message(message) => {
+                    if self.engine == BrowserEngine::Moli
+                        && message.method.as_deref() == Some("Page.screencastFrame")
+                    {
+                        self.soft = Some(Instant::now());
+                    }
+                    updates.extend(self.router.feed(*message));
+                }
                 Inbound::Skipped(why) => updates.push(Update::Skipped(why)),
                 Inbound::Closed(why) => updates.push(Update::Failed(why)),
             }
+        }
+        if self.soft.is_some_and(|at| at.elapsed() >= SETTLED) {
+            self.soft = None;
+            self.router.still();
         }
         for command in self.router.take() {
             let mut bytes = serde_json::to_vec(&command).unwrap_or_default();
@@ -413,7 +455,14 @@ impl Drop for Browser {
     }
 }
 
-fn read_frames(stdout: impl Read, frames: &SyncSender<Inbound>) {
+/// Reads the engine's pipe. A paused request is answered here and now through `answers`, on
+/// this thread and without waiting for room: a reader that waited on the writer could stop both.
+fn read_frames(
+    stdout: impl Read,
+    frames: &SyncSender<Inbound>,
+    gate: &gate::Gate,
+    answers: &SyncSender<Vec<u8>>,
+) {
     let mut reader = BufReader::new(stdout);
     loop {
         let mut frame = Vec::new();
@@ -423,8 +472,16 @@ fn read_frames(stdout: impl Read, frames: &SyncSender<Inbound>) {
             Err(error) => Inbound::Closed(format!("reading Chrome's pipe: {error}")),
             Ok(_) if frame.last() == Some(&0) => {
                 frame.pop();
-                match serde_json::from_slice(&frame) {
-                    Ok(message) => Inbound::Message(Box::new(message)),
+                match serde_json::from_slice::<CdpMessage>(&frame) {
+                    Ok(message) => {
+                        match gate.answer(&message).map(|answer| answers.try_send(answer)) {
+                            Some(Ok(())) => continue,
+                            Some(Err(_)) => {
+                                Inbound::Closed("Chrome stopped reading its pipe".to_owned())
+                            }
+                            None => Inbound::Message(Box::new(message)),
+                        }
+                    }
                     Err(error) => Inbound::Skipped(format!("an unreadable CDP frame: {error}")),
                 }
             }
@@ -513,8 +570,8 @@ mod tests {
         assert!(flags(false).all(|flag| flag != "--no-sandbox"));
     }
 
-    /// Dies with Moli launched on Chrome's flags (no `--layout`, so no frame ever comes), a
-    /// `moli` on PATH preferred to the verified pin, or Chrome's search order disturbed.
+    /// Dies with Moli launched without `--layout` (no frame ever comes) or `--resource` (no
+    /// picture ever draws), a `moli` on PATH preferred to the verified pin, or Chrome's order disturbed.
     #[test]
     fn each_engine_runs_its_own_flags_and_prefers_its_verified_pin() {
         let profile = Path::new("/p");
@@ -524,6 +581,7 @@ mod tests {
             [
                 "serve",
                 "--layout",
+                "--resource",
                 "--remote-debugging-pipe",
                 "--screencast-interval-ms",
                 "100",
@@ -580,7 +638,8 @@ mod tests {
     fn one_unreadable_or_oversized_frame_is_skipped_and_the_next_is_read() {
         let pipe = |bytes: Vec<u8>| {
             let (frames, inbox) = sync_channel(8);
-            read_frames(bytes.as_slice(), &frames);
+            let (answers, _unread) = sync_channel(1);
+            read_frames(bytes.as_slice(), &frames, &gate::Gate::default(), &answers);
             inbox.try_iter().collect::<Vec<_>>()
         };
         let good = br#"{"id":1,"result":{}}"#;
@@ -608,5 +667,22 @@ mod tests {
             ),
             "an oversized frame skipped, the next read"
         );
+    }
+
+    /// Dies with the reader waiting for room to answer a paused request: it would stop reading
+    /// the engine while the engine stops reading it. The page ends instead, with no request let by.
+    #[test]
+    fn a_paused_request_with_no_room_for_its_answer_ends_the_page() {
+        let paused = br#"{"method":"Fetch.requestPaused","params":{"requestId":"r","request":{"url":"https://a.example/"}}}"#;
+        let bytes = [&paused[..], &[0], &paused[..], &[0]].concat();
+        let (frames, inbox) = sync_channel(8);
+        let (answers, _unread) = sync_channel(1);
+        std::thread::spawn(move || {
+            read_frames(bytes.as_slice(), &frames, &gate::Gate::default(), &answers);
+        });
+        let first = inbox.recv_timeout(std::time::Duration::from_secs(5));
+        let ended =
+            matches!(&first, Ok(Inbound::Closed(why)) if why == "Chrome stopped reading its pipe");
+        assert!(ended, "the reader waited, or let the page go on");
     }
 }

@@ -8,7 +8,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{Color, El, Span, TextHighlight, TextStyle, rich};
-use rune_kit::syntax::{Paint, Syntax, builtin};
+use rune_kit::syntax::{Highlighter, Paint, Syntax};
+use yd_core::address::uri::hidden;
 use yd_core::settings::store::value::Json;
 use yd_core::tokens::Tokens;
 
@@ -141,8 +142,11 @@ impl Painted {
             source.push('\n');
         }
         let mut first = 0usize;
-        for (range, paint) in builtin(lang.name(), &source) {
-            let Paint::Kind(kind) = paint else { continue };
+        for (range, paint) in Highlighter::builtin()
+            .highlight(lang.name(), &source)
+            .iter()
+        {
+            let &Paint::Kind(kind) = paint else { continue };
             while at
                 .get(first)
                 .is_some_and(|&(f, _, len)| f.saturating_add(len) < range.start)
@@ -290,8 +294,13 @@ impl Painted {
 
     /// The colour runs as spans, in the theme's code, diff and terminal colours.
     pub fn spans(&self, tokens: &Tokens) -> Vec<Span> {
+        // Incident: every tool row built both tables each view run, uncoloured or not.
+        if self.runs.is_empty() {
+            return Vec::new();
+        }
         let look = Look::of(tokens);
-        let palette = Palette::new(tokens);
+        let term = self.runs.iter().any(|(_, ink)| matches!(ink, Ink::Term(_)));
+        let palette = term.then(|| Palette::new(tokens));
         let run = |(range, ink): &(Range<usize>, Ink)| {
             let span = Span::new(range.start, range.end);
             let paint = |c: Color| Some(span.clone().color(c));
@@ -304,7 +313,7 @@ impl Painted {
                 Ink::File => paint(colour(tokens.string)),
                 Ink::Line => paint(colour(tokens.number)),
                 Ink::Error => paint(look.bad),
-                Ink::Term(c) => palette.rgb(*c).and_then(paint),
+                Ink::Term(c) => palette.as_ref().and_then(|p| p.rgb(*c)).and_then(paint),
             }
         };
         self.runs.iter().filter_map(run).collect()
@@ -369,7 +378,6 @@ fn coloured_len(text: &str) -> usize {
 /// `source` with escape sequences, control and direction characters gone and a tab as four
 /// spaces, and the runs its SGR codes coloured.
 fn clean(source: &str) -> (String, Vec<(Range<usize>, Ink)>) {
-    let bidi = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut out = String::with_capacity(source.len());
     let mut runs = Vec::new();
     let mut ink: Option<(usize, vt100::Color)> = None;
@@ -413,7 +421,7 @@ fn clean(source: &str) -> (String, Vec<(Range<usize>, Ink)>) {
             }
             '\t' => out.push_str("    "),
             '\n' => out.push('\n'),
-            c if c.is_control() || bidi(c) => {}
+            c if c.is_control() || hidden(c) => {}
             c => out.push(c),
         }
     }

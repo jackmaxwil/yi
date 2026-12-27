@@ -157,6 +157,7 @@ pub fn refresh(
     )?;
     let (written, loaded) = catalog(&list, &base, &Catalog::bundled().with_cache(dir))?;
     crate::refresh::write_atomic(&crate::refresh::cache_path(dir, "kimi"), &written)?;
+    Catalog::touch();
     Ok(loaded)
 }
 

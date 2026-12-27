@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,8 @@ use yi_types::schedule::DeliveryMode;
 
 use crate::fetch::FetchLog;
 use crate::goal::DeliverFn;
+use crate::skills::Skill;
+use crate::skills::matching::Matcher;
 
 // Incident: always-on skill bodies were the cost regression; two pointers a message is the budget.
 // It caps skill pointers only: a user's rule is their words, and a typed `$name` a request.
@@ -106,21 +109,29 @@ pub fn discover_armed(cwd: &Path, home: &Path) -> RuleSet {
     set
 }
 
+/// In the order an even match is settled: this repository's skills, Yi's own, then the rest.
 fn skill_rules(cwd: &Path, home: &Path) -> Vec<Result<(RuleDoc, Vec<String>), String>> {
-    crate::skills::discover(cwd, home)
-        .into_iter()
-        .map(|skill| {
-            skill_as_rule(&skill).map_err(|reason| {
-                format!("skill {} skipped as rule: {reason}", skill.path.display())
-            })
-        })
-        .collect()
+    let mut skills = crate::skills::discover(cwd, home);
+    let own = home.join(".yi/skills/yi");
+    skills.sort_by_key(|skill| {
+        let project = crate::ext::is_project_root(&skill.path, cwd, home);
+        (!project, !skill.path.starts_with(&own))
+    });
+    let ready = crate::skills::readiness(home);
+    let compile = |skill: crate::skills::Skill| {
+        skill_as_rule(&skill, ready(&skill))
+            .map_err(|reason| format!("skill {} skipped as rule: {reason}", skill.path.display()))
+    };
+    skills.into_iter().map(compile).collect()
 }
 
 /// Keys that aim a rule at tools drop; only a lost deny is announced, as the model reads notices.
-fn skill_as_rule(skill: &crate::skills::Skill) -> Result<(RuleDoc, Vec<String>), String> {
+/// A skill this install is not `ready` for still answers to its typed `$name`.
+fn skill_as_rule(
+    skill: &crate::skills::Skill,
+    ready: bool,
+) -> Result<(RuleDoc, Vec<String>), String> {
     let mention = format!("${}", skill.name);
-    let body = format!("{SKILL_ADDRESS}{}", skill.name);
     let mut fields = skill.frontmatter.clone();
     fields.remove("scope");
     fields.remove("paths");
@@ -133,26 +144,19 @@ fn skill_as_rule(skill: &crate::skills::Skill) -> Result<(RuleDoc, Vec<String>),
             skill.path.display()
         ));
     }
-    let mut rule = if fields.contains_key("trigger") {
-        fields_to_rule(&skill.path, &fields, &body)?
-    } else {
-        RuleDoc {
-            name: skill.name.clone(),
-            body,
-            path: skill.path.clone(),
-            needles: Vec::new(),
-            scope: RuleScope::Text,
-            gap: RuleGap::AfterTurns(1),
-            mode: RuleMode::Remind,
-            paths: Vec::new(),
-            after: 1,
-        }
+    let mut needles = match ready {
+        true => crate::skills::matching::phrases(&fields),
+        false => Vec::new(),
     };
-    rule.name = skill.name.clone();
-    rule.scope = RuleScope::Text;
-    if !rule.needles.contains(&mention) {
-        rule.needles.push(mention);
-    }
+    needles.push(mention.clone());
+    fields.insert("trigger".to_owned(), mention);
+    let body = format!("{SKILL_ADDRESS}{}", skill.name);
+    let rule = RuleDoc {
+        name: skill.name.clone(),
+        needles,
+        scope: RuleScope::Text,
+        ..fields_to_rule(&skill.path, &fields, &body)?
+    };
     Ok((rule, ignored))
 }
 
@@ -341,14 +345,48 @@ impl FireState {
     }
 }
 
-/// Literal substring matcher: a user's rule reads tool text and prose, a skill only typed input.
+/// Puts a skill's text in front of the model, in the two `skills.routing` modes that ask for it.
+struct SkillLoader {
+    cwd: PathBuf,
+    home: PathBuf,
+    routing: yi_types::config::SkillRouting,
+    deny_read: Vec<PathBuf>,
+}
+
+impl SkillLoader {
+    /// `asked` is a typed `$name`; any other load also needs `auto` and the skill's own marker.
+    fn body(&self, name: &str, asked: bool, found: &OnceCell<Vec<Skill>>) -> Option<String> {
+        use yi_types::config::SkillRouting;
+        if self.routing == SkillRouting::Pointers || !asked && self.routing != SkillRouting::Auto {
+            return None;
+        }
+        let skill = (found
+            .get_or_init(|| crate::skills::discover(&self.cwd, &self.home))
+            .iter())
+        .find(|skill| skill.name == name)?;
+        if yi_tools::walled(&self.deny_read, &skill.path) {
+            return None;
+        }
+        let says = |key: &str| skill.frontmatter.get(key).is_some_and(|v| v == "true");
+        let reviewed = says("auto-load") && !says("disable-model-invocation");
+        if !(asked || reviewed) {
+            return None;
+        }
+        let body = crate::skills::authorized_body(&self.cwd, &self.home, skill).ok()?;
+        let envelope = format!("Loaded skill: {name}\n\n{body}");
+        (envelope.len() <= 8192).then_some(envelope)
+    }
+}
+
 pub struct RuleEngine {
     rules: std::sync::RwLock<Vec<RuleDoc>>,
     state: Mutex<FireState>,
     deliver: Mutex<Option<DeliverFn>>,
     fetch: Mutex<Option<Arc<FetchLog>>>,
-    classifier: Mutex<Option<Arc<crate::classifier::SkillClassifier>>>,
     repeats: Mutex<Option<BTreeMap<String, u32>>>,
+    loader: std::sync::OnceLock<SkillLoader>,
+    matcher: std::sync::OnceLock<Matcher>,
+    claimed: Mutex<BTreeSet<PathBuf>>,
 }
 
 fn matches(rule: &RuleDoc, haystack: &str) -> bool {
@@ -403,21 +441,6 @@ fn skill_name(rule: &RuleDoc) -> Option<&str> {
     rule.body.strip_prefix(SKILL_ADDRESS)
 }
 
-/// ASCII case folds on both sides: a capital at the start of a sentence is the same request.
-fn typed_needle<'a>(rule: &'a RuleDoc, folded: &str) -> Option<&'a str> {
-    rule.needles
-        .iter()
-        .find(|needle| {
-            let needle = needle.to_ascii_lowercase();
-            if needle.strip_prefix('$') == Some(&rule.name.to_ascii_lowercase()) {
-                mentions(folded, &needle)
-            } else {
-                folded.contains(&needle)
-            }
-        })
-        .map(String::as_str)
-}
-
 fn mentions(folded: &str, mention: &str) -> bool {
     folded
         .split(mention)
@@ -425,7 +448,7 @@ fn mentions(folded: &str, mention: &str) -> bool {
         .any(|after| !after.starts_with(name_char))
 }
 
-fn name_char(next: char) -> bool {
+pub(crate) fn name_char(next: char) -> bool {
     next.is_ascii_alphanumeric() || next == '-' || next == '_'
 }
 
@@ -455,9 +478,41 @@ impl RuleEngine {
             state: Mutex::new(FireState::default()),
             deliver: Mutex::new(None),
             fetch: Mutex::new(None),
-            classifier: Mutex::new(None),
             repeats: Mutex::new(None),
+            loader: std::sync::OnceLock::new(),
+            matcher: std::sync::OnceLock::new(),
+            claimed: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    pub fn new_with_skills(
+        rules: Vec<RuleDoc>,
+        cwd: &Path,
+        home: &Path,
+        deny_read: Vec<PathBuf>,
+    ) -> Self {
+        let engine = Self::new(rules);
+        let routing = crate::settings::user_config(home)
+            .and_then(|config| config.skills)
+            .and_then(|skills| skills.routing)
+            .unwrap_or_default();
+        engine.configure_skills(cwd, home, routing, deny_read);
+        engine
+    }
+
+    pub fn configure_skills(
+        &self,
+        cwd: &Path,
+        home: &Path,
+        routing: yi_types::config::SkillRouting,
+        deny_read: Vec<PathBuf>,
+    ) {
+        let _ = self.loader.set(SkillLoader {
+            cwd: cwd.to_path_buf(),
+            home: home.to_path_buf(),
+            routing,
+            deny_read,
+        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -479,15 +534,15 @@ impl RuleEngine {
         }
     }
 
+    pub fn claim(&self, key: &Path) -> bool {
+        self.claimed
+            .lock()
+            .is_ok_and(|mut set| set.insert(key.to_path_buf()))
+    }
+
     pub fn set_deliver(&self, deliver: DeliverFn) {
         if let Ok(mut slot) = self.deliver.lock() {
             *slot = Some(deliver);
-        }
-    }
-
-    pub fn set_classifier(&self, classifier: Arc<crate::classifier::SkillClassifier>) {
-        if let Ok(mut slot) = self.classifier.lock() {
-            *slot = Some(classifier);
         }
     }
 
@@ -501,11 +556,6 @@ impl RuleEngine {
     pub fn rearm(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.rearm();
-        }
-        if let Ok(slot) = self.classifier.lock()
-            && let Some(classifier) = slot.as_ref()
-        {
-            classifier.rearm();
         }
     }
 
@@ -620,10 +670,7 @@ impl RuleEngine {
     }
 
     // Incident: `read` once bypassed FetchLog; `loaded` is the suppress beside the logged skill reads.
-    fn skill_already_loaded(&self, state: &FireState, rule: &RuleDoc) -> bool {
-        let Some(name) = skill_name(rule) else {
-            return false;
-        };
+    fn skill_already_loaded(&self, state: &FireState, name: &str) -> bool {
         if state.loaded.contains(name) {
             return true;
         }
@@ -663,69 +710,89 @@ impl RuleEngine {
         }
     }
 
+    fn matcher(&self) -> &Matcher {
+        self.matcher.get_or_init(|| {
+            let rules = self.snapshot();
+            let skills = rules.iter().filter_map(|rule| {
+                let mention = format!("${}", skill_name(rule)?);
+                let mut phrases = rule.needles.clone();
+                phrases.retain(|needle| *needle != mention);
+                Some((rule.name.as_str(), phrases))
+            });
+            Matcher::new(skills)
+        })
+    }
+
     /// Only a message the user typed points at a skill; the pointers are placed right behind it.
     pub fn observe_user(&self, message: &AgentMessage) -> Vec<AgentMessage> {
         let Some(text) = typed_text(message) else {
             return Vec::new();
         };
+        let text = crate::rewrite::own_words(&text);
         let folded = text.to_ascii_lowercase();
         let rules = self.snapshot();
+        let skills = || rules.iter().filter(|rule| skill_name(rule).is_some());
+        let named =
+            |rule: &RuleDoc| mentions(&folded, &format!("${}", rule.name).to_ascii_lowercase());
+        let hits = self.matcher().hits(&text);
+        let alone = hits.iter().filter(|hit| hit.whole).count() == 1;
+        let matched = hits.iter().filter_map(|hit| {
+            let rule = skills().find(|rule| rule.name == hit.skill && !named(rule))?;
+            Some((rule, Some(hit)))
+        });
+        let calls = (skills().filter(|rule| named(rule)).map(|rule| (rule, None))).chain(matched);
+        let asked = crate::skills::matching::explicit_names(&text);
+        let loader = self.loader.get();
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
         };
-        let mut texts = Vec::new();
-        let classifier = self.classifier.lock().ok().and_then(|slot| slot.clone());
-        let mut pointed: Vec<String> = rules
-            .iter()
-            .filter(|rule| self.skill_already_loaded(&state, rule))
-            .filter_map(skill_name)
-            .map(str::to_owned)
-            .collect();
+        let mut notes = Vec::new();
+        let mut pointers = Vec::new();
         let mut counted = 0_usize;
         let mut dropped = Vec::new();
-        for rule in &rules {
-            let Some(name) = skill_name(rule) else {
-                continue;
-            };
-            let Some(needle) = typed_needle(rule, &folded) else {
-                continue;
-            };
-            let mention = format!("${name}");
-            let named = mentions(&folded, &mention.to_ascii_lowercase());
+        let found = OnceCell::new();
+        for (rule, hit) in calls {
+            let name = rule.name.as_str();
             let evidence = Evidence::skill(rule);
             let n = state.bump(&evidence);
-            if !named && (n < rule.after.max(1) || !state.eligible(rule, &evidence)) {
+            let spent = n < rule.after.max(1) || !state.eligible(rule, &evidence);
+            if (hit.is_some() && spent)
+                || self.skill_already_loaded(&state, name)
+                || loader.is_some_and(|loader| yi_tools::walled(&loader.deny_read, &rule.path))
+            {
                 continue;
             }
-            if self.skill_already_loaded(&state, rule) {
+            let sure = hit.is_none_or(|hit| hit.whole && alone);
+            if sure
+                && (hit.is_some() || asked.contains(name))
+                && let Some(body) =
+                    loader.and_then(|loader| loader.body(name, hit.is_none(), &found))
+            {
+                state.loaded.insert(name.to_owned());
+                notes.push(AgentMessage::host_note("skill", body, yi_session::now_ms()));
                 continue;
             }
-            if !named && classifier.as_ref().is_some_and(|c| c.has_pointed(name)) {
+            // A dropped pointer is not latched, so the next message that matches it delivers.
+            if hit.is_some() && counted >= POINTER_CAP {
+                dropped.push(format!("{SKILL_ADDRESS}{name}"));
                 continue;
             }
-            if !named {
-                // A dropped pointer is not latched, so the next message that matches it delivers.
-                if counted >= POINTER_CAP {
-                    dropped.push(format!("{SKILL_ADDRESS}{name}"));
-                    continue;
-                }
-                if classifier.as_ref().is_some_and(|c| !c.claim(name)) {
-                    continue;
-                }
-                counted += 1;
-            } else if let Some(classifier) = &classifier {
-                classifier.claim(name);
-            }
+            counted = counted.saturating_add(usize::from(hit.is_some()));
             state.mark(&evidence);
-            pointed.push(name.to_owned());
-            let shown = if named { mention.as_str() } else { needle };
-            texts.push(self.render_reminder(rule, shown));
+            let shown = hit.map_or_else(|| format!("${name}"), |hit| hit.phrase.clone());
+            pointers.push(self.render_reminder(rule, &shown));
+        }
+        for name in &asked {
+            if skills().all(|rule| rule.name != *name)
+                && !self.skill_already_loaded(&state, name)
+                && let Some(body) = loader.and_then(|loader| loader.body(name, true, &found))
+            {
+                state.loaded.insert(name.clone());
+                notes.push(AgentMessage::host_note("skill", body, yi_session::now_ms()));
+            }
         }
         drop(state);
-        if let Some(classifier) = classifier {
-            classifier.consult(&text, pointed);
-        }
-        if let Some(last) = texts.last_mut()
+        if let Some(last) = pointers.last_mut()
             && !dropped.is_empty()
         {
             last.push_str(&format!(
@@ -734,7 +801,8 @@ impl RuleEngine {
                 dropped.join(", ")
             ));
         }
-        texts.into_iter().map(reminder).collect()
+        notes.extend(pointers.into_iter().map(reminder));
+        notes
     }
 
     pub fn observe(&self, event: &AgentEvent) {

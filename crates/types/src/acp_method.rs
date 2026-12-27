@@ -255,6 +255,12 @@ pub enum AcpWhyAnswer {
     Uncommitted {
         line: u32,
         uncommitted: bool,
+        /// The turn or save that wrote the line, where Yi recorded it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Box<crate::history::HistoryRow>>,
+        /// Why `by` is not known, where the look back stopped at a limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Failed {
         line: u32,
@@ -736,6 +742,22 @@ pub struct AcpOpenResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/unpair` params: the paired device whose live connections close; `name` is required.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpUnpairParams {
+    pub name: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/unpair` result: how many live connections of that device were closed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpUnpairResult {
+    pub closed: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `_yi/worker_replace` params: the root whose worker moves to `binary`, or neither for the whole
 /// server onto the file at its own path; one alone is refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -753,13 +775,41 @@ pub struct AcpWorkerReplaceParams {
     )]
     pub binary: Option<String>,
     /// The whole-server form only: a kernel variable its snapshot cannot hold stops blocking, and
-    /// is lost when its worker retires.
+    /// is lost when its worker retires. Consent follows retries of this image only, never unread input.
     #[serde(
         rename = "acceptKernelLoss",
         default,
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub accept_kernel_loss: bool,
+    /// A per-root replace a blocker holds instead of refusing: it is answered at once with what
+    /// it waits on, and runs once the worker is idle.
+    #[serde(
+        rename = "whenIdle",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub when_idle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<AcpWorkerWake>,
+    /// The commit a trial build was made from: its file is pinned, and a server handover drops it.
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trial: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The session a per-root replace starts a turn in once its sessions are loaded again, with the
+/// host message that turn reads; a replace that falls back says so in its place.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpWorkerWake {
+    pub session_id: String,
+    pub text: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -790,7 +840,7 @@ pub struct AcpServerReplaceResult {
     pub extra: Map<String, Value>,
 }
 
-/// A server upgrade held until these blockers clear, after which it runs by itself: the error
+/// A server upgrade queued until these blockers clear: the error
 /// `data` of a held `_yi/worker_replace`, and `_meta.yi.upgrade` of `initialize`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpUpgradeWaiting {
@@ -875,4 +925,62 @@ pub struct AcpHostReleaseParams {
     pub request_ids: Vec<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The composer's chosen rewrite length, set live on the session and saved as the config default.
+pub const REWRITE_LENGTH_METHOD: &str = "_yi/rewrite_length";
+
+/// A far client's read of one address, served by the resolver the agent's own `read` uses.
+pub const READ_METHOD: &str = "_yi/read";
+
+/// `_yi/read` params: an address (`local://src/`, `plan://…`), never a bare path. `offset` is
+/// 1-based as the `read` tool's is; both page as that tool pages.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpReadParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/read` result: the text the model would see, cut row included, and the `offset` that
+/// reads on from where it stopped; absent when nothing is left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpReadResult {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/login` params: a provider id and the pasted key. The key is write-only and never
+/// rides `_yi/ext_act.target`.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLoginParams {
+    #[serde(default, deserialize_with = "text")]
+    pub id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub key: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl std::fmt::Debug for AcpLoginParams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AcpLoginParams")
+            .field("id", &self.id)
+            .field("key", &"***")
+            .field("extra", &self.extra)
+            .finish()
+    }
 }

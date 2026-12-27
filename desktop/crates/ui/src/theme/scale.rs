@@ -1,17 +1,11 @@
-//! The scale beyond the token table: spacing, weights, radii and a few part colours (record
+//! The scale beyond the token table: weights, radii and a few part colours (record
 //! 1.3, 1.4, 1.5), and Yi Dark's file read into tokens, falling back by name.
 
+use rune::{El, TextStyle};
 use yd_core::row::ShapeError;
 use yd_core::tokens::{Rgba, ThemeFile, ThemeValue, TokenError, Tokens, rgb, rgba};
 
-use crate::theme::look::{black, white};
-
-/// The spacing ladder: nothing in between (record 1.4.1).
-pub const SPACE_2: f32 = 2.0;
-pub const SPACE_4: f32 = 4.0;
-pub const SPACE_8: f32 = 8.0;
-pub const SPACE_12: f32 = 12.0;
-pub const SPACE_16: f32 = 16.0;
+use crate::theme::look::{BODY, CODE_LINE, black, white};
 
 /// Weights in use (record 1.3.2).
 pub const REGULAR: f32 = 400.0;
@@ -38,6 +32,80 @@ impl Ink {
     pub fn of(self, tokens: &Tokens) -> Rgba {
         tokens.colour_or(self.0, self.1)
     }
+}
+
+/// The least a thing a finger presses measures, in the view's points. A Mac's theme has none.
+pub const HIT: Num = Num("space.hit", 0.0);
+
+/// The least a pressable line of a conversation is tall: 32 points of a phone's glass, where a run
+/// of 44-point ones left room for few steps; a wide touch window keeps [`HIT`], a Mac has none.
+pub fn line_hit(tokens: &Tokens) -> f32 {
+    let phone = zoom(tokens) > 1.0;
+    HIT.of(tokens) * if phone { 32.0 / 44.0 } else { 1.0 }
+}
+
+/// Whether `tokens` are a finger's theme: one with a hit size, which has no keys and no drag.
+pub fn touch(tokens: &Tokens) -> bool {
+    HIT.of(tokens) > 0.0
+}
+
+/// How far a window drawn in `tokens` zooms: its body size over the one every view is set in.
+pub fn zoom(tokens: &Tokens) -> f32 {
+    let k = tokens.size_body / BODY.size;
+    if k.is_finite() { k.max(1.0) } else { 1.0 }
+}
+
+/// The face a file or a diff is read in, on its line: a phone's is 11 points on a 16 line on the
+/// glass, so a line holds some fifty characters, where a window's is [`CODE_LINE`].
+pub fn code_line(tokens: &Tokens) -> TextStyle {
+    match touch(tokens) && zoom(tokens) > 1.0 {
+        true => TextStyle {
+            size: 9.0,
+            ..CODE_LINE
+        }
+        .lh(13.0),
+        false => CODE_LINE.lh(tokens.line),
+    }
+}
+
+/// `theme` for a phone: [`Tokens::touch`], its spaces in the points of a view zoomed by
+/// [`zoom`], so a row is 44 points on the glass, and [`HIT`] the same 44.
+pub fn phone(theme: Tokens, scale: f32) -> Tokens {
+    let touch = theme.touch(scale);
+    let k = zoom(&touch);
+    let mut phone = Tokens {
+        row: touch.row / k,
+        bar: touch.bar / k,
+        line: touch.line / k,
+        ..touch
+    };
+    let hit = ThemeValue::Number(f64::from(phone.row));
+    phone.extra.insert(HIT.0.to_owned(), hit);
+    phone
+}
+
+/// A scroll area whose hidden rows fade out at its top and bottom on a touch screen, which draws
+/// no line under a heading or over a message box. A Mac's is returned as it came.
+pub fn soft_edges(tokens: &Tokens, scroll: El) -> El {
+    match HIT.of(tokens) > 0.0 {
+        true => scroll.scroll_edge_fade(18.0),
+        false => scroll,
+    }
+}
+
+/// `theme` for a wide touch window, drawn unzoomed at the Mac's type size: [`Tokens::touch`]'s
+/// rows, bar and line and the same [`HIT`], and nothing else moved.
+pub fn wide(theme: Tokens, scale: f32) -> Tokens {
+    let touch = theme.clone().touch(scale);
+    let hit = ThemeValue::Number(f64::from(touch.row));
+    let mut wide = Tokens {
+        row: touch.row,
+        bar: touch.bar,
+        line: touch.line,
+        ..theme
+    };
+    wide.extra.insert(HIT.0.to_owned(), hit);
+    wide
 }
 
 pub const RADIUS_CARET: Num = Num("radius.caret", 1.0);
@@ -132,6 +200,7 @@ pub const CODE_INLAY: Ink = Ink("code.inlay", white(0.08));
 pub const TERMINAL_BACKGROUND: Ink = Ink("terminal.background", black(0.2));
 pub const TERMINAL_CARET_INK: Ink = Ink("terminal.caret_ink", black(1.0));
 pub const ON_NOTE: Ink = Ink("text.on_note", rgb(0x16, 0x13, 0x0a));
+pub const STRONG: Ink = Ink("text.strong", white(1.0));
 pub const HANDLE: Ink = Ink("fill.handle", white(1.0));
 pub const GUIDE: Ink = Ink("line.guide", rgb(0xff, 0x4f, 0x8b));
 
@@ -168,6 +237,7 @@ pub const INK_GROUPS: &[(&str, &[Part])] = &[
             (CONTEXT_TAG, "Context tag", "a box's name tag"),
             (CONTEXT_PREVIEW, "Preview", "a previewed box's frame"),
             (ON_NOTE, "On note", "a mark-up note's words"),
+            (STRONG, "Strong", "a reply's headings and bold"),
         ],
     ),
     (

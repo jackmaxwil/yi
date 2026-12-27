@@ -72,12 +72,21 @@ fn responds_per_command_streams_events_and_persists_v4() -> TestResult {
         .collect::<Result<_, _>>()?;
     assert_eq!(lines[0]["kind"], "header");
     assert_eq!(lines[0]["version"], 4);
-    let entry_roles: Vec<&str> = lines
+    let messages: Vec<&Value> = lines
         .iter()
-        .filter(|line| line["kind"] == "entry")
+        .filter(|line| line["kind"] == "entry" && line["message"]["role"].is_string())
+        .collect();
+    let entry_roles: Vec<&str> = messages
+        .iter()
         .filter_map(|line| line["message"]["role"].as_str())
         .collect();
-    assert_eq!(entry_roles, vec!["user", "assistant"]);
+    assert_eq!(entry_roles, vec!["user", "assistant", "custom"]);
+    // The custom entry is the hidden answer projection naming the reply as its turn's candidate.
+    let (answer, record) = (messages[1], &messages[2]["message"]);
+    assert_eq!(record["customType"], "answer_projection", "{record}");
+    assert_eq!(record["display"], false, "{record}");
+    assert_eq!(record["details"]["candidate"], answer["id"], "{record}");
+    assert_eq!(record["details"]["outcome"], "candidate", "{record}");
     // An rpc prompt crossed the process boundary: host-minted, it replayed as a host notice.
     let typed = lines
         .iter()

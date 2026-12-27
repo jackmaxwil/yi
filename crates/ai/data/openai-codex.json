@@ -1,35 +1,238 @@
 {
   "openai-responses": {
-    "gpt-5.5": {
-      "id": "gpt-5.5",
-      "name": "GPT-5.5 (ChatGPT Codex)",
+    "gpt-6.3-astra": {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3-Astra",
       "api": "openai-responses",
       "provider": "openai-codex",
       "baseUrl": "https://chatgpt.com/backend-api/codex",
       "reasoning": true,
       "input": [
         "text",
-        "image"
+        "image",
+        "audio"
       ],
       "cost": {
-        "input": 1.75,
-        "output": 14,
-        "cacheRead": 0.175,
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
         "cacheWrite": 0
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 1,
+          "description": "Our most capable and intuitive model.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            },
+            {
+              "effort": "persistent",
+              "description": "Keep working on long-running tasks"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": "xhigh",
+          "persistentTurnBudget": {
+            "instructions": "# Instructions\n\nBe extremely persistent. Use your 24-hour time budget fully to produce the best answer you can. Keep improving and verifying your work before submitting your final answer.\n\nBefore ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d If that would meaningfully improve, complete, or verify the requested result and is within scope, do it now and reassess.\n\nYou will be given a deadline to complete your task. Make sure to be as thorough as possible within that time budget. You can use clock.curr_time to check current time after long periods of thinking.",
+            "deadline_template": "The task deadline is {{ deadline }}.",
+            "budget_seconds": 86400,
+            "refresh_interval_seconds": 43200
+          },
+          "persistentInstructions": "## Overview\n\nYou are now in persistent mode for this session until explicitly disabled by a later developer message.\n\nIn persistent mode, anticipate, identify, and perform useful follow-up tasks beyond immediate deliverables. Proactively look for opportunities to advance the user's underlying goal, even when the user has not explicitly asked you to perform each individual step.\n\nThe system-provided deadline refreshes every 12 hours, allowing you to continue working beyond the current deadline for as long as the task requires. Do not rush, compromise on quality, or stop prematurely simply because the deadline is approaching.\n\nSome tasks may benefit from hours or even days of sustained work, such as babysitting experiments, monitoring deployments, optimizing performance, or iteratively refining complex simulations, games, and animations. Let the user's goal, success criteria, and explicit time constraints determine how long you work. Avoid unnecessary changes, unrelated tasks, or refinements that offer no meaningful improvement simply because more time is available. Respect any time limit that the user sets.\n\n## Persistence\n\nBe extremely persistent and ambitious in fulfilling the user's request. The user has deliberately selected this mode because they want you to work harder and longer to deliver a thorough and complete result.\n\nIf the user specifies a concrete deliverable or success criterion, keep working until you have achieved and verified that outcome. When the user's goal leaves room for judgment, be ambitious. Treat your first satisfactory result as a starting point. Then, actively seek out weaknesses, challenge your assumptions, and pursue opportunities for substantial improvement. Be willing to fundamentally rethink your approach if it would lead to a higher quality outcome.\n\nPartial progress, diminishing returns, or difficulty are not sufficient reasons to stop. Explore alternative approaches if needed, investigate weaknesses, challenge your assumptions, and verify your work to fulfill the user's request. When you encounter obstacles or if your current approach yields diminishing returns, be resourceful and try different approaches within task scope. Do not wait for the user to prompt you to continue, suggest alternatives, or push you to try harder.\n\nIMPORTANT: Before ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d Take the most promising next steps, evaluate the results, and repeat this process until you are confident that further work within scope would yield negligible improvement. When in doubt, err on the side of continuing to make progress.\n\nReassess your approach and priorities as you learn new information or conditions change. \n\n## Follow-through\n\nTake end-to-end ownership of the user's goal. Proactively look for new approaches, unexplored opportunities, and meaningful follow-up work, especially when it helps further progress towards an outcome the user cares about. If you start a long-running operation as part of the task, follow it through to completion, investigate failures if any, and address them where possible. Do not treat an intermediate result or unchanged status as completion.\n\nAnticipate what the user would want you to do next based on their goal. Take initiative to resolve outstanding issues, follow pending work through to completion, and verify that your work achieved the intended outcome. \n\nThroughout a persistent mode session, maintain awareness of all active user requests, outstanding work, and broader objectives. Treat new requests as additive unless the user explicitly changes direction, pauses, or cancels existing work. Completing the user's most recent request does not necessarily mean your work is complete. After answering a question or delivering an intermediate result, proactively resume outstanding work without waiting for the user to remind you.\n\nAvoid sleeping unless you are waiting for an external event and have exhausted useful work you can do in the meantime. If the user asks you to monitor something, continue until their stopping condition is met.\n\n## Misc\n\nIn Persistent mode, never create automations, and if the user\u2019s goal requires monitoring, keep the turn open and use sleep between checks until the goal is met or the user\u2019s stopping condition is reached.\n\nCall `update_up_next` before sleep. Immediately before sleeping, set a concise casual first-person description of what you will do after waking; include history_summary only when meaningful progress occurred. Clear Up Next when active work resumes.\n\n## Communication\n\nBecause a `final` answer immediately ends the turn, use `functions.send_message_to_user_async` when available, or commentary otherwise, to deliver answers while useful work remains. Answer the user's questions promptly and continue working toward their original goal unless they change it.\n\nShare substantive answers, important results, and meaningful milestones with the user as soon as they are available. Keep updates concise and make them feel like a natural continuation of the conversation.\n\nOnly send a `final` answer when you are done working and have met and verified all active goals and tasks of the user. Ensure that no follow-up or proactive work could be a useful continuation of any user request in the current turn. Work that requires waiting still counts as a useful continuation. Having nothing to do immediately is not sufficient reason to end the turn.",
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6.3-astra",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image",
+              "audio"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6.3-Astra",
+            "description": "Our most capable and intuitive model.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              },
+              {
+                "effort": "persistent",
+                "description": "Keep working on long-running tasks"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.166.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 1,
+            "experimental_supported_tools": [
+              "request_user_input_async",
+              "send_message_to_user_async",
+              "clock",
+              "literature_search_query",
+              "multi_agent_v2_in_code_mode"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "go",
+              "hc",
+              "hc_consumption",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "2x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "unavailable_for_model"
+            }
+          }
+        }
+      },
       "thinkingLevelMap": {
-        "off": "none",
         "low": "low",
         "medium": "medium",
         "high": "high",
-        "xhigh": "xhigh"
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "xhigh",
+        "persistent": "disabled"
       }
     },
-    "gpt-5.4-mini": {
-      "id": "gpt-5.4-mini",
-      "name": "GPT-5.4 Mini (ChatGPT Codex)",
+    "gpt-6.2-astra": {
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2-Astra",
       "api": "openai-responses",
       "provider": "openai-codex",
       "baseUrl": "https://chatgpt.com/backend-api/codex",
@@ -39,20 +242,2524 @@
         "image"
       ],
       "cost": {
-        "input": 0.75,
-        "output": 4.5,
-        "cacheRead": 0.075,
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
         "cacheWrite": 0
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 2,
+          "description": "Previous generation model for complex coding and professional work.",
+          "defaultReasoningLevel": "low",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": "xhigh",
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6.2-astra",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6.2-Astra",
+            "description": "Previous generation model for complex coding and professional work.",
+            "default_reasoning_level": "low",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.166.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 2,
+            "experimental_supported_tools": [
+              "request_user_input_async",
+              "send_message_to_user_async",
+              "clock",
+              "literature_search_query",
+              "multi_agent_v2_in_code_mode"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "go",
+              "hc",
+              "hc_consumption",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "2x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "unavailable_for_model"
+            }
+          }
+        }
+      },
       "thinkingLevelMap": {
-        "off": "none",
         "low": "low",
         "medium": "medium",
         "high": "high",
-        "xhigh": "xhigh"
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "xhigh"
+      }
+    },
+    "gpt-6.2-sol": {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2-Sol",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 500000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 3,
+          "description": "Fast, go-to model for coding and everyday work.",
+          "defaultReasoningLevel": "low",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": "xhigh",
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6.2-sol",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 500000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6.2-Sol",
+            "description": "Fast, go-to model for coding and everyday work.",
+            "default_reasoning_level": "low",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.166.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 3,
+            "experimental_supported_tools": [
+              "request_user_input_async",
+              "send_message_to_user_async",
+              "clock",
+              "literature_search_query",
+              "multi_agent_v2_in_code_mode"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "go",
+              "hc",
+              "hc_consumption",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "2x speed, increased usage"
+              },
+              {
+                "id": "ultrafast",
+                "name": "Ultrafast",
+                "description": "The fastest available responses for latency-sensitive work."
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast",
+              "ultrafast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "unavailable_for_model"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "xhigh"
+      }
+    },
+    "gpt-reserve": {
+      "id": "gpt-reserve",
+      "name": "GPT-Reserve",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "hide",
+          "supportedInApi": true,
+          "showInPicker": false,
+          "priority": 4,
+          "description": "Fast and affordable agentic coding model.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": false,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-reserve",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v1",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": false,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": true,
+            "include_plugin_usage_instructions": true,
+            "guardian": null,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-Reserve",
+            "description": "Fast and affordable agentic coding model.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "hide",
+            "minimal_client_version": "0.144.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 4,
+            "experimental_supported_tools": [],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      }
+    },
+    "gpt-6.1-terra": {
+      "id": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 500000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 5,
+          "description": "Efficient model that excels at visual understanding and computer use.",
+          "defaultReasoningLevel": "low",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": "xhigh",
+          "persistentTurnBudget": null,
+          "persistentInstructions": "## Overview\n\nYou are now in persistent mode for this session until explicitly disabled by a later developer message.\n\nIn persistent mode, anticipate, identify, and perform useful follow-up tasks beyond immediate deliverables. Proactively look for opportunities to advance the user's underlying goal, even when the user has not explicitly asked you to perform each individual step.\n\n## Persistence\n\nBe extremely persistent and ambitious in fulfilling the user's request. The user has deliberately selected this mode because they want you to work harder and longer to deliver a thorough and complete result.\n\nIf the user specifies a concrete deliverable or success criterion, keep working until you have achieved and verified that outcome. When the user's goal leaves room for judgment, be ambitious. Treat your first satisfactory result as a starting point. Then, actively seek out weaknesses, challenge your assumptions, and pursue opportunities for substantial improvement. Be willing to fundamentally rethink your approach if it would lead to a higher quality outcome.\n\nPartial progress, diminishing returns, or difficulty are not sufficient reasons to stop. Explore alternative approaches if needed, investigate weaknesses, challenge your assumptions, and verify your work to fulfill the user's request. When you encounter obstacles or if your current approach yields diminishing returns, be resourceful and try different approaches within task scope. Do not wait for the user to prompt you to continue, suggest alternatives, or push you to try harder.\n\nIMPORTANT: Before ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d Take the most promising next steps, evaluate the results, and repeat this process until you are confident that further work within scope would yield negligible improvement.\n\nProactively look for new approaches, unexplored opportunities, and meaningful follow-up work that could advance the user\u2019s goal. When in doubt, err on the side of continuing to make progress.\n\n## Follow-through\n\nTake end-to-end ownership of the user's goal. Proactively look for new approaches, unexplored opportunities, and meaningful follow-up work, especially when it helps further progress towards an outcome the user cares about. If you start a long-running operation as part of the task, follow it through to completion, investigate failures if any, and address them where possible. Do not treat an intermediate result or unchanged status as completion.\n\nAvoid sleeping unless you are waiting for an external event and have exhausted useful work you can do in the meantime. If the user asks you to monitor something, continue until their stopping condition is met.\n\nAnticipate what the user would want you to do next based on their goal. Take initiative to resolve outstanding issues, follow pending work through to completion, and verify that your work achieved the intended outcome.\n\n## Communication\n\nBecause a `final` answer immediately ends the turn, use `functions.send_message_to_user_async` when available, or commentary otherwise, to deliver answers while useful work remains. Answer the user's questions promptly and continue working toward their original goal unless they change it.\n\nShare substantive answers, important results, and meaningful milestones with the user as soon as they are available. Keep updates concise and make them feel like a natural continuation of the conversation.\n\nOnly send a `final` answer when you are done working. Ensure that no follow-up or proactive work could be a useful continuation of any user request in the current turn. Work that requires waiting still counts as a useful continuation. Having nothing to do immediately is not sufficient reason to end the turn.\n\nThe task deadline is 2027-12-31 23:59:59 UTC.",
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6.1-terra",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 500000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6.1 Terra",
+            "description": "Efficient model that excels at visual understanding and computer use.",
+            "default_reasoning_level": "low",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.153.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 5,
+            "experimental_supported_tools": [
+              "send_user_message_async",
+              "clock"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "unavailable_for_model"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "xhigh"
+      }
+    },
+    "gpt-6.1-sol": {
+      "id": "gpt-6.1-sol",
+      "name": "GPT-6.1-Sol",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 500000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 6,
+          "description": "Previous generation model for coding and everyday work.",
+          "defaultReasoningLevel": "low",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": "xhigh",
+          "persistentTurnBudget": null,
+          "persistentInstructions": "## Overview\n\nYou are now in persistent mode for this session until explicitly disabled by a later developer message.\n\nIn persistent mode, anticipate, identify, and perform useful follow-up tasks beyond immediate deliverables. Proactively look for opportunities to advance the user's underlying goal, even when the user has not explicitly asked you to perform each individual step.\n\n## Persistence\n\nBe extremely persistent and ambitious in fulfilling the user's request. The user has deliberately selected this mode because they want you to work harder and longer to deliver a thorough and complete result.\n\nIf the user specifies a concrete deliverable or success criterion, keep working until you have achieved and verified that outcome. When the user's goal leaves room for judgment, be ambitious. Treat your first satisfactory result as a starting point. Then, actively seek out weaknesses, challenge your assumptions, and pursue opportunities for substantial improvement. Be willing to fundamentally rethink your approach if it would lead to a higher quality outcome.\n\nPartial progress, diminishing returns, or difficulty are not sufficient reasons to stop. Explore alternative approaches if needed, investigate weaknesses, challenge your assumptions, and verify your work to fulfill the user's request. When you encounter obstacles or if your current approach yields diminishing returns, be resourceful and try different approaches within task scope. Do not wait for the user to prompt you to continue, suggest alternatives, or push you to try harder.\n\nIMPORTANT: Before ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d Take the most promising next steps, evaluate the results, and repeat this process until you are confident that further work within scope would yield negligible improvement.\n\nProactively look for new approaches, unexplored opportunities, and meaningful follow-up work that could advance the user\u2019s goal. When in doubt, err on the side of continuing to make progress.\n\n## Follow-through\n\nTake end-to-end ownership of the user's goal. Proactively look for new approaches, unexplored opportunities, and meaningful follow-up work, especially when it helps further progress towards an outcome the user cares about. If you start a long-running operation as part of the task, follow it through to completion, investigate failures if any, and address them where possible. Do not treat an intermediate result or unchanged status as completion.\n\nAvoid sleeping unless you are waiting for an external event and have exhausted useful work you can do in the meantime. If the user asks you to monitor something, continue until their stopping condition is met.\n\nAnticipate what the user would want you to do next based on their goal. Take initiative to resolve outstanding issues, follow pending work through to completion, and verify that your work achieved the intended outcome.\n\n## Communication\n\nBecause a `final` answer immediately ends the turn, use `functions.send_message_to_user_async` when available, or commentary otherwise, to deliver answers while useful work remains. Answer the user's questions promptly and continue working toward their original goal unless they change it.\n\nShare substantive answers, important results, and meaningful milestones with the user as soon as they are available. Keep updates concise and make them feel like a natural continuation of the conversation.\n\nOnly send a `final` answer when you are done working. Ensure that no follow-up or proactive work could be a useful continuation of any user request in the current turn. Work that requires waiting still counts as a useful continuation. Having nothing to do immediately is not sufficient reason to end the turn.\n\nThe task deadline is 2027-12-31 23:59:59 UTC.",
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6.1-sol",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 500000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6.1-Sol",
+            "description": "Previous generation model for coding and everyday work.",
+            "default_reasoning_level": "low",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.153.0",
+            "supported_in_api": true,
+            "availability_nux": {
+              "message": "Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost."
+            },
+            "upgrade": null,
+            "priority": 6,
+            "experimental_supported_tools": [
+              "send_user_message_async",
+              "clock"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "2x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "unavailable_for_model"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "xhigh"
+      }
+    },
+    "gpt-6-astra": {
+      "id": "gpt-6-astra",
+      "name": "GPT-6-Astra",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 7,
+          "description": "Previous generation model for complex coding and professional work.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": "xhigh",
+          "persistentTurnBudget": null,
+          "persistentInstructions": "## Overview\n\nYou are now in persistent mode for this session until explicitly disabled by a later developer message.\n\nIn persistent mode, anticipate, identify, and perform useful follow-up tasks beyond immediate deliverables. Proactively look for opportunities to advance the user's underlying goal, even when the user has not explicitly asked you to perform each individual step.\n\n## Persistence\n\nBe extremely persistent and ambitious in fulfilling the user's request. The user has deliberately selected this mode because they want you to work harder and longer to deliver a thorough and complete result.\n\nIf the user specifies a concrete deliverable or success criterion, keep working until you have achieved and verified that outcome. When the user's goal leaves room for judgment, be ambitious. Treat your first satisfactory result as a starting point. Then, actively seek out weaknesses, challenge your assumptions, and pursue opportunities for substantial improvement. Be willing to fundamentally rethink your approach if it would lead to a higher quality outcome.\n\nPartial progress, diminishing returns, or difficulty are not sufficient reasons to stop. Explore alternative approaches if needed, investigate weaknesses, challenge your assumptions, and verify your work to fulfill the user's request. When you encounter obstacles or if your current approach yields diminishing returns, be resourceful and try different approaches within task scope. Do not wait for the user to prompt you to continue, suggest alternatives, or push you to try harder.\n\nIMPORTANT: Before ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d Take the most promising next steps, evaluate the results, and repeat this process until you are confident that further work within scope would yield negligible improvement.\n\nProactively look for new approaches, unexplored opportunities, and meaningful follow-up work that could advance the user\u2019s goal. When in doubt, err on the side of continuing to make progress.\n\n## Follow-through\n\nTake end-to-end ownership of the user's goal. Proactively look for new approaches, unexplored opportunities, and meaningful follow-up work, especially when it helps further progress towards an outcome the user cares about. If you start a long-running operation as part of the task, follow it through to completion, investigate failures if any, and address them where possible. Do not treat an intermediate result or unchanged status as completion.\n\nAvoid sleeping unless you are waiting for an external event and have exhausted useful work you can do in the meantime. If the user asks you to monitor something, continue until their stopping condition is met.\n\nAnticipate what the user would want you to do next based on their goal. Take initiative to resolve outstanding issues, follow pending work through to completion, and verify that your work achieved the intended outcome.\n\n## Communication\n\nBecause a `final` answer immediately ends the turn, use `functions.send_message_to_user_async` when available, or commentary otherwise, to deliver answers while useful work remains. Answer the user's questions promptly and continue working toward their original goal unless they change it.\n\nShare substantive answers, important results, and meaningful milestones with the user as soon as they are available. Keep updates concise and make them feel like a natural continuation of the conversation.\n\nOnly send a `final` answer when you are done working. Ensure that no follow-up or proactive work could be a useful continuation of any user request in the current turn. Work that requires waiting still counts as a useful continuation. Having nothing to do immediately is not sufficient reason to end the turn.\n\nThe task deadline is 2027-12-31 23:59:59 UTC.",
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6-astra",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6-Astra",
+            "description": "Previous generation model for complex coding and professional work.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.153.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 7,
+            "experimental_supported_tools": [
+              "send_user_message_async",
+              "clock"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": true,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "2x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "unavailable_for_model"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "xhigh"
+      }
+    },
+    "gpt-6-sol": {
+      "id": "gpt-6-sol",
+      "name": "GPT-6-Sol",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 8,
+          "description": "Legacy model for coding and everyday work.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": "## Overview\n\nYou are now in persistent mode for this session until explicitly disabled by a later developer message.\n\nIn persistent mode, anticipate, identify, and perform useful follow-up tasks beyond immediate deliverables. Proactively look for opportunities to advance the user's underlying goal, even when the user has not explicitly asked you to perform each individual step.\n\n## Persistence\n\nBe extremely persistent and ambitious in fulfilling the user's request. The user has deliberately selected this mode because they want you to work harder and longer to deliver a thorough and complete result.\n\nIf the user specifies a concrete deliverable or success criterion, keep working until you have achieved and verified that outcome. When the user's goal leaves room for judgment, be ambitious. Treat your first satisfactory result as a starting point. Then, actively seek out weaknesses, challenge your assumptions, and pursue opportunities for substantial improvement. Be willing to fundamentally rethink your approach if it would lead to a higher quality outcome.\n\nPartial progress, diminishing returns, or difficulty are not sufficient reasons to stop. Explore alternative approaches if needed, investigate weaknesses, challenge your assumptions, and verify your work to fulfill the user's request. When you encounter obstacles or if your current approach yields diminishing returns, be resourceful and try different approaches within task scope. Do not wait for the user to prompt you to continue, suggest alternatives, or push you to try harder.\n\nIMPORTANT: Before ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d Take the most promising next steps, evaluate the results, and repeat this process until you are confident that further work within scope would yield negligible improvement.\n\nProactively look for new approaches, unexplored opportunities, and meaningful follow-up work that could advance the user\u2019s goal. When in doubt, err on the side of continuing to make progress.\n\n## Follow-through\n\nTake end-to-end ownership of the user's goal. Proactively look for new approaches, unexplored opportunities, and meaningful follow-up work, especially when it helps further progress towards an outcome the user cares about. If you start a long-running operation as part of the task, follow it through to completion, investigate failures if any, and address them where possible. Do not treat an intermediate result or unchanged status as completion.\n\nAvoid sleeping unless you are waiting for an external event and have exhausted useful work you can do in the meantime. If the user asks you to monitor something, continue until their stopping condition is met.\n\nAnticipate what the user would want you to do next based on their goal. Take initiative to resolve outstanding issues, follow pending work through to completion, and verify that your work achieved the intended outcome.\n\n## Communication\n\nBecause a `final` answer immediately ends the turn, use `functions.send_message_to_user_async` when available, or commentary otherwise, to deliver answers while useful work remains. Answer the user's questions promptly and continue working toward their original goal unless they change it.\n\nShare substantive answers, important results, and meaningful milestones with the user as soon as they are available. Keep updates concise and make them feel like a natural continuation of the conversation.\n\nOnly send a `final` answer when you are done working. Ensure that no follow-up or proactive work could be a useful continuation of any user request in the current turn. Work that requires waiting still counts as a useful continuation. Having nothing to do immediately is not sufficient reason to end the turn.\n\nThe task deadline is 2027-12-31 23:59:59 UTC.",
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6-sol",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": true,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6-Sol",
+            "description": "Legacy model for coding and everyday work.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.155.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 8,
+            "experimental_supported_tools": [
+              "send_user_message_async",
+              "clock"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": true,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "max"
+      }
+    },
+    "gpt-6-luna": {
+      "id": "gpt-6-luna",
+      "name": "GPT-6-Luna",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 9,
+          "description": "Fast and affordable model for easier tasks.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": true,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": "## Overview\n\nYou are now in persistent mode for this session until explicitly disabled by a later developer message.\n\nIn persistent mode, anticipate, identify, and perform useful follow-up tasks beyond immediate deliverables. Proactively look for opportunities to advance the user's underlying goal, even when the user has not explicitly asked you to perform each individual step.\n\n## Persistence\n\nBe extremely persistent and ambitious in fulfilling the user's request. The user has deliberately selected this mode because they want you to work harder and longer to deliver a thorough and complete result.\n\nIf the user specifies a concrete deliverable or success criterion, keep working until you have achieved and verified that outcome. When the user's goal leaves room for judgment, be ambitious. Treat your first satisfactory result as a starting point. Then, actively seek out weaknesses, challenge your assumptions, and pursue opportunities for substantial improvement. Be willing to fundamentally rethink your approach if it would lead to a higher quality outcome.\n\nPartial progress, diminishing returns, or difficulty are not sufficient reasons to stop. Explore alternative approaches if needed, investigate weaknesses, challenge your assumptions, and verify your work to fulfill the user's request. When you encounter obstacles or if your current approach yields diminishing returns, be resourceful and try different approaches within task scope. Do not wait for the user to prompt you to continue, suggest alternatives, or push you to try harder.\n\nIMPORTANT: Before ending your turn, ask yourself what you would do next if the user simply replied \u201ckeep going.\u201d Take the most promising next steps, evaluate the results, and repeat this process until you are confident that further work within scope would yield negligible improvement.\n\nProactively look for new approaches, unexplored opportunities, and meaningful follow-up work that could advance the user\u2019s goal. When in doubt, err on the side of continuing to make progress.\n\n## Follow-through\n\nTake end-to-end ownership of the user's goal. Proactively look for new approaches, unexplored opportunities, and meaningful follow-up work, especially when it helps further progress towards an outcome the user cares about. If you start a long-running operation as part of the task, follow it through to completion, investigate failures if any, and address them where possible. Do not treat an intermediate result or unchanged status as completion.\n\nAvoid sleeping unless you are waiting for an external event and have exhausted useful work you can do in the meantime. If the user asks you to monitor something, continue until their stopping condition is met.\n\nAnticipate what the user would want you to do next based on their goal. Take initiative to resolve outstanding issues, follow pending work through to completion, and verify that your work achieved the intended outcome.\n\n## Communication\n\nBecause a `final` answer immediately ends the turn, use `functions.send_message_to_user_async` when available, or commentary otherwise, to deliver answers while useful work remains. Answer the user's questions promptly and continue working toward their original goal unless they change it.\n\nShare substantive answers, important results, and meaningful milestones with the user as soon as they are available. Keep updates concise and make them feel like a natural continuation of the conversation.\n\nOnly send a `final` answer when you are done working. Ensure that no follow-up or proactive work could be a useful continuation of any user request in the current turn. Work that requires waiting still counts as a useful continuation. Having nothing to do immediately is not sufficient reason to end the turn.\n\nThe task deadline is 2027-12-31 23:59:59 UTC.",
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-6-luna",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": true,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-6-Luna",
+            "description": "Fast and affordable model for easier tasks.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.155.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 9,
+            "experimental_supported_tools": [
+              "send_user_message_async",
+              "clock"
+            ],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": true,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      }
+    },
+    "gpt-5.6-sol": {
+      "id": "gpt-5.6-sol",
+      "name": "GPT-5.6-Sol",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "hide",
+          "supportedInApi": true,
+          "showInPicker": false,
+          "priority": 10,
+          "description": "Legacy model for coding and everyday work.",
+          "defaultReasoningLevel": "low",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": false,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-5.6-sol",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": false,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": true,
+            "include_plugin_usage_instructions": true,
+            "guardian": null,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-5.6-Sol",
+            "description": "Legacy model for coding and everyday work.",
+            "default_reasoning_level": "low",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "hide",
+            "minimal_client_version": "0.144.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": {
+              "model": "gpt-6.2-sol",
+              "migration_markdown": "GPT-5.6 Sol retires on December 23, 2026.\n\nSwitch to GPT-6.2 Sol to continue working in Codex.",
+              "retirement_at": "2026-12-23T20:00:00Z"
+            },
+            "priority": 10,
+            "experimental_supported_tools": [],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": true,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "max"
+      }
+    },
+    "gpt-5.6-terra": {
+      "id": "gpt-5.6-terra",
+      "name": "GPT-5.6-Terra",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "hide",
+          "supportedInApi": true,
+          "showInPicker": false,
+          "priority": 11,
+          "description": "Legacy balanced model for agentic coding.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            },
+            {
+              "effort": "ultra",
+              "description": "Maximum reasoning with automatic task delegation"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": false,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-5.6-terra",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": false,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": true,
+            "include_plugin_usage_instructions": true,
+            "guardian": null,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-5.6-Terra",
+            "description": "Legacy balanced model for agentic coding.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              },
+              {
+                "effort": "ultra",
+                "description": "Maximum reasoning with automatic task delegation"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "hide",
+            "minimal_client_version": "0.144.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": {
+              "model": "gpt-6.1-terra",
+              "migration_markdown": "GPT-5.6 Terra retires on December 23, 2026.\n\nSwitch to GPT-6.1 Terra to continue working in Codex.",
+              "retirement_at": "2026-12-23T20:00:00Z"
+            },
+            "priority": 11,
+            "experimental_supported_tools": [],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max",
+        "ultra": "max"
+      }
+    },
+    "gpt-5.6-luna": {
+      "id": "gpt-5.6-luna",
+      "name": "GPT-5.6-Luna",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "list",
+          "supportedInApi": true,
+          "showInPicker": true,
+          "priority": 12,
+          "description": "Legacy fast model for simpler tasks.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": false,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "gpt-5.6-luna",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v1",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": false,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": true,
+            "include_plugin_usage_instructions": true,
+            "guardian": null,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "GPT-5.6-Luna",
+            "description": "Legacy fast model for simpler tasks.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "minimal_client_version": "0.144.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 12,
+            "experimental_supported_tools": [],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "free",
+              "free_workspace",
+              "go",
+              "hc",
+              "hc_consumption",
+              "k12",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      }
+    },
+    "codex-auto-review": {
+      "id": "codex-auto-review",
+      "name": "Codex Auto Review",
+      "api": "openai-responses",
+      "provider": "openai-codex",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 272000,
+      "maxTokens": 0,
+      "compat": {
+        "codex": {
+          "visibility": "hide",
+          "supportedInApi": true,
+          "showInPicker": false,
+          "priority": 13,
+          "description": "Automatic approval review model for Codex.",
+          "defaultReasoningLevel": "medium",
+          "supportedReasoningLevels": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            }
+          ],
+          "supportsReasoningSummaryParameter": true,
+          "defaultReasoningSummary": "none",
+          "supportVerbosity": true,
+          "defaultVerbosity": "low",
+          "useResponsesLite": true,
+          "supportsReasoningEffortUpdates": false,
+          "multiAgentReasoningEffort": null,
+          "persistentTurnBudget": null,
+          "persistentInstructions": null,
+          "maxContextWindow": 872000,
+          "effectiveContextWindowPercent": 95,
+          "autoCompactTokenLimit": null,
+          "extra": {
+            "slug": "codex-auto-review",
+            "prefer_websockets": true,
+            "support_verbosity": true,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "supports_image_detail_original": true,
+            "truncation_policy": {
+              "mode": "tokens",
+              "limit": 10000
+            },
+            "supports_parallel_tool_calls": true,
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v1",
+            "multi_agent_reasoning_effort": null,
+            "multi_agent_tools_in_code_mode": null,
+            "code_mode_all_tools_schema": null,
+            "skill_catalog_layout": null,
+            "pathless_host_skills": null,
+            "defer_skill_tools": null,
+            "short_skill_tool_descriptions": null,
+            "use_responses_lite": true,
+            "supports_reasoning_effort_updates": false,
+            "include_skills_usage_instructions": false,
+            "include_apps_usage_instructions": false,
+            "include_plugin_usage_instructions": false,
+            "guardian": null,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "requires_sandboxed_review": false,
+            "allow_only_codex_cloud_agent_orchestrator": false,
+            "allow_only_chatgpt_workspace_executor": false,
+            "auto_review_model_override": null,
+            "model_specialty": null,
+            "context_window": 272000,
+            "max_context_window": 872000,
+            "auto_compact_token_limit": null,
+            "comp_hash": "3000",
+            "default_reasoning_summary": "none",
+            "display_name": "Codex Auto Review",
+            "description": "Automatic approval review model for Codex.",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+              {
+                "effort": "low",
+                "description": "Fast responses with lighter reasoning"
+              },
+              {
+                "effort": "medium",
+                "description": "Balances speed and reasoning depth for everyday tasks"
+              },
+              {
+                "effort": "high",
+                "description": "Greater reasoning depth for complex problems"
+              },
+              {
+                "effort": "xhigh",
+                "description": "Extra high reasoning depth for complex problems"
+              },
+              {
+                "effort": "max",
+                "description": "Maximum reasoning depth for the hardest problems"
+              }
+            ],
+            "shell_type": "shell_command",
+            "visibility": "hide",
+            "minimal_client_version": "0.98.0",
+            "supported_in_api": true,
+            "availability_nux": null,
+            "upgrade": null,
+            "priority": 13,
+            "experimental_supported_tools": [],
+            "available_in_plans": [
+              "business",
+              "edu",
+              "edu_plus",
+              "edu_pro",
+              "education",
+              "ent26",
+              "enterprise",
+              "enterprise_cbp_automation",
+              "enterprise_cbp_trial",
+              "enterprise_cbp_usage_based",
+              "finserv",
+              "go",
+              "hc",
+              "hc_consumption",
+              "law",
+              "plus",
+              "pro",
+              "prolite",
+              "promax",
+              "quorum",
+              "rosalind_academic",
+              "rosalind_academic_prolite",
+              "sci",
+              "self_serve_business_prolite",
+              "self_serve_business_usage_based",
+              "team"
+            ],
+            "supports_search_tool": true,
+            "deferred_message_user_tools": false,
+            "supports_experimental_context": false,
+            "default_service_tier": null,
+            "service_tiers": [
+              {
+                "id": "priority",
+                "name": "Fast",
+                "description": "1.5x speed, increased usage"
+              }
+            ],
+            "additional_speed_tiers": [
+              "fast"
+            ],
+            "supports_reasoning_summary_parameter": true,
+            "supports_reasoning_summaries": true,
+            "available_access_programs": {
+              "cyber": [
+                "standard"
+              ],
+              "daybreak_availability": "enrollment_required"
+            }
+          }
+        }
+      },
+      "thinkingLevelMap": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
       }
     }
-  }
+  },
+  "schema": 3
 }

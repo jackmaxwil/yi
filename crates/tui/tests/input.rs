@@ -55,6 +55,7 @@ fn sent(rx: &mut UnboundedReceiver<Command>) -> Vec<String> {
         out.push(match command {
             Command::Prompt(text) => format!("prompt {text}"),
             Command::Steer(text) => format!("steer {text}"),
+            Command::Unsteer(text) => format!("unsteer {text}"),
             Command::Abort => "abort".to_owned(),
             Command::InterruptToSend => "interrupt-to-send".to_owned(),
             _ => "other".to_owned(),
@@ -244,6 +245,114 @@ fn an_injected_message_leaves_one_of_two_identical_queued_rows() -> TestResult {
     });
     let rows = common::live_rows(&mut app)?;
     assert!(!has_row(&rows, "Steering"), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies with up doing nothing in the box: a prompt already sent has to be retyped to be seen or
+/// changed again.
+#[test]
+fn up_recalls_the_last_prompt_and_down_hands_the_draft_back() -> TestResult {
+    let mut app = app();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    for line in ["first thing", "second thing"] {
+        type_text(&mut app, &tx, line);
+        press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    }
+    type_text(&mut app, &tx, "half a thought");
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "second thing");
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "first thing");
+    press(&mut app, &tx, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "second thing");
+    press(&mut app, &tx, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "half a thought",
+        "the draft never came back"
+    );
+    Ok(())
+}
+
+/// Dies with up recalling a prompt out of a multi-row draft: the cursor had a row above it and
+/// could not reach it any more.
+#[test]
+fn up_in_a_multirow_draft_moves_the_cursor_before_it_recalls() -> TestResult {
+    let mut app = app();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "an older prompt");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    app.set_draft_if_empty("one\ntwo");
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "one\ntwo", "the cursor left the draft");
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "an older prompt",
+        "up on the top row did not recall"
+    );
+    Ok(())
+}
+
+/// Dies with up showing an older prompt while a message waits to be sent: the queued one is what
+/// the person means to change, and it stays queued until the run takes it.
+#[test]
+fn up_edits_a_queued_message_instead_of_recalling_an_older_prompt() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "an older prompt");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    let _ = sent(&mut rx);
+    app.reduce_agent(AgentEvent::AgentStart);
+    type_text(&mut app, &tx, "queued to change");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(sent(&mut rx), ["steer queued to change"]);
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "queued to change");
+    assert_eq!(sent(&mut rx), ["unsteer queued to change"]);
+    let rows = common::live_rows(&mut app)?;
+    assert!(
+        !has_row(&rows, "Steering"),
+        "the queued row outlived the take-back: {rows:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with a refused take-back leaving the words in the box: sending them again would hand the
+/// model a second copy of a message that is still queued.
+#[test]
+fn a_refused_take_back_empties_the_box_and_says_so() -> TestResult {
+    let mut app = app();
+    app.set_draft_if_empty("queued to change");
+    app.apply(Reply::Untaken("queued to change".to_owned()));
+    assert_eq!(app.composer_text(), "");
+    app.set_draft_if_empty("something newer");
+    app.apply(Reply::Untaken("queued to change".to_owned()));
+    assert_eq!(
+        app.composer_text(),
+        "something newer",
+        "a later draft was wiped"
+    );
+    Ok(())
+}
+
+/// Dies with a resumed session recalling nothing: its own turns are what up arrow is for, and
+/// the box stayed empty until something was typed.
+#[test]
+fn a_resumed_session_recalls_its_own_prompts() -> TestResult {
+    let mut app = app();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let said = |seq: u64, text: &str| yi_types::entry::Entry::Message {
+        id: format!("e{seq}"),
+        message: AgentMessage::user_input(UserContent::Text(text.to_owned()), 0),
+        terminate: None,
+        parent_id: None,
+        seq,
+        timestamp: yi_types::message::ATTRIBUTED_SINCE_MS + seq,
+    };
+    app.apply(Reply::History(vec![said(0, "from before the restart")]));
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "from before the restart");
     Ok(())
 }
 
@@ -814,5 +923,103 @@ fn the_secret_field_keeps_the_value_instead_of_prompting() -> TestResult {
         vec!["keep github.token ghp_abc".to_owned()],
         "{seen:?}"
     );
+    Ok(())
+}
+
+/// Dies with Enter sending from inside a list: a numbered brief went out half written, and every
+/// marker was typed by hand.
+#[test]
+fn enter_counts_a_list_and_its_empty_last_item_sends_it() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "1. gate is red");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "1. gate is red\n2. ",
+        "Enter made the next item"
+    );
+    type_text(&mut app, &tx, "run check");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "1. gate is red\n2. run check\n3. ");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt 1. gate is red\n2. run check".to_owned()],
+        "the finished list ships with no bare marker"
+    );
+    assert_eq!(app.composer_text(), "");
+    Ok(())
+}
+
+/// Dies with a marker a stray key took, or a refused one taken by the next Enter: the right-hand
+/// keys take the item, and the left-hand ones leave the box as it was.
+#[test]
+fn tab_and_right_take_the_marker_where_the_left_side_keys_refuse_it() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "- a");
+    press(&mut app, &tx, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "- a\n- ", "Tab took the item");
+    type_text(&mut app, &tx, "b");
+    press(&mut app, &tx, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "- a\n- b\n- ", "Right took the item");
+    type_text(&mut app, &tx, "c");
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "- a\n- b\n- c", "Esc wrote nothing");
+    assert!(sent(&mut rx).is_empty(), "Esc wrote no command");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt - a\n- b\n- c".to_owned()],
+        "a refused marker stayed refused, so Enter sent the list"
+    );
+    type_text(&mut app, &tx, "- x");
+    press(&mut app, &tx, KeyCode::Left, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "- x",
+        "Right did not take the item Left refused"
+    );
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt - x".to_owned()],
+        "Enter sent the draft, the refused item never taken"
+    );
+    Ok(())
+}
+
+/// Dies with a marker offered inside a fence, where a dash is code and not prose.
+#[test]
+fn a_fence_offers_no_marker() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_draft_if_empty("```\n- code");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt ```\n- code".to_owned()],
+        "a line in a fence is code, so Enter sent it rather than making an item"
+    );
+    Ok(())
+}
+
+/// Dies with the pick that never reached the session: cycling the improve control sends the
+/// chosen length so the session and the saved default follow it.
+#[test]
+fn cycling_the_rewrite_length_tells_the_session() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.apply(Reply::Rewriter(yi_types::config::RewriteLength::Medium));
+    press(&mut app, &tx, KeyCode::Char('i'), KeyModifiers::ALT);
+    let mut picked = Vec::new();
+    while let Ok(command) = rx.try_recv() {
+        if let Command::RewriteLength(length) = command {
+            picked.push(length);
+        }
+    }
+    assert_eq!(picked, vec![yi_types::config::RewriteLength::Long]);
     Ok(())
 }

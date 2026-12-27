@@ -2,7 +2,7 @@
 //! host puts the typed words under the rewrite, so no model is trusted to quote them.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yi_loop::interrupt::InterruptSignal;
@@ -20,7 +20,7 @@ const MESSAGE_CHARS: usize = 2_000;
 const HEAD: &str = "You rewrite one draft message that a person typed into a coding agent's input box. Your output replaces the draft in the box and is shown to the person before it is sent.
 
 - Output only the rewritten prompt. No preamble, no commentary, no code fence around it.
-- One shot. You cannot ask anything. Never put a question to the person in the prompt and never leave a list of open questions. Where intent is unclear, take the most likely reading and state it as the instruction.
+- One shot. You cannot ask anything. Never put a question to the person in the prompt and never leave a list of open questions. Where intent is unclear, choose the narrowest reading consistent with the draft. Preserve the request's class and stopping point: a question stays a question, and an investigation, review, options, plan, or wording request gains no implementation step.
 - The reader is the agent in this same session. It has the whole conversation, the repository, its tools and the project's rules. Leave out anything it already has: do not retell the conversation, do not name the folder, do not list files or findings from its own last answer.
 - The conversation excerpt exists only so you can tell what the draft refers to (\"that\", \"same\", \"it\", \"also\"). Name the thing referred to in a few words, and carry nothing else over. The agent's last answer is not the person's instruction: never turn its suggestions, rankings, caveats or lists into instructions.";
 const FACTS_ONLY: &str = "- Use only facts found in the draft. Never add a number, file name, issue number or name the person did not give, except the few words that name what the draft refers to.";
@@ -44,19 +44,19 @@ fn rules(length: RewriteLength) -> (String, &'static str) {
                 "- Add no instruction, constraint, scope, exclusion or step the person did not state. No \"do not\" lines of your own. No {OWN_WAY}"
             ),
             "- Say what done looks like when the draft implies it, in the person's terms.
-- Length: about the draft's length, at most three times it. A draft that is already a clear instruction comes back with its typos fixed and nothing else.",
+- Length: short. Write the request out as one complete, self-contained instruction, longer than the draft, at most five times it and up to about 80 words. State what the person asked for and what done looks like; never return the draft with only its typos fixed.",
         ),
         RewriteLength::Medium => (
             format!(
                 "{wider} You may add what done looks like and what to report back, in the person's terms."
             ),
-            "- Length: medium. A few lines to one short paragraph, whatever the draft's size: the goal in one line, what the person asked for, what done looks like, and what to report back. Stop there.",
+            "- Length: medium. Two to four short paragraphs, whatever the draft's size, up to about 180 words: the goal in one line, what the person asked for with each part spelled out, what done looks like, and what to report back. Stop there.",
         ),
         RewriteLength::Long => (
             format!(
                 "{wider} You may spell out what the draft implies: what each part of the request means so it can be checked, what done looks like, and what to hand back."
             ),
-            "- Length: long. As much as the task deserves, up to about 250 words. Use the guidance's shape where it fits: the mission in one line, the person's request in their own terms, what each part means so it can be checked, what done looks like, and what to hand back item by item. A trivial request still gets only what it can carry.",
+            "- Length: long. As much as the task deserves, up to about 450 words. Use the guidance's shape where it fits: the mission in one line, the person's request in their own terms, what each part means so it can be checked, what done looks like, and what to hand back item by item, with each part spelled out in a sentence or two. Even a trivial request gets a complete restatement, what done looks like, and what to report back.",
         ),
     }
 }
@@ -68,10 +68,6 @@ fn system_prompt(length: RewriteLength, guidance: Option<&str>) -> String {
         Some(guidance) => format!("{lead}\n{GUIDED}\n{DATA}\n\n# Guidance\n{guidance}"),
         None => format!("{lead}\n{DATA}"),
     }
-}
-
-fn body(source: &str) -> &str {
-    crate::plan::import::split_frontmatter(source).map_or(source, |(_, body)| body)
 }
 
 pub(crate) fn clip_message(text: &str, cap: usize, role: &str, suffix: &str) -> String {
@@ -120,14 +116,23 @@ fn folder_facts(cwd: &Path) -> String {
     format!("folder: {}{git}", cwd.display())
 }
 
+const VERBATIM: &str = "\n\nMy words, verbatim:\n";
+
 /// Invariant: the typed words ride under the rewrite line for line, typos included.
 pub fn with_original(rewrite: &str, draft: &str) -> String {
     let quoted: Vec<String> = draft.lines().map(|line| format!("> {line}")).collect();
-    format!(
-        "{}\n\nMy words, verbatim:\n{}",
-        rewrite.trim(),
-        quoted.join("\n")
-    )
+    format!("{}{VERBATIM}{}", rewrite.trim(), quoted.join("\n"))
+}
+
+/// The words under a rewrite [`with_original`] made; any other message whole.
+pub(crate) fn own_words(message: &str) -> String {
+    let Some((_, own)) = message.rsplit_once(VERBATIM) else {
+        return message.to_owned();
+    };
+    let lines = own
+        .lines()
+        .map(|line| line.strip_prefix("> ").unwrap_or(line));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 pub struct Rewriter {
@@ -135,7 +140,7 @@ pub struct Rewriter {
     model: Model,
     effort: Effort,
     skill: Option<String>,
-    start: RewriteLength,
+    length: Mutex<RewriteLength>,
     cwd: PathBuf,
     home: PathBuf,
 }
@@ -153,14 +158,24 @@ impl Rewriter {
             model,
             effort,
             skill,
-            start,
+            length: Mutex::new(start),
             cwd,
             home,
         }
     }
 
-    pub fn start(&self) -> RewriteLength {
-        self.start
+    pub fn length(&self) -> RewriteLength {
+        match self.length.lock() {
+            Ok(length) => *length,
+            Err(poison) => *poison.into_inner(),
+        }
+    }
+
+    pub fn set_length(&self, length: RewriteLength) {
+        match self.length.lock() {
+            Ok(mut held) => *held = length,
+            Err(poison) => *poison.into_inner() = length,
+        }
     }
 
     /// The named skill's body, read on every rewrite so an edit to it applies at once.
@@ -171,9 +186,9 @@ impl Rewriter {
         let skill = (crate::skills::discover(&self.cwd, &self.home).into_iter())
             .find(|skill| &skill.name == name)
             .ok_or_else(|| format!("rewrite.skill names `{name}`, which no skill root holds"))?;
-        let source = std::fs::read_to_string(&skill.path)
-            .map_err(|error| format!("rewrite.skill `{name}` cannot be read: {error}"))?;
-        Ok(Some(body(&source).to_owned()))
+        crate::skills::authorized_body(&self.cwd, &self.home, &skill)
+            .map(Some)
+            .map_err(|error| format!("rewrite.skill `{name}` cannot be used: {error}"))
     }
 
     pub async fn rewrite(
@@ -246,6 +261,12 @@ impl crate::session::AgentSession {
             .and_then(|slot| slot.clone())
     }
 
+    pub fn set_rewrite_length(&self, length: RewriteLength) -> Result<(), String> {
+        let rewriter = (self.rewriter()).ok_or("no rewriter model is configured")?;
+        rewriter.set_length(length);
+        Ok(())
+    }
+
     pub async fn rewrite_draft(
         &self,
         length: RewriteLength,
@@ -268,9 +289,23 @@ impl crate::session::AgentSession {
     }
 }
 
+/// Sets the live session's rewrite length and saves it as the config default for later sessions.
+pub fn remember_length(
+    session: &crate::session::AgentSession,
+    home: &Path,
+    length: RewriteLength,
+) -> Result<(), String> {
+    if session.rewriter().is_none() {
+        return Err("no rewriter model is configured".to_owned());
+    }
+    let value = serde_json::to_value(length).map_err(|error| error.to_string())?;
+    crate::settings::save(home, "rewrite.length", value)?;
+    session.set_rewrite_length(length)
+}
 #[cfg(test)]
 mod tests {
-    use super::{MESSAGE_CHARS, body, excerpt, request, system_prompt, with_original};
+    use super::{MESSAGE_CHARS, excerpt, request, system_prompt, with_original};
+    use crate::skills::body;
     use yi_types::config::RewriteLength;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -278,12 +313,16 @@ mod tests {
     #[test]
     fn a_length_changes_what_may_be_added_and_how_long_and_nothing_else() {
         let short = system_prompt(RewriteLength::Short, None);
+        let medium = system_prompt(RewriteLength::Medium, None);
         let long = system_prompt(RewriteLength::Long, None);
-        assert!(short.contains("at most three times it"));
+        assert!(short.contains("at most five times it"));
+        assert!(short.contains("up to about 80 words"));
+        assert!(medium.contains("up to about 180 words"));
+        assert!(long.contains("up to about 450 words"));
         assert!(short.contains("Add no instruction, constraint, scope, exclusion or step"));
-        assert!(long.contains("up to about 250 words"));
         assert!(long.contains("You may spell out what the draft implies"));
-        assert!(!long.contains("at most three times it"));
+        assert!(!long.contains("at most five times it"));
+        assert!(!short.contains("up to about 450 words"));
         let shared = |prompt: &str| {
             (prompt.lines())
                 .filter(|line| !line.contains("Length") && !line.contains("Add no"))

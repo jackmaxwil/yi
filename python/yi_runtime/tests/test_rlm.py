@@ -553,6 +553,19 @@ class StatusTests(unittest.IsolatedAsyncioTestCase):
             await rlm.revoke("d", grace_s=1.5, reason="out of scope")
         self.assertEqual(sent, [("rlm.revoke", {"target": "d", "grace_ms": 1500, "reason": "out of scope"})])
 
+    async def test_extend_sends_the_extension_in_milliseconds(self) -> None:
+        sent = []
+
+        async def fake_host_request(kind, payload):
+            sent.append((kind, payload))
+            return {"extended": payload["target"], "deadline_ms": 9000, "by_ms": payload["by_ms"]}
+
+        with mock.patch.object(rlm, "host_request", fake_host_request):
+            await rlm.extend("d", by_s=1.5)
+            with self.assertRaises(ValueError):
+                await rlm.extend("d", by_s=0)
+        self.assertEqual(sent, [("rlm.extend", {"target": "d", "by_ms": 1500})])
+
     async def test_service_sends_its_name_brief_and_restart_intensity(self) -> None:
         sent = []
 

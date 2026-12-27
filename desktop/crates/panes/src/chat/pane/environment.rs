@@ -12,7 +12,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::SLASH;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::todos::{self, LIST_ROWS, TodoState, dropped};
+use yd_core::reduce::todos::{self, LIST_ROWS, TodoState};
 use yd_core::reduce::turns::ToolState;
 use yd_core::row::{Dot, Row};
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
@@ -21,7 +21,7 @@ use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::Tool;
 use yd_ui::grid_view::view::{focused, show_pane};
 use yd_ui::kit::button::{Button, button};
-use yd_ui::kit::icons::{DOWN, glyph};
+use yd_ui::kit::icons::glyph;
 use yd_ui::kit::label::section;
 use yd_ui::kit::meter::meter_colour;
 use yd_ui::kit::status::dot;
@@ -35,7 +35,8 @@ use super::agents::{Tally, slug, tone};
 use crate::chat::composer::current;
 use crate::chat::messages::{count, line};
 use crate::chat::tools::open;
-use crate::chat_doc::view::{CHEVRON, WIDTH as READING};
+use crate::chat::work::chevron_icon;
+use crate::chat_doc::view::WIDTH as READING;
 use crate::settings::pane::file;
 
 /// Wide enough for a 56 point label and a branch or a model name, the record's dense rows.
@@ -279,7 +280,7 @@ fn empty(part: Section) -> &'static str {
 }
 
 fn head(tokens: &Tokens, key: &str, pane: PaneId, part: Section, open: bool) -> El {
-    let icon = if open { &DOWN } else { &CHEVRON };
+    let icon = chevron_icon(open);
     row()
         .key(format!("{key}.environment.{}.head", part.slug()))
         .label(format!("Fold {}", part.title()))
@@ -288,7 +289,7 @@ fn head(tokens: &Tokens, key: &str, pane: PaneId, part: Section, open: bool) -> 
         .cursor(Cursor::Pointer)
         .child(glyph(icon, 9.0, tokens.faint))
         .child(section(tokens, part.title(), None, None).px(4.0))
-        .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+        .on_press(move |win: &mut Win, _: &mut Tx| {
             column_mut(win, pane, |column| {
                 match column.folded.iter().position(|each| *each == part) {
                     Some(at) => drop(column.folded.remove(at)),
@@ -322,7 +323,7 @@ fn fact(tokens: &Tokens, key: &str, name: &str, value: &str) -> El {
         .label(format!("Copy {name}"))
         .cursor(Cursor::Pointer)
         .child(glyph(&COPY, 10.0, tokens.faint))
-        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
+        .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
     row()
         .key(key.to_owned())
         .w_full()
@@ -385,7 +386,7 @@ fn environment(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
         let opens = |win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, PaneKind::Files);
         };
-        Some(drawn.cursor(Cursor::Pointer).on_background_press_tx(opens))
+        Some(drawn.cursor(Cursor::Pointer).on_background_press(opens))
     });
     drawn.collect()
 }
@@ -419,7 +420,7 @@ fn context(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
     let (target, pane) = (thread.address().ok().map(Target::Thing), pane.pane);
     let compact = button(tokens, Button::Plain, "Compact", None)
         .key(format!("{key}.environment.context.compact"))
-        .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+        .on_press(move |win: &mut Win, _: &mut Tx| {
             let Some(target) = target.clone() else { return };
             let run = Run {
                 text: Some("compact".to_owned()),
@@ -475,27 +476,38 @@ pub fn scene(hub: &mut Hub) {
     step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Reset(rows)));
 }
 
-/// The files the thread's own calls wrote or edited, newest first, each once.
+/// The files the thread's own calls wrote or edited, newest first, each once and named by its
+/// place in the thread's folder. A patch names one or more, `[path#tag]` or `[path]` a line.
 pub fn written(thread: &Thread) -> Vec<String> {
-    let mut calls: Vec<_> = thread
-        .transcript
-        .tools
-        .values()
-        .filter(|call| {
-            call.state == ToolState::Done && matches!(call.name.as_str(), "edit" | "write")
-        })
-        .filter_map(|call| {
-            let arg = |name: &str| call.args.get(name).and_then(|v| v.as_str());
-            let patched = arg("patch").and_then(|p| Some(p.strip_prefix('[')?.split_once('#')?.0));
-            let path = arg("path").or_else(|| arg("file_path")).or(patched)?;
-            Some((call.ended.or(call.started), path.to_owned()))
-        })
-        .collect();
-    calls.sort_by_key(|call| std::cmp::Reverse(call.0));
+    let done = thread.transcript.tools.values().filter(|call| {
+        call.state == ToolState::Done && matches!(call.name.as_str(), "edit" | "write")
+    });
+    let mut calls: Vec<_> = done.collect();
+    calls.sort_by_key(|call| std::cmp::Reverse(call.ended.or(call.started)));
+    let folders = thread.workdir.iter().map(|dir| dir.cwd.as_str());
+    let folders: Vec<&str> = folders.chain([thread.cwd.as_str()]).collect();
     let mut out: Vec<String> = Vec::new();
-    for (_, path) in calls {
-        if !out.contains(&path) {
-            out.push(path);
+    for call in calls {
+        let arg = |name: &str| call.args.get(name).and_then(|v| v.as_str());
+        let header = |line: &str| {
+            let named = line.trim_end().strip_prefix('[')?.strip_suffix(']')?;
+            Some(
+                named
+                    .split_once('#')
+                    .map_or(named, |(path, _)| path)
+                    .to_owned(),
+            )
+        };
+        let paths: Vec<String> = match arg("path").or_else(|| arg("file_path")) {
+            Some(path) => vec![path.to_owned()],
+            None => arg("patch").map_or_else(Vec::new, |p| p.lines().filter_map(header).collect()),
+        };
+        for path in paths {
+            let here = |folder: &&str| path.strip_prefix(*folder)?.strip_prefix('/');
+            let path = folders.iter().find_map(here).unwrap_or(&path).to_owned();
+            if !out.contains(&path) {
+                out.push(path);
+            }
         }
     }
     out
@@ -533,7 +545,7 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
                         .truncate()
                         .min_w(0.0),
                 )
-                .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path))
+                .on_background_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path))
         })
         .collect();
     if total > MAX_OUTPUTS {
@@ -544,7 +556,7 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
             muted(tokens, &said)
                 .key(format!("{key}.environment.outputs.more"))
                 .cursor(Cursor::Pointer)
-                .on_background_press_tx(|win: &mut Win, tx: &mut Tx| {
+                .on_background_press(|win: &mut Win, tx: &mut Tx| {
                     show_pane(win, tx, PaneKind::Changes);
                 }),
         );
@@ -602,7 +614,7 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
             .center_y()
             .cursor(Cursor::Pointer)
             .child(text(said).font(font).color(colour(ink)))
-            .on_background_press_tx(|win: &mut Win, tx: &mut Tx| {
+            .on_background_press(|win: &mut Win, tx: &mut Tx| {
                 show_pane(win, tx, PaneKind::Agents);
             })
     }));
@@ -615,9 +627,8 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
         let mut at = 0_usize;
         for (n, group) in groups.iter().enumerate() {
             if groups.len() > 1 && at < LIST_ROWS {
-                let counted = group.rows.iter().filter(|item| !dropped(item));
-                let finished = counted.clone().filter(|item| todos::done(item)).count();
-                let said = format!("{} · {finished} of {}", group.name, counted.count());
+                let finished = group.rows.iter().filter(|item| todos::done(item)).count();
+                let said = format!("{} · {finished} of {}", group.name, group.rows.len());
                 out.push(muted(tokens, &said).key(format!("{key}.environment.group.{n}")));
             }
             for item in &group.rows {

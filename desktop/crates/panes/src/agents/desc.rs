@@ -1,6 +1,7 @@
 //! The Agents list: columns and what an opened agent shows.
 
-use yd_core::command::table::{Command, Route};
+use yd_core::command::by_kind::aimed;
+use yd_core::command::table::Command;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
 use yd_core::list::{Col, Detail, ListDesc, Main, RowHeight, Text, Width};
@@ -8,28 +9,15 @@ use yd_core::row::{Row, Value};
 
 pub const RUN_COMMAND: CommandId = CommandId("agents.run-command");
 pub const OPEN_THREAD: CommandId = CommandId("agents.open-thread");
-pub const PAUSE: CommandId = CommandId("agents.pause");
-pub const MORE_BUDGET: CommandId = CommandId("agents.more-budget");
 pub const STOP: CommandId = CommandId("agents.stop");
 
-const fn button(id: CommandId, title: &'static str) -> Command {
-    Command {
-        id,
-        title,
-        key: None,
-        menu: None,
-        kinds: &[Kind::Agent],
-        route: Route::Model,
-    }
-}
-
-/// The five buttons of an opened agent, with the words the row's `actions` cell names them by.
+/// The buttons of an opened agent, with the words the row's `actions` cell names them by,
+/// and the empty panel's own.
 pub const COMMANDS: &[Command] = &[
-    button(RUN_COMMAND, "Run its command"),
-    button(OPEN_THREAD, "Open thread"),
-    button(PAUSE, "Pause"),
-    button(MORE_BUDGET, "More budget"),
-    button(STOP, "Stop"),
+    aimed(RUN_COMMAND, "Run its command", &[Kind::Agent]),
+    aimed(OPEN_THREAD, "Open thread", &[Kind::Agent]),
+    aimed(STOP, "Stop", &[Kind::Agent]),
+    crate::starts::START_AGENT_COMMAND,
 ];
 
 const fn col(field: &'static str, title: &'static str, width: Width, text: Text) -> Col {
@@ -127,10 +115,7 @@ mod tests {
             .map(|(label, _)| label.as_str())
             .collect();
         assert_eq!(labels, ["Asked to", "Said last", "Touched", "Budget"]);
-        assert_eq!(
-            shown.commands,
-            [RUN_COMMAND, OPEN_THREAD, PAUSE, MORE_BUDGET, STOP]
-        );
+        assert_eq!(shown.commands, [RUN_COMMAND, OPEN_THREAD, STOP]);
         assert_eq!(shown.main, Main::Command(RUN_COMMAND));
         assert_eq!(shown.quiet, [STOP]);
         Ok(())

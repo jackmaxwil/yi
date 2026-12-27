@@ -2,15 +2,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize as _;
 use serde_json::Value;
+use yi_types::config::RewriteLength;
 use yi_types::manage::ManageRow;
 use yi_types::settings::SettingRow;
+use yi_types::settle::BringAsk;
 
+use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
+use crate::reduce::past::{Pasts, WHY};
 use crate::reduce::pointed::handoff::Handoff;
-use crate::reduce::threads::{Run, Thread};
+use crate::reduce::said::Block;
+use crate::reduce::searches::Searches;
+use crate::reduce::step::{commands::blocks, put_back};
+use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
 use crate::wire::replay::Sync;
@@ -34,6 +43,15 @@ pub struct LocalEngine {
 pub struct Wire {
     /// Where the socket to the server stands.
     pub link: Link,
+    /// The host the link reaches when it is another machine, as [`crate::wire::client::Link::far`]
+    /// names it; none for this machine's own daemon.
+    pub far: Option<String>,
+    /// The machine the sessions run on when it is not the one this app runs on: a far host, or
+    /// the Mac a phone joined. Its folders are named and typed here, never looked for.
+    pub host: Option<String>,
+    /// The panels a host fills for an app that reads nothing itself, a phone's far sources; none
+    /// for an app that reads its own.
+    pub served: Option<Vec<crate::pane::PaneKind>>,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
     /// Permission asks waiting on the user, oldest first.
@@ -45,17 +63,44 @@ pub struct Wire {
     /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
     pub local: Vec<LocalEngine>,
     pub local_said: Option<String>,
+    /// The square code the daemon last minted for a phone, or its refusal in its own words.
+    pub square: Option<Result<crate::wire::PairSquareResult, String>>,
+    /// The request that drew `square`: the daemon's end notice for another code leaves it.
+    pub square_asked: Option<RequestId>,
     /// The last requests that got no result, oldest first.
     pub failures: Vec<Failure>,
     /// Lines from the server that were not frames.
     pub dropped: u64,
     /// The server has answered a thread list: an empty one now means it has none.
     pub listed: bool,
+    /// The options New chat picked, `(option, value)`: the next new thread is set to them.
+    pub starting: Vec<(String, String)>,
+    /// The option values the server's last `session/new` answered with, before any pick.
+    pub defaults: Vec<(String, String)>,
+    /// New chat's checkout, `(project, path)`: [`crate::reduce::step::commands::CHECKOUT`].
+    pub checkout: Option<(String, String)>,
+    /// New chat's pick on the improve control: a length, or `None` for off; unpicked, the
+    /// server's own length.
+    pub improve: Option<Option<RewriteLength>>,
+    /// Files being edited, their unsaved text with them.
+    pub drafts: Drafts,
+    /// Each checkout's merge of the branch it began from.
+    pub brings: Brings,
+    /// Each checkout's merge into its project folder.
+    pub merges: Merges,
+    /// A folder's branches moved here, so what is listed of its changes is read again.
+    pub(crate) changed: bool,
+    /// Files' timelines that show.
+    pub pasts: Pasts,
+    pub searches: Searches,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
     /// Prompts typed while their thread was busy, sent one at a time once it is free.
     pub(crate) later: Vec<Later>,
+    /// Prompts typed into a running turn, which reads each at its next step: until it shows one
+    /// they can be taken back.
+    pub(crate) steered: Vec<Held>,
     /// Threads stopped with prompts unsent: those wait until the person sends them.
     pub(crate) stopped: BTreeSet<ThreadId>,
     pub(crate) next: u64,
@@ -96,15 +141,41 @@ pub enum Link {
     },
 }
 
+/// The most characters of a first prompt that name its session.
+const NAME_CHARS: usize = 60;
+
+/// `words` cut at `cap` characters, with an ellipsis where it was cut.
+pub fn cut(words: &str, cap: usize) -> String {
+    let mut chars = words.chars();
+    let kept: String = chars.by_ref().take(cap).collect();
+    match chars.next() {
+        Some(_) => format!("{}…", kept.trim_end()),
+        None => kept,
+    }
+}
+
+/// What becomes of a prompt taken back from the turn it was typed into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Back {
+    Dropped,
+    /// Its words are the box's again.
+    Boxed,
+    /// The turn stopped or ended without reading it: it is an unsent prompt again.
+    Sent,
+}
+
 /// What a request asked for: how its answer is read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
     /// The threads of one folder, or with none the server's live ones.
     Threads(Option<String>),
-    /// A new thread in `cwd`, and the prompt to send it once it exists.
+    /// A new thread in `cwd`, and the options it is set to and the prompt it is sent once
+    /// it exists; `improve` puts the prompt's words in its composer to be rewritten first.
     New {
         cwd: String,
         first: Vec<Value>,
+        improve: bool,
+        set: Vec<(String, String)>,
     },
     Resume(ThreadId),
     Prompt {
@@ -114,9 +185,40 @@ pub enum Asked {
     Options(ThreadId),
     Pin(ThreadId),
     Seen(ThreadId),
+    /// Where the work stands: `_yi/recap`; `auto` when nobody typed `/recap`.
+    Recap {
+        thread: ThreadId,
+        auto: bool,
+    },
     Fork(ThreadId),
     Rewind(ThreadId),
+    /// Back to before a message, then this prompt there: a sent message written again.
+    Again {
+        thread: ThreadId,
+        text: String,
+        things: Vec<Thing>,
+    },
+    /// Words for the running turn: `_yi/steer`.
+    Steer {
+        thread: ThreadId,
+        text: String,
+    },
+    /// Those words back: `_yi/unsteer`.
+    Unsteer {
+        thread: ThreadId,
+        text: String,
+        to: Back,
+    },
     Slash(ThreadId),
+    /// The thread's plan ledger, for `/plantree`.
+    Plan(ThreadId),
+    /// A next prompt for the thread: `_yi/suggest`.
+    Suggest(ThreadId),
+    /// A draft rewritten before it is sent: `_yi/rewrite`.
+    Rewrite {
+        thread: ThreadId,
+        draft: String,
+    },
     /// A child agent's conversation, replayed into its thread's stream.
     Child {
         thread: ThreadId,
@@ -126,8 +228,26 @@ pub enum Asked {
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
+    /// A square code for a phone: `_yi/pair_code` with `square`.
+    Square,
     /// A slice of a background job's output, for its watch.
     Job(Watched),
+    /// How an edited file stands: `_yi/draft`.
+    Draft(DraftId),
+    Settle(DraftId),
+    Bring(ThreadId, BringAsk),
+    Merge(ThreadId, MergeAsk),
+    /// An edited file's timeline: `_yi/history`.
+    Past(DraftId),
+    /// Who wrote a line of it: `_yi/why`.
+    Wrote(DraftId),
+    /// A page of a session's search: `_yi/search`, by the number its answer is read by.
+    Search {
+        thread: ThreadId,
+        ask: u64,
+    },
+    /// A session's Replace or Undo: `_yi/edits`.
+    Edits(ThreadId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -151,14 +271,18 @@ pub(crate) struct Held {
     pub(crate) thread: ThreadId,
     pub(crate) text: String,
     pub(crate) before: BTreeSet<EntryId>,
+    /// Its turn is over and the server has it no more: it was read, or never came.
+    pub(crate) gone: bool,
+    /// The server reads it but cannot give it back: it goes with the next prompt.
+    pub(crate) kept: bool,
 }
 
-/// A prompt not yet sent: its words, and its blocks with what was attached as it was typed.
+/// A prompt not yet sent: its words, and what was attached as it was typed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Later {
     pub(crate) thread: ThreadId,
     pub(crate) text: String,
-    pub(crate) blocks: Vec<Value>,
+    pub(crate) things: Vec<Thing>,
 }
 
 /// A request that got no result, for whoever asked to show.
@@ -175,31 +299,65 @@ impl Asked {
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let text = |at: &str| params.pointer(at).and_then(Value::as_str);
         let thread = text("/sessionId").map(ThreadId::new);
+        let file = |thread| DraftId {
+            thread,
+            path: text("/path").unwrap_or_default().to_owned(),
+        };
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
-            (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
+            (request::EXT_LIST | request::EXT_ACT | request::LOGIN, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
+            (request::PAIR_CODE, _) => Self::Square,
             (yi_types::acp::HANDOFF_DONE_METHOD, _) => Self::Handoff,
             (yi_types::acp::JOB_OUTPUT_METHOD, Some(thread)) => {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
+            (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(file(thread)),
+            (yi_types::settle::SETTLE_METHOD, Some(thread)) => Self::Settle(file(thread)),
+            (yi_types::settle::BRING_METHOD, Some(thread)) => {
+                let ask = BringAsk::deserialize(params).unwrap_or(BringAsk::Look);
+                Self::Bring(thread, ask)
+            }
+            (request::MERGE, Some(thread)) => Self::Merge(thread, MergeAsk::of(params)),
+            (yi_types::history::HISTORY_METHOD, Some(thread)) => Self::Past(file(thread)),
+            (WHY, Some(thread)) => Self::Wrote(file(thread)),
+            (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
+            (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
+                improve: false,
+                set: Vec::new(),
             },
             (request::PROMPT, Some(thread)) => Self::Prompt {
                 thread,
                 text: text("/prompt/0/text").unwrap_or_default().to_owned(),
             },
+            (request::STEER, Some(thread)) => Self::Steer {
+                thread,
+                text: text("/text").unwrap_or_default().to_owned(),
+            },
+            (request::UNSTEER, Some(thread)) => Self::Unsteer {
+                thread,
+                text: text("/text").unwrap_or_default().to_owned(),
+                to: Back::Dropped,
+            },
             (request::RESUME, Some(thread)) => Self::Resume(thread),
             (request::SET_OPTION, Some(thread)) => Self::Options(thread),
             (request::PIN, Some(thread)) => Self::Pin(thread),
             (request::SEEN, Some(thread)) => Self::Seen(thread),
+            (request::RECAP, Some(thread)) => Self::Recap {
+                thread,
+                auto: params.get("auto") == Some(&Value::Bool(true)),
+            },
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::PLAN, Some(thread)) => Self::Plan(thread),
+            (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
+            (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
             (request::CHILD_REPLAY, Some(thread)) => Self::Child {
                 thread,
                 child: AgentId::new(text("/childId").unwrap_or_default()),
@@ -213,6 +371,26 @@ impl Asked {
 }
 
 impl Wire {
+    /// A far host that has not answered: the view is read only and nothing is asked of it,
+    /// since an answer typed now could reach a question settled meanwhile.
+    pub fn offline(&self) -> bool {
+        self.far.is_some() && !matches!(self.link, Link::Up { .. })
+    }
+
+    /// The value each option of the next new thread gets: New chat's pick, else the server's.
+    pub fn fresh(&self) -> Vec<(String, String)> {
+        let picked = |id: &String| self.starting.iter().any(|(option, _)| option == id);
+        let unpicked = self.defaults.iter().filter(|(id, _)| !picked(id));
+        self.starting.iter().chain(unpicked).cloned().collect()
+    }
+
+    /// What New chat's improve control shows: none while no thread's server has a rewriter
+    /// model, `Some(None)` when off.
+    pub fn improving(&self) -> Option<Option<RewriteLength>> {
+        let known = self.threads.values().find_map(|thread| thread.rewriter)?;
+        Some(self.improve.unwrap_or(Some(known)))
+    }
+
     /// The wire's own clock: never earlier than the latest time an event carried.
     pub(crate) fn clock(&mut self, at: Millis) -> Millis {
         self.seen = self.seen.max(at);
@@ -232,19 +410,40 @@ impl Wire {
                     (thread.unseen_listed, thread.unseen_here) = (0, 0);
                 }
             }
+            Asked::Plan(thread) => {
+                if let Some(thread) = self.threads.get_mut(thread) {
+                    thread.ledger = Some(Ledger::Asked);
+                }
+            }
+            // A square asked for again hides the last one, which may be spent.
+            Asked::Square => (self.square, self.square_asked) = (None, None),
             Asked::Threads(_)
             | Asked::Settings
             | Asked::Manage
             | Asked::Local
             | Asked::Job(_)
+            | Asked::Draft(_)
+            | Asked::Settle(_)
+            | Asked::Bring(..)
+            | Asked::Merge(..)
+            | Asked::Past(_)
+            | Asked::Wrote(_)
+            | Asked::Search { .. }
+            | Asked::Edits(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }
             | Asked::Options(_)
             | Asked::Pin(_)
+            | Asked::Recap { .. }
             | Asked::Fork(_)
             | Asked::Rewind(_)
+            | Asked::Again { .. }
+            | Asked::Steer { .. }
+            | Asked::Unsteer { .. }
             | Asked::Slash(_)
+            | Asked::Suggest(_)
+            | Asked::Rewrite { .. }
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }
@@ -317,17 +516,88 @@ impl Wire {
         self.failures.iter().rev().find(|fail| &fail.id == ticket)
     }
 
+    /// Whether the request `ticket` is still to be answered.
+    pub fn waits(&self, ticket: &RequestId) -> bool {
+        self.pending.contains_key(ticket)
+    }
+
     /// Prompts sent to `thread` that the server has not taken yet, oldest first.
     pub fn queued(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
-        let (to, unsent, thread) = (thread.clone(), thread.clone(), thread.clone());
-        let held = self.held.iter().filter(move |held| held.thread == to);
-        let pending = self
-            .pending
+        self.steers(thread).chain(self.prompts(thread, true))
+    }
+
+    /// [`Wire::queued`] less [`Wire::sending`]: the prompts that wait their turn.
+    pub fn behind(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let prompts = self.prompts(thread, self.runs(thread));
+        self.steers(thread).chain(prompts)
+    }
+
+    /// Prompts on their way to `thread` while it runs nothing: the person's words, before the
+    /// turn they start shows them.
+    pub fn sending(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let idle = !self.runs(thread);
+        self.prompting(thread).filter(move |_| idle)
+    }
+
+    /// How many of [`Wire::queued`], its first ones, the server has to read, none once a Stop
+    /// holds them, and whether the running turn reads them; else the next prompt's does.
+    pub fn joining(&self, thread: &ThreadId) -> (usize, bool) {
+        if self.holds(thread) {
+            return (0, true);
+        }
+        let mut steered = self.steered.iter().filter(|held| &held.thread == thread);
+        let next = !self.runs(thread) && steered.any(|held| held.kept);
+        (self.steers(thread).count(), !next)
+    }
+
+    /// The server has words of `thread` that it can still give back.
+    fn lent(&self, thread: &ThreadId) -> bool {
+        let mut steered = self.steered.iter();
+        steered.any(|held| &held.thread == thread && !held.kept)
+    }
+
+    /// The words the running turn was sent and has not shown yet.
+    fn steers(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let to = thread.clone();
+        let steered = self.steered.iter().filter(move |held| held.thread == to);
+        steered.map(|held| held.text.as_str())
+    }
+
+    /// The prompts of `thread` that can still be taken back, oldest first, each with what goes
+    /// with it.
+    pub fn recallable(&self, thread: &ThreadId) -> Vec<(&str, &[Thing])> {
+        let asked = |words: &str| {
+            self.pending.values().any(|pending| {
+                matches!(&pending.asked, Asked::Unsteer { thread: of, text, .. }
+                    if of == thread && text == words)
+            })
+        };
+        let none: &[Thing] = &[];
+        let steers = self.steers(thread).filter(|words| !asked(words));
+        let later = self.later.iter().filter(|later| &later.thread == thread);
+        let later = later.map(|later| (later.text.as_str(), later.things.as_slice()));
+        steers.map(|words| (words, none)).chain(later).collect()
+    }
+
+    /// Whether words sent to `thread` now join the turn it runs.
+    pub fn joins(&self, thread: &ThreadId) -> bool {
+        self.runs(thread) && !self.threads.get(thread).is_some_and(Thread::lost)
+    }
+
+    fn prompting(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let thread = thread.clone();
+        self.pending
             .values()
             .filter_map(move |pending| match &pending.asked {
                 Asked::Prompt { thread: to, text } if *to == thread => Some(text.as_str()),
                 _ => None,
-            });
+            })
+    }
+
+    fn prompts(&self, thread: &ThreadId, sent: bool) -> impl Iterator<Item = &str> + use<'_> {
+        let (to, unsent) = (thread.clone(), thread.clone());
+        let held = self.held.iter().filter(move |held| held.thread == to);
+        let pending = self.prompting(thread).filter(move |_| sent);
         let later = self
             .later
             .iter()
@@ -337,35 +607,101 @@ impl Wire {
             .chain(later.map(|later| later.text.as_str()))
     }
 
-    /// A thread that runs, or has a prompt not yet taken or not yet sent, takes no prompt now.
-    /// Incident: Yi held a prompt sent mid-turn as a follow-up, lost it to a Stop, never answered.
-    pub(crate) fn busy(&self, thread: &ThreadId) -> bool {
-        self.runs(thread) || self.queued(thread).next().is_some()
+    /// What a session is called: its title, else the first words it was sent, else New chat.
+    /// The server names a session only after its first turn, and its id names nothing.
+    pub fn name(&self, thread: &Thread) -> String {
+        let messages = thread.transcript.messages.iter();
+        let said = messages
+            .filter_map(|message| message.said())
+            .find(|said| said.user);
+        let typed = said.and_then(|said| {
+            said.blocks.into_iter().find_map(|block| match block {
+                Block::Text(words) => Some(words),
+                Block::Thinking(_) | Block::Call(_) => None,
+            })
+        });
+        let first = typed.or_else(|| self.queued(&thread.id).next().map(str::to_owned));
+        let words = first
+            .as_deref()
+            .and_then(|words| words.lines().find(|l| !l.trim().is_empty()));
+        match (&thread.title, words) {
+            (Some(title), _) => title.clone(),
+            (None, Some(words)) => cut(words.trim(), NAME_CHARS),
+            (None, None) => "New chat".to_owned(),
+        }
     }
 
-    fn runs(&self, thread: &ThreadId) -> bool {
+    /// A thread that runs, or has a prompt not yet taken or not yet sent, takes no prompt now.
+    /// Incident: Yi held a prompt sent mid-turn as a follow-up, lost it to a Stop, never answered.
+    pub fn busy(&self, thread: &ThreadId) -> bool {
+        self.runs(thread) || self.prompts(thread, true).next().is_some()
+    }
+
+    pub(crate) fn runs(&self, thread: &ThreadId) -> bool {
         let busy = |t: &Thread| matches!(t.state, Run::Running | Run::NeedsYou | Run::Other(_));
         self.threads.get(thread).is_some_and(busy)
     }
 
     /// The thread's unsent prompts wait for the person to send them, since it was stopped.
     pub fn holds(&self, thread: &ThreadId) -> bool {
-        self.stopped.contains(thread) && self.later.iter().any(|l| &l.thread == thread)
+        self.stopped.contains(thread) && self.waits_unsent(thread)
+    }
+
+    /// Whether `thread` has words that no turn has read and that this app can still send.
+    pub(crate) fn waits_unsent(&self, thread: &ThreadId) -> bool {
+        self.lent(thread) || self.later.iter().any(|later| &later.thread == thread)
+    }
+
+    /// Takes back what a turn ended without reading: Yi keeps such words unread until the next
+    /// prompt. Newest first, since each goes before the ones already back.
+    fn reclaim(&mut self, at: Millis, out: &mut Vec<Request>) {
+        if !matches!(self.link, Link::Up { .. }) {
+            return;
+        }
+        let asked = self
+            .pending
+            .values()
+            .filter_map(|pending| match &pending.asked {
+                Asked::Steer { thread, .. } | Asked::Unsteer { thread, .. } => Some(thread.clone()),
+                _ => None,
+            });
+        // Every answer is awaited first, else a later message goes back before an earlier one.
+        let asked: Vec<ThreadId> = asked.collect();
+        let mut over = self.steered.clone();
+        over.retain(|Held { thread, kept, .. }| {
+            let synced = self.threads.get(thread).map(|thread| thread.sync);
+            let known = synced.is_none_or(Sync::live);
+            known && !kept && !self.runs(thread) && !asked.contains(thread)
+        });
+        for Held { thread, text, .. } in over.iter().filter(|held| held.gone) {
+            self.unsteered(thread, text);
+            if let Some(thread) = self.threads.get_mut(thread) {
+                put_back(&mut thread.prefill, text);
+            }
+        }
+        for Held { thread, text, .. } in over.iter().rev().filter(|held| !held.gone) {
+            self.unsteer(thread, text, Back::Sent, at, out);
+        }
     }
 
     /// Sends the oldest unsent prompt of each thread that runs nothing, owes no answer and
     /// was not stopped with them waiting.
     pub(crate) fn release(&mut self, at: Millis, out: &mut Vec<Request>) {
+        self.reclaim(at, out);
+        let mut stopped = std::mem::take(&mut self.stopped);
+        stopped.retain(|thread| self.waits_unsent(thread));
+        self.stopped = stopped;
         let mut threads: Vec<ThreadId> = self.later.iter().map(|l| l.thread.clone()).collect();
-        threads.retain(|thread| !self.stopped.contains(thread));
+        threads.retain(|thread| !self.stopped.contains(thread) && !self.lent(thread));
         threads.dedup();
         for thread in threads {
             let unsent = self.later.iter().filter(|l| l.thread == thread).count();
-            let sent = self.queued(&thread).count().saturating_sub(unsent);
+            let sent = self.prompts(&thread, true).count().saturating_sub(unsent);
             let first = self.later.iter().position(|l| l.thread == thread);
             if let (false, 0, Some(first)) = (self.runs(&thread), sent, first) {
                 let later = self.later.remove(first);
-                let params = request::prompt(&later.thread, &later.blocks);
+                let blocks = blocks(&later.text, &later.things);
+                let params = request::prompt(&later.thread, &blocks);
                 self.call(request::PROMPT, params, at, out);
             }
         }
@@ -373,7 +709,7 @@ impl Wire {
 
     /// The stored messages of a prompt's thread that read as it.
     fn prompted(&self, asked: &Asked) -> BTreeSet<EntryId> {
-        let Asked::Prompt { thread, text } = asked else {
+        let (Asked::Prompt { thread, text } | Asked::Steer { thread, text }) = asked else {
             return BTreeSet::new();
         };
         let thread = self.threads.get(thread);
@@ -387,17 +723,35 @@ impl Wire {
             return;
         };
         let mut claimed = BTreeSet::new();
-        self.held.retain(|held| {
+        let mut lost = |held: &Held| {
             let fresh =
                 |entry: &&EntryId| !held.before.contains(*entry) && !claimed.contains(*entry);
             let took = (&held.thread == id)
                 .then(|| thread.transcript.prompted(&held.text).find(fresh))
                 .flatten();
             took.map(|entry| claimed.insert(entry.clone())).is_none()
-        });
+        };
+        self.held.retain(&mut lost);
+        self.steered.retain(&mut lost);
         // Invariant: one stored message answers for one lost prompt, however many read alike.
-        for held in self.held.iter_mut().filter(|held| &held.thread == id) {
+        let waiting = self.held.iter_mut().chain(&mut self.steered);
+        for held in waiting.filter(|held| &held.thread == id) {
             held.before.extend(claimed.iter().cloned());
         }
+    }
+
+    /// Lets go of the first prompt of `thread` typed into its turn that reads as `words`; false
+    /// when none does.
+    pub(crate) fn unsteered(&mut self, thread: &ThreadId, words: &str) -> bool {
+        let read = |held: &Held| &held.thread == thread && held.text == words;
+        let at = self.steered.iter().position(read);
+        at.map(|at| self.steered.remove(at)).is_some()
+    }
+
+    /// Lets go of the last unsent prompt of `thread` that reads as `words`.
+    pub(crate) fn unsent(&mut self, thread: &ThreadId, words: &str) -> Option<Later> {
+        let read = |later: &Later| &later.thread == thread && later.text == words;
+        let at = self.later.iter().rposition(read)?;
+        Some(self.later.remove(at))
     }
 }

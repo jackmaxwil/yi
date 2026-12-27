@@ -308,7 +308,7 @@ impl Rows {
 
     fn draw(&self, frame: &Frame, call: &ToolCall, tries: Option<Tries>) -> El {
         let Some((record, said)) = plans(frame).calls.get(call.id.as_str()) else {
-            return tools::step(frame, call);
+            return tools::step(frame, call, None);
         };
         let said = Said {
             tries,
@@ -369,7 +369,7 @@ pub(super) fn options(
         wrapping(tokens, Button::Plain, option.as_str(), None)
             .key(format!("{key}.option.{n}"))
             .label(format!("Reply {option}"))
-            .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+            .on_press(move |win: &mut Win, _: &mut Tx| {
                 crate::chat::composer::reply(win, pane, &said);
             })
     });
@@ -579,7 +579,7 @@ fn block(frame: &Frame, call: &ToolCall, record: &PlanCall, said: &Said) -> El {
     if record.listed() {
         rows.extend(listed(tokens, &key, record));
     }
-    let shown = frame.steps.contains(&call.id);
+    let shown = frame.open(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let rows = col()
         .key(key.clone())
@@ -591,7 +591,7 @@ fn block(frame: &Frame, call: &ToolCall, record: &PlanCall, said: &Said) -> El {
         .gap(2.0)
         .py(2.0)
         .cursor(rune::Cursor::Pointer)
-        .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_background_press(move |win: &mut Win, tx: &mut Tx| {
             tx.keep_on_screen(held.clone());
             chat_mut(win, pane, |chat| {
                 match chat.steps.iter().position(|step| *step == id) {

@@ -1,5 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::ops::Range;
+use std::time::Duration;
 use yi_types::agent_row::{Facts, Run, Standing, sentence, split};
 
 use crate::cell::{TaskCell, TaskStatus, elapsed_label};
@@ -24,6 +26,8 @@ const QUESTION_ROWS: usize = 3;
 pub struct Child<'a> {
     pub cell: &'a TaskCell,
     pub elapsed_ms: u64,
+    pub leaves_in: Option<Duration>,
+    pub held: bool,
 }
 
 impl Child<'_> {
@@ -147,7 +151,13 @@ impl Grid<'_> {
         elapsed_label(child.elapsed_ms)
     }
 
-    fn child(&self, child: &Child<'_>, letter: Option<char>, picked: bool) -> Vec<Line<'static>> {
+    fn child(
+        &self,
+        child: &Child<'_>,
+        letter: Option<char>,
+        picked: bool,
+        hovered: bool,
+    ) -> Vec<Line<'static>> {
         let (theme, facts) = (self.theme, child.facts());
         let standing = Standing::of(&facts);
         let loud = if standing.loud() {
@@ -173,7 +183,11 @@ impl Grid<'_> {
             vec![self.letter(letter), Span::raw(" "), mark(standing, theme)],
             vec![Span::styled(
                 clip(&sentence(facts.name), self.name),
-                text.add_modifier(loud),
+                if hovered {
+                    self.theme.accent_style().add_modifier(Modifier::UNDERLINED)
+                } else {
+                    text.add_modifier(loud)
+                },
             )],
             vec![Span::styled(clip(&facts.state(), STATE), word)],
             vec![Span::styled(said.next().unwrap_or_default(), body)],
@@ -252,7 +266,8 @@ fn headline(
     width: usize,
     theme: &Theme,
     step: Option<&(usize, String)>,
-) -> Line<'static> {
+    close_hovered: bool,
+) -> (Line<'static>, Option<Range<usize>>) {
     let count = |standing: Standing| standings.iter().filter(|s| **s == standing).count();
     let mut chips: Vec<Span<'static>> = Vec::new();
     for standing in [Standing::Asks, Standing::Failed, Standing::Stuck] {
@@ -264,14 +279,14 @@ fn headline(
             chips.push(Span::raw(" "));
         }
     }
+    let ended_all = standings
+        .iter()
+        .all(|s| matches!(s, Standing::Done | Standing::Failed));
     let working = count(Standing::Working).saturating_add(count(Standing::Starting));
     let calm = [("Working", working), ("Done", count(Standing::Done))];
     let calm = calm.iter().filter(|(_, n)| *n > 0);
     let mut calm: Vec<String> = calm.map(|(word, n)| format!("{word} {n}")).collect();
-    if standings
-        .iter()
-        .all(|s| matches!(s, Standing::Done | Standing::Failed))
-    {
+    if ended_all {
         let tokens = children.iter().map(|c| c.cell.tokens);
         let tokens = tokens.fold(0_u64, u64::saturating_add);
         calm.push(format!("{} tokens", crate::status::fmt_tokens(tokens)));
@@ -279,6 +294,34 @@ fn headline(
         if cost > 0.0 {
             calm.push(yi_types::message::fmt_cost(cost, false));
         }
+    }
+    let finished: Vec<&Child<'_>> = children
+        .iter()
+        .copied()
+        .zip(standings.iter())
+        .filter(|(child, standing)| {
+            matches!(standing, Standing::Done | Standing::Failed) && child.leaves_in.is_some()
+        })
+        .map(|(child, _)| child)
+        .collect();
+    let any_finished = !finished.is_empty();
+    let next = finished
+        .iter()
+        .filter(|child| !child.held)
+        .filter_map(|child| child.leaves_in)
+        .min();
+    let held = finished.iter().any(|child| child.held);
+    if let Some(left) = next {
+        let secs = left
+            .as_secs()
+            .saturating_add(u64::from(left.subsec_nanos() > 0));
+        calm.push(if ended_all {
+            format!("leaves in {secs}s")
+        } else {
+            format!("next leaves in {secs}s")
+        });
+    } else if held {
+        calm.push("held".to_owned());
     }
     let clock = children.iter().map(|c| c.elapsed_ms).max().unwrap_or(0);
     let clock = format!("{:>TIME$}", elapsed_label(clock));
@@ -293,7 +336,11 @@ fn headline(
             vec![Span::styled(title, bold.fg(theme.text))]
         }
     };
-    let room = width.saturating_sub(4).saturating_sub(width_of(&spans));
+    let reserve = usize::from(any_finished).saturating_mul(2);
+    let room = width
+        .saturating_sub(4)
+        .saturating_sub(width_of(&spans))
+        .saturating_sub(reserve);
     let quiet = theme.quiet_style();
     let full = Span::styled(format!(" {}  {clock}", calm.join(" · ")), quiet);
     let mut right = chips.clone();
@@ -308,17 +355,19 @@ fn headline(
     let gap = room.saturating_sub(width_of(&right));
     spans.push(Span::raw(" ".repeat(gap)));
     spans.extend(right);
-    Line::from(spans)
-}
-
-/// The table a family leaves in scrollback: each child as its record said it ended.
-pub fn cells(cells: &[TaskCell], width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let child = |cell| Child {
-        cell,
-        elapsed_ms: cell.elapsed_ms,
-    };
-    let children: Vec<Child<'_>> = cells.iter().map(child).collect();
-    lines(&children, width, theme)
+    let mut close = None;
+    if any_finished {
+        spans.push(Span::raw(" "));
+        let col = width_of(&spans);
+        let style = if close_hovered {
+            Style::default().fg(theme.error)
+        } else {
+            quiet
+        };
+        spans.push(Span::styled("✕".to_owned(), style));
+        close = Some(col..col.saturating_add(1));
+    }
+    (Line::from(spans), close)
 }
 
 /// The cursor agent mode holds: its place in the table's own order, and the name filter.
@@ -335,6 +384,15 @@ pub struct Over<'a> {
     pub chain: Option<Line<'static>>,
     /// The step every listed child works for: its number in the list and its name.
     pub step: Option<(usize, String)>,
+    /// The child row the pointer is over: tinted so the row answers the mouse.
+    pub hover: Option<String>,
+    pub close_hovered: bool,
+}
+
+#[derive(Default)]
+pub struct RosterHits {
+    pub rows: Vec<(usize, String)>,
+    pub close: Option<(usize, Range<usize>)>,
 }
 
 /// The children a table lists, as indexes in the order it draws them, and how many get a row.
@@ -357,18 +415,19 @@ pub fn order(children: &[Child<'_>], filter: &str) -> (Vec<usize>, usize) {
 /// Every live child as one block: a single child is a plain row, more are a framed table.
 /// Invariant: a block leads and trails one blank row, as the cards beside it do.
 pub fn lines(children: &[Child<'_>], width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    lines_with(children, width, theme, &Over::default())
+    lines_with(children, width, theme, &Over::default()).0
 }
 
-/// [`lines`] in agent mode: a jump letter a row, the cursor's row lit, the filter applied.
+/// [`lines`] in agent mode: a jump letter a row, the cursor's row lit, the filter applied; and
+/// for each child row drawn, where it starts and the child it stands for.
 pub fn lines_with(
     children: &[Child<'_>],
     width: usize,
     theme: &Theme,
     over: &Over<'_>,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, RosterHits) {
     if children.is_empty() {
-        return Vec::new();
+        return (Vec::new(), RosterHits::default());
     }
     let pick = over.pick.as_ref();
     let (order, row_count) = order(children, pick.map_or("", |pick| pick.filter));
@@ -376,10 +435,17 @@ pub fn lines_with(
     let quiet = theme.quiet_style();
     if listed.is_empty() {
         let none = Span::styled("  No agent has that name", quiet);
-        return vec![Line::default(), Line::from(none), Line::default()];
+        return (
+            vec![Line::default(), Line::from(none), Line::default()],
+            RosterHits::default(),
+        );
     }
     let fixed = MARK.saturating_add(STATE).saturating_add(TIME);
-    let room = width.saturating_sub(fixed.saturating_add(CHROME).saturating_add(1));
+    let standings: Vec<Standing> = listed.iter().map(|c| Standing::of(&c.facts())).collect();
+    let has_finished = listed.iter().any(|child| child.leaves_in.is_some());
+    let room = width
+        .saturating_sub(fixed.saturating_add(CHROME).saturating_add(1))
+        .saturating_sub(usize::from(has_finished).saturating_mul(2));
     let name = room.saturating_sub(MIN_NOW).clamp(MIN_NAME, NAME);
     let framed = listed.len() > 1;
     let grid = Grid {
@@ -388,23 +454,29 @@ pub fn lines_with(
         framed,
         theme,
     };
-    let standings: Vec<Standing> = listed.iter().map(|c| Standing::of(&c.facts())).collect();
     let ended = standings
         .iter()
         .all(|s| matches!(s, Standing::Done | Standing::Failed));
     let letter = |at: usize| pick.and_then(|_| crate::pick::LETTERS.chars().nth(at));
     let mut out = vec![Line::default()];
+    let mut close = None;
     if let Some(chain) = &over.chain {
         out.extend([chain.clone(), Line::default()]);
     }
     if framed {
-        out.push(headline(
+        let close_line = out.len();
+        let (line, close_range) = headline(
             &listed,
             &standings,
             width,
             theme,
             over.step.as_ref(),
-        ));
+            over.close_hovered,
+        );
+        out.push(line);
+        if let Some(range) = close_range {
+            close = Some((close_line, range));
+        }
         out.push(grid.rule(('┌', '┐'), ['┬'; 4]));
         let head = [
             "",
@@ -416,8 +488,30 @@ pub fn lines_with(
         out.push(grid.row(head.map(|word| vec![Span::styled(word, quiet)]).to_vec()));
         out.push(grid.rule(('├', '┤'), ['┼'; 4]));
     }
+    let mut rows: Vec<(usize, String)> = Vec::new();
     for (at, child) in listed.iter().take(row_count).enumerate() {
-        out.extend(grid.child(child, letter(at), pick.is_some_and(|pick| pick.at == at)));
+        let hovered = over.hover.as_deref() == Some(child.cell.child_id.as_str());
+        rows.push((out.len(), child.cell.child_id.clone()));
+        out.extend(grid.child(
+            child,
+            letter(at),
+            pick.is_some_and(|pick| pick.at == at),
+            hovered,
+        ));
+    }
+    if !framed
+        && has_finished
+        && let Some(line) = out.last_mut()
+    {
+        line.spans.push(Span::raw(" "));
+        let col = width_of(&line.spans);
+        let style = if over.close_hovered {
+            Style::default().fg(theme.error)
+        } else {
+            quiet
+        };
+        line.spans.push(Span::styled("✕".to_owned(), style));
+        close = Some((out.len().saturating_sub(1), col..col.saturating_add(1)));
     }
     let rest = standings.iter().copied().zip(listed.iter().copied());
     let rest: Vec<(Standing, &Child<'_>)> = rest.skip(row_count).collect();
@@ -450,5 +544,5 @@ pub fn lines_with(
         out.push(Line::from(Span::styled(format!("  {REPLY_HINT}"), quiet)));
     }
     out.push(Line::default());
-    out
+    (out, RosterHits { rows, close })
 }

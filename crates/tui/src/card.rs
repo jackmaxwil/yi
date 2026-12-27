@@ -105,6 +105,14 @@ fn chip_spans(chips: &[Chip], theme: &Theme) -> (Vec<Span<'static>>, usize) {
     (spans, used)
 }
 
+/// The columns [`card`] keeps free on the head's first row for `chips`.
+pub(crate) fn chips_width(chips: &[Chip], theme: &Theme) -> usize {
+    match chip_spans(chips, theme).1 {
+        0 => 0,
+        width => width.saturating_add(GAP),
+    }
+}
+
 /// The head keeps `head_rows` rows and counts the rest; its chips sit flush right on its first
 /// row, which every head row leaves room for. The rail runs beside the body, never the head.
 pub fn card(

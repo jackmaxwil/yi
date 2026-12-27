@@ -1,0 +1,49 @@
+{
+  "about": "A headless run told `--files` reads that folder as the user's own: a plugin pane saved there is loaded and drawn by its pane.js, with no server and no session.",
+  "scene": "shell/mockup",
+  "files": {
+    "panes/runs/plugin.json": {
+      "name": "runs",
+      "title": "Runs"
+    },
+    "panes/runs/pane.js": "const pane = require(\"@yi/pane\");\nmodule.exports = { view(ctx) {\n    const n = (ctx.store.get(\"runs\") || 0) + 1;\n    ctx.store.set(\"runs\", n);\n    return [pane.stat(\"Loaded from files\", n), pane.list([\"drawn by pane.js\"], { title: \"Plugin\" })];\n} };\n"
+  },
+  "steps": [
+    {
+      "t": 1.5,
+      "type": "key",
+      "name": "k",
+      "cmd": true
+    },
+    {
+      "t": 2.0,
+      "type": "type",
+      "text": "Show Script"
+    },
+    {
+      "t": 3.0,
+      "type": "key",
+      "name": "Enter"
+    },
+    {
+      "t": 5.0,
+      "type": "move",
+      "x": 600,
+      "y": 375
+    },
+    {
+      "t": 5.5,
+      "type": "mark",
+      "name": "end"
+    }
+  ],
+  "expect": {
+    "keys": [
+      "root"
+    ],
+    "texts": [
+      "Loaded from files",
+      "drawn by pane.js"
+    ]
+  }
+}

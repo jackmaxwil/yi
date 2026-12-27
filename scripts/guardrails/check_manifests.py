@@ -2,6 +2,7 @@
 """Manifest law (D31). Incidents it prevents: workspace lints silently
 skipped without a per-crate opt-in; two grandfathered folder/crate name mismatches; 84 crates
 frozen at 0.1.0 against a root 0.79.1.
+Also no build script reads CARGO_MANIFEST_DIR with env!, which a shared target dir replays from another tree.
 Also the crate-root string_slice deny (D109): a root carries the attribute unless the crate is
 named in the shrink-only baselines/string_slice_pending.json, and --update may only drop names
 from that list."""
@@ -78,5 +79,13 @@ root = tomllib.loads((ROOT / "Cargo.toml").read_text())
 for dep, spec in root["workspace"]["dependencies"].items():
     if not (isinstance(spec, dict) and ("path" in spec or spec.get("default-features") is False)):
         errs.append(f"Cargo.toml: workspace dep {dep} must set default-features = false (D31, .ruler/060-deps.md)")
+
+# Incident: #2907's build script, compiled in one worktree, ran in another sharing its target dir and read the first tree's
+# deleted skills: env! bakes the path in at compile time, and only std::env::var reads the one cargo gives each run.
+COMPILED_DIR = re.compile(r'\b(option_)?env!\(\s*"CARGO_MANIFEST_DIR"')
+for script in sorted([*ROOT.glob("crates/*/build.rs"), *ROOT.glob("desktop/crates/*/build.rs")]):
+    errs += [f"{script.relative_to(ROOT)}:{i}: env!(\"CARGO_MANIFEST_DIR\") is fixed when the script compiles, so a target dir shared "
+             "with another tree runs it on that tree's paths; read std::env::var_os(\"CARGO_MANIFEST_DIR\") at run time"
+             for i, line in enumerate(script.read_text().splitlines(), 1) if COMPILED_DIR.search(line)]
 
 fail(errs, f"manifests ({len(manifests) - len(pending)} roots deny string_slice, {len(pending)} pending)")

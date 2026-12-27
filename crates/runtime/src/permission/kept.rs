@@ -33,7 +33,7 @@ impl PermissionBroker {
                 self.prompts_close_on_settle.load(Ordering::Relaxed),
             ),
             walled: self.walled || !wall.is_empty(),
-            claude_hooks: self.claude_hooks.clone(),
+            folder: Some(cwd.to_path_buf()),
             ..Self::new(
                 self.mode(),
                 self.cwd.clone(),
@@ -131,18 +131,28 @@ impl PermissionBroker {
     /// Invariant: where Seatbelt exists, a walled holder's call never runs unconfined, unless the
     /// user chose yolo: outside, its text would be its only wall, and text is bypassable (#1001).
     pub(crate) fn confines_walled(&self) -> bool {
-        self.walled && self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
+        self.mode() != crate::PermissionMode::Yolo && self.walled && self.sandbox.is_some()
     }
 
-    /// Whether a call this broker runs is confined: a profile exists and the user chose no yolo.
+    /// Noclip drops the sandbox only from a holder nothing narrows.
     pub(crate) fn contains(&self) -> bool {
-        self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
+        self.sandbox.is_some() && (!self.mode().runs_open() || self.is_noclip() && self.held())
     }
 
-    /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
-    /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
+    fn held(&self) -> bool {
+        self.walled || self.launched || self.holds_scope()
+    }
+
+    /// The mode's network, but in noclip a `deny_url` leaves only the proxy, which reads it.
+    pub(crate) fn held_network(&self, wall: &crate::wall::Wall) -> yi_permission::NetworkPolicy {
+        match self.is_noclip() && wall.walls_network() {
+            true => yi_permission::NetworkPolicy::Off,
+            false => yi_permission::network_policy(self.mode()),
+        }
+    }
+
     pub(super) fn kept_inside(&self) -> bool {
-        (self.walled || self.launched || self.holds_scope()) && self.contains()
+        self.mode() != crate::PermissionMode::Yolo && self.held() && self.contains()
     }
 
     pub(crate) fn holds_scope(&self) -> bool {
@@ -184,6 +194,9 @@ impl PermissionBroker {
         command: Option<&str>,
         refusal: Option<&yi_tools::SandboxRefusal>,
     ) -> Option<String> {
+        if self.mode() == crate::PermissionMode::Yolo {
+            return None;
+        }
         let confined = command.filter(|_| self.kept_inside());
         let host = match self.confines_walled() {
             true => confined
@@ -513,6 +526,7 @@ mod tests {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: yi_permission::NetworkPolicy::Off,
         };
         assert!(
             protected(Some(&sandbox), Path::new("/repo")),

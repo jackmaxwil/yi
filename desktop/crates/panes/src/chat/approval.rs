@@ -94,6 +94,15 @@ fn gated<'a>(thread: &'a Thread, ask: &Ask) -> Option<&'a ToolCall> {
     all.find_map(|transcript| transcript.tools.get(id.as_str()))
 }
 
+/// What an ask is about, for a row that names it: the call it gates as its card says it, else the
+/// server's own title.
+pub(crate) fn about(thread: &Thread, ask: &Ask) -> String {
+    let folder = thread.workdir.as_ref().map(|w| w.cwd.as_str());
+    let folder = folder.unwrap_or(thread.cwd.as_str());
+    let call = gated(thread, ask).and_then(|call| whole(call, folder));
+    call.map_or_else(|| ask.title.clone(), |(said, ..)| said)
+}
+
 /// The card's label for an ask: what kind of thing it wants.
 fn kind(call: Option<&ToolCall>, ask: &Ask) -> String {
     match call.map(|call| call.name.as_str()) {
@@ -422,10 +431,12 @@ impl Card<'_> {
         let each = changes.iter().map(|change| {
             let path = change.path.as_str();
             // Yi edits in the thread's lane, `<home>/.yi/lanes/<lane>/<slot>/`, a copy of the folder.
-            let lane = path.split_once("/.yi/lanes/").and_then(|(_, rest)| {
-                let (_, rest) = rest.split_once('/')?;
-                Some(rest.split_once('/')?.1)
-            });
+            let lane = path
+                .split_once(yd_core::address::LANES)
+                .and_then(|(_, rest)| {
+                    let (_, rest) = rest.split_once('/')?;
+                    Some(rest.split_once('/')?.1)
+                });
             let inside = lane.unwrap_or_else(|| yd_core::address::in_folder(path, folder));
             let mut words = line(inside, MAX_LINE);
             words.push_str(&format!(" +{}", change.added));

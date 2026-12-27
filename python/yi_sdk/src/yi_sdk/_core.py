@@ -953,6 +953,10 @@ class Core:
         payload = {"target": _selector(target, "rlm_child_id"), "grace_ms": int(grace_s * 1000), "reason": reason}
         return (yield from self.host("rlm.revoke", payload, "HostRevokeReply"))
 
+    def extend(self, target, by_s):
+        payload = {"target": _selector(target, "rlm_child_id"), "by_ms": int(by_s * 1000)}
+        return (yield from self.host("rlm.extend", payload, "HostExtendReply"))
+
     def find_models(self, query, limit):
         """The kernel's `find_models`: the host's cut row, when it held matches back, is printed."""
         for name, value, kind in (("query", query, str), ("limit", limit, int)):
@@ -1044,6 +1048,15 @@ class Core:
                     "ageMs": _ms(retention["age"]) if retention.get("age") is not None else None}
             payload["retention"] = {key: value for key, value in kept.items() if value is not None}
         return (yield from self.host("rlm_heartbeat.create", payload, "HostHeartbeat"))
+
+    def heartbeat(self, command):
+        """`/heartbeat`'s grammar over `_yi/heartbeat`: a schedule and instruction to set one,
+        or `status`, `pause`, `resume`, `clear` or `halt`; an empty command asks for status, as the
+        host reads it; the reply is the confirmation text."""
+        if not isinstance(command, str):
+            raise TypeError(f"command= takes a str; got {command!r}")
+        reply = yield from self.call("_yi/heartbeat", {"sessionId": self.sid, "command": command})
+        return reply.get("text") or ""
 
     def tree_check(self, name, cmd, wait_s):
         """`Tree.check`: with no `cmd`, the project's configured gate is the command asked about."""

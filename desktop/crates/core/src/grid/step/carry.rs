@@ -57,29 +57,33 @@ fn a_tab_dropped_on_an_edge_of_its_own_slot_is_cut_from_its_tabs() -> Check {
     let mut model = window("a");
     open(&mut model, Changes);
     let lone = find(&drawn(&model)?, pane(&model, Changes)?)?;
-    let (changes, left) = (pane(&model, Changes)?, lone.x + 2.0);
+    let (changes, edge) = (pane(&model, Changes)?, lone.x + lone.w - 2.0);
     let at = |x: f32| Point {
         x,
         y: lone.y + lone.h / 2.0,
     };
     let zone = |model: &Model, pane, x| model.grid.zone_at(MAIN, FRAME_1, pane, at(x));
-    // The slot is cut from the chat's right half: its left edge is no edge of the window.
-    assert_eq!(zone(&model, changes, left), None, "alone, it has no tabs");
+    // The slot is the left of the window, the chat after it: its right edge is no edge of the
+    // window.
+    assert_eq!(zone(&model, changes, edge), None, "alone, it has no tabs");
     open(&mut model, Code);
     let code = pane(&model, Code)?;
-    let spot = zone(&model, code, left).map(|zone| zone.spot);
-    assert_eq!(spot, Some(Spot::Beside(code, Edge::Left)));
+    let spot = zone(&model, code, edge).map(|zone| zone.spot);
+    assert_eq!(spot, Some(Spot::Beside(code, Edge::Right)));
     assert_eq!(
         zone(&model, code, lone.x + lone.w / 2.0),
         None,
         "its middle"
     );
-    carry(&mut model, Code, Spot::Beside(code, Edge::Left))?;
+    carry(&mut model, Code, Spot::Beside(code, Edge::Right))?;
     let placed = drawn(&model)?;
     let (kept, cut) = (find(&placed, changes)?, find(&placed, code)?);
-    assert_eq!(cut.x, lone.x, "it has the left half");
-    assert_eq!(kept.x + kept.w, lone.x + lone.w, "the next tab the right");
-    assert_eq!(cut.x + cut.w, kept.x, "of the one slot");
+    assert!(
+        (cut.x + cut.w - (lone.x + lone.w)).abs() < 0.5,
+        "it has the right half"
+    );
+    assert_eq!(kept.x, lone.x, "the next tab the left");
+    assert_eq!(kept.x + kept.w, cut.x, "of the one slot");
     assert_eq!(tabs(&model, Changes)?, [Changes]);
     Ok(())
 }

@@ -9,7 +9,7 @@ use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::METER_TRACK;
+use yd_ui::theme::scale::{HIT, METER_TRACK};
 
 use crate::chat::messages::line;
 
@@ -153,12 +153,12 @@ fn head(tokens: &Tokens, ink: Rgba, verb: &str, subject: &str, result: El) -> El
         .gap(6.0)
         .center_y()
         .child(glyph(&CLOCK, 13.0, ink))
-        .child(
+        .children((HIT.of(tokens) <= 0.0).then(|| {
             text(verb.to_owned())
                 .font(BODY)
                 .color(colour(tokens.fg))
-                .min_w(50.0),
-        )
+                .min_w(50.0)
+        }))
         .child(
             text(line(subject, 200))
                 .font(CODE_LINE)

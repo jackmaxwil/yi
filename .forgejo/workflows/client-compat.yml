@@ -1,0 +1,23 @@
+# Weekly: run the official Claude Code and Antigravity clients against a local mock and diff what they
+# send against crates/oauth/data/clients.json (scripts/client_compat.py). Nothing reaches Anthropic or Google.
+name: client-compat
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    runs-on: llm
+    timeout-minutes: 30
+    steps:
+      - uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses,artipacked] Mirror SHA is unverified offline.
+        with:
+          ref: main
+          fetch-depth: 1
+      - run: python3 scripts/client_compat.py --selfcheck
+      - run: python3 scripts/client_compat.py --live

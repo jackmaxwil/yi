@@ -6,6 +6,10 @@ description: >
   when the user asks to commit, push, open a pull request, land, or merge.
   Do NOT commit, push or open anything the user did not ask for.
 trigger: git commit, git push, fgj pr, just land, open a pull request
+match_phrases: |
+  action.publish: ship it | ship this | commit and pr | commit and push
+  object.pull-request: pull request | pr
+auto-load: true
 within: scripts/forge_pr.py
 ---
 
@@ -18,6 +22,10 @@ within: scripts/forge_pr.py
 Never commit, push, amend, force, rebase or skip hooks unless the user
 asked for that action in this conversation. A lane is a branch off the
 trunk; the trunk is the user's.
+
+One exception: a fix for a blocker (`yi://skills/unblock`) is committed on
+its own branch and opened as a draft pull request without being asked. You
+never mark it ready and never merge it.
 
 ## Stage by name
 

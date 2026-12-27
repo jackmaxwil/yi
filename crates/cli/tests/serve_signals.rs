@@ -77,7 +77,7 @@ fn descendants(pid: u32) -> Result<Vec<String>, Box<dyn Error>> {
 }
 
 /// Invariant: a zombie counts as gone, since the forge container's pid 1 never reaps one.
-fn alive(pid: &str) -> bool {
+pub(crate) fn alive(pid: &str) -> bool {
     let stat = ps(&["-o", "stat=", "-p", pid]).unwrap_or_default();
     let stat = stat.trim();
     !stat.is_empty() && !stat.starts_with('Z')

@@ -275,7 +275,7 @@ def ready_problems(rounds, head, holds=on_head):
     """What keeps a PR from leaving draft or merging: a round past intake, the last holding for this
     head and not blocked. A round holds when only merges from the base came after it."""
     errs = []
-    read = [r for r in rounds if not twin_round(r) and holds(r["sha"], head)]
+    read = [r for r in rounds if not twin_round(r) and not lost_attempt(r) and holds(r["sha"], head)]
     if rounds and not holds(rounds[-1]["sha"], head):
         errs.append(f"round {rounds[-1]['n']} reviewed {rounds[-1]['sha'][:8]}, not the head {head[:8]} — just pr review")
     elif rounds and lost_attempt(rounds[-1]):
@@ -312,7 +312,7 @@ def owed(attempts, head, holds=on_head):
     $0.54 round), because only the newest attempt was consulted and a void carries no lens names."""
     left = None
     for a in attempts:
-        if a.get("kind") == "void" or not holds(a["sha"], head):
+        if a.get("kind") == "void" or twin_round(a) or not holds(a["sha"], head):
             continue
         # A loss that names no lens owes them all.
         left = set() if not lost_attempt(a) else set(a["lost_lenses"]) if "lost_lenses" in a else None
@@ -341,7 +341,9 @@ def skip_reason(rounds, head, holds=on_head, attempts=None):
     # lens, so its head is read again, and cmd_review posts nothing while the twin still stands.
     if here and twin_round(here[-1]) and here[-1]["verdict"] != "override":
         return None
-    seen = [a for a in (rounds if attempts is None else attempts) if holds(a["sha"], head)]
+    # Incident: #3172's twin was overridden, and counted as a read of the head its draft could never leave.
+    here, seen = ([a for a in tries if holds(a["sha"], head) and not (twin_round(a) and a["verdict"] == "override")]
+                  for tries in (rounds, rounds if attempts is None else attempts))
     left = owed(seen, head, holds)
     # Incident: #1897, a bound counting losses and voids apart re-read forever.
     if left is None or left:
@@ -361,6 +363,8 @@ def carried(rounds, own=None):
     is settled, and the intake checks run fresh every round. With `own` (the PR's own patch by
     path), a finding on a file the PR no longer changes is gone with it. Incident: #1097 carried
     two findings on #1094's and #1092's files after both landed on main, and blocked on them."""
+    # Invariant: a round stopped at a twin re-checked nothing, so the findings of the round before it still stand.
+    rounds = [r for r in rounds if not twin_round(r) or any(f.get("lens") not in INTAKE for f in r["findings"])]
     if not rounds:
         return []
     last = rounds[-1]
@@ -603,6 +607,14 @@ def twins(findings):
     return {f["claim"].split(" ", 1)[0] for f in findings if f.get("lens") == "duplicate"}
 
 
+def unsettled(found, rounds):
+    """Intake's findings less the twins the owner's `/override` already answered, each by its number and state:
+    a twin that has since merged is a new finding."""
+    named = lambda f: f["claim"].split(" ")[:2]
+    over = [named(f) for r in rounds if r["verdict"] == "override" for f in r["findings"] if f.get("lens") == "duplicate"]
+    return [f for f in found if f["lens"] != "duplicate" or named(f) not in over]
+
+
 def has_twin(found):
     """Whether intake found a duplicate, which the round posts before any lens runs."""
     return any(f["lens"] == "duplicate" for f in found)
@@ -767,6 +779,11 @@ class Unbuilt(subprocess.CalledProcessError):
         return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; {lead}cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
 
 
+def timed_out(command, secs):
+    """A command stopped at its limit, as timeout(1) would report it."""
+    return subprocess.CompletedProcess(command, 124, "", f"timed out after {secs:.0f}s")
+
+
 def yi_bin():
     """The yi a model call runs; with none built and none on PATH, the first call builds it.
     Incident: 91 of 217 review jobs on 2026-10-12 built yi for 3 minutes, then had nothing to read.
@@ -791,8 +808,17 @@ def yi_bin():
         if not _REFRESHED:
             # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's model as unknown. A pinned
             # YI_BIN is left alone: the fixer's host refreshed with the key before it pinned one for a worker that has none.
-            _REFRESHED.append(given or subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
-            code = getattr(_REFRESHED[-1], "returncode", 0)
+            providers = ["antigravity"] if antigravity_token_path().is_file() and (os.environ.get("YI_REVIEW_MODEL") or "").startswith("antigravity/") else []
+            if os.environ.get("OPENROUTER_API_KEY") or not providers:
+                providers.append("openrouter")
+            for provider in [] if given else providers:
+                # Incident: OpenRouter took over a minute to list its models and the timeout ended the whole fixer run (2026-12-22).
+                try:
+                    _REFRESHED.append(subprocess.run([found, "catalog", "refresh", provider], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+                except subprocess.TimeoutExpired as err:
+                    _REFRESHED.append(timed_out(err.cmd, err.timeout))
+            code = max([getattr(done, "returncode", 0) for done in _REFRESHED] or [0])
+            _REFRESHED.append(given) if given else None
             print("yi: catalog not refreshed here: YI_BIN pins this yi" if given else
                   f"yi: catalog refresh {f'exited {code}; the bundled catalog stands' if code else 'done'}")
         return found
@@ -807,12 +833,13 @@ JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS - JOB_SPEN
 
 # Incident: rounds lost a lens or refuter answer to a provider 429 or an overload and posted the
 # loss, leaving the head on a red check until a person ran `--again`. One classifier for a provider
-# limit, beside which the autofixer's TRANSIENT adds the disk and lock clauses a round never needs.
+# limit, beside which the autofixer's TRANSIENT adds the disk, lock and too-big clauses a round never needs.
 THROTTLE_RETRIES, THROTTLE_DELAY = 2, 20
 # Incident: a bare `\b5\d\d\b` read "line 503" of a traceback as busy 639 times; a status counts only
 # where it is one: yi's `HTTP 503:`, OpenRouter's `code 503`, or a reason phrase after it.
 THROTTLED = re.compile(r"overloaded|rate.?limit|too many requests|temporarily|" r'\b(?:HTTP|code|status)"?[ :]+"?(?:429|5\d\d)\b'
-                       r"|\b(?:429|5\d\d) (?:Too Many|Service Unavailable|Bad Gateway|Gateway Time)", re.I)
+                       r"|\b(?:429|5\d\d) (?:Too Many|Service Unavailable|Bad Gateway|Gateway Time)|"
+                       r'"reason":\s*"in_flight_budget_exhausted"', re.I)
 NEXTEST_FAIL = re.compile(r"\bFAIL \[[^\]]*\] \([^)]*\) (\S+) (\S+)\s*$")
 # Invariant: a traceback, a missing file or module, or a nextest FAIL row is the bot's own run failing.
 OWN_FAILURE = re.compile(r'Traceback \(most recent|^\s*File "[^"]+", line \d+|\b(?:FileNotFound|ModuleNotFound)Error\b|'
@@ -824,14 +851,80 @@ def throttled(text):
     return bool(THROTTLED.search(text)) and not OWN_FAILURE.search(text)
 
 
+FALLBACK_TRIPPED = threading.Event()
+QUOTA_5H_MAX = float(os.environ.get("ANTIGRAVITY_QUOTA_5H_MAX") or 0.80)
+QUOTA_WK_MAX = float(os.environ.get("ANTIGRAVITY_QUOTA_WK_MAX") or 0.85)
+QUOTA_FALLBACK = re.compile(
+    r'RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|UNSUPPORTED_CLIENT|quota exhausted|HTTP 401|HTTP 403|"kind"\s*:\s*"quota"',
+    re.I,
+)
+
+
+def antigravity_token_path():
+    return pathlib.Path.home() / ".yi/providers/tokens/antigravity.json"
+
+
+def quota_within_headroom(payload, max_5h=QUOTA_5H_MAX, max_wk=QUOTA_WK_MAX):
+    for provider in payload.get("providers") or []:
+        if provider.get("provider") != "antigravity":
+            continue
+        for group in provider.get("groups") or []:
+            for window in group.get("windows") or []:
+                used = float(window.get("used") or 0.0)
+                short = (window.get("short") or "").lower()
+                label = (window.get("label") or "").lower()
+                if (short == "5h" or "5-hour" in label) and used >= max_5h:
+                    return False, f"antigravity 5h quota {used * 100:.0f}% >= {max_5h * 100:.0f}%"
+                if (short == "wk" or "week" in label) and used >= max_wk:
+                    return False, f"antigravity weekly quota {used * 100:.0f}% >= {max_wk * 100:.0f}%"
+    return True, ""
+
+
+_READY = []
+
+
+def antigravity_ready(yi=None, env=None):
+    """Whether this process may still call Antigravity: a token, no trip, quota under its headroom; a pass is read once."""
+    if FALLBACK_TRIPPED.is_set() or not antigravity_token_path().is_file():
+        return False
+    if _READY:
+        return True
+    try:
+        proc = subprocess.run(
+            [yi or yi_bin(), "catalog", "usage", "antigravity", "--json"],
+            capture_output=True, text=True, check=False, timeout=forge_pr.FORGE_SECS,
+            env=env if env is not None else token_free(),
+        )  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+        if proc.returncode != 0:
+            FALLBACK_TRIPPED.set()
+            print(f"review: antigravity quota check failed (rc={proc.returncode}), falling back to openrouter", flush=True)
+            return False
+        ok, why = quota_within_headroom(json.loads(proc.stdout or "{}"))
+        if not ok:
+            FALLBACK_TRIPPED.set()
+            print(f"review: {why}, falling back to openrouter", flush=True)
+            return False
+        _READY.append(True)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError) as err:
+        FALLBACK_TRIPPED.set()
+        print(f"review: antigravity quota check error ({err}), falling back to openrouter", flush=True)
+        return False
+
+
 # Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. Both markers
 # of that recorded refusal are required, as `yi ask` echoes a prose answer's words to stderr too.
 SPENT = (re.compile(r'"code":\s*403\b'), re.compile(r'"scope":\s*"key_limit"'))
+# OpenRouter's 402 behind yi's status line or mid-stream `code 402` is the account out of credits, unless its metadata names
+# one request's limit: in_flight_budget_exhausted waits for other calls to settle, weight_exceeds_budget is one request too dear.
+CREDITS = re.compile(r'\b(?:HTTP|code) 402\b[^\n]*"code":\s*402\b')
+ONE_REQUEST = re.compile(r'"reason":\s*"(?:in_flight_budget_exhausted|weight_exceeds_budget)"')
 
 
 def key_refused_for_spend(text):
     """Whether `text` carries the provider's structured refusal of the bots' key for spend."""
-    return all(marker.search(text) for marker in SPENT) and not OWN_FAILURE.search(text)
+    spent = all(marker.search(text) for marker in SPENT) or CREDITS.search(text) and not ONE_REQUEST.search(text)
+    return bool(spent) and not OWN_FAILURE.search(text)
 
 
 SPENT_TITLE = "The model provider refuses the bots' key"
@@ -844,13 +937,16 @@ def cut_links(text):
 
 def spend_alarm(repo, ids, number, said):
     """Open the one alarm for the provider refusing the bots' key for spend; `said` comes with its links cut, as they name the key."""
-    if forge_pr.alarm_of(repo, SPENT_TITLE) is not None:
-        return
-    reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
-    forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
-                   + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
-                   f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
-                   f"```\n{tape.scrub(said)}\n```")
+    if forge_pr.alarm_of(repo, SPENT_TITLE) is None:
+        reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
+        forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
+                       + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
+                       f"A person raises the limit, adds credits or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
+                       f"```\n{tape.scrub(said)}\n```")
+    # Incident: two jobs that met the refusal at once could each open this alarm, and the one left open stopped both bots.
+    # Every job here keeps the lowest number, opener or not, so a list or close the forge refused once is tried again.
+    for twin in sorted(i["number"] for i in forge_pr.alarms(repo) or [] if i.get("title") == SPENT_TITLE)[1:]:
+        forge_pr.close_alarm(repo, twin, f"a second {SPENT_TITLE!r} alarm")
 
 
 def recorded_errors():
@@ -940,7 +1036,7 @@ def sdk_call(binary, schema, cwd, write, model, thinking, env, sessions, flags):
         finally:
             timer.cancel()
             timer.join()
-        return subprocess.CompletedProcess((), *((124, "", f"timed out after {left:.0f}s") if fired else got))
+        return timed_out((), left) if fired else subprocess.CompletedProcess((), *got)
     return run
 
 
@@ -949,19 +1045,27 @@ LAUNCH = threading.local()
 
 
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
-        until=None, flags=(), attempts=None):
+        until=None, flags=(), attempts=None, fallback_model=None, fallback_thinking=None):
     """One `yi ask` answering `schema`; raises forge.Unanswered, and appends each attempt's (exit, error) to `attempts`. A reader runs under --confirm
     with no terminal, so every write and command that would ask is refused; the fixer runs
     --yolo (owner, 2026-10-04): --auto asked about a network or install command, which a
     runner with no terminal refused."""
-    # Every round's calls land in one session directory, so the ledger of what each lens and
-    # refuter read and answered is found in one place rather than under a temp checkout's name.
-    # One directory per call, so `--continue` below resumes this call's session and no parallel one.
+    model = model or os.environ.get("YI_REVIEW_MODEL")
+    if thinking is None:
+        thinking = os.environ.get("REVIEW_THINKING") or ("medium" if (model or "").startswith("antigravity/") else None)
+    if fallback_model is None and (model or "").startswith("antigravity/"):
+        fallback_model = os.environ.get("REVIEW_FALLBACK_MODEL")
+    can_fallback = bool(
+        (model or "").startswith("antigravity/")
+        and fallback_model
+        and (env if env is not None else os.environ).get("OPENROUTER_API_KEY")
+    )
+    if can_fallback and not antigravity_ready():
+        model, thinking, can_fallback = fallback_model, fallback_thinking, False
     sessions = pathlib.Path(sessions or pathlib.Path.home() / ".yi/sessions/pr-rounds") / os.urandom(6).hex()
     command = [yi_bin(), "ask", "--here", "--cwd", str(cwd), "--session-dir", str(sessions), "--schema", json.dumps(schema)]
     command += ["--yolo"] if write else ["--confirm"]
     command += list(flags)
-    model = model or os.environ.get("YI_REVIEW_MODEL")
     if model:
         command += ["--model", model]
     if thinking:
@@ -1000,7 +1104,7 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, 9)
                 proc.communicate()
-                return subprocess.CompletedProcess(command, 124, "", f"timed out after {left:.0f}s")
+                return timed_out(command, left)
             return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
     def is_json(text):
@@ -1035,10 +1139,17 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
             break
         # A rate limit or an overload is waited out before the next attempt; the loss is recorded
         # only once the retries are spent. A writer's attempts already share one budget.
+        if can_fallback and QUOTA_FALLBACK.search(out.stderr or ""):
+            break
         if (not write and tries < THROTTLE_RETRIES and throttled(out.stderr or "")
                 and time.monotonic() + THROTTLE_DELAY <= ends):
             time.sleep(THROTTLE_DELAY)
     (meter or METER).add_sessions(sessions)
+    if can_fallback and (QUOTA_FALLBACK.search(out.stderr or "") or throttled(out.stderr or "")):
+        FALLBACK_TRIPPED.set()
+        print(f"review: antigravity call failed ({(out.stderr or '').strip()[-160:]}); retrying on {fallback_model}", flush=True)
+        return ask(prompt, schema, cwd, write=write, deadline=deadline, model=fallback_model, thinking=fallback_thinking,
+                   env=env, sessions=sessions.parent, meter=meter, until=until, flags=flags, fallback_model=None)
     raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
 
 
@@ -1054,8 +1165,8 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     checks and on to their refuters as it answers; `carry` (see `carried`) meets refuters from the start. `own` is
     the PR's own patch (fork to head) by added line, the read diff when absent. Returns (kept,
     dropped, outside, unanswered, cleared). A lens or refuter that stays silent is named in
-    `unanswered` and the round goes on; only every lens silent raises, no round. `intent` is (records, the PR's
-    whole diff, a list): a finding that undoes a recorded cut or keep is dropped and its reason appended."""
+    `unanswered` and the round goes on; only every lens silent, or one call refused for spend, raises, no round. `intent` is
+    (records, the PR's whole diff, a list): a finding that undoes a recorded cut or keep is dropped and its reason appended."""
     added = added_at(diff)
     own = added if own is None else own
     chosen = chosen_lenses(probes, diff, full_read, narrow)
@@ -1066,13 +1177,19 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     def tried(what, *call):
         LAUNCH.row = {"pr": pr.get("number"), "head": sha, "what": what if what.endswith(" lens") else "refuter"}
         try:
+            if spent:
+                raise spent[0]
             return answer(*call)
         except forge.Unanswered as err:
+            # Incident: a lens refused mid-round was named as silent and the round posted with no alarm; the refusal ends it.
+            if key_refused_for_spend(str(err)):
+                spent.append(err)
+                raise
             unanswered.append(what)
             last[0] = err
             print(f"{what}: {err}", flush=True)
 
-    last = [None]
+    last, spent = [None], []
 
     def refute(f):
         return [seats_pool.submit(tried, f"refuter on {f['lens']} finding at {f['path']}:{f['line']}",
@@ -1080,7 +1197,11 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 
     # Incident: refuters shared the lens pool and waited for the slowest lens, so a round ran in waves
     # of one worker per lens (113 minutes on #1279); each finding's refuters now start when its lens answers.
-    with ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool, ThreadPoolExecutor(max_workers=REFUTERS) as seats_pool:
+    use_ag = (review_model() or "").startswith("antigravity/") and not FALLBACK_TRIPPED.is_set()
+    max_par = int(os.environ.get("REVIEW_MAX_PARALLEL") or 2) if use_ag else 0
+    lens_workers = min(max(1, len(chosen)), max_par) if max_par else max(1, len(chosen))
+    refute_workers = min(REFUTERS, max_par) if max_par else REFUTERS
+    with ThreadPoolExecutor(max_workers=lens_workers) as pool, ThreadPoolExecutor(max_workers=refute_workers) as seats_pool:
         held = [(f, refute(f)) for f in carry]
         block = check_intent.intent_block(records)
         asked = {pool.submit(tried, f"{probe['id']} lens", lens_prompt(probe, pr, diff, base, sha, full_read, memory, block), LENS_SCHEMA, tree): i
@@ -1268,7 +1389,7 @@ def read_pr(repo, number, allowed):
         if base != merge_base:
             since = added_at(diff)
             own = {path: lines & since.get(path, set()) for path, lines in own.items()}
-        found = intake_of(repo, pr)
+        found = unsettled(intake_of(repo, pr), rounds)
         message = git("log", "-1", "--format=%B", sha)
         fix_note = message if rounds and answered(message, rounds[-1]["n"], number) else ""
         # The owner (2026-10-07): duplicates are checked first; a twin is the owner's call, so no lens is paid for.
@@ -1335,16 +1456,20 @@ def cmd_review(args):
         twin = rounds[-1] if rounds and twin_round(rounds[-1]) and rounds[-1]["verdict"] != "override" else None
         if twin and not args.dry_run:
             try:
-                standing = twins(intake_of(repo, pr))
+                standing = twins(unsettled(intake_of(repo, pr), rounds))
             except forge.Unanswered as err:
                 print(f"#{number}: no round — the twin check could not run ({err})")
                 return 1
             if standing and standing == twins(twin["findings"]):
                 print(f"#{number}: no round — round {twin['n']}'s twin still stands; close one or /override")
                 return STANDS
-        if forge_pr.alarm_of(repo, SPENT_TITLE):
+        alarm = forge_pr.alarm_of(repo, SPENT_TITLE)
+        if alarm:
             print(f"#{number}: no round — the alarm {SPENT_TITLE!r} is open, so no model is paid until a person closes it")
             return 1
+        if getattr(args, "head", None) and (why := moved(number, args.head, alarm)):
+            print(f"#{number}: no round — {why}")
+            return 0
         global METER
         METER = bot_meter.Meter()
         notes = comments(repo, number, forge_pr.FORGE_SECS)
@@ -1364,7 +1489,7 @@ def cmd_review(args):
                 void = void_body(number, pr["head"]["sha"], said, pr_base + METER.cost, day_base + METER.cost, why)
                 if not (written(lambda: forge_pr.comment(number, void, forge_pr.FORGE_SECS)) or {}).get("id"):
                     print(f"#{number}: the forge refused the void; its spend is only in this log:\n{void.splitlines()[1]}")
-            # Invariant: the red check is what marks a head nobody read; the sweep re-reads no ready PR.
+            # Invariant: the red check is what marks a head nobody read; the sweep reads it once (`unread_head`).
             return 1
         n, sha, base, findings, dropped = read["n"], read["sha"], read["base"], read["intake"] + read["kept"], read["dropped"]
         pr_total, day_total = pr_base + METER.cost, day_base + METER.cost
@@ -1407,7 +1532,7 @@ def cmd_review(args):
 
 # Incident: #1694 ran 23 rounds for $14.92 with no cap; on the 10-20..11-24 record $8 stops 7 of 428 PRs (#1694 #1800
 # #1829 #1832 #1951 #2048 #2167). Rounds cost about $0.19 since 11-16, so it is a backstop beside the fixer's CAP_PR.
-CAP_REVIEW, CAPPED = 8.0, "<!-- yi-review-capped -->"
+CAP_REVIEW, CAP_REVIEW_ROUNDS, CAPPED = 8.0, 6, "<!-- yi-review-capped -->"
 
 
 def finish_round(repo, number, finish, merged, own):
@@ -1456,13 +1581,18 @@ def cap_note(why):
 def review_cap(notes):
     """Why this PR's next round does not run: its rounds and voids so far, plus one more at their mean price, pass
     CAP_REVIEW. None while under it, or while the REVIEW_CAP switch is not `on`, which the log then says."""
-    costs = [bot_meter.cost(r) for r in bot_meter.rows(notes) if r["kind"] in ("yi-round", "yi-round-void") and bot_meter.cost(r) > 0]
+    rows = [r for r in bot_meter.rows(notes) if r["kind"] in ("yi-round", "yi-round-void")]
+    costs = [bot_meter.cost(r) for r in rows if bot_meter.cost(r) > 0]
     spent = sum(costs)
     mean = spent / len(costs) if costs else 0.0
-    if spent + mean <= CAP_REVIEW:
+    if spent + mean > CAP_REVIEW:
+        why = (f"this PR's review rounds spent ${spent:.2f}, and one more at their mean ${mean:.2f} passes the ${CAP_REVIEW:.2f} cap "
+               "(CAP_REVIEW); a person reads it, runs `just pr review --again`, or closes it")
+    elif len(rows) - len(costs) >= CAP_REVIEW_ROUNDS:
+        why = (f"this PR already ran {len(rows) - len(costs)} unpriced review rounds (CAP_REVIEW_ROUNDS={CAP_REVIEW_ROUNDS}); "
+               "a person reads it, runs `just pr review --again`, or closes it")
+    else:
         return None
-    why = (f"this PR's review rounds spent ${spent:.2f}, and one more at their mean ${mean:.2f} passes the ${CAP_REVIEW:.2f} cap "
-           "(CAP_REVIEW); a person reads it, runs `just pr review --again`, or closes it")
     if os.environ.get("REVIEW_CAP") != "on":
         print(f"review: REVIEW_CAP={os.environ.get('REVIEW_CAP', '')!r} is not on, so the round runs; on, {why}")
         return None
@@ -1597,10 +1727,43 @@ def owes_lens(attempts, head, holds=on_head):
     return bool(owed(attempts, head, holds)) and skip_reason(rounds, head, holds, attempts) is None
 
 
+# The owner (2026-12-10, #2754): ready heads pushed while the bots' key was refused had a red review job and no round, and
+# nothing read them again; the sweep reads such a head once, and only one whose own review job failed.
+def sweep_note(number, sha):
+    return "\n".join([ledger.head("yi-sweep-read"), ledger.line("yi-sweep-read", f"pr={number}", f"sha={sha}"),
+                      f"**Review sweep** reads `{sha[:8]}` once: its review job failed and left no round. A round or a void "
+                      "follows; with neither, this comment is that read's only record."]) + "\n"
+
+
+def swept_of(body):
+    """The `sweep_note` fields in a comment's body, None in any other comment."""
+    return next((got for line in (body or "").splitlines()[:2] if (got := ledger.fields(line, "yi-sweep-read"))), None)
+
+
+def unread_head(listed, allowed, number, head):
+    """Whether no round, void or sweep note of an allowed author names this head."""
+    noted = [got.get("sha", "") for c in listed if (c.get("user") or {}).get("login") in allowed
+             and (got := swept_of(c.get("body"))) and got.get("pr") == str(number)]
+    return not any(sha and on_head(sha, head) for sha in noted + [a["sha"] for a in attempts_of(listed, allowed, number)])
+
+
+def moved(number, head, alarm):
+    """Why the sweep does not read the `head` it chose, maybe hours ago, now: the PR moved on, its review job is no longer a
+    failure, or the alarm is open or unsaid. Else its note goes up before any model is paid, so a read the forge keeps no
+    round or void of is still never chosen again; None once the forge took it."""
+    now = forge_pr.pull(number, forge_pr.FORGE_SECS)
+    if now["head"]["sha"] != head or alarm is not None or forge_pr.jobs_of(now, forge_pr.FORGE_SECS).get("review") != "failure":
+        return f"the head, its review job or the alarm changed since the sweep chose {head[:8]}"
+    if not (written(lambda: forge_pr.comment(number, sweep_note(number, head), forge_pr.FORGE_SECS)) or {}).get("id"):
+        return "the forge refused the sweep's note, so no model is paid"
+    return None
+
+
 def cmd_sweep(args):
     """One pass over the open pull requests: promote a draft already clean, review a draft head no round has read
     and no review job is reading (a push whose job died, or a draft opened before the job ran), finish a lost
-    lens on any head, draft or ready; the autofixer answers a blocked one."""
+    lens on any head, draft or ready, and read once a ready head whose own review job failed and left nothing,
+    never while the spent-key alarm is open or unsaid; the autofixer answers a blocked one."""
     repo, pulls = forge_pr.repo(), forge_pr.open_pulls(forge_pr.FORGE_SECS)
     # Incident: an unsigned fgj answered the list with an error object and the loop died indexing it.
     if not isinstance(pulls, list):
@@ -1613,38 +1776,43 @@ def cmd_sweep(args):
         return 1
     started, read = time.monotonic(), 0
     mine = [pr for pr in sorted(pulls, key=lambda p: p["number"]) if pr["head"]["repo"]["full_name"] == repo]
+    alarm = functools.cache(lambda: forge_pr.alarm_of(repo, SPENT_TITLE))
 
     def wanted(pr):
         listed = comments(repo, pr["number"], timeout=forge_pr.FORGE_SECS)
         attempts = attempts_of(listed, allowed, pr["number"])
-        rounds = [a for a in attempts if a["kind"] == "round"]
+        rounds, head = [a for a in attempts if a["kind"] == "round"], pr["head"]["sha"]
+        jobs = functools.cache(lambda: forge_pr.jobs_of(pr, forge_pr.FORGE_SECS))
+        failed = False
         if pr["title"].startswith(DRAFT):
-            due = not promote(repo, pr, rounds) and skip_reason(rounds, pr["head"]["sha"], attempts=attempts) is None
+            due = not promote(repo, pr, rounds) and skip_reason(rounds, head, attempts=attempts) is None
         else:
             lost = bool(rounds) and lost_attempt(rounds[-1])
-            due = lost and owes_lens(attempts, pr["head"]["sha"], holds_for(pr["number"], pr["base"]["ref"]))
+            due = lost and owes_lens(attempts, head, holds_for(pr["number"], pr["base"]["ref"]))
+            failed = not due and unread_head(listed, allowed, pr["number"], head) and jobs().get("review") == "failure" and alarm() is None
         # Invariant: a head whose own review job still shows `pending` is being read; the sweep reading it
         # too is a second full round that the first has not yet recorded.
-        return due and review_cap(listed) is None and forge_pr.jobs_of(pr, forge_pr.FORGE_SECS).get("review") != "pending"
+        return (due or failed) and review_cap(listed) is None and jobs().get("review") != "pending" and {"head": head if failed else None}
 
     # A settled PR takes no slot, so the queue the notice reports is the targets, not the listing.
-    targets = [pr for pr in mine if per_pr(pr["number"], lambda: wanted(pr))]
-    for pr in targets:
+    targets = [(pr, got) for pr in mine if (got := per_pr(pr["number"], lambda: wanted(pr)))]
+    for pr, got in targets:
         if read >= SWEEP_HEADS or JOB_ENDS - time.monotonic() < ROUND_SECS:
             print(f"sweep: read {read} of {len(targets)} head(s) waiting in {int(time.monotonic() - started)}s "
                   f"(SWEEP_HEADS {SWEEP_HEADS}); the rest wait for the next sweep")
             break
-        if per_pr(pr["number"], lambda: cmd_review(argparse.Namespace(number=pr["number"], dry_run=False, again=False))) != STANDS:
+        if per_pr(pr["number"], lambda: cmd_review(argparse.Namespace(number=pr["number"], dry_run=False, again=False, **got))) != STANDS:
             read += 1
     return 0
 
 
-def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=on_head):
-    """The PR numbers `cmd_sweep` reads off `listing`, served page by page as the forge serves it;
-    `patched` collects the URLs it takes a draft out with, `running` the PRs whose review job is pending,
-    `broken` the PRs whose comments the forge will not list, `holds` what `holds_for` answers."""
+def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=on_head, failed=(), alarm=None):
+    """The PR numbers `cmd_sweep` reads off `listing`, served page by page as the forge serves it, a ready head read
+    as its review job failed as (number, head); `patched` collects the URLs it takes a draft out with, `running` and
+    `failed` the PRs whose review job is pending or failed, `broken` the PRs whose comments the forge will not list,
+    `holds` what `holds_for` answers, `alarm` what `forge_pr.alarm_of` does."""
     patched = [] if patched is None else patched
-    got, saved = [], (forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of, comments, holds_for, cmd_review, authors)
+    got, saved = [], (forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of, comments, holds_for, cmd_review, authors, forge_pr.alarm_of)
     notes = notes or {}
 
     def served(method, url, body=None, timeout=None):
@@ -1657,16 +1825,18 @@ def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=
 
     try:
         forge_pr.fgj_api, forge_pr.repo = served, (lambda: "o/r")
-        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(forge_pr.GATE_LANES, "success"), **({"review": "pending"} if pr["number"] in running else {})}
+        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(forge_pr.GATE_LANES, "success"), **({"review": "pending"} if pr["number"] in running
+                                                     else {"review": "failure"} if pr["number"] in failed else {})}
+        forge_pr.alarm_of = lambda repo, title, timeout=None: alarm
         def listed(repo, n, timeout=None):
             if n in broken:
                 raise forge.Unanswered(f"#{n}: the forge did not list the comments")
             return notes.get(n, [])
         globals().update(comments=listed, holds_for=lambda n, base: holds,
-                         cmd_review=lambda a: got.append(a.number), authors=lambda: {BOT})
+                         cmd_review=lambda a: got.append((a.number, a.head) if a.head else a.number), authors=lambda: {BOT})
         assert cmd_sweep(None) == 0
     finally:
-        forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of = saved[0], saved[1], saved[2]
+        forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of, forge_pr.alarm_of = saved[0], saved[1], saved[2], saved[7]
         globals().update(comments=saved[3], holds_for=saved[4], cmd_review=saved[5], authors=saved[6])
     return got
 
@@ -1693,10 +1863,10 @@ RECORDED = ROOT / "scripts/fixtures/review-rounds"
 
 
 def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0,
-               alarm_of=lambda repo, title, *a, **k: None):
+               alarm_of=lambda repo, title, *a, **k: None, swept=None):
     """cmd_review on PR `number` at `head` over these comments, every forge and model call stubbed: (exit, the forge writes,
     the lenses asked, what it printed). `message` is the head commit's, `reread` what a comment reads as when fetched
-    alone, `hang` how many writes time out first; with no `lens` the model call is the real `ask`."""
+    alone, `hang` how many writes time out first, `swept` the head a sweep chose; with no `lens` the model call is the real `ask`."""
     writes, lenses, tree = [], [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-run-"))
     (tree / "a.py").write_text("x = 1\n")
     hung = [hang]
@@ -1732,7 +1902,7 @@ def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, n
         forge_pr.alarm_of = alarm_of
         forge_pr.git = lambda *a, **k: "+++ b/a.py\n@@ -0,0 +1 @@\n+x = 1\n" if a[0] == "diff" else "m" * 40 if a[0] == "merge-base" else message if a[0] == "log" else ""
         with contextlib.redirect_stdout(said):
-            code = cmd_review(argparse.Namespace(number=number, dry_run=False, again=again))
+            code = cmd_review(argparse.Namespace(number=number, dry_run=False, again=again, head=swept))
         return code, writes, lenses, said.getvalue()
     finally:
         globals().update(saved)
@@ -1880,7 +2050,7 @@ def spent_cases():
                                 'case "$*" in *--continue*) echo \'{"findings": []}\'; exit 0;; esac\n'
                                 f"cat {tmp}/said >&2\nexit 3\n")
         (tmp / "yi").chmod(0o755)
-        for name, text, want in (("recorded", spent.split(": ", 1)[1], 1), ("prose", prose, 2)):
+        for name, text, want in [*(("recorded", row["text"].split(": ", 1)[1], 1) for row in recorded_errors() if row["reads"] == "spent"), ("prose", prose, 2)]:
             (tmp / "said").write_text(text)
             (tmp / "calls").write_text("")
             meter, metered = bot_meter.Meter(), []
@@ -1892,7 +2062,7 @@ def spent_cases():
                     said = str(err)
             calls = (tmp / "calls").read_text().splitlines()
             if len(calls) != want or ["--continue" in c for c in calls] != [False, True][:want] or len(metered) != 1 \
-                    or (name == "recorded") != ("resets 2026-12-14T00:00:00.000Z" in str(said)):
+                    or (name == "recorded") != (text.strip()[-60:] in str(said)):
                 bad.append(f"spent: a {name} refusal was sent {len(calls)} time(s), metered {len(metered)} time(s) and read {said!r:.200}")
     finally:
         shutil.rmtree(tmp)
@@ -1906,25 +2076,58 @@ def spent_cases():
     def silent(prompt):
         raise forge.Unanswered("yi ask exited 3: error: answer contains no JSON value")
 
+    first = threading.Lock()
+
+    def midway(prompt):
+        METER.cost += 0.1
+        if first.acquire(blocking=False):
+            return {"findings": []}
+        raise forge.Unanswered(spent)
+
     for name, have, lens, want, voids in (("shut", None, refused(0.0), 1, 0), ("open before", None, refused(0.0), 1, 0),
-                                          ("open", {"number": 62}, None, 1, 0), ("paid", None, refused(0.1), 1, 1), ("silent", None, silent, 1, 1)):
+                                          ("open", {"number": 62}, None, 1, 0), ("paid", None, refused(0.1), 1, 1), ("silent", None, silent, 1, 1),
+                                          ("midway", None, midway, 1, 1)):
         opened, asked = [], []
         def alarm_of(repo, title, *a, **k):
             return (have or ({"number": 62} if name == "open before" and asked else None)) if title == SPENT_TITLE else None
         with mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
             code, writes, lenses, out = run_review([], "c" * 40, lens=lambda p: asked.append(p) or (lens or silent)(p), alarm_of=alarm_of)
         posts, body = [w[2] for w in writes if w[0] == "POST"], "".join(b for _, b in opened)
-        alarms = 1 if name in ("shut", "paid") else 0
+        alarms = 1 if name in ("shut", "paid", "midway") else 0
         if code != want or len(posts) != voids or (name == "open") != (not lenses) or len(opened) != alarms \
                 or (opened and (opened[0][0] != SPENT_TITLE or "2026-12-14T00:00:00" not in body or "https://" in body or "0" * 64 in body)):
             bad.append(f"spent: {name} exit {code}, {len(posts)} post(s), {len(lenses)} lens(es), alarms {opened!r:.300}")
         elif voids and not posts[0].startswith("<!-- yi-round-void -->"):
             bad.append(f"spent: {name} posted {posts[0]!r:.200}, not a void")
-        elif name == "paid" and (abs(bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": posts[0]}])) - 0.1 * len(lenses)) > 1e-6
-                                 or "https://" in posts[0] or "a lens or refuter did not answer" in posts[0]):
+        elif name in ("paid", "midway") and (abs(bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": posts[0]}])) - 0.1 * len(lenses)) > 1e-6
+                                                 or "https://" in posts[0] or "a lens or refuter did not answer" in posts[0]):
             bad.append(f"spent: a refused round that paid recorded {posts[0]!r:.400}")
         elif name == "silent" and "a lens or refuter did not answer" not in posts[0]:
             bad.append(f"spent: an ordinary silent round posted {posts[0]!r:.300}")
+    # Two jobs that met the refusal at once each opened the alarm: every job that meets it, opener or not, closes all but the lowest.
+    for listed, have, want in (([63, 62], None, [63]), ([62], None, []), ([63, 62], {"number": 62}, [63])):
+        closed, opened = [], []
+        found = [{"number": n, "title": SPENT_TITLE} for n in listed] + [{"number": 9, "title": "other"}]
+        with mock.patch.multiple(forge_pr, alarm_of=lambda *a, **k: have, alarm=lambda *a, **k: opened.append(1) or listed[0],
+                                 alarms=lambda *a, **k: found, close_alarm=lambda repo, number, why, *a, **k: closed.append(number)):
+            spend_alarm("o/r", {}, 7, cut_links(spent))
+        if closed != want or len(opened) != (0 if have else 1):
+            bad.append(f"spent: with alarms {listed} open and {have} found first, {len(opened)} opened and {closed} closed, not {want}")
+    # One lens at a time queues the rest; once a call is refused for spend, no queued lens reaches the provider.
+    reached, tree, change = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-serial-")), "+++ b/a.py\n@@ -0,0 +1 @@\n+x = 1\n"
+    (tree / "a.py").write_text("x = 1\n")
+    try:
+        with mock.patch.dict(os.environ, {"REVIEW_MAX_PARALLEL": "1"}), \
+                mock.patch.dict(globals(), review_model=lambda: "antigravity/x", FALLBACK_TRIPPED=threading.Event()):
+            read_round({"number": 1, "title": "t", "body": ""}, change, "a" * 8, "b" * 8, tree,
+                       lambda prompt, schema, cwd: reached.append(prompt) or refused(0.0)(prompt), load_probes())
+        said = "returned"
+    except forge.Unanswered as err:
+        said = "refused" if key_refused_for_spend(str(err)) else str(err)
+    finally:
+        shutil.rmtree(tree)
+    if said != "refused" or len(reached) != 1 or len(chosen_lenses(load_probes(), change, True)) < 2:
+        bad.append(f"spent: a serial round refused for spend {said} after {len(reached)} provider call(s)")
     return bad
 
 
@@ -1997,6 +2200,7 @@ def honest_cases():
     clean_note = {"id": 9, "user": {"login": BOT}, "body": render(1, 8, "abc1234", "base000", [], 0, None, MODE)}
     if sweep_heads([ready(8, "abc1234ff"), ready(9, "def5678ff")], {8: [clean_note]}) != []:
         bad.append("ready sweep: a ready PR read whole, or never read, became a sweep target")
+    bad += failed_cases(notes, head)
     # One PR whose comments the forge will not list does not end the sweep for the others.
     draft = lambda n, sha: dict(ready(n, sha), title=DRAFT + "t")
     try:
@@ -2011,6 +2215,55 @@ def honest_cases():
         bad.append("cap: with REVIEW_CAP off, #1694 at $9.42 did not run")
     with mock.patch.dict(os.environ, {"REVIEW_CAP": "on"}):
         bad += capped_cases(spend)
+    return bad
+
+
+def failed_cases(notes, head):
+    """The sweep reads once a ready head whose own review job failed and left nothing, on #2074's recorded rounds
+    (`notes`, round 2 on `head`) and #1888's void, never past a round, a void, its own note, the alarm or eight heads."""
+    bad, fresh = [], "c" * 40
+    ready = lambda n, sha: {"number": n, "title": "t", "head": {"sha": sha, "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
+    if sweep_heads([ready(7, fresh)], {7: notes}, failed={7}) != [(7, fresh)]:
+        bad.append("failed sweep: a ready head pushed past its rounds, its review job failed, is never read")
+    read = [notes[0], dict(notes[1], body=retried(notes[1]["body"]))]
+    void = [{"id": 38039, "user": {"login": BOT}, "body": VOID_1888.replace("pr=1888 ", "pr=7 ")}]
+    for why, listed, sha in (("a round", read, head), ("a void", void, SHA_1888)):
+        if sweep_heads([ready(7, sha)], {7: listed}, failed={7}) != []:
+            bad.append(f"failed sweep: a ready head {why} read was read again since its review job failed")
+    if sweep_heads([ready(7, fresh)], {7: notes}, failed={7}, running={7}) != []:
+        bad.append("failed sweep: a ready head whose review job is running took a sweep slot")
+    for alarm in ({"number": 62}, False):
+        if sweep_heads([ready(7, fresh)], {7: notes}, failed={7}, alarm=alarm) != []:
+            bad.append(f"alarm: a ready head was chosen while the spent-key alarm read {alarm}")
+    many = [ready(n, f"{n:040x}") for n in range(1, 10)]
+    for listing in (many[:8], many):
+        if sweep_heads(listing, failed=set(range(1, 10))) != [(pr["number"], pr["head"]["sha"]) for pr in many[:8]]:
+            bad.append(f"eight: {len(listing)} failed ready heads were not read eight at most, oldest first")
+    failure = lambda state: mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: {"review": state})
+    with failure("failure"):
+        _, writes, lenses, _ = run_review(notes, fresh, swept=fresh)
+    if not lenses or not writes or not swept_of(writes[0][2]):
+        bad.append(f"note: a chosen head was not read, or was read before its note went up: {lenses} {[w[2][:30] for w in writes]}")
+    for why, state, chose, alarm in (("moved on", "failure", "d" * 40, None), ("is being read again", "pending", fresh, None),
+                                     ("has an unsaid alarm", "failure", fresh, False)):
+        with failure(state):
+            if run_review(notes, fresh, swept=chose, alarm_of=lambda *a, **k: alarm)[2]:
+                bad.append(f"recheck: the sweep read a head that {why} since it chose it")
+    with failure("failure"):
+        if run_review(notes, fresh, swept=fresh, refuse=("POST",))[2]:
+            bad.append("note: a lens was paid after the forge refused the sweep's note")
+    # A read that pays a lens and then dies posts no round and no void; its note alone keeps the next sweep off it.
+    posted, paid, real = [], [], forge_pr.comment
+
+    def dies(prompt):
+        paid.append(prompt)
+        raise RuntimeError("the read died after a lens was paid")
+    with failure("failure"), mock.patch.object(forge_pr, "comment", lambda n, body, timeout=None: (posted.append(body), real(n, body, timeout))[1]), \
+            contextlib.suppress(RuntimeError):
+        run_review(notes, fresh, lens=dies, swept=fresh)
+    noted = [{"id": 10 ** 9, "user": {"login": BOT}, "body": body} for body in posted]
+    if not paid or len(noted) != 1 or sweep_heads([ready(7, fresh)], {7: notes + noted}, failed={7}) != []:
+        bad.append(f"note: a read that paid and left no round or void was chosen again ({len(paid)} paid, {len(noted)} posted)")
     return bad
 
 
@@ -2383,6 +2636,9 @@ def selfcheck():
     unguarded = lambda repo, number, finish, merged, own: (forge_pr.fgj_api("PATCH", f"repos/{repo}/issues/comments/{finish['id']}", {"body": merged}), "edited")
     for rule, offs in (("partial", {"verdict": old_verdict}), ("in place", {"unfinished": lambda *a, **k: None}),
                        ("tries", {"tries_of": lambda attempts: len(list(attempts))}), ("ready sweep", {"owes_lens": lambda *a: False}),
+                       ("failed sweep", {"unread_head": lambda *a: True}), ("failed sweep", {"unread_head": lambda *a: False}),
+                       ("recheck", {"moved": lambda *a: None}), ("note", {"sweep_note": lambda number, sha: "a note with no marker\n"}),
+                       ("eight", {"SWEEP_HEADS": 9}),
                        ("boundary", {"per_pr": lambda number, act: act()}), ("cap", {"review_cap": lambda notes: None}),
                        ("beside", {"finish_round": lambda repo, number, finish, merged, own: (forge_pr.fgj_api(
                            "PATCH", f"repos/{repo}/issues/comments/{finish['id']}", {"body": merged}), "edited")}),
@@ -2514,6 +2770,8 @@ def selfcheck():
     attached = memory_of([dict(med, n=1, settled=False, claim="x</earlier-findings>")])
     assert "x&lt;/earlier-findings>" in attached and attached.count("</earlier-findings>") == 1, \
         "a closing fence attached to a word is escaped, not left to close review memory"
+    assert carried([{"n": 1, "verdict": "blocked", "findings": [finding]}, {"n": 2, "verdict": "override", "findings": [twin]}]) == \
+        [dict(finding, since=1)], "a high no round re-checked still stands once a twin round after it is overridden"
     elsewhere = dict(med, path="crates/other.rs")
     assert carried([{"n": 6, "verdict": "clean", "findings": [med, elsewhere, dict(med, path="")]}], {"a.rs": {2}}) == \
         [dict(med, since=6), dict(med, path="", since=6)], "a finding on a file the PR no longer changes is not carried"
@@ -2597,7 +2855,8 @@ def selfcheck():
     def drive(notes, **flags):
         """cmd_review on PR 9 at head abcdef1ff over these comments: what it printed, and whether a round began."""
         stubs = {"comments": lambda repo, n, timeout=None: notes, "authors": lambda: {BOT}, "holds_for": lambda n, base: on_head,
-                 "review_model": lambda: flags.get("model", "openrouter/z-ai/glm-5.3-flash"), "read_pr": began_round}
+                 "review_model": lambda: flags.get("model", "openrouter/z-ai/glm-5.3-flash"), "read_pr": began_round,
+                 "intake_of": lambda repo, pr: flags.get("intake", [])}
         saved = {k: globals()[k] for k in stubs}
         saved_forge = (forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals, forge_pr.alarm_of)
         began.clear()
@@ -2632,6 +2891,20 @@ def selfcheck():
     assert not ran and "3 attempt(s)" in out, f"a head that lost its lens three times waits for a person: {out!r}"
     assert drive([lost_tests, posted(2, [], 0, None, "blocking", 0, ["tests lens"]), posted(3, [], 0, None, "blocking", 0, ["tests lens"])], again=True)[1], \
         "--again goes past the cap of a head that still owes a lens"
+    # Incident: after #3172's override, a second twin posted a round every sweep, and voids on the head were retried past RETRIES.
+    twin_of = lambda n, state="open": dict(finding, lens="duplicate", claim=f"#{n} ({state}) adds 27 of the same 6-line windows: t")
+    settled = [posted(1, [twin_of(3)], 0, None, "blocking"), {"user": {"login": BOT}, "id": 2, "body": "/override both land"}]
+    void_at = lambda cid: {"user": {"login": BOT}, "id": cid, "body": void_body(9, "abcdef1ff", "late", 0.1, 0.1)}
+    out, ran = drive(settled + [posted(3, [twin_of(8)], 0, None, "blocking")], intake=[twin_of(3), twin_of(8)])
+    assert not ran and "still stands" in out, f"a second twin posted a round again: {out!r}"
+    assert drive(settled, intake=[twin_of(3)])[1], "an overridden twin's head is read"
+    out, ran = drive(settled + [void_at(3), void_at(4), void_at(5)])
+    assert not ran and "3 attempt(s)" in out, f"voids after an overridden twin are bounded as any other: {out!r}"
+    assert drive(settled + [void_at(3), void_at(4), void_at(5)], again=True)[1], "--again goes past the cap of a head only a twin round and voids touched"
+    part = {"n": 1, "sha": "abc1234", "verdict": "partial", "skipped": "1", "lost_lenses": ["tests"], "findings": []}
+    over = {"n": 2, "sha": "abc1234", "verdict": "override", "findings": [twin_of(3)]}
+    assert ready_problems([part, over], "abc1234ff"), "a partial read is no read, whatever twin was overridden after it"
+    assert owed([part, over], "abc1234ff") == {"tests"}, "an overridden twin answers no lens, so only the lost one is asked"
     blocked = [{"n": 1, "sha": "abc1234", "verdict": "blocked"}]
     why = skip_reason(blocked, "abc1234ff")
     assert not runs_past(why, blocked, "abc1234ff", on_head, False, True), "--again does not resample a blocked head"
@@ -2647,7 +2920,7 @@ def selfcheck():
         "--again never reads a head a round read whole"
     twin_block = {"n": 1, "sha": "abc1234", "verdict": "blocked", "findings": [{"lens": "duplicate", "severity": "high", "claim": "#9 (open) also closes #4: x"}]}
     assert skip_reason([twin_block], "abc1234ff") is None, "a head a twin blocked is read again, since no lens read it"
-    assert skip_reason([dict(twin_block, verdict="override")], "abc1234ff"), "an overridden twin is settled, not read again"
+    assert skip_reason([dict(twin_block, verdict="override")], "abc1234ff") is None, "an overridden twin leaves the head unread"
     assert delta_base([dict(twin_block, verdict="override")], "m" * 8, lambda sha: True, "fff9999") == "m" * 8, \
         "an overridden twin round read no lens either"
     assert twins(twin_block["findings"]) == {"#9"} and twins([]) == set(), "a twin is named by its number"
@@ -2701,6 +2974,18 @@ def selfcheck():
         _REFRESHED.clear()
         os.utime(stale, (time.time() + 60, time.time() + 60))
         assert yi_bin() == str(stale) and not any(b[0] == "cargo" for b in builds), "a binary newer than the source is run as it is"
+        # A refresh that outlasts its limit leaves the bundled catalog standing, and the next call does not wait on it again.
+        builds.clear()
+        _REFRESHED.clear()
+
+        def slow(argv, timeout=None, **_):
+            builds.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        subprocess.run = slow
+        with contextlib.redirect_stdout(io.StringIO()) as heard:
+            got = [yi_bin(), yi_bin()]
+        assert got == [str(stale)] * 2 and len(builds) == 1 and "exited 124; the bundled catalog stands" in heard.getvalue(), (got, builds, heard.getvalue())
         # A build that fails says what cargo said: its last lines, the cut named, a token-shaped word scrubbed.
         said = [f"   Compiling crate{n} v0.1.0" for n in range(40)] + ["error[E0425]: cannot find value `gone` in this scope", "token: hunter2hunter2"]
         subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 101, "", "\n".join(said))
@@ -2827,7 +3112,7 @@ def selfcheck():
         blocked_at = lambda n, cid: {"id": cid, "user": {"login": BOT},
                                      "body": render(n, 7, "bbbbbbb2", "base000", [finding], 0, None, "blocking")}
         void = lambda cid: {"user": {"login": BOT}, "id": cid, "body": void_body(7, "bbbbbbb2", "a lens did not answer", 0.1, 0.1)}
-        def read_head(notes):
+        def read_head(notes, intake=()):
             lenses, refuters = [], []
 
             def ask_(prompt, schema, cwd, **_):
@@ -2837,7 +3122,7 @@ def selfcheck():
                 refuters.append(prompt)
                 return {"refuted": False, "reason": "holds"}
 
-            stubs = {"comments": lambda repo, n, timeout=None: notes, "holds_for": lambda n, base: on_head, "intake_of": lambda repo, pr: [],
+            stubs = {"comments": lambda repo, n, timeout=None: notes, "holds_for": lambda n, base: on_head, "intake_of": lambda repo, pr: list(intake),
                      "checked_out": lambda sha, ref: contextlib.nullcontext(tree), "ask": ask_}
             saved, real_pull, real_git = {k: globals()[k] for k in stubs}, forge_pr.pull, forge_pr.git
             try:
@@ -2862,6 +3147,13 @@ def selfcheck():
         old_head = dict(clean(1), sha="aaaaaaa1")
         overridden_twin = dict(clean(2), verdict="override", findings=[dict(finding, lens="duplicate")])
         assert ready_problems([old_head, overridden_twin], "abc1234ff"), "an overridden twin on the head is not a lens read"
+        # Incident: #3172's owner overrode a twin that stayed open, and every later round stopped at it again.
+        said = {"id": 11, "user": {"login": BOT}, "body": "/override both land"}
+        stopped = {"id": 10, "user": {"login": BOT}, "body": render(1, 7, "bbbbbbb2", "base000", [twin_of(9)], 0, None, "blocking")}
+        for notes, now, reads in (([stopped, said], [twin_of(9)], True), ([stopped], [twin_of(9)], False),
+                                  ([stopped, said], [twin_of(9), twin_of(8)], False), ([stopped, said], [twin_of(9, "merged")], False)):
+            read, lenses, _ = read_head(notes, now)
+            assert bool(lenses) == reads and has_twin(read["intake"]) != reads, (now, lenses, read["intake"])
         prompts = []
         read_round({"number": 1, "title": "t", "body": ""}, change, "a" * 8, "b" * 8, tree,
                    lambda p, sch, cwd: (prompts.append(p), answer(p, sch, cwd))[1], probes, full_read=False)
@@ -3348,6 +3640,13 @@ def selfcheck():
     assert '{"refuted": true or false' in refute_prompt(finding), "a refuter is shown the JSON it must answer with"
     for row in recorded_errors():
         assert throttled(row["text"]) == (row["reads"] == "provider"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+        assert key_refused_for_spend(row["text"]) == (row["reads"] == "spent"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+    assert quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.5}, {"short": "wk", "used": 0.4}]}]}]})[0]
+    assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.85}]}]}]})[0]
+    assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "wk", "used": 0.90}]}]}]})[0]
+    with mock.patch.dict(os.environ, {"REVIEW_CAP": "on"}):
+        free_rounds = [{"user": {"login": BOT}, "body": f"<!-- yi-round {i} -->\n<!-- yi-round-meta pr=1 sha=a cost=0.0000 -->"} for i in range(CAP_REVIEW_ROUNDS)]
+        assert review_cap(free_rounds), "unpriced Antigravity rounds must trip CAP_REVIEW_ROUNDS"
     # The intake's three forge reads, which no case above reaches, run once for the recorder to judge their limits.
     read = lambda method, path, payload=None, timeout=None: [] if "/pulls" in path else {"number": 5, "state": "open", "labels": []}
     with mock.patch.object(forge_pr, "fgj_api", read), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \

@@ -1,6 +1,7 @@
-//! The diff as rows: a header per file, a 16 tall row per line, comments under their lines.
+//! The diff as rows: a header per file, a row per line, comments under their lines.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use rune::{Cursor, El, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::diff::LineKind;
@@ -14,14 +15,25 @@ use yd_core::row::Row;
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::open_file;
 use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour, white};
-use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD};
+use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD, code_line};
 use yd_ui::win::{Win, dispatch};
 
-use super::{Draft, FEED, File, State, change, faint};
+use super::{Asked, Commit, Draft, FEED, File, State, change, faint};
+use crate::chat_doc::view::ago;
+use yd_core::command::table::Run;
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
+use yd_core::ids::Millis;
+use yd_ui::theme::scale::HIT;
 
 /// One drawn row. Lines are found by file, hunk and index in the hunk.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Item {
+    /// A section's heading: 0 the chat's own edits, 1 its commits, 2 what is uncommitted.
+    Section(u8),
+    /// A commit, by its place in the commits listed.
+    Commit(usize),
+    /// The row that lists the next page of commits.
+    More,
     Header(usize),
     Line {
         file: usize,
@@ -38,45 +50,115 @@ pub enum Item {
     Draft,
 }
 
-/// The rows in order: each file's header, its lines, and after a line its comments.
-pub fn items(files: &[File], state: &State) -> Vec<Item> {
-    let mut items = Vec::new();
-    for (f, file) in files.iter().enumerate() {
-        items.push(Item::Header(f));
-        let Some(diff) = &file.diff else { continue };
-        for (h, hunk) in diff.hunks.iter().enumerate() {
-            for (l, line) in hunk.lines.iter().enumerate() {
-                items.push(Item::Line {
-                    file: f,
-                    hunk: h,
-                    line: l,
-                });
-                if l == 0 && state.confirm.as_ref() == Some(&(file.path.clone(), h)) {
-                    items.push(Item::Asked { file: f, hunk: h });
-                }
-                let Some(at) = number(line.kind, line.old, line.new) else {
-                    continue;
-                };
-                let here = |path: &str, n: u32| {
-                    path == file.path && n == at && line.kind != LineKind::Removed
-                };
-                for (c, comment) in state.comments.iter().enumerate() {
-                    let n = comment.words("line").and_then(|n| n.parse().ok());
-                    if n.is_some_and(|n| here(comment.words("path").unwrap_or(""), n)) {
-                        items.push(Item::Comment(c));
-                    }
-                }
-                if state.draft.as_ref().is_some_and(|d| here(&d.path, d.line)) {
-                    items.push(Item::Draft);
-                }
+/// How the files split into sections: the chat's own edits come first, then the files of the
+/// commit open under its row, then what is uncommitted.
+#[derive(Debug, Clone, Copy)]
+pub struct Parts {
+    pub ours: usize,
+    pub commits: usize,
+    /// The open commit, by its place in the commits, and how many files its patch holds.
+    pub open: Option<(usize, usize)>,
+    pub more: bool,
+}
+
+impl Parts {
+    /// The files no comment or revert reaches: the chat's edits and the open commit's.
+    pub fn fixed(&self) -> usize {
+        self.ours
+            .saturating_add(self.open.map_or(0, |(_, files)| files))
+    }
+}
+
+/// A file's header row under the pane's `.row.`: its path, after the section it is listed in. One
+/// path the chat edited in two trees is two files, so an edit in another tree has that too.
+pub fn row_of(files: &[Rc<File>], f: usize, (ours, fixed, open): (usize, usize, &str)) -> String {
+    let file = files.get(f);
+    let path = file.map_or("", |file| file.path.as_str());
+    let tree = file.and_then(|file| file.folder.as_deref());
+    match (f, tree) {
+        (f, Some(tree)) if f < ours => format!("tree:{}:{path}", tree.replace(':', " ")),
+        (f, None) if f < ours => format!("edit:{path}"),
+        (f, _) if f < fixed => format!("commit:{open}:{path}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// The rows in order, by section: each file's header, its lines, and after a line its comments;
+/// a commit's row, and under it its files when it is open.
+pub fn items(files: &[Rc<File>], state: &State, parts: &Parts) -> Vec<Item> {
+    let (fixed, mut items) = (parts.fixed(), Vec::new());
+    if parts.ours > 0 {
+        items.push(Item::Section(0));
+    }
+    for f in 0..parts.ours {
+        file_items(&mut items, files, f, state, fixed);
+    }
+    if parts.commits > 0 {
+        items.push(Item::Section(1));
+    }
+    for c in 0..parts.commits {
+        items.push(Item::Commit(c));
+        if let Some((_, n)) = parts.open.filter(|(open, _)| *open == c) {
+            for f in parts.ours..parts.ours.saturating_add(n) {
+                file_items(&mut items, files, f, state, fixed);
             }
         }
+    }
+    if parts.more {
+        items.push(Item::More);
+    }
+    if (parts.ours > 0 || parts.commits > 0) && files.len() > fixed {
+        items.push(Item::Section(2));
+    }
+    for f in fixed..files.len() {
+        file_items(&mut items, files, f, state, fixed);
     }
     items
 }
 
+/// One file's header and lines, and under its own lines the comments and the revert's question;
+/// the first `fixed` files take neither.
+fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State, fixed: usize) {
+    let Some(file) = files.get(f) else {
+        return;
+    };
+    items.push(Item::Header(f));
+    let Some(diff) = &file.diff else { return };
+    for (h, hunk) in diff.hunks.iter().enumerate() {
+        for (l, line) in hunk.lines.iter().enumerate() {
+            items.push(Item::Line {
+                file: f,
+                hunk: h,
+                line: l,
+            });
+            if f < fixed {
+                continue;
+            }
+            let asked =
+                |on: &Asked| on.path == file.path && on.hunk == h && on.lines == written(hunk);
+            if l == 0 && state.confirm.as_ref().is_some_and(asked) {
+                items.push(Item::Asked { file: f, hunk: h });
+            }
+            let Some(at) = number(line.kind, line.old, line.new) else {
+                continue;
+            };
+            let here =
+                |path: &str, n: u32| path == file.path && n == at && line.kind != LineKind::Removed;
+            for (c, comment) in state.comments.iter().enumerate() {
+                let n = comment.words("line").and_then(|n| n.parse().ok());
+                if n.is_some_and(|n| here(comment.words("path").unwrap_or(""), n)) {
+                    items.push(Item::Comment(c));
+                }
+            }
+            if state.draft.as_ref().is_some_and(|d| here(&d.path, d.line)) {
+                items.push(Item::Draft);
+            }
+        }
+    }
+}
+
 /// The one number a line shows: a removed line its old number, any other its new one.
-fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
+pub(super) fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
     if kind == LineKind::Removed { old } else { new }
 }
 
@@ -85,26 +167,43 @@ pub struct Draw {
     pub tokens: Tokens,
     pub key: String,
     pub pane: PaneId,
-    pub files: Vec<File>,
+    pub files: Vec<Rc<File>>,
     pub items: Vec<Item>,
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
+    /// How many of [`Draw::files`] lead as history, the chat's edits and an open commit's:
+    /// no comment or revert reaches them.
+    pub fixed: usize,
+    /// How many of the fixed files are the chat's edits; the rest are the open commit's.
+    pub ours: usize,
+    pub commits: Vec<Commit>,
+    /// What the commits are: the chat's own, or the folder's recent ones when it made none.
+    pub heading: String,
+    /// The open commit's hash, which its files' keys carry.
+    pub open: String,
+    /// The row of the file whose chip was pressed: a short file near the end cannot come to the
+    /// top, so its header is marked too.
+    pub on: Option<String>,
+    pub now: Millis,
 }
 
 impl Draw {
     pub fn key_at(&self, at: usize) -> String {
         let key = &self.key;
+        let row = |f| row_of(&self.files, f, (self.ours, self.fixed, &self.open));
         match self.items.get(at) {
-            Some(Item::Header(f)) => format!("{key}.row.{}", self.path(*f)),
+            Some(Item::Section(n)) => format!("{key}.section.{n}"),
+            Some(Item::Commit(c)) => {
+                let sha = self.commits.get(*c).map_or("", |c| c.sha.as_str());
+                format!("{key}.commit.{sha}")
+            }
+            Some(Item::More) => format!("{key}.commits.more"),
+            Some(Item::Header(f)) => format!("{key}.row.{}", row(*f)),
             Some(Item::Line { file, hunk, line }) => {
                 let n = self
                     .line(*file, *hunk, *line)
                     .and_then(|l| number(l.kind, l.old, l.new));
-                format!(
-                    "{key}.row.{}:{hunk}:{line}.L{}",
-                    self.path(*file),
-                    n.unwrap_or(0)
-                )
+                format!("{key}.row.{}:{hunk}:{line}.L{}", row(*file), n.unwrap_or(0))
             }
             Some(Item::Asked { file, hunk }) => format!("{key}.ask.{}:{hunk}", self.path(*file)),
             Some(Item::Comment(c)) => format!("{key}.comment.{c}"),
@@ -130,6 +229,9 @@ impl Draw {
     pub fn row_at(&self, at: usize) -> El {
         let key = self.key_at(at);
         match self.items.get(at) {
+            Some(Item::Section(n)) => self.section(key, *n),
+            Some(Item::Commit(c)) => self.commit(key, *c),
+            Some(Item::More) => self.more(key),
             Some(Item::Header(f)) => self.header(key, *f),
             Some(Item::Line { file, hunk, line }) => self.code(key, *file, *hunk, *line),
             Some(Item::Asked { file, hunk }) => self.asked(key, *file, *hunk),
@@ -138,12 +240,92 @@ impl Draw {
         }
     }
 
+    fn section(&self, key: String, n: u8) -> El {
+        let words = match n {
+            0 => "This chat's edits",
+            1 => self.heading.as_str(),
+            _ => "Uncommitted in the working folder",
+        };
+        row()
+            .key(key)
+            .w_full()
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .child(faint(&self.tokens, words))
+    }
+
+    /// A commit: its subject, then its hash, files and age; a press opens its diff under it, or
+    /// shuts it, and asks the source for its patch the first time.
+    fn commit(&self, key: String, c: usize) -> El {
+        let tokens = &self.tokens;
+        let Some(commit) = self.commits.get(c) else {
+            return col();
+        };
+        let at = Millis(commit.at.saturating_mul(1000));
+        let files = format!("{} {}", commit.files, super::noun(commit.files as u64));
+        let said = format!("{} · {files} · {}", commit.sha, ago(at, self.now));
+        let (pane, sha, read) = (self.pane, commit.sha.clone(), commit.patch.is_some());
+        row()
+            .key(key)
+            .w_full()
+            .min_h(HIT.of(tokens).max(22.0))
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .child(
+                text(commit.subject.as_str())
+                    .font(LABEL)
+                    .color(colour(tokens.fg))
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(spacer())
+            .child(faint(tokens, &said))
+            .on_press(move |win: &mut Win| {
+                let mut opens = false;
+                change(win, pane, |s| {
+                    opens = s.commit.as_ref() != Some(&sha);
+                    s.commit = opens.then(|| sha.clone());
+                });
+                if opens && !read {
+                    let mut run = Run::new(COMMIT_OPEN);
+                    run.text = Some(sha.clone());
+                    dispatch(win, Msg::Source(FEED, SourceCmd::Run(run)));
+                }
+            })
+    }
+
+    /// Lists the next page of commits.
+    fn more(&self, key: String) -> El {
+        let tokens = &self.tokens;
+        row()
+            .key(key)
+            .w_full()
+            .min_h(HIT.of(tokens).max(22.0))
+            .px(8.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .child(text("Show more").font(LABEL).color(colour(tokens.accent)))
+            .on_press(|win: &mut Win| {
+                let run = Run::new(COMMITS_MORE);
+                dispatch(win, Msg::Source(FEED, SourceCmd::Run(run)));
+            })
+    }
+
     fn header(&self, key: String, f: usize) -> El {
         let tokens = &self.tokens;
         let Some(file) = self.files.get(f) else {
             return col();
         };
         let fresh = file.status == "A";
+        let named = row_of(&self.files, f, (self.ours, self.fixed, &self.open));
+        let fill = match self.on.as_ref() == Some(&named) {
+            true => tokens.selected,
+            false => FILE_HEAD.of(tokens),
+        };
         let (path, name) = (file.path.clone(), format!("{key}.path"));
         let counts = match (file.added.as_str(), file.removed.as_str()) {
             (added, "0") => format!("+{added}"),
@@ -156,20 +338,25 @@ impl Draw {
             .px(8.0)
             .gap(8.0)
             .center_y()
-            .fill(colour(FILE_HEAD.of(tokens)))
+            .fill(colour(fill))
             .child(
                 text(file.path.as_str())
                     .key(name)
                     .font(CODE_LINE)
                     .color(colour(tokens.fg))
                     .cursor(Cursor::Pointer)
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                    .on_press(move |win: &mut Win, tx: &mut Tx| {
                         if let Ok(file) = Address::new(Kind::File, path.as_str()) {
                             open_file(win, tx, file);
                         }
                     }),
             )
             .children(fresh.then(|| faint(tokens, "new file")))
+            .children(
+                file.folder
+                    .as_deref()
+                    .map(|folder| faint(tokens, &format!("in {folder}"))),
+            )
             .child(spacer())
             .child(
                 text(counts)
@@ -181,7 +368,7 @@ impl Draw {
     /// A line: its number (press it to comment), its sign, its text, and on a hunk's first
     /// line the revert and its question.
     fn code(&self, key: String, file: usize, hunk: usize, at: usize) -> El {
-        let tokens = &self.tokens;
+        let (tokens, face) = (&self.tokens, code_line(&self.tokens));
         let Some(line) = self.line(file, hunk, at) else {
             return col();
         };
@@ -192,7 +379,7 @@ impl Draw {
         };
         let n = number(line.kind, line.old, line.new);
         let (pane, path) = (self.pane, self.path(file).to_owned());
-        let commentable = n.filter(|_| line.kind != LineKind::Removed);
+        let commentable = n.filter(|_| line.kind != LineKind::Removed && file >= self.fixed);
         // The number is a pointer's way to a comment; a keyboard stop on every line would bury
         // the pane's own.
         let gutter = row()
@@ -201,7 +388,7 @@ impl Draw {
             .pr(8.0)
             .justify_end()
             .cursor(Cursor::Pointer)
-            .child(faint(tokens, &n.map(|n| n.to_string()).unwrap_or_default()).font(CODE_LINE))
+            .child(faint(tokens, &n.map(|n| n.to_string()).unwrap_or_default()).font(face))
             .on_press(move |win: &mut Win| {
                 if let Some(line) = commentable {
                     change(win, pane, |s| {
@@ -222,19 +409,19 @@ impl Draw {
             .min_w(0.0)
             .flex_wrap()
             .justify_end()
-            .min_h(16.0)
+            .min_h(face.line_px())
             .fill(colour(fill))
             .child(gutter)
-            .child(row().w(11.0).child(faint(tokens, sign).font(CODE_LINE)))
+            .child(row().w(11.0).child(faint(tokens, sign).font(face)))
             .child(
                 text(line.text.as_str())
-                    .font(CODE_LINE)
+                    .font(face)
                     .color(colour(tokens.fg))
                     .wrap_anywhere()
                     .grow(1.0)
-                    .min_w(60.0_f32.min(rune::text::advance(&line.text, CODE_LINE))),
+                    .min_w(60.0_f32.min(rune::text::advance(&line.text, face))),
             )
-            .children((at == 0).then(|| self.controls(file, hunk)))
+            .children((at == 0 && file >= self.fixed).then(|| self.controls(file, hunk)))
     }
 
     /// Invariant: a new file is never offered a revert: putting it back deletes it, and git
@@ -245,16 +432,9 @@ impl Draw {
 
     /// The hunk's lines as the source's `body` spells them, so it reverts only what was shown.
     fn shown(&self, file: usize, hunk: usize) -> Option<String> {
-        let hunk = self.files.get(file)?.diff.as_ref()?.hunks.get(hunk)?;
-        let lines = hunk.lines.iter().map(|line| {
-            let sign = match line.kind {
-                LineKind::Added => "+",
-                LineKind::Removed => "-",
-                LineKind::Context => " ",
-            };
-            [sign, line.text.as_str()].concat()
-        });
-        Some(lines.collect::<Vec<_>>().join("\n"))
+        Some(written(
+            self.files.get(file)?.diff.as_ref()?.hunks.get(hunk)?,
+        ))
     }
 
     /// The lines a hunk spans in the file as it is now, as an address part: `L3-L9`.
@@ -279,8 +459,8 @@ impl Draw {
                 true => format!("L{first}"),
                 false => format!("L{first}-L{last}"),
             };
-            let (path, hunk) = (path.clone(), Some((part, shown)));
-            control("Comment", tokens.faint).on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            let (path, hunk) = (path.clone(), Some((part, shown.clone())));
+            control("Comment", tokens.faint).on_press(move |win: &mut Win, tx: &mut Tx| {
                 let draft_of = Draft {
                     path: path.clone(),
                     line: first,
@@ -291,9 +471,14 @@ impl Draw {
                 tx.focus_when_shown(draft.clone(), false);
             })
         });
+        let asked = Asked {
+            path,
+            hunk,
+            lines: shown,
+        };
         let revert = (!self.fresh(file)).then(|| {
             control("Revert", tokens.faint).on_press(move |win: &mut Win| {
-                change(win, pane, |s| s.confirm = Some((path.clone(), hunk)));
+                change(win, pane, |s| s.confirm = Some(asked.clone()));
             })
         });
         row()
@@ -308,12 +493,16 @@ impl Draw {
     fn asked(&self, key: String, file: usize, hunk: usize) -> El {
         let tokens = &self.tokens;
         let (pane, path) = (self.pane, self.path(file).to_owned());
-        let shown = self.shown(file, hunk);
+        let lines = self.shown(file, hunk).unwrap_or_default();
+        let asked = Asked { path, hunk, lines };
         let button = control;
         let yes = button("Put back", tokens.bad).on_press(move |win: &mut Win| {
             change(win, pane, |s| s.confirm = None);
-            if let Some(hunk) = shown.clone() {
-                let file = PathBuf::from(&path);
+            // The list may have changed since this was drawn.
+            let hub = win.hub.try_borrow().ok();
+            let now = hub.and_then(|hub| Asked::of(&hub, &asked.path, asked.hunk));
+            if now.as_ref() == Some(&asked) {
+                let (file, hunk) = (PathBuf::from(&asked.path), asked.lines.clone());
                 dispatch(win, Msg::Source(FEED, SourceCmd::Revert { file, hunk }));
             }
         });
@@ -513,9 +702,23 @@ fn attach(win: &mut Win, draft: &Draft) {
         label,
         address: address.part(part),
         excerpt,
+        image: None,
     };
     dispatch(
         win,
         Msg::Attach(yd_core::address::attach::AttachMsg::Toggle(thing)),
     );
+}
+
+/// A hunk's lines as its diff writes them.
+pub(super) fn written(hunk: &rune_kit::diff::Hunk) -> String {
+    let lines = hunk.lines.iter().map(|line| {
+        let sign = match line.kind {
+            LineKind::Added => "+",
+            LineKind::Removed => "-",
+            LineKind::Context => " ",
+        };
+        [sign, line.text.as_str()].concat()
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }

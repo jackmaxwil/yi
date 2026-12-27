@@ -12,6 +12,7 @@ pub struct Options {
     pub session_dir: PathBuf,
     pub cwd: String,
     pub json: bool,
+    pub socket: PathBuf,
 }
 
 pub fn run(subcommand: &str, options: &Options) -> i32 {
@@ -46,24 +47,45 @@ pub fn run(subcommand: &str, options: &Options) -> i32 {
             }
             Err(error) => fail(&error.to_string()),
         },
-        ("rm", Some(id)) => match repo
-            .delete(id)
-            .map_err(|error| error.to_string())
-            .and_then(|()| remove_board(&options.session_dir, id))
-        {
-            Ok(()) => {
-                if options.json {
-                    crate::print_json(serde_json::to_string(&json!({ "removed": id })));
-                } else {
-                    println!("removed {id}");
-                }
-                0
+        ("rm", Some(id)) => {
+            if let Some(why) = live(&options.socket, id) {
+                return fail(&why);
             }
-            Err(error) => fail(&error),
-        },
+            match repo
+                .delete(id)
+                .map_err(|error| error.to_string())
+                .and_then(|()| remove_board(&options.session_dir, id))
+            {
+                Ok(()) => {
+                    if options.json {
+                        crate::print_json(serde_json::to_string(&json!({ "removed": id })));
+                    } else {
+                        println!("removed {id}");
+                    }
+                    0
+                }
+                Err(error) => fail(&error),
+            }
+        }
         ("show" | "rm", None) => usage(),
         _ => usage(),
     }
+}
+
+fn live(socket: &Path, id: &str) -> Option<String> {
+    let rows = crate::ps::query(socket, crate::ps::ANSWER)
+        .and_then(|ps| ps.get("sessions")?.as_array().cloned());
+    let Some(rows) = rows else {
+        return crate::ps::reachable(socket).then(|| {
+            format!("session {id} may be live: the daemon at {} did not answer; stop it first with `yi kill {id}`", socket.display())
+        });
+    };
+    let running = rows.iter().any(|row| {
+        row.get("sessionId").and_then(serde_json::Value::as_str) == Some(id)
+            && (row.get("loaded").and_then(serde_json::Value::as_bool) == Some(true)
+                || row.get("attached").and_then(serde_json::Value::as_bool) == Some(true))
+    });
+    running.then(|| format!("session {id} is live; stop it first with `yi kill {id}`"))
 }
 
 pub(crate) fn board_dir(session_dir: &Path, id: &str) -> PathBuf {

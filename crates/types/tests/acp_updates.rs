@@ -12,7 +12,7 @@ use yi_types::wire::UnknownTag;
 type Matches = fn(&U<'_>) -> bool;
 
 /// Every fixture file, the update each line decodes as, and its line count.
-const FILES: [(&str, Matches, usize); 21] = [
+const FILES: [(&str, Matches, usize); 22] = [
     ("event-v1.jsonl", |u| matches!(u, U::Event(_)), 18),
     ("event-gap-v1.jsonl", |u| matches!(u, U::EventGap(_)), 2),
     ("replay-v1.jsonl", |u| matches!(u, U::Replay(_)), 2),
@@ -58,6 +58,11 @@ const FILES: [(&str, Matches, usize); 21] = [
     ),
     ("custom-v1.jsonl", |u| matches!(u, U::Other(_)), 3),
     ("rebuilt-v1.jsonl", |_| true, 7),
+    (
+        "draft-changed-v1.jsonl",
+        |u| matches!(u, U::DraftChanged(_)),
+        2,
+    ),
 ];
 
 fn lines(name: &str) -> Result<Vec<String>, Box<dyn Error>> {

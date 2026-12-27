@@ -391,16 +391,6 @@ pub fn source(command: &str) -> Option<&'static str> {
         })
 }
 
-/// Why no mode runs a segment: a browser, which the user routes elsewhere, or their own input.
-pub(crate) fn refused(command: &str) -> Option<String> {
-    crate::safety::command_segments(command)
-        .iter()
-        .find_map(|argv| match judge(argv) {
-            Some(Judged::Refused(reason)) => Some(reason),
-            _ => None,
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

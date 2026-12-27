@@ -10,3 +10,4 @@ mod open;
 mod outbox;
 mod safety;
 mod scope;
+mod streamline;

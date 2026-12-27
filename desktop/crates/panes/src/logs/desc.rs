@@ -97,7 +97,11 @@ const OWN: [&str; 8] = [
 ];
 
 fn title(field: &str) -> String {
-    let words = field.replace('_', " ");
+    capitalised(&field.replace('_', " "))
+}
+
+/// `words` with its first letter in capitals.
+pub(crate) fn capitalised(words: &str) -> String {
     let mut chars = words.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()

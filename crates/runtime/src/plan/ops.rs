@@ -184,13 +184,11 @@ pub enum PlanOpError {
         label: TodoLabel,
         verdict: Box<Verdict>,
     },
-    #[error(
-        "done for {label:?} is stale: the token names attempt {}; the todo moved on",
-        token.attempt
-    )]
+    #[error("done for {label:?} is stale: {moved}")]
     Stale {
         label: TodoLabel,
         token: Box<VerificationToken>,
+        moved: String,
     },
     #[error(
         "done for {label:?} refused: the contract or its criteria changed since start; retry or supersede"
@@ -358,7 +356,7 @@ pub struct PlanEngine {
     pub(super) op_sink: Option<Arc<dyn OpSink>>,
     pub(super) liveness: Arc<dyn Liveness>,
     pub(super) cwd: PathBuf,
-    pub(super) verifier: Verifier,
+    pub(crate) verifier: Verifier,
     pub(super) snapshotter: Arc<dyn Snapshotter>,
     pub(super) verify_hook: Option<VerifyHook>,
     pub(super) in_flight: Mutex<super::done::InFlight>,

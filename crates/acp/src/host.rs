@@ -10,11 +10,12 @@ use tokio::task::JoinHandle;
 use yi_types::acp_method::reshape as shaped;
 use yi_types::acp_method::{AcpHostReleaseParams, HOST_FAILED, HOST_REFUSED};
 use yi_types::host_verb::{
-    HostAgents, HostDeleteReply, HostEmptyPayload, HostFindModelsPayload, HostInterruptReply,
-    HostModels, HostReceipts, HostReceivePayload, HostReceiveReply, HostRequestPayload,
-    HostRequestReply, HostResultPayload, HostResultReply, HostRevokePayload, HostRevokeReply,
-    HostRunPayload, HostSendPayload, HostServicePayload, HostSpawnReply, HostStatusPayload,
-    HostStatusReply, HostSubagents, HostTargetPayload, HostWaitPayload, HostWaitReply,
+    HostAgents, HostDeleteReply, HostEmptyPayload, HostExtendPayload, HostExtendReply,
+    HostFindModelsPayload, HostInterruptReply, HostModels, HostReceipts, HostReceivePayload,
+    HostReceiveReply, HostRequestPayload, HostRequestReply, HostResultPayload, HostResultReply,
+    HostRevokePayload, HostRevokeReply, HostRunPayload, HostSendPayload, HostServicePayload,
+    HostSpawnReply, HostStatusPayload, HostStatusReply, HostSubagents, HostTargetPayload,
+    HostWaitPayload, HostWaitReply,
 };
 use yi_types::host_verb::{
     HostCompactStatus, HostHeartbeat, HostHeartbeatDeleted, HostHeartbeatUpdatePayload,
@@ -35,6 +36,7 @@ use yi_types::host_verb::{
     HostGoalCreatePayload, HostGoalUpdatePayload, HostHeartbeatCreatePayload, HostTreeCheck,
     HostTreeCheckPayload, HostWatchCheck, HostWatchCreatePayload,
 };
+use yi_types::search::BUSY;
 
 use crate::LineSink;
 
@@ -47,7 +49,6 @@ const BLOCKING: [&str; 3] = ["rlm.wait", "agent_message.request", "rlm.receive"]
 pub const PER_SESSION: usize = 32;
 /// Blocking requests one daemon client holds on one session.
 pub(crate) const PER_CLIENT: usize = 8;
-const BUSY: i64 = -32000;
 /// Incident: a 200,000-character payload came back whole inside its own refusal.
 const ECHO_CHARS: usize = 200;
 
@@ -82,7 +83,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 43] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 44] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -122,6 +123,11 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 43] = [
         "rlm.revoke",
         shaped::<HostRevokePayload>,
         shaped::<HostRevokeReply>,
+    ),
+    (
+        "rlm.extend",
+        shaped::<HostExtendPayload>,
+        shaped::<HostExtendReply>,
     ),
     (
         "rlm.find_models",

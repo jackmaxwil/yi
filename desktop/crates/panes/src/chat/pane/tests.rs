@@ -2,19 +2,30 @@
 
 use std::error::Error;
 
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{ElementInfo, Env, Key, Runtime};
 use yd_core::ids::WindowId;
 use yd_core::pane::PaneKind;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
+use crate::test_support::{press as key, settle};
 
+mod acts;
+mod again;
 mod agents;
+mod ask;
+mod back;
 mod composer;
+mod page;
 mod plan;
+mod queued;
+mod still;
+mod tree;
+mod work;
+mod written;
 
-fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
+pub(crate) fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     let Ok(hub) = win.hub.try_borrow() else {
         return rune::col();
     };
@@ -27,7 +38,7 @@ fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     (DEF.view)(&pane, cx)
 }
 
-fn draw(setup: fn(&mut Hub), size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
+pub(crate) fn draw(setup: fn(&mut Hub), size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
     static DEFS: [&yd_ui::pane::PaneDef; 1] = [&DEF];
     let hub = Hub::new(&DEFS, Vec::new());
     setup(&mut *hub.try_borrow_mut()?);
@@ -66,16 +77,6 @@ fn focus_card(rt: &mut Runtime<Win>, ask: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn key(rt: &mut Runtime<Win>, key: Key, cmd: bool) {
-    let mods = Mods {
-        cmd,
-        logo: cmd,
-        ..Mods::default()
-    };
-    rt.key(KeyEvent { key, mods });
-    rt.frame(0.016);
-}
-
 fn answers(rt: &Runtime<Win>) -> Result<Vec<Option<String>>, Box<dyn Error>> {
     let hub = rt.state.hub.try_borrow()?;
     Ok(hub
@@ -102,7 +103,6 @@ fn the_mockup_conversation_reads_as_the_record_says() -> Result<(), Box<dyn Erro
         "1 of 2",
         "in ~/atlas-api · sandbox on · no network · writes nothing · about 20 s",
         "Reply, @ a file, / a command",
-        "Opus 5.5 · High",
     ] {
         assert!(
             has(&tree, line),
@@ -110,6 +110,12 @@ fn the_mockup_conversation_reads_as_the_record_says() -> Result<(), Box<dyn Erro
             texts(&tree)
         );
     }
+    // The record's `Opus 5.5 · High`: the model chip names the model, its effort a fainter mark.
+    let chip = inside(&tree, "chat-0.composer.model")?;
+    assert_eq!(
+        chip, "Opus 5.5 High",
+        "the model and its effort, on the chip"
+    );
     let edit = tree.iter().any(|e| e.text.as_deref() == Some("Edit"));
     assert!(!edit, "Edit is drawn though the server has no such option");
     Ok(())
@@ -186,11 +192,12 @@ fn the_queue_shows_its_second_ask() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn an_allowed_ask_folds_to_a_receipt_under_its_step() -> Result<(), Box<dyn Error>> {
+fn an_allowed_ask_folds_into_its_step() -> Result<(), Box<dyn Error>> {
     let rt = draw(scenes::allowed, (600.0, 600.0))?;
     let tree = rt.elements();
     assert!(has(&tree, "echo one > one.txt"), "the step is missing");
-    assert!(has(&tree, "Allowed"), "no receipt: {}", texts(&tree));
+    // The recording answers at once: nobody waited, so no receipt says so.
+    assert!(!has(&tree, "Allowed"), "{}", texts(&tree));
     assert!(
         !has(&tree, "Run a command"),
         "the answered card is still drawn"
@@ -307,8 +314,8 @@ fn a_tap_focuses_the_composer_and_what_is_typed_shows_and_sends() -> Result<(), 
     let lines = sent.borrow();
     let prompt =
         |line: &String| line.contains("session/prompt") && line.contains("run the command");
-    // The scene's thread waits on an ask, so the prompt waits its turn and says so.
-    let queued = has(&rt.elements(), "queued · run the command");
+    // The scene's thread waits on an ask, so the words join its turn, and say so.
+    let queued = has(&rt.elements(), "joins this turn · run the command");
     assert!(lines.iter().any(prompt) || queued, "{lines:?}");
     drop(lines);
     let tree = rt.elements();
@@ -688,6 +695,396 @@ fn a_stopped_turn_says_so_and_its_command_says_why_it_ended() -> Result<(), Box<
     Ok(())
 }
 
+/// Dies with the answer drawn twice: once beside the `answer` call that ended the turn, and
+/// again as the reply the host appends with the same words.
+#[test]
+fn an_answer_written_beside_its_call_is_drawn_once() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::answered_beside, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let live = tree.iter().filter(|e| !e.exiting);
+    let four = live.filter(|e| e.text.as_deref() == Some("Four.")).count();
+    assert_eq!(four, 1, "drawn: {}", texts(&tree));
+    assert!(
+        has(&tree, "39 tokens"),
+        "the reply keeps its usage: {}",
+        texts(&tree)
+    );
+    Ok(())
+}
+
+/// Dies with the answer drawn as a tool card: its row, its arguments as JSON and "Answer
+/// delivered", where the TUI draws the answer as the reply it is.
+#[test]
+fn an_answer_is_the_reply_and_draws_no_card() -> Result<(), Box<dyn Error>> {
+    for (scene, said) in [
+        (scenes::answered_beside as fn(&mut Hub), vec!["Four."]),
+        (scenes::answered_apart, vec!["Adding the two.", "Four."]),
+    ] {
+        let rt = draw(scene, (336.0, 750.0))?;
+        let tree = rt.elements();
+        let live: Vec<_> = tree.iter().filter(|e| !e.exiting).collect();
+        let prose: Vec<&str> = live
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .filter(|t| said.contains(t))
+            .collect();
+        assert_eq!(
+            prose,
+            said,
+            "the reply, once and in order: {}",
+            texts(&tree)
+        );
+        let card = live.iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Answer delivered") || t == "answer")
+        });
+        assert!(!card, "no card: {}", texts(&tree));
+    }
+    Ok(())
+}
+
+/// The two-turn dogfood session in a finger's theme, as a phone draws it.
+fn phone_dogfood(hub: &mut Hub) {
+    scenes::dogfood(hub);
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+}
+
+/// Dies with "Only for this sessionReply with one word" in the bubble: a prompt stored as two text
+/// parts reads as two lines.
+#[test]
+fn a_prompt_stored_in_two_parts_reads_as_two_lines() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::asked_in_parts, (700.0, 750.0))?;
+    let words = texts(&rt.elements());
+    assert!(
+        words.contains("Only for this session\nReply with one word: what is 1+1?"),
+        "{words:?}"
+    );
+    Ok(())
+}
+
+/// [`phone_dogfood`] whose server names the reply's model with a build number after it.
+fn phone_dated(hub: &mut Hub) {
+    phone_dogfood(hub);
+    let choices = hub
+        .model
+        .wire
+        .threads
+        .values_mut()
+        .flat_map(|t| t.options.iter_mut());
+    for choice in choices.flat_map(|option| option.options.iter_mut()) {
+        if choice.value == "anthropic/claude-opus-5-5" {
+            choice.name = "Anthropic · Claude Opus 5.5 0815".to_owned();
+        }
+    }
+}
+
+/// Dies with "Claude Opus 5.5 0815" in a reply's line: the line names the model as the composer
+/// does, without the build number.
+#[test]
+fn a_replys_line_names_its_model_without_the_build() -> Result<(), Box<dyn Error>> {
+    let rt = draw(phone_dated, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let said = tree.iter().filter_map(|e| e.description.as_deref());
+    let line = said
+        .into_iter()
+        .find(|d| d.contains("17:40:38"))
+        .ok_or("no reply line")?;
+    assert!(line.starts_with("Anthropic · Claude Opus 5.5 · "), "{line}");
+    Ok(())
+}
+
+/// Dies with "▾ Turn 1 · What does this project do? · 26.0 s" over the first turn on a phone:
+/// a phone reads a conversation whole, with nothing to fold.
+#[test]
+fn a_phone_draws_every_turn_open_with_no_turn_line() -> Result<(), Box<dyn Error>> {
+    let rt = draw(phone_dogfood, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let lines = tree
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.as_deref());
+    let turn_lines: Vec<&str> = lines.filter(|t| t.starts_with("Turn ")).collect();
+    assert!(turn_lines.is_empty(), "{turn_lines:?}");
+    assert!(has(&tree, "Tally sums CSV text."), "the first turn is open");
+    Ok(())
+}
+
+/// Dies with "you · 17:40:12" under the person's bubble and the model, time and usage under the
+/// reply on a phone: a tap on a message shows its line, a second tap or one elsewhere hides it.
+#[test]
+fn a_phone_shows_a_messages_line_only_when_it_is_tapped() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(phone_dogfood, (336.0, 750.0))?;
+    let lines = |rt: &Runtime<Win>| -> Vec<String> {
+        let tree = rt.elements();
+        let live = tree.iter().filter(|e| !e.exiting && e.opacity > 0.0);
+        let meta = live.filter_map(|e| e.text.clone());
+        meta.filter(|t| t.starts_with("you") || t.contains("17:40:38"))
+            .collect()
+    };
+    assert_eq!(lines(&rt), Vec::<String>::new(), "no line until a tap");
+    let tree = rt.elements();
+    let reply = tree.iter().find(|e| {
+        e.description
+            .as_deref()
+            .is_some_and(|d| d.contains("17:40:38"))
+    });
+    let [x, y, w, h] = reply
+        .ok_or("no reply that says its line to a screen reader")?
+        .rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let shown = lines(&rt);
+    assert_eq!(shown.len(), 1, "the reply's line: {shown:?}");
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    assert_eq!(lines(&rt), Vec::<String>::new(), "a second tap hides it");
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    let meta = tree
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with(".meta")));
+    let [mx, my, mw, mh] = meta.ok_or("the line a tap shows")?.rect;
+    rt.pointer_down(mx + mw / 2.0, my + mh / 2.0);
+    rt.pointer_up(mx + mw / 2.0, my + mh / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    assert_eq!(
+        lines(&rt),
+        Vec::<String>::new(),
+        "a tap off the message hides it"
+    );
+    Ok(())
+}
+
+/// [`phone_dogfood`] with the server's rewriter on, so the composer can improve a draft.
+fn phone_improving(hub: &mut Hub) {
+    phone_dogfood(hub);
+    let thread = hub.model.wire.threads.values_mut().next();
+    if let Some(thread) = thread {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+}
+
+/// Dies with the model chip and the improve line around a phone's box: its row is the plus, the
+/// box and Send, centred on one line, with Send's mark in the middle of its button.
+#[test]
+fn a_phones_composer_is_plus_box_and_send_on_one_line() -> Result<(), Box<dyn Error>> {
+    let rt = draw(phone_improving, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let at = |key: &str| {
+        let found = tree
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key));
+        found.map(|e| e.rect).ok_or(format!("no {key}"))
+    };
+    let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.0;
+    let (plus, field, send) = (
+        at("chat-0.composer.plus")?,
+        at("chat-0.composer.input")?,
+        at("chat-0.composer.send")?,
+    );
+    assert!(
+        (middle(plus) - middle(field)).abs() < 1.0,
+        "{plus:?} {field:?}"
+    );
+    assert!(
+        (middle(send) - middle(field)).abs() < 1.0,
+        "{send:?} {field:?}"
+    );
+    assert!(
+        at("chat-0.composer.model").is_err(),
+        "the model is in the plus menu"
+    );
+    assert!(!has(&tree, "improve:"), "improve is in the plus menu");
+    let inside = tree.iter().filter(|e| {
+        e.parent.is_some_and(|p| {
+            tree.get(p)
+                .is_some_and(|p| p.key.as_deref() == Some("chat-0.composer.send"))
+        })
+    });
+    for mark in inside {
+        let [x, y, w, h] = mark.rect;
+        let [bx, by, bw, bh] = send;
+        assert!(
+            (x + w / 2.0 - (bx + bw / 2.0)).abs() < 0.6,
+            "Send's mark off centre: {x} {w} in {bx} {bw}"
+        );
+        assert!(
+            (y + h / 2.0 - (by + bh / 2.0)).abs() < 0.6,
+            "Send's mark off centre: {y} {h} in {by} {bh}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with no Model or Improve in a phone's plus menu once they left the composer's row.
+#[test]
+fn a_phones_plus_menu_holds_the_model_and_improve() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(phone_improving, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let plus = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.composer.plus"));
+    let [x, y, w, h] = plus.ok_or("no plus")?.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.016);
+    type Rows = Vec<(String, String, bool)>;
+    let entries = |rt: &rune::Runtime<Win>| -> Result<Rows, Box<dyn Error>> {
+        let menu = rt.popup_menu().ok_or("no menu open")?;
+        let items = menu.entries().iter().filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) => Some((
+                item.id().to_owned(),
+                item.title().to_owned(),
+                item.is_checked(),
+            )),
+            _ => None,
+        });
+        Ok(items.collect())
+    };
+    let items = entries(&rt)?;
+    let model = items.iter().find(|(id, ..)| id == "picker.model");
+    let (_, title, _) = model.ok_or(format!("no model item: {items:?}"))?;
+    assert!(title.starts_with("Model"), "{title}");
+    let row = items.iter().find(|(id, ..)| id == "go.improve");
+    let (_, said, _) = row.ok_or(format!("no Improve row: {items:?}"))?;
+    assert_eq!(
+        said, "Improve · Medium ›",
+        "the length in force, on one row"
+    );
+    rt.resolve_popup(Some("go.improve"))?;
+    rt.frame(0.016);
+    let items = entries(&rt)?;
+    let improve: Vec<_> = items
+        .iter()
+        .filter(|(id, ..)| id.starts_with("improve="))
+        .collect();
+    let picked: Vec<&str> = improve
+        .iter()
+        .filter(|(.., on)| *on)
+        .map(|(_, t, _)| t.as_str())
+        .collect();
+    assert_eq!(improve.len(), 4, "{items:?}");
+    assert_eq!(picked, ["Medium"], "the current length is marked");
+    rt.resolve_popup(Some("back"))?;
+    rt.frame(0.016);
+    rt.resolve_popup(Some("picker.model"))?;
+    rt.frame(0.016);
+    assert!(rt.popup_menu().is_some(), "Model opens the model picker");
+    Ok(())
+}
+
+/// Dies with a prompt sent to an idle thread reading "queued · …" until the server shows it
+/// took it, a second on a phone while the session's worker starts: the words are the person's.
+#[test]
+fn a_prompt_to_an_idle_thread_shows_as_the_users_words_at_once() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::answered_beside, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let field = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.composer.input"));
+    let [x, y, w, h] = field.ok_or("no composer field")?.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.016);
+    key(&mut rt, Key::Text("and five?".into()), false);
+    key(&mut rt, Key::Enter, false);
+    rt.frame(0.016);
+    let tree = rt.elements();
+    assert!(!has(&tree, "queued"), "drawn: {}", texts(&tree));
+    let live = tree.iter().filter(|e| !e.exiting);
+    let said = live
+        .filter(|e| e.text.as_deref() == Some("and five?"))
+        .count();
+    assert_eq!(said, 1, "the words, once: {}", texts(&tree));
+    Ok(())
+}
+
+/// Dies with a message's time read in UTC on a phone eight hours from it: an app that keeps
+/// local time draws each clock on the device's own zone.
+#[test]
+fn a_message_time_reads_on_the_local_clock() -> Result<(), Box<dyn Error>> {
+    let local = |hub: &mut Hub| {
+        scenes::answered_beside(hub);
+        hub.model.local_time = true;
+    };
+    let rt = draw(local, (336.0, 750.0))?;
+    // The scene's prompt is stepped in at 17:57:58 UTC on the mockup's day.
+    let at = rune::LocalTime::at(1_794_679_078_000);
+    let said = format!("you · {:02}:{:02}:{:02}", at.hour, at.minute, at.second);
+    assert!(
+        has(&rt.elements(), &said),
+        "{said} in {}",
+        texts(&rt.elements())
+    );
+    Ok(())
+}
+
+/// Dies with a reply of "6." drawn as an empty sixth item of a list: a number pushed in from
+/// the margin and read out as a list, where the model wrote one word.
+#[test]
+fn a_bare_number_and_full_stop_is_drawn_as_words_not_a_list() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::bare_number, (336.0, 750.0))?;
+    let shown = rt.elements();
+    let said = shown
+        .iter()
+        .rfind(|e| e.text.as_deref() == Some("6."))
+        .ok_or("no 6.")?;
+    assert_eq!(said.role, "text", "6. is drawn as words");
+    assert!(
+        shown.iter().all(|e| e.role != "list"),
+        "no list in the reply"
+    );
+    Ok(())
+}
+
+/// Dies with "turn 0 · 0 · $0.00": a context the server has not counted is no number, and a
+/// bare 0 between the turn and the cost names nothing.
+#[test]
+fn a_session_with_no_context_counted_says_no_bare_zero() {
+    let thread = yd_core::reduce::threads::Thread::new(yd_core::ids::ThreadId::new("t"));
+    assert_eq!(super::meta(&thread), "turn 0 · $0.00");
+}
+
+/// Dies with the sent words back in the box: on a phone the field gives up the keyboard as the
+/// finger lands on Send, and the box was filled again from the pane's kept copy of the draft.
+#[test]
+fn send_pressed_after_the_field_lost_focus_empties_the_box() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::answered_beside, (336.0, 750.0))?;
+    press(&mut rt, "chat-0.composer.input")?;
+    key(&mut rt, Key::Text("and five?".into()), false);
+    // A press on the conversation takes the keyboard from the field.
+    let [x, y, _, _] = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.conversation"))
+        .ok_or("no conversation")?
+        .rect;
+    rt.pointer_down(x + 4.0, y + 4.0);
+    rt.pointer_up(x + 4.0, y + 4.0);
+    rt.frame(0.016);
+    press(&mut rt, "chat-0.composer.send")?;
+    let tree = rt.elements();
+    let field = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.composer.input"));
+    let words = field.and_then(|e| e.text.as_deref());
+    assert_eq!(words, Some(""), "the box is empty after the send");
+    Ok(())
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")
@@ -929,6 +1326,138 @@ fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_lis
     Ok(())
 }
 
+/// An earlier turn is kept between frames; opening its thought must still draw the whole.
+#[test]
+fn a_thought_in_an_earlier_turn_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::thought_earlier, (480.0, 1400.0))?;
+    let face = "chat-0.message.1.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(
+        has(&rt.elements(), "Did you finish?"),
+        "the second turn is drawn"
+    );
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    assert!(
+        has(&rt.elements(), end),
+        "a press opens the earlier turn's thought"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+/// Dies with reasoning that is a folded line from its first word: the newest of it must be read
+/// as it comes, in a window that never pushes the chat away, then fold to one line with its time.
+#[test]
+fn a_thought_is_read_as_it_is_reasoned_and_folds_once_the_answer_starts()
+-> Result<(), Box<dyn Error>> {
+    let live = "chat-0.message.0.thought.0.live";
+    let end = "Write the answer now, mark todos done.";
+    for width in [390.0, 480.0] {
+        let rt = draw(scenes::thinking, (width, 900.0))?;
+        let all = rt.elements();
+        assert!(has(&all, "Thinking · 12 s · 2.9K chars"), "its measure");
+        let read = inside(&all, live)?;
+        assert!(read.contains(end), "its newest words: {read:?}");
+        let at = |key: &str| {
+            let of = all.iter().find(|e| e.key.as_deref() == Some(key));
+            of.map(|e| e.rect).ok_or_else(|| format!("no {key}"))
+        };
+        let (words, window) = (at(live)?, at("chat-0.message.0.thought.0.window")?);
+        assert!(window[3] < 200.0, "a window, not the whole: {window:?}");
+        let (last, bottom) = (words[1] + words[3], window[1] + window[3]);
+        assert!((last - bottom).abs() < 1.0, "it ends on the newest line");
+    }
+    let rt = draw(scenes::thinking_over, (480.0, 900.0))?;
+    let all = rt.elements();
+    assert!(
+        has(&all, "Thought · 12 s · 2.9K chars"),
+        "folded, with its time"
+    );
+    assert!(!has(&all, end), "folded");
+    assert!(has(&all, "There are 53."), "the answer is under it");
+    Ok(())
+}
+
+#[test]
+fn a_press_opens_a_long_thought_whole_in_place_and_a_second_folds_it() -> Result<(), Box<dyn Error>>
+{
+    let mut rt = draw(scenes::thought, (480.0, 900.0))?;
+    let face = "chat-0.message.0.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    let whole = inside(&rt.elements(), &format!("{face}.whole"))?;
+    assert!(
+        whole.starts_with("The unwraps: 53 in runtime/src") && whole.ends_with(end),
+        "a press shows all of it: {whole:?}"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+/// The rows built over `frames` frames that each move the clock, by call id.
+fn rebuilt(rt: &mut Runtime<Win>, frames: u64) -> Vec<String> {
+    use crate::chat::tools::BUILT;
+    BUILT.with_borrow_mut(Vec::clear);
+    for _ in 0..frames {
+        rt.update(|win: &mut Win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                hub.model.now = yd_core::ids::Millis(hub.model.now.0.saturating_add(1_000));
+            }
+        });
+        rt.frame(0.016);
+    }
+    BUILT.with_borrow_mut(std::mem::take)
+}
+
+/// Dies when a finished row is built again each frame, or a row still moving is kept.
+#[test]
+fn a_finished_tool_row_is_built_once_and_a_live_one_every_frame() -> Result<(), Box<dyn Error>> {
+    crate::chat::tools::BUILT.with_borrow_mut(Vec::clear);
+    let mut rt = draw(scenes::tools, (1400.0, 900.0))?;
+    let mut built = crate::chat::tools::BUILT.with_borrow(Vec::clone);
+    built.extend(rebuilt(&mut rt, 5));
+    built.sort();
+    let once: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
+    assert_eq!(built, once, "each finished row once");
+    let mut rt = draw(scenes::dogfood, (1400.0, 900.0))?;
+    let built = rebuilt(&mut rt, 5);
+    let asking = built.iter().filter(|id| *id == "e1").count();
+    assert_eq!(asking, 5, "the step its ask holds, every frame: {built:?}");
+    Ok(())
+}
+
+/// Dies when a running wait's row is kept and its clock stops.
+#[test]
+fn a_running_waits_clock_still_moves() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::waits, (1400.0, 900.0))?;
+    assert!(has(&rt.elements(), "job 27 · 0:12 of 4:00"));
+    rebuilt(&mut rt, 5);
+    let tree = rt.elements();
+    assert!(has(&tree, "job 27 · 0:17 of 4:00"), "{}", texts(&tree));
+    Ok(())
+}
+
+/// Dies when a kept finished row misses that the reader opened or closed it.
+#[test]
+fn a_press_on_a_finished_row_opens_and_closes_it() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::tools, (1400.0, 900.0))?;
+    let opened = |rt: &Runtime<Win>| {
+        let tree = rt.elements();
+        let key = Some("chat-0.step.t3.detail");
+        tree.iter().any(|e| !e.exiting && e.key.as_deref() == key)
+    };
+    assert!(!opened(&rt), "t3 starts closed");
+    press(&mut rt, "chat-0.step.t3")?;
+    assert!(opened(&rt), "a press opens it");
+    press(&mut rt, "chat-0.step.t3")?;
+    assert!(!opened(&rt), "a second press closes it");
+    Ok(())
+}
+
 /// `crates/runtime/tests/fixtures/documents/checker.png`, the 64x64 PNG Yi's read tests open.
 const CHECKER: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABQklEQVR42u3XkbeDcBwF8EEQBMEgCIJBEAwGQRAMgsEgCAZBMAgGg8EgCILBYBAEgyAIgiAIgkEQBIPBIAiCIBgEnfPe+wd+NHz3y/d8z/nQPXf2QzhBEBaLhSiKkiQtl8vVaiXLsqIopLxpmpZl7fd727YPh8PxeDydTufzmZS/3+9hGEZRFMdxkiRpmmZZluc5Kd80Tdu2Xdf1fT8Mw+fzGcdxmqYZAAAAAAAAXwH+jqIomqYZhmFZdj6fcxzH8zzpkaqq6/Va07TNZrPdbnVdNwxjt9uR8o7juK7red7lcrler7fbzff9IAhI+aIoHo9HWZZVVdV1/Xw+X6/X+/0m5QEAAAAAAPgOgCYGAAAAAMAeQBMDAAAAAGAPoIkBAAAAALAH0MQAAAAAANgDaGIAAAAAAOwBNDEAAAAAwL8B/AL2QboOsbxd2QAAAABJRU5ErkJggg==";
 
@@ -993,5 +1522,240 @@ fn a_tool_results_picture_draws_under_its_step() -> Result<(), Box<dyn Error>> {
         !tree.iter().any(|e| key(e).contains(".picture.")),
         "the kernel's chart drew in the chat as well as its notebook"
     );
+    Ok(())
+}
+
+/// A thread of six turns, each a prompt and its answer.
+fn six_turns(hub: &mut Hub) {
+    scenes::long(hub, 6);
+}
+
+fn bubbles(rt: &Runtime<Win>) -> usize {
+    let shown = rt.elements();
+    let rows = shown.iter().filter(|e| !e.exiting);
+    rows.filter(|e| e.key.as_deref().is_some_and(|k| k.contains(".message.")))
+        .count()
+}
+
+/// Past the pane's byte budget it draws the tail and a row naming what it let go, the cap and
+/// the one press that draws the rest; under it, nothing is said.
+#[test]
+fn a_thread_past_the_panes_byte_budget_draws_its_tail_and_offers_the_rest()
+-> Result<(), Box<dyn Error>> {
+    let mut rt = draw(six_turns, (600.0, 750.0))?;
+    let whole = bubbles(&rt);
+    assert!(whole > 2, "the scene has one turn only: {whole}");
+    let tree = rt.elements();
+    assert!(has(&tree, "Question 0"), "the oldest turn is missing");
+    assert!(
+        !has(&tree, "MAX_BYTES"),
+        "a thread under the budget said something"
+    );
+    rt.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut()
+            && let Some(chat) = hub.panes.get_mut::<super::Chat>(Some(SCENE_PANE))
+        {
+            chat.budget = crate::chat::messages::Budget(1);
+        }
+    });
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    let tail = bubbles(&rt);
+    assert!(tail < whole, "the budget cut nothing: {tail} of {whole}");
+    assert!(!has(&tree, "Question 0"), "the oldest turn is drawn");
+    assert!(has(&tree, "Question 5"), "the newest turn is missing");
+    assert!(
+        has(&tree, "MAX_BYTES, 2 MiB"),
+        "no row naming the cap: {}",
+        texts(&tree)
+    );
+    assert!(
+        has(&tree, "messages drawn (MAX_BYTES"),
+        "no kept of total: {}",
+        texts(&tree)
+    );
+    assert!(
+        has(&tree, "press to draw them all"),
+        "no one action: {}",
+        texts(&tree)
+    );
+    let row = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.budget"))
+        .ok_or("no budget row")?;
+    let [x, y, w, h] = row.rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.pointer_up(x + 4.0, y + 4.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    assert_eq!(bubbles(&rt), whole, "the press drew every turn");
+    assert!(
+        has(&tree, "lifted here"),
+        "no row saying the budget is lifted: {}",
+        texts(&tree)
+    );
+    Ok(())
+}
+
+/// [`scenes::thought`] in a finger's theme.
+fn phone_thought(hub: &mut Hub) {
+    scenes::thought_earlier(hub);
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+}
+
+/// A finger's tap at the middle of `key`'s drawn rect.
+fn tap_at(rt: &mut Runtime<Win>, key: &str, at: f64) -> Result<(), Box<dyn Error>> {
+    let tree = rt.elements();
+    let hit = tree
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key));
+    let [x, y, w, h] = hit.ok_or_else(|| format!("no {key}"))?.rect;
+    rt.touch(1, rune::TouchPhase::Started, x + w / 2.0, y + h / 2.0, at);
+    rt.touch(
+        1,
+        rune::TouchPhase::Ended,
+        x + w / 2.0,
+        y + h / 2.0,
+        at + 0.05,
+    );
+    // The page glides to what a tap opened, and a finger on a gliding page only stops it.
+    for _ in 0..40 {
+        rt.frame(0.016);
+    }
+    Ok(())
+}
+
+/// Dies with an opened thought a finger cannot close on a phone: its header was a strip one glyph
+/// tall above the whole thought, and a tap on the thought itself did nothing.
+#[test]
+fn a_phones_open_thought_closes_on_a_tap_on_it_or_its_header() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(phone_thought, (390.0, 320.0))?;
+    let face = "chat-0.message.1.thought.0";
+    let whole = format!("{face}.whole");
+    tap_at(&mut rt, face, 0.0)?;
+    let tall = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(face));
+    let tall = tall.map_or(0.0, |e| e.rect[3]);
+    let finger = yd_ui::theme::scale::line_hit(&rt.state.hub.try_borrow()?.model.tokens);
+    assert!(
+        tall + 0.5 >= finger,
+        "the header is a finger's height: {tall} of {finger}"
+    );
+    tap_at(&mut rt, &whole, 1.0)?;
+    assert!(
+        !has(&rt.elements(), "Write the answer now, mark todos done."),
+        "a tap on it closes it"
+    );
+    tap_at(&mut rt, face, 2.0)?;
+    tap_at(&mut rt, face, 3.0)?;
+    assert!(
+        !has(&rt.elements(), "Write the answer now, mark todos done."),
+        "the header closes it too"
+    );
+    Ok(())
+}
+
+/// `yi serve` 0.1556.0 on faux/faux-1 whose turn is one `answer` call: `tools/fixtures/chat_edits.py
+/// WORK answer` recorded it.
+const ANSWER: &str = include_str!("../../../../../fixtures/wire/answer-call.jsonl");
+/// The recording's row with the first words of the reply, written in the call.
+const WRITTEN: usize = 21;
+
+/// The labels of the replies drawn.
+fn replies(rt: &Runtime<Win>) -> Vec<String> {
+    let drawn = rt.elements().into_iter().filter(|e| !e.exiting);
+    let answers = drawn.filter(|e| e.key.as_deref().is_some_and(|key| key.ends_with(".answer")));
+    answers.filter_map(|e| e.label).collect()
+}
+
+/// Dies with a reply that appears whole, once its call has ended: its words are drawn as the call
+/// is written, one copy of them from the first to the stored reply, never fewer than before.
+#[test]
+fn the_final_reply_is_drawn_as_its_call_is_written() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::empty, (390.0, 700.0))?;
+    let mut last = String::new();
+    for (at, line) in ANSWER.lines().enumerate() {
+        {
+            let mut hub = rt.state.hub.try_borrow_mut()?;
+            yd_core::wire::replay::play_line(&mut hub.model, line)?;
+            let made = hub.model.wire.threads.keys().next().cloned();
+            if let Some(id) = made {
+                yd_ui::shown::pick(&mut hub, WindowId(0), id);
+            }
+        }
+        rt.update(|_, _| {});
+        rt.frame(0.016);
+        let shown = replies(&rt);
+        if at < WRITTEN {
+            assert!(shown.is_empty(), "row {at}: {shown:?}");
+            continue;
+        }
+        let [now] = shown.as_slice() else {
+            return Err(format!("row {at} draws {} replies: {shown:?}", shown.len()).into());
+        };
+        assert!(now.starts_with(&last), "row {at}: {last:?} became {now:?}");
+        last.clone_from(now);
+        if at == WRITTEN {
+            assert_eq!(last, "Done: the retry gate is in.\n\nThe retry gat");
+        }
+    }
+    let stored = "Done: the retry gate is in.\n\nThe retry gate waits **two** seconds, then asks again.\n\n- It gives up after five tries.\n- Café ☕ is kept whole.";
+    assert_eq!(last, stored);
+    Ok(())
+}
+
+/// Dies with a reply the host refused left standing: the call's result says it is held.
+#[test]
+fn a_refused_reply_is_taken_back() -> Result<(), Box<dyn Error>> {
+    let held = ANSWER.replace(r#""outcome": "accepted""#, r#""outcome": "held""#);
+    assert_ne!(held, ANSWER);
+    let mut rt = draw(scenes::empty, (390.0, 700.0))?;
+    let mut drawn = Vec::new();
+    for line in held.lines().take(39) {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        yd_core::wire::replay::play_line(&mut hub.model, line)?;
+        let made = hub.model.wire.threads.keys().next().cloned();
+        if let Some(id) = made {
+            yd_ui::shown::pick(&mut hub, WindowId(0), id);
+        }
+        drop(hub);
+        rt.update(|_, _| {});
+        rt.frame(0.016);
+        drawn.push(replies(&rt).len());
+    }
+    assert!(drawn.contains(&1), "it was drawn as it came: {drawn:?}");
+    assert_eq!(drawn.last(), Some(&0), "{drawn:?}");
+    Ok(())
+}
+
+/// Dies with "Your IPython kernel state was revived …" and its names over half a phone's screen:
+/// a long note is one line, which a press opens and closes again.
+#[test]
+fn a_long_note_is_one_line_until_it_is_pressed() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::revived, (390.0, 700.0))?;
+    let fold = |rt: &Runtime<Win>| {
+        let tree = rt.elements();
+        let named = |e: &&ElementInfo| e.key.as_deref().is_some_and(|k| k.ends_with(".folds"));
+        tree.iter().find(named).map(|e| e.rect).ok_or("no note")
+    };
+    let [x, y, _, shut] = fold(&rt)?;
+    assert!(shut <= 28.0, "folded it is {shut} tall");
+    rt.pointer_down(x + 40.0, y + 8.0);
+    rt.pointer_up(x + 40.0, y + 8.0);
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    let [_, _, _, open] = fold(&rt)?;
+    assert!(open > 60.0, "opened it is {open} tall");
+    assert!(has(&rt.elements(), "These names are available again"));
     Ok(())
 }

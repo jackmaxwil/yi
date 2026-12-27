@@ -231,14 +231,14 @@ pub fn bar(hub: &Hub, surface: &str, path: &str, line: LineNo) -> El {
     let apply = button(tokens, Button::Primary, "Fix", None)
         .key(format!("{surface}.fix-bar.apply"))
         .help(words)
-        .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+        .on_press(move |win: &mut Win, _: &mut Tx| {
             if let Ok(at) = Address::new(Kind::Problem, apply.as_str()) {
                 ask(win, APPLY_FIX, at);
             }
         });
     let other = button(tokens, Button::Ghost, "Ask agent", None)
         .key(format!("{surface}.fix-bar.ask"))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             if let Ok(at) = Address::new(Kind::Problem, ask_agent.as_str()) {
                 command_box::run(win, tx, Run::new(ASK).on(Target::Thing(at)));
             }

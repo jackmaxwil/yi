@@ -7,9 +7,9 @@ use yd_ui::states::status::Words;
 pub const WORDS: Words = Words {
     loading: said("Loading the kernel's cells", "", None),
     empty: said(
-        "No cells in this thread yet",
-        "Its kernel is not booted: Yi starts it on the agent's first ipython call.",
-        None,
+        "No Python session in this chat yet",
+        "Run code to start one.",
+        Some(crate::starts::RUN_CODE),
     ),
     offline: said(
         "The kernel's cells cannot be reached",

@@ -60,6 +60,7 @@ impl Supervisor {
         entry.headless = false;
         if provisional {
             self.sessions.remove(&id);
+            self.pty_sweep();
         }
         let error = frame.pointer("/error/message").and_then(Value::as_str);
         let why = format!(
@@ -70,6 +71,7 @@ impl Supervisor {
     }
 
     pub(super) fn tell_exited(&mut self, root: &str) {
+        self.pty_end_root(root);
         let owed: Vec<Envelope> = (self.sessions.values_mut())
             .filter(|entry| entry.root == root)
             .flat_map(|entry| std::mem::take(&mut entry.owed))

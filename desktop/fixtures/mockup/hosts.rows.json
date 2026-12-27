@@ -1,0 +1,213 @@
+[
+ {
+  "id": "host:local",
+  "cells": {
+   "state": {
+    "dot": "run"
+   },
+   "name": {
+    "text": "local"
+   },
+   "image": {
+    "text": "boxlite 0.16.2 \u00b7 docker 27.1"
+   },
+   "memory": {
+    "text": "2 boxes"
+   },
+   "place": {
+    "text": "this machine"
+   }
+  }
+ },
+ {
+  "id": "box:local:kali-lab",
+  "cells": {
+   "state": {
+    "dot": "run"
+   },
+   "name": {
+    "text": "kali-lab"
+   },
+   "image": {
+    "text": "kali-rolling"
+   },
+   "memory": {
+    "text": "2 GB"
+   },
+   "network": {
+    "badge": [
+     "allow 1",
+     "fg"
+    ]
+   },
+   "address": {
+    "text": "127.0.0.1:58231 \u2192 80"
+   },
+   "up": {
+    "text": "6m"
+   },
+   "owner": {
+    "text": "session 1"
+   },
+   "cpu": {
+    "text": "2"
+   },
+   "egress": {
+    "text": "kali.download"
+   }
+  },
+  "parent": "host:local"
+ },
+ {
+  "id": "box:local:child",
+  "cells": {
+   "state": {
+    "dot": "run"
+   },
+   "name": {
+    "text": "child \u00b7 fix-parser"
+   },
+   "image": {
+    "text": "rust:1.88"
+   },
+   "memory": {
+    "text": "1 GB"
+   },
+   "network": {
+    "badge": [
+     "open",
+     "warn"
+    ]
+   },
+   "address": {
+    "text": "lane mounted"
+   },
+   "up": {
+    "text": "23m"
+   },
+   "owner": {
+    "text": "session 1"
+   },
+   "cpu": {
+    "text": "1"
+   }
+  },
+  "parent": "host:local"
+ },
+ {
+  "id": "host:build1",
+  "cells": {
+   "state": {
+    "dot": "run"
+   },
+   "name": {
+    "text": "build1"
+   },
+   "image": {
+    "text": "boxlite 0.16.2"
+   },
+   "memory": {
+    "text": "2 boxes"
+   },
+   "place": {
+    "text": "me@build1 \u00b7 over ssh"
+   }
+  }
+ },
+ {
+  "id": "box:build1:scan-01",
+  "cells": {
+   "state": {
+    "dot": "run"
+   },
+   "name": {
+    "text": "scan-01"
+   },
+   "image": {
+    "text": "kali-rolling"
+   },
+   "memory": {
+    "text": "2 GB"
+   },
+   "network": {
+    "badge": [
+     "allow 3",
+     "fg"
+    ]
+   },
+   "address": {
+    "text": "127.0.0.1:61044 \u2192 8000"
+   },
+   "up": {
+    "text": "2h"
+   },
+   "owner": {
+    "text": "session 2"
+   },
+   "cpu": {
+    "text": "2"
+   },
+   "egress": {
+    "text": "kali.download, deb.debian.org, kali.org"
+   }
+  },
+  "parent": "host:build1"
+ },
+ {
+  "id": "box:build1:web-lab",
+  "cells": {
+   "state": {
+    "dot": "stop"
+   },
+   "name": {
+    "text": "web-lab"
+   },
+   "image": {
+    "text": "alpine"
+   },
+   "memory": {
+    "text": "512 MB"
+   },
+   "network": {
+    "badge": [
+     "none",
+     "dim"
+    ]
+   },
+   "address": {
+    "text": ""
+   },
+   "up": {
+    "text": "stopped"
+   },
+   "owner": {
+    "text": "session 2"
+   }
+  },
+  "parent": "host:build1",
+  "dim": true
+ },
+ {
+  "id": "host:lab-rack",
+  "cells": {
+   "state": {
+    "dot": "fail"
+   },
+   "name": {
+    "text": "lab-rack"
+   },
+   "image": {
+    "text": "me@192.0.2.9 \u00b7 over ssh"
+   },
+   "memory": {
+    "text": "0 boxes"
+   },
+   "place": {
+    "text": "me@192.0.2.9 \u00b7 over ssh"
+   },
+   "note": {
+    "text": "unreachable \u00b7 connection timed out after 10 s"
+   }
+  }
+ }
+]

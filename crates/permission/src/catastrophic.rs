@@ -4,8 +4,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 mod alias;
+mod home;
 use alias::Aliases;
-pub use alias::{Links, command_reads_alias, links};
+pub use alias::{Links, command_reads_above_store, command_reads_alias, links};
+pub use home::{cell_destroys_home, command_destroys_home};
 
 /// Credential stores, protected recursively: destroying one private key inside
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
@@ -443,8 +445,8 @@ pub struct ReadGate {
     context: CatastrophicContext,
     stores: Vec<PathBuf>,
     /// Guarded with all under them: the key stores, `/dev` and the workspace `.git`.
-    trees: Vec<PathBuf>,
-    tree_ids: Vec<FileId>,
+    pub(crate) trees: Vec<PathBuf>,
+    pub(crate) tree_ids: Vec<FileId>,
     /// The trees, the roots other users' homes sit under, and every directory above a store,
     /// each guarded as itself.
     ids: Vec<FileId>,
@@ -610,13 +612,13 @@ impl ReadGate {
         Ok(unlinkat(&dir, name, AtFlags::empty())?)
     }
 
-    fn guard_resolved(&self, real: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
+    pub(crate) fn guard_resolved(&self, at: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
         let denied = match act {
-            Act::Read => self.denies_canonical(real),
-            Act::Write => self.denies(real) || write_is_catastrophic(real, &self.context),
-            Act::Remove => self.denies(real) || is_catastrophic(real, &self.context),
-        } || (beneath(walls, real) && !beneath(&self.spared, real));
-        if denied { Err(refused(real)) } else { Ok(()) }
+            Act::Read => self.denies_canonical(at),
+            Act::Write => self.denies(at) || write_is_catastrophic(at, &self.context),
+            Act::Remove => self.denies(at) || is_catastrophic(at, &self.context),
+        } || (beneath(walls, at) && !beneath(&self.spared, at));
+        if denied { Err(refused(at)) } else { Ok(()) }
     }
 
     fn opened(
@@ -660,7 +662,7 @@ impl ReadGate {
 }
 
 #[derive(Clone, Copy)]
-enum Act {
+pub(crate) enum Act {
     Read,
     Write,
     Remove,
@@ -772,11 +774,11 @@ impl Roots {
 }
 
 /// As many links as the kernel follows before `ELOOP`.
-const LINK_HOPS: u8 = 40;
+pub(crate) const LINK_HOPS: u8 = 40;
 
 /// A missing tail is judged by its existing head, and a dangling link just past that head by
 /// where it points, so a refusal never tells a file behind a guard from a missing one.
-fn beneath_via(roots: &[PathBuf], ids: &[FileId], path: &Path, hops: u8) -> bool {
+pub(crate) fn beneath_via(roots: &[PathBuf], ids: &[FileId], path: &Path, hops: u8) -> bool {
     if lexically_under(roots, path) {
         return true;
     }
@@ -834,27 +836,56 @@ pub fn file_id(_meta: &fs::Metadata) -> Option<FileId> {
     None
 }
 
+pub(crate) const SEPARATORS: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
 const DESTRUCTIVE_COMMANDS: [&str; 4] = ["rm", "rmdir", "shred", "unlink"];
 
+fn runs_destructive(segment: &str) -> bool {
+    segment
+        .split_whitespace()
+        .find(|token| !wraps(token))
+        .is_some_and(destructive_program)
+}
+
+fn destructive_program(token: &str) -> bool {
+    DESTRUCTIVE_COMMANDS.contains(&token.rsplit('/').next().unwrap_or(token))
+}
+
+/// A destructive verb in any segment sends every path-shaped token of the whole command through
+/// the denylist, since a quoted `;` may cut a segment short. No shell parsing (D15).
+pub fn command_targets_catastrophic(
+    command: &str,
+    context: &CatastrophicContext,
+) -> Option<String> {
+    if !command.split(SEPARATORS).any(runs_destructive) {
+        return None;
+    }
+    for token in command.split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c)) {
+        let token = token.trim_matches(['"', '\'']);
+        if token.is_empty() || token.starts_with('-') {
+            continue;
+        }
+        let trimmed = token.trim_end_matches(['*', '/']);
+        let bare = match (trimmed.is_empty(), token.starts_with('/')) {
+            (false, _) => trimmed,
+            (true, true) => "/",
+            (true, false) => ".",
+        };
+        let expanded = expand(bare, context);
+        if is_catastrophic(&expanded, context) {
+            return Some(expanded.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 /// A key read into the transcript has already left the machine, so credential stores are
-/// read-gated too. Path-shaped arguments only: this reads a command, it does not run one. A path
-/// is judged as the read gate judges it, by identity, and a directory in home above a store counts,
-/// since a recursive read walks into it, as do the roots homes sit under; a glob counts when it
-/// can name a store, a directory above one, or a path inside one (D324). Quotes and backslashes
-/// are removed as the shell removes them; a path hidden in a variable or a substitution is not.
+/// read-gated too. Only a path at or inside a store counts, never an ancestor directory.
 pub fn command_reads_credentials(command: &str, context: &CatastrophicContext) -> Option<String> {
     let stores = stores(context);
-    let home = context.home_dir.as_deref().map(lexical_normalize);
-    let above: Vec<PathBuf> = (stores.iter())
-        .flat_map(|store| store.ancestors().skip(1))
-        .filter(|dir| home.as_ref().is_some_and(|home| dir.starts_with(home)))
-        .chain(HOME_ROOTS.iter().map(Path::new))
-        .map(Path::to_path_buf)
-        .collect();
-    let (store_ids, above_ids) = (identities(&stores), identities(&above));
     let real_stores: Vec<PathBuf> = stores.iter().map(|store| resolve_links(store)).collect();
-    command
-        .split_whitespace()
+    let store_ids = identities(&stores);
+    crate::operands::command_path_arguments(command)
+        .into_iter()
         .skip(1)
         .map(|token| token.replace(['\'', '"', '\\'], ""))
         .filter(|token| !token.starts_with('-'))
@@ -872,8 +903,6 @@ pub fn command_reads_credentials(command: &str, context: &CatastrophicContext) -
                     resolve_links(&absolute(Path::new(&with_home(token, context)), context));
                 beneath_via(&stores, &store_ids, path, LINK_HOPS)
                     || beneath_via(&stores, &store_ids, &opened, LINK_HOPS)
-                    || above.contains(path)
-                    || denied_file(&above_ids, fs::metadata(path).ok().as_ref())
             }
         })
         .map(|(_, path)| path.to_string_lossy().into_owned())
@@ -947,8 +976,6 @@ const WRAPPERS: [&str; 15] = [
     "strace", "sudo", "time", "timeout", "xargs",
 ];
 
-pub(crate) const SEPARATORS: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
-
 /// Reading past a wrapper, keyword, flag, assignment or number widens what belt and wall see.
 pub fn wraps(word: &str) -> bool {
     WRAPPERS.contains(&word.rsplit('/').next().unwrap_or(word))
@@ -957,43 +984,4 @@ pub fn wraps(word: &str) -> bool {
         || word.starts_with('-')
         || word.contains('=')
         || word.chars().all(|character| character.is_ascii_digit())
-}
-
-fn runs_destructive(segment: &str) -> bool {
-    segment
-        .split_whitespace()
-        .find(|token| !wraps(token))
-        .is_some_and(|token| {
-            DESTRUCTIVE_COMMANDS.contains(&token.rsplit('/').next().unwrap_or(token))
-        })
-}
-
-/// A destructive verb in any segment sends every path-shaped token of the whole command through
-/// the denylist, since a quoted `;` may cut a segment short. No shell parsing (D15).
-pub fn command_targets_catastrophic(
-    command: &str,
-    context: &CatastrophicContext,
-) -> Option<String> {
-    if !command.split(SEPARATORS).any(runs_destructive) {
-        return None;
-    }
-    for token in command.split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c)) {
-        let token = token.trim_matches(['"', '\'']);
-        if token.is_empty() || token.starts_with('-') {
-            continue;
-        }
-        // Incident: `rm -rf /` trimmed to an empty path that expanded to the working dir and
-        // `rm -rf .git` was skipped for having no slash. Every non-flag argument counts now.
-        let trimmed = token.trim_end_matches(['*', '/']);
-        let bare = match (trimmed.is_empty(), token.starts_with('/')) {
-            (false, _) => trimmed,
-            (true, true) => "/",
-            (true, false) => ".",
-        };
-        let expanded = expand(bare, context);
-        if is_catastrophic(&expanded, context) {
-            return Some(expanded.to_string_lossy().into_owned());
-        }
-    }
-    None
 }

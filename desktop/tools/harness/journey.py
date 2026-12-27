@@ -82,11 +82,17 @@ def run(name):
     out.mkdir()
     steps = work / "steps.json"
     steps.write_text(json.dumps(journey["steps"]))
+    # A journey's `files` are its own user files, as paths under the folder `--files` names.
+    files = work / "files"
+    for path, text in journey.get("files", {}).items():
+        (files / path).parent.mkdir(parents=True, exist_ok=True)
+        (files / path).write_text(text if isinstance(text, str) else json.dumps(text))
+    told = ["--files", str(files)] if journey.get("files") else []
     server = start_server(work, home)
     try:
         app = subprocess.run(
             [str(BIN), "--scene", journey["scene"], "--script", str(steps),
-             "--snap", str(out / "end.png"), "--tree", str(out / "end.tree.json")],
+             "--snap", str(out / "end.png"), "--tree", str(out / "end.tree.json")] + told,
             env=environment(home), cwd=work, capture_output=True, text=True, timeout=APP_TIMEOUT)
     finally:
         stop_server(server)
@@ -105,7 +111,7 @@ def main():
     names = [name for name in asked if name in here] if asked else here
     wider = [name for name in asked if (ALL.parent / "fixtures" / f"{name}.json").exists()]
     daily = [name for name in asked if name not in here and name not in wider]
-    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop"], cwd=ROOT,
+    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"], cwd=ROOT,
                            capture_output=True, text=True)
     if built.returncode != 0:
         print(f"journey: build failed: {built.stderr.strip().splitlines()[-5:]}")

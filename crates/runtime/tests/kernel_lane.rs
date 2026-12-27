@@ -510,6 +510,7 @@ async fn a_kernel_cell_sweeps_its_outbox_off_the_executor() -> TestResult {
     repo.plant("heads/main", &head)?;
     let asker = crate::git_lane::asker_answered_elsewhere();
     let broker = Arc::new(crate::git_lane::broker(&repo.project, Some(asker)));
+    broker.set_mode(yi_runtime::PermissionMode::Ask);
     let session = crate::wiring::root_session(
         &repo.project,
         &repo.root.join("home"),

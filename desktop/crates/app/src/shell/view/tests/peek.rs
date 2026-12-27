@@ -314,6 +314,7 @@ fn many_words_are_cut_and_counted_and_the_card_hangs_from_the_element() -> Check
         label: "pane · Code".to_owned(),
         address: Address::new(Kind::Agent, "a1")?,
         excerpt: Some(words),
+        image: None,
     };
     let open = Open {
         key: "code-7.breadcrumb".to_owned(),

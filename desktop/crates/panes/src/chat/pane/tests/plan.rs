@@ -11,7 +11,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::super::scenes::{
     LIFE, life_before, plan_dropped, plan_finished, plan_groups, plan_made, plan_needs_you,
-    plan_refused,
+    plan_refused, plan_swamped,
 };
 use super::{draw, press, texts};
 
@@ -22,7 +22,7 @@ const WIDE: (f32, f32) = (1200.0, 900.0);
 
 /// The words inside `key` line by line, left to right: a chip's words sit a point lower than
 /// the row's, so lines are read by their middles.
-fn inside(tree: &[ElementInfo], key: &str) -> Result<String, Box<dyn Error>> {
+pub(super) fn inside(tree: &[ElementInfo], key: &str) -> Result<String, Box<dyn Error>> {
     let outer = tree
         .iter()
         .find(|e| !e.exiting && e.key.as_deref() == Some(key));
@@ -51,7 +51,7 @@ fn shows(tree: &[ElementInfo], key: &str) -> bool {
 }
 
 /// What the app sends to Yi from here on, a line a request.
-fn sent(rt: &mut Runtime<Win>) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
+pub(super) fn sent(rt: &mut Runtime<Win>) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&sent);
     rt.state.hub.try_borrow_mut()?.set_sink(move |effect| {
@@ -251,7 +251,7 @@ fn the_panel_asks_the_question_with_buttons_that_reply() -> Check {
 }
 
 #[test]
-fn a_dropped_row_of_the_group_in_hand_is_listed_and_not_counted() -> Check {
+fn a_dropped_step_is_not_drawn_in_the_panel_and_is_not_counted() -> Check {
     let rt = draw(plan_dropped, READING)?;
     let tree = rt.elements();
     let panel = inside(&tree, "chat-0.plan-panel")?;
@@ -259,10 +259,30 @@ fn a_dropped_row_of_the_group_in_hand_is_listed_and_not_counted() -> Check {
         panel.starts_with("Plan 1 of 4 done"),
         "the drop leaves four: {panel:?}"
     );
-    let dropped = inside(&tree, "chat-0.plan-panel.dropped.0")?;
-    assert_eq!(
-        dropped,
-        "Dropped Land: full desktop gate, every budget, scene pictures, change file"
+    assert!(!panel.contains("Land: full desktop gate"), "{panel:?}");
+    assert!(!shows(&tree, "chat-0.plan-panel.dropped.0"));
+    Ok(())
+}
+
+#[test]
+fn nine_dropped_steps_among_eleven_live_ones_leave_the_live_ones_alone() -> Check {
+    let rt = draw(plan_swamped, WIDE)?;
+    let tree = rt.elements();
+    let panel = inside(&tree, "chat-0.plan-panel")?;
+    assert!(panel.starts_with("Plan 6 of 11 done"), "{panel:?}");
+    for n in 0..9 {
+        assert!(!shows(&tree, &format!("chat-0.plan-panel.dropped.{n}")));
+    }
+    assert!(
+        !panel.contains("Dropped") && !panel.contains("Archive the plan"),
+        "{panel:?}"
+    );
+    let side = inside(&tree, "chat-0.environment.plan")?;
+    assert_eq!(side, "Plan 6 of 11 done");
+    let listed = |at: u8| shows(&tree, &format!("chat-0.environment.todo.{at}"));
+    assert!(
+        listed(10) && !listed(11),
+        "the side column lists the eleven live steps and no dropped one"
     );
     Ok(())
 }
@@ -290,5 +310,72 @@ fn three_groups_fold_the_finished_and_count_only_the_plans_rows() -> Check {
         "the side column says the panel's count: {}",
         texts(&tree)
     );
+    Ok(())
+}
+
+/// A list of two groups whose first holds only dropped steps.
+fn gone_group(hub: &mut Hub) {
+    let _ = play(&mut hub.model, LIFE);
+    let item = |id: u8, state: &str| {
+        format!(
+            r#"{{"id":"t{id}","label":"Step {id}","state":"{state}","attempt":1,"refusals":0}}"#
+        )
+    };
+    let phase = |name: &str, items: &[String]| {
+        format!(r#"{{"name":"{name}","items":[{}]}}"#, items.join(","))
+    };
+    let list = format!(
+        r#"{{"format":2,"phases":[{},{}],"nextId":5}}"#,
+        phase("Old", &[item(1, "abandoned"), item(2, "abandoned")]),
+        phase("New", &[item(3, "running"), item(4, "pending")]),
+    );
+    let frame = format!(
+        r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"01a23e36-afdd-7770-a3ac-17ddbc945255","update":{{"sessionUpdate":"_yi/todo","list":{list}}}}}}}}}"#
+    );
+    let _ = play(&mut hub.model, &frame);
+}
+
+#[test]
+fn a_group_of_only_dropped_steps_is_not_drawn() -> Check {
+    let rt = draw(gone_group, READING)?;
+    let tree = rt.elements();
+    let panel = inside(&tree, "chat-0.plan-panel")?;
+    assert!(
+        panel.starts_with("Plan 0 of 2 done") && !panel.contains("Old"),
+        "{panel:?}"
+    );
+    assert!(!shows(&tree, "chat-0.plan-panel.finished"));
+    Ok(())
+}
+
+/// Dies with a plan that takes a third of a phone's screen: it is one line that says a question
+/// waits, and opened, every word of it stays inside the screen.
+#[test]
+fn a_phones_plan_is_one_line_until_it_is_opened() -> Check {
+    let phone = |hub: &mut Hub| {
+        plan_needs_you(hub);
+        hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+    };
+    let mut rt = draw(phone, (320.0, 700.0))?;
+    let tree = rt.elements();
+    assert_eq!(
+        inside(&tree, "chat-0.plan-fold")?,
+        "▸ Plan 0/5 Needs you Add budget rows that measure the three lags, red today"
+    );
+    assert!(inside(&tree, "chat-0.plan-panel").is_err());
+    press(&mut rt, "chat-0.plan-fold")?;
+    let tree = rt.elements();
+    let panel = inside(&tree, "chat-0.plan-panel")?;
+    assert!(panel.contains("Build it with these limits"), "{panel:?}");
+    let under = |e: &&ElementInfo| {
+        let key = e.key.as_deref();
+        key.is_some_and(|key| key.starts_with("chat-0.plan-panel"))
+    };
+    for e in tree.iter().filter(under) {
+        let [x, _, w, _] = e.rect;
+        assert!(x + w <= 320.5, "{:?} runs to {}", e.key, x + w);
+    }
+    press(&mut rt, "chat-0.plan-fold")?;
+    assert!(inside(&rt.elements(), "chat-0.plan-panel").is_err());
     Ok(())
 }

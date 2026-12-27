@@ -61,7 +61,8 @@ fn apply(line: &str, options: &Options) -> i32 {
             .with_output_resolve(Arc::new(resolver));
         // The same snapshot the session mints (plan section 6.5): a contracted `done` from the
         // CLI reads the shadow gitdir tree, not a walk of the whole workspace.
-        if let Some(snapshotter) = shadow_tree(crate::home(), &options.cwd, &options.plans_dir) {
+        let ours = vec![options.plans_dir.clone(), options.session_dir.clone()];
+        if let Some(snapshotter) = shadow_tree(crate::home(), &options.cwd, ours) {
             engine = engine.with_snapshotter(snapshotter);
         }
         let submission = Submission {

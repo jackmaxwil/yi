@@ -1,23 +1,32 @@
 //! The left column: the search box, the groups with how many of their settings differ from
 //! the defaults, and the footer.
 
-use rune::{Cursor, El, KeyEvent, Tx, col, el, row, spacer, text, text_input};
+use rune::{Cursor, El, Icon, KeyEvent, Tx, col, el, row, spacer, text, text_input};
 use yd_core::ids::PaneId;
-use yd_core::settings::schema::Setting;
+use yd_core::settings::schema::{Control, Setting};
 use yd_core::settings::store::browse;
+use yd_core::settings::store::value::shown;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
+use yd_ui::chrome::tabs as icons;
 use yd_ui::kit::bars::footer;
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::kit::key_hint::key_hint;
+use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, LABEL, META, NONE, colour};
-use yd_ui::theme::scale::LINE_PICKED;
+use yd_ui::theme::scale::{HIT, LINE_PICKED, soft_edges};
 use yd_ui::win::Win;
 
 use super::act;
 use super::state::{Part, State, Tab};
 
+static LOCK: Icon = line_icon!(
+    "lock",
+    r#"<path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>"#
+);
 pub const WIDTH: f32 = 190.0;
+/// Room beside a phone's cards and its search field: 16 points on the glass under its zoom.
+pub(super) const MARGIN: f32 = 12.0;
 
 pub struct Drawn<'a> {
     pub pane: PaneId,
@@ -29,9 +38,13 @@ pub struct Drawn<'a> {
     pub search: &'a rune::TextEdit,
     /// The key that shows Settings, as the map has it.
     pub hint: String,
+    /// The groups are a list to pick from, a phone's: none is in front until one is picked.
+    pub listing: bool,
+    /// The shown session's models, by id and the name the server gives each.
+    pub models: &'a [(String, String)],
 }
 
-fn search_box(d: &Drawn<'_>) -> El {
+pub(super) fn search_box(d: &Drawn<'_>) -> El {
     let (tokens, pane) = (d.tokens, d.pane);
     let hint = format!("Search {} settings", d.rows.len());
     let field = text_input(d.search, LABEL)
@@ -51,21 +64,21 @@ fn search_box(d: &Drawn<'_>) -> El {
     row()
         .key(format!("{}.search", d.key))
         .w_full()
-        .px(3.0)
+        .px(if d.listing { MARGIN } else { 3.0 })
         .py(3.0)
         .child(
             row()
                 .grow(1.0)
                 .min_w(0.0)
-                .h(22.0)
-                .px(7.0)
+                .h(HIT.of(tokens).max(22.0))
+                .px(if d.listing { 10.0 } else { 7.0 })
                 .gap(6.0)
                 .center_y()
-                .radius(6.0)
+                .radius(if d.listing { HIT.of(tokens) / 2.0 } else { 6.0 })
                 .fill(colour(tokens.raised))
                 .child(glyph(&SEARCH, 11.0, tokens.faint))
                 .child(field)
-                .child(key_hint(tokens, &d.hint)),
+                .children(key_hint(tokens, &d.hint)),
         )
 }
 
@@ -99,10 +112,135 @@ fn group_row(d: &Drawn<'_>, name: &str, changed: usize, on: bool) -> El {
         .on_press(move |win: &mut Win| act::group(win, pane, &named))
 }
 
+/// The icon a phone's list draws beside a group, by its name.
+fn icon_of(group: &str) -> &'static rune::Icon {
+    match group {
+        "Appearance" => &icons::DROP,
+        "Layout" | "Interface" => &icons::PANEL,
+        "Chat" => &icons::CHAT,
+        "Terminal" => &icons::TERM,
+        "Machines" | "Local" => &icons::MONITOR,
+        "Daemons" => &icons::PLAY,
+        "Plugins" => &icons::PLUS,
+        "Projects" => &icons::FOLDER,
+        "Models" => &icons::TARGET,
+        "Permissions" => &icons::SHIELD,
+        "Security" => &LOCK,
+        "Agents" => &icons::BRANCH,
+        "Budget" => &icons::PULSE,
+        _ => &icons::SLIDERS,
+    }
+}
+
+/// What `group` has picked, where the name says what was: the theme in use, or its first model.
+/// Any other value ("Off", "2 of 3 on") says nothing without the row it belongs to.
+pub(super) fn says(rows: &[Setting], group: &str, models: &[(String, String)]) -> String {
+    let rows = rows.iter().filter(|row| row.group == group);
+    let mut named = rows.filter_map(|row| match row.control {
+        Control::Theme(_) => row.effective().map(|_| shown(row)),
+        _ => super::controls::model_name(row, models),
+    });
+    named.next().unwrap_or_default()
+}
+
+/// One group as a phone lists it: its icon, its name, what it holds, and the way in.
+fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
+    let (tokens, pane) = (d.tokens, d.pane);
+    let key = format!("{}.group.{name}", d.key);
+    let said = says(d.rows, name, d.models);
+    let named = name.to_owned();
+    let tile = row()
+        .key(format!("{key}.icon"))
+        .size(26.0, 26.0)
+        .center()
+        .child(glyph(icon_of(name), 16.0, tokens.dim));
+    let words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .justify_center()
+        .border_sides(
+            [if first { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+            colour(tokens.fg.alpha(0.06)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text(name).font(BODY).color(colour(tokens.fg)))
+                .child(spacer())
+                .children((!said.is_empty()).then(|| {
+                    text(said.clone())
+                        .key(format!("{key}.says"))
+                        .font(LABEL)
+                        .color(colour(tokens.faint))
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0)
+                }))
+                .child(text("›").font(BODY).color(colour(tokens.faint))),
+        );
+    let label = match said.is_empty() {
+        true => name.to_owned(),
+        false => format!("{name}, {said}"),
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .w_full()
+        .h(HIT.of(tokens))
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .child(tile)
+        .child(words)
+        .on_press(move |win: &mut Win| act::group(win, pane, &named))
+}
+
+/// A phone's cards, each of a few groups that go together; a group named in none is in the last.
+const CARDS: [&[&str]; 4] = [
+    &["Appearance", "Layout", "Motion", "Interface"],
+    &["Chat", "Projects", "Terminal"],
+    &["Models", "Local", "Agents", "Budget"],
+    &["Permissions", "Security", "Tools"],
+];
+
+/// The groups as a phone lists them, set on small cards with no heading: a name says enough.
+fn listed(d: &Drawn<'_>) -> Vec<El> {
+    let tokens = d.tokens;
+    let groups = browse::groups(d.rows);
+    let has = |name: &&str| groups.iter().any(|group| group.name == *name);
+    let known = |name: &&str| CARDS.iter().any(|card| card.contains(name));
+    let names = groups.iter().map(|group| group.name.as_str());
+    let rest: Vec<&str> = names.filter(|name| !known(name)).collect();
+    let cards = CARDS
+        .iter()
+        .map(|card| card.iter().copied().filter(has).collect());
+    let cards = cards
+        .chain([rest])
+        .filter(|card: &Vec<&str>| !card.is_empty());
+    let drawn = cards.enumerate().map(|(at, names)| {
+        let rows = names.iter().enumerate();
+        let rows = rows.map(|(n, name)| listed_row(d, name, n == 0));
+        // A quiet step above the window, as an iPhone's grouped list is.
+        col()
+            .key(format!("{}.cards.{at}", d.key))
+            .w_full()
+            .mt(14.0)
+            .radius(14.0)
+            .fill(colour(tokens.fg.alpha(0.05)))
+            .children(rows)
+    });
+    drawn.collect()
+}
+
 pub fn view(d: &Drawn<'_>) -> El {
     let tokens = d.tokens;
     let front = (d.state.tab == Tab::Group && d.state.search.trim().is_empty())
-        .then(|| d.state.group_in(d.rows))
+        .then(|| d.state.group_in(d.rows).filter(|_| !d.listing))
         .flatten();
     let groups = browse::groups(d.rows);
     let list = col()
@@ -110,16 +248,48 @@ pub fn view(d: &Drawn<'_>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(3.0)
+        .px(if d.listing { MARGIN } else { 3.0 })
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
-        .children(groups.iter().map(|group| {
-            let on = front.as_deref() == Some(group.name.as_str());
-            group_row(d, &group.name, group.changed, on)
-        }));
+        .children(match d.listing {
+            true => listed(d),
+            false => groups
+                .iter()
+                .map(|group| {
+                    let on = front.as_deref() == Some(group.name.as_str());
+                    group_row(d, &group.name, group.changed, on)
+                })
+                .collect(),
+        });
     let pane = d.pane;
     let changed = browse::changed(d.rows);
+    // A phone's list ends on the way to what changed, where the footer would cover a row.
+    if d.listing {
+        let only = (changed > 0).then(|| {
+            row()
+                .key(format!("{}.only-changed", d.key))
+                .role("button")
+                .w_full()
+                .h(HIT.of(tokens))
+                .px(12.0)
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(format!("Show the {changed} changed"))
+                        .font(LABEL)
+                        .color(colour(tokens.accent)),
+                )
+                .on_press(move |win: &mut Win| act::tab(win, pane, Tab::Changed.id()))
+        });
+        return col()
+            .key(format!("{}.groups-column", d.key))
+            .w(WIDTH)
+            .h_full()
+            .min_h(0.0)
+            .child(search_box(d))
+            .child(soft_edges(tokens, list.children(only).pb(12.0)));
+    }
     let only = text("Show only changed")
         .font(LABEL)
         .color(colour(tokens.dim));

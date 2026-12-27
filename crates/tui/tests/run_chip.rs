@@ -540,3 +540,42 @@ fn a_tool_results_picture_ends_its_card_in_a_view_chip_and_its_rows() -> TestRes
     }
     Ok(())
 }
+/// Dies with the white page back or the image never sent: on a kitty terminal a tool picture
+/// draws placeholder cells naming one image id, and the bytes written are that picture's own
+/// PNG under the same id, so a transparent pixel shows the terminal's ground.
+#[test]
+fn a_kitty_picture_draws_placeholders_and_sends_its_png() -> TestResult {
+    let png = yi_types::encoding::base64(&std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../runtime/tests/fixtures/documents/checker.png"
+    ))?);
+    let mut themed = theme();
+    themed.run = true;
+    let keymap = yi_tui::keymap::default_keymap();
+    let mut app = yi_tui::app::App::new(crate::common::options(), themed, keymap, 80);
+    app.set_kitty(true);
+    app.apply(Reply::History(read_a_picture(None)?));
+    let rows = painted(&mut app);
+    let id = yi_tui::visual::id_for(&png);
+    let at = rows
+        .iter()
+        .position(|row| row.contains("picture 64×64"))
+        .ok_or("no picture row")?;
+    assert!(
+        rows.iter()
+            .skip(at + 1)
+            .take(4)
+            .any(|row| row.contains('\u{10EEEE}')),
+        "the picture's rows: {rows:#?}"
+    );
+    let mut out = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while out.is_empty() && std::time::Instant::now() < deadline {
+        yi_tui::picture::tick(&mut app, &mut out);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let said = String::from_utf8_lossy(&out);
+    assert!(said.contains(&format!("f=100,a=t,i={id},")), "{said:.120}");
+    assert!(said.contains(&format!("a=p,U=1,i={id},c=")), "{said:.120}");
+    Ok(())
+}

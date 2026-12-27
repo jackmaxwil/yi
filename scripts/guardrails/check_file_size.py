@@ -14,15 +14,20 @@ def production(text, off=""):
     return len(text.splitlines()) if off == "whole" else test_mask(text).count(False)
 
 
+def ceiling(before, off=""):
+    """The most production lines a file may hold on a branch whose fork held `before`; the autofixer tells its model this one."""
+    soft = sys.maxsize if off == "soft" else max(SOFT, before)
+    return soft if off == "hard" else min(HARD, soft)
+
+
 def errors(now, was, off=""):
     """`now` and `was` map a src path to its text on the branch and at the fork."""
     errs = []
     for path, text in sorted(now.items()):
         lines, before = production(text, off), (0 if off == "fork" else production(was.get(path, ""), off))
-        if lines > HARD and off != "hard":
-            errs.append(f"{path}: {lines} production lines > {HARD}")
-        elif lines > SOFT and lines > before and off != "soft":
-            errs.append(f"{path}: {lines} production lines, {before} at the fork; a file past {SOFT} may not grow, split it at a seam first")
+        if lines > ceiling(before, off):
+            errs.append(f"{path}: {lines} production lines > {HARD}" if lines > HARD and off != "hard" else
+                        f"{path}: {lines} production lines, {before} at the fork; a file past {SOFT} may not grow, split it at a seam first")
     return errs
 
 

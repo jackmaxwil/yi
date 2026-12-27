@@ -6,6 +6,7 @@ use yi_types::status_mark::StatusMark;
 
 use crate::colors::{Theme, name_accent};
 use crate::keymap::{KeyCodeValue, SingleKey};
+use crate::planpanel::dropped;
 use crate::tree::{
     PAGE, bottom_border, divider, first_if_hidden, gutter_prefix, row, top_border, window_lines,
 };
@@ -136,6 +137,10 @@ fn detail(todo: &Todo) -> String {
     parts.join(" · ")
 }
 
+fn live(todos: &[Todo]) -> Vec<&Todo> {
+    (todos.iter()).filter(|todo| !dropped(todo)).collect()
+}
+
 fn owned_by(sub: &Plan, plan: &Plan, todo: &TodoLabel) -> bool {
     match &sub.tier {
         PlanTier::Sub { parent } => parent.plan == plan.id && &parent.todo == todo,
@@ -155,8 +160,9 @@ fn push_plan(rows: &mut Vec<Row>, plan: &Plan, depth: usize, subplans: &[Plan]) 
         cells: vec![(head, Face::Head)],
     });
     let ready: Vec<&TodoLabel> = plan.ready().iter().map(|todo| &todo.label).collect();
-    let last = plan.todos.len().saturating_sub(1);
-    for (index, todo) in plan.todos.iter().enumerate() {
+    let todos = live(&plan.todos);
+    let last = todos.len().saturating_sub(1);
+    for (index, todo) in todos.into_iter().enumerate() {
         let label = todo.label.to_string();
         let (glyph, face) = face(&todo.state, &label);
         let filter = format!("{label} {}", plan.id);
@@ -202,8 +208,9 @@ fn push_plan(rows: &mut Vec<Row>, plan: &Plan, depth: usize, subplans: &[Plan]) 
 
 fn push_children(rows: &mut Vec<Row>, todo: &Todo, depth: usize, filter: &str) {
     let mut stack: Vec<(usize, bool, &Todo)> = Vec::new();
-    let last = todo.children.len().saturating_sub(1);
-    for (index, child) in todo.children.iter().enumerate().rev() {
+    let children = live(&todo.children);
+    let last = children.len().saturating_sub(1);
+    for (index, child) in children.into_iter().enumerate().rev() {
         stack.push((depth, index == last, child));
     }
     while let Some((depth, is_last, child)) = stack.pop() {
@@ -215,8 +222,9 @@ fn push_children(rows: &mut Vec<Row>, todo: &Todo, depth: usize, filter: &str) {
             filter: format!("{label} {filter}"),
             cells: vec![(format!("{glyph} "), face), (label, Face::Label)],
         });
-        let last = child.children.len().saturating_sub(1);
-        for (index, grandchild) in child.children.iter().enumerate().rev() {
+        let grandchildren = live(&child.children);
+        let last = grandchildren.len().saturating_sub(1);
+        for (index, grandchild) in grandchildren.into_iter().enumerate().rev() {
             stack.push((depth.saturating_add(1), index == last, grandchild));
         }
     }

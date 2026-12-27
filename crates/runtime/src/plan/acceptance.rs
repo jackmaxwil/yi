@@ -799,11 +799,7 @@ impl PlanEngine {
         )?;
         if let Some(was) = integration.token.as_ref().filter(|was| **was != now) {
             let detail = super::done::stale_detail(was, &now);
-            self.record_stale(txn, id, was, detail, None)?;
-            return Err(PlanOpError::Stale {
-                label: label.clone(),
-                token: Box::new(now),
-            });
+            return Err(self.record_stale(txn, id, was, detail, None)?);
         }
         let deadline = self.verifier.deadline();
         let published = publish(

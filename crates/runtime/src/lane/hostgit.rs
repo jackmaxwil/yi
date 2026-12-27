@@ -10,6 +10,8 @@ use yi_types::plan::acceptance::Quiescence;
 
 use super::{BranchName, GIT_TIMEOUT_MS, Head, LaneError, Sha};
 
+pub(crate) mod writes;
+
 /// Plumbing a caller parses is read whole: past this the runner errors rather than cut its middle.
 pub(crate) const PLUMBING_CAP: usize = 8 << 20;
 
@@ -66,7 +68,7 @@ pub(crate) fn capture_named(
     Err(format!("{label} failed:\n{output}{denied}"))
 }
 
-fn run(
+pub(super) fn run(
     cwd: &Path,
     program: &str,
     args: &[&str],
@@ -76,6 +78,9 @@ fn run(
 ) -> Result<yi_tools::CommandCapture, String> {
     let _span = yi_types::trace::span("lane.capture").arg("program", program);
     let mut command = yi_tools::host_command(program, cwd).map_err(|error| error.to_string())?;
+    // Incident: `cargo` resolved to the `rustup` file it links to and ran as `rustup build`.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut command, program);
     command
         .current_dir(cwd)
         .args(args)
@@ -171,10 +176,13 @@ pub(crate) fn git_capture(
     if capture.exit_code == Some(0) {
         return Ok(capture);
     }
+    // A clash's rows and a comparison's come with exit 1, and are parsed: cut ones are not.
+    let (exit_code, stderr) = (capture.exit_code, capture.stderr.clone());
+    let stdout = whole(capture, args, cap)?;
     Err(LaneError::Git {
         args: owned,
-        exit_code: capture.exit_code,
-        output: format!("{}{}", capture.stdout, capture.stderr),
+        exit_code,
+        output: format!("{stdout}{stderr}"),
     })
 }
 
@@ -188,7 +196,7 @@ pub(crate) fn git_by(
     git_capped(cwd, args, deadline, PLUMBING_CAP)
 }
 
-pub(super) fn git_capped(
+pub(crate) fn git_capped(
     cwd: &Path,
     args: &[&str],
     deadline: Option<Instant>,
@@ -268,7 +276,7 @@ pub fn trunk(repo: &Path) -> BranchName {
 }
 
 /// `-c` for what a repository's identity lacks: a host commit must not fail for want of a name.
-pub(super) fn identity(tree: &Path) -> Vec<&'static str> {
+pub(crate) fn identity(tree: &Path) -> Vec<&'static str> {
     let has = |key| git(tree, &["config", key]).is_ok_and(|value| !value.trim().is_empty());
     let name = (!has("user.name")).then_some(["-c", "user.name=yi"]);
     let email = (!has("user.email")).then_some(["-c", "user.email=yi@localhost"]);

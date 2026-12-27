@@ -294,6 +294,7 @@ fn cli_done_validates_a_declared_output_schema() -> TestResult {
             budget: None,
             wall: None,
             parent_close: None,
+            deadline_s: None,
             extra: Map::new(),
         },
         accept: Check::Command("true".to_owned()),

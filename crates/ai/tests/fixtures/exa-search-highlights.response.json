@@ -1,0 +1,47 @@
+{
+  "requestId": "c3174df2b9cd5afbc64cdf79f3719b19",
+  "resolvedSearchType": "",
+  "results": [
+    {
+      "id": "https://arxiv.org/html/2608.21702",
+      "title": "From Association to Causation: Improving Retrieval Precision of Retrieval-Augmented Generation via Causal Relations and an Attention Mechanism",
+      "url": "https://arxiv.org/html/2608.21702",
+      "highlights": [
+        "Retrieval-Augmented Generation (RAG) grounds LLM generation on retrieved documents, but the standard terminal retrieval stage—dense-vector similarity, optionally followed by reranking—often returns documents that merely share keywords with the query without containing the needed information..."
+      ],
+      "image": "https://arxiv.org/static/base/1.0.1/images/icons/smileybones-small.svg",
+      "favicon": "https://arxiv.org/static/browse/0.3.4/images/icons/favicon-32x32.png"
+    },
+    {
+      "id": "https://www.thoughtworks.com/en-us/insights/blog/generative-ai/four-retrieval-techniques-improve-rag",
+      "title": "Four retrieval techniques to improve RAG you need to know",
+      "url": "https://www.thoughtworks.com/en-us/insights/blog/generative-ai/four-retrieval-techniques-improve-rag",
+      "publishedDate": "2025-04-14T00:00:00.000Z",
+      "highlights": [
+        "It's not surprising, then, that we've seen a range of different approaches emerge that attempt to address RAG's limitations over the last year or so."
+      ],
+      "image": "https://www.thoughtworks.com/content/dam/thoughtworks/images/illustration/brand/tw_illustration_5.jpg"
+    }
+  ],
+  "searchTime": 1324.3,
+  "costDollars": {
+    "total": 0.007,
+    "search": {
+      "neural": 0.007
+    }
+  },
+  "notices": [
+    {
+      "code": "RESTRICTIONS_RELAXED",
+      "path": "/query",
+      "message": "filters were relaxed"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "IGNORED_FIELD",
+      "path": "/startCrawlDate",
+      "message": "ignored"
+    }
+  ]
+}

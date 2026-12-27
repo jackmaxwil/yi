@@ -55,6 +55,9 @@ pub struct ToolContext {
     /// own right can name the cell that is waiting. Empty when no id exists.
     pub call_id: String,
     pub job_owner: Option<crate::jobs::JobOwner>,
+    /// The session's board, so a tool that leaves work running registers the row itself: the
+    /// site that knows the fact is the site that writes it. None, a session with no board.
+    pub task_sink: Option<crate::task::TaskSink>,
     /// The session holds a `wait` tool, so a result may name it.
     pub waits: bool,
     /// Invariant: set for a call a kernel program made; a tool then fills [`ToolOutput::value`]
@@ -118,6 +121,7 @@ impl ToolContext {
             container: None,
             call_id: String::new(),
             job_owner: None,
+            task_sink: None,
             waits: false,
             program: false,
             fuse: Fuse::PROGRAM,
@@ -139,12 +143,24 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn schema(&self) -> Value;
+    /// The table entry the model sees: by default the whole schema, which a tool overrides when
+    /// its parameter prose is served from `yi://tools/<name>` instead.
+    fn table_schema(&self) -> Value {
+        self.schema()
+    }
+
     fn kind(&self) -> ToolKind;
 
     /// The kind this particular call has when the arguments decide it (a read-only shell
     /// command, a grep that writes); the loop overlaps and the wall screens by this one.
     fn kind_for(&self, _input: &Map<String, Value>) -> ToolKind {
         self.kind()
+    }
+
+    /// True for a read-kind call that speaks or records for the calls before it (an answer, a
+    /// question, a mark), so a failed one stops it like a write.
+    fn rests_on_earlier(&self) -> bool {
+        false
     }
 
     /// C8: a grammar for adapters that can take the input as raw text.
@@ -191,6 +207,37 @@ pub trait Tool: Send + Sync {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput;
+}
+
+/// Every `description` below the schema root, gone; every structural key kept, so the provider
+/// still validates the call and the model still sees which keys exist.
+pub fn shape_only(schema: &Value) -> Value {
+    fn strip(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(key, nested)| *key != "description" || !nested.is_string())
+                    .map(|(key, nested)| (key.clone(), strip(nested)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
+            other => other.clone(),
+        }
+    }
+    let Value::Object(map) = schema else {
+        return schema.clone();
+    };
+    Value::Object(
+        map.iter()
+            .map(|(key, value)| {
+                let kept = match key.as_str() {
+                    "description" => value.clone(),
+                    _ => strip(value),
+                };
+                (key.clone(), kept)
+            })
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -385,12 +432,12 @@ impl Cap {
 }
 
 /// Said when [`overwrite`] could not stage a sibling and wrote the file in place instead.
-pub(crate) const IN_PLACE: &str = "the file was written in place (no sibling could replace its name), so a reader during the write could see it short";
+pub const IN_PLACE: &str = "the file was written in place (no sibling could replace its name), so a reader during the write could see it short";
 
 /// Replaces the file the gate judged: a sibling temp renamed over its name once that name still
 /// names `file`, so no reader or crash ever sees it short; a hard-linked file is written in place.
 /// Returns [`IN_PLACE`] when the sibling could not be made or renamed and the write fell back.
-pub(crate) fn overwrite(
+pub fn overwrite(
     file: &std::fs::File,
     path: &Path,
     content: &[u8],
@@ -411,7 +458,8 @@ fn replace(
     let in_place = |mut file: &std::fs::File| {
         file.set_len(0)?;
         file.rewind()?;
-        file.write_all(content)
+        file.write_all(content)?;
+        file.sync_all()
     };
     let fell_back = |file: &std::fs::File| in_place(file).map(|()| Some(IN_PLACE));
     if yi_permission::links(&meta).shared() {
@@ -444,11 +492,14 @@ fn replace(
         held();
         let named = std::fs::symlink_metadata(path)?;
         let id = yi_permission::file_id;
-        if named.file_type().is_symlink() || id(&named) != id(&meta) {
+        let same = |now: &std::fs::Metadata| {
+            now.len() == meta.len() && now.modified().ok() == meta.modified().ok()
+        };
+        if named.file_type().is_symlink() || id(&named) != id(&meta) || !same(&named) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!(
-                    "{} no longer names the file that was opened (a link or another file was put there); nothing was written",
+                    "{} is not as it was opened (it was written, or a link or another file was put there); nothing was written",
                     path.display()
                 ),
             ));
@@ -552,6 +603,27 @@ mod tests {
         assert!(landed.is_err(), "the swapped name was written");
         assert!(fs::symlink_metadata(&path)?.file_type().is_symlink());
         assert_eq!(fs::read_to_string(&victim)?, "kept\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_written_in_place_before_the_rename_keeps_what_was_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Scratch::new("yi-tools-write-atomic-late")?;
+        let path = dir.join("a.txt");
+        fs::write(&path, "judged\n")?;
+        let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        let name = path.clone();
+        let mut held = move || {
+            let _ = fs::write(&name, "another program's, longer\n");
+        };
+        let landed = super::replace(&file, &path, b"new\n", &mut held);
+        assert!(
+            landed.is_err(),
+            "the other program's words were written over"
+        );
+        assert_eq!(fs::read_to_string(&path)?, "another program's, longer\n");
+        assert_eq!(fs::read_dir(&*dir)?.count(), 1, "no sibling is left");
         Ok(())
     }
 

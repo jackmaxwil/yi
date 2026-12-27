@@ -2,7 +2,7 @@
 """Deterministic stdio MCP server for yi mcp e2e tests.
 
 Speaks newline-delimited JSON-RPC 2.0: initialize, tools/list, tools/call
-(echo + add), resources/list, resources/read, prompts/list, ping.
+(echo + add), resources/list, resources/read, prompts/list, prompts/get, ping.
 Exits on stdin EOF.
 """
 import json
@@ -39,6 +39,18 @@ TOOLS = [
 ]
 
 
+PROMPTS = [
+    {
+        "name": "review",
+        "description": "Review a path with an optional focus.",
+        "arguments": [
+            {"name": "path", "required": True},
+            {"name": "focus", "required": False},
+        ],
+    }
+]
+
+
 def result_for(method, params):
     if method == "initialize":
         CLIENT.update(params.get("clientInfo") or {})
@@ -70,7 +82,27 @@ def result_for(method, params):
         text = HOSTILE if uri == "note://hostile" else "alpha"
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text}]}
     if method == "prompts/list":
-        return {"prompts": []}
+        return {"prompts": PROMPTS}
+    if method == "prompts/get":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if name != "review":
+            return {"messages": []}
+        path = arguments.get("path")
+        if not path:
+            return {"messages": []}
+        focus = arguments.get("focus") or "all"
+        return {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": f"Review {path} ({focus})",
+                    },
+                }
+            ]
+        }
     if method == "ping":
         return {}
     return None

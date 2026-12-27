@@ -188,6 +188,28 @@ fn ran(lane: &Path) -> Vec<String> {
 const BASH: &str = "echo \"${yi_call:-HOST} bash\" >> ran.txt";
 const CHECK: &str = "echo \"${yi_call:-HOST} spec\" >> ran.txt; grep -qs hi out.txt && echo 'ok 1 - R1 x' || echo 'not ok 1 - R1 x'";
 
+/// Dies with noclip taking a container session's commands, or its file tools, to this machine.
+#[test]
+fn a_contained_noclip_root_runs_nothing_here() -> TestResult {
+    let rig = rig("noclip")?;
+    let flags = ["--noclip", "--isolation", "container:alpine:3.20"];
+    let outside = rig.home.join("outside.txt");
+    let calls = [
+        ("write", json!({"path": outside, "content": "x"})),
+        ("bash", json!({"command": BASH})),
+    ];
+    let ran_ = rig.ask(&flags, &calls)?;
+    assert!(!outside.exists(), "{}", ran_.stdout);
+    assert_eq!(ran_.code, Some(0), "{}\n{}", ran_.stdout, ran_.stderr);
+    let lines = ran(&rig.slot()?.0);
+    assert_eq!(lines.len(), 1, "{lines:?}: {}", ran_.stdout);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("HOST")),
+        "{lines:?}"
+    );
+    Ok(())
+}
+
 /// Dies with a contained root's command run here: `bash` and the `spec` check each reach a
 /// `docker exec` into the one container the launch started over the lane, which the session's
 /// end removes, with its slot marker, before the lane settles.
@@ -409,7 +431,11 @@ fn an_acp_session_removes_its_container_before_its_lane_settles() -> TestResult 
 #[test]
 fn a_reopen_keeps_the_image_and_refuses_another_place() -> TestResult {
     let rig = rig("reopen")?;
-    let first = rig.ask(&["--isolation", "container:alpine:3.20"], &[])?;
+    let command = ("bash", json!({"command": "git status"}));
+    let first = rig.ask(
+        &["--isolation", "container:alpine:3.20"],
+        std::slice::from_ref(&command),
+    )?;
     assert_eq!(first.code, Some(0), "{}", first.stderr);
     let id = session_id(&rig.sessions)?;
     let journal = std::fs::read_to_string(&journals(&rig.sessions)?[0])?;
@@ -418,15 +444,15 @@ fn a_reopen_keeps_the_image_and_refuses_another_place() -> TestResult {
         "the image was not journaled: {journal}"
     );
     rig.calls()?;
-    let kept = rig.ask(&["--session", &id], &[("bash", json!({"command": BASH}))])?;
+    let kept = rig.ask(&["--session", &id], &[command])?;
     assert_eq!(kept.code, Some(0), "{}", kept.stderr);
-    let (lane, _) = rig.slot()?;
-    let lines = ran(&lane);
-    assert!(
-        lines.len() == 1 && !lines[0].starts_with("HOST"),
-        "the reopen ran here: {lines:?}"
-    );
     let docker = rig.docker()?;
+    assert!(
+        docker
+            .iter()
+            .any(|call| { call.starts_with("docker exec") && call.contains("git status") }),
+        "the reopen did not run in the container: {docker:?}"
+    );
     assert!(
         docker
             .iter()

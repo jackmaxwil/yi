@@ -12,7 +12,7 @@ pub fn faux_model(context_window: u64) -> Model {
         input: vec!["text".to_owned()],
         cost: ModelCost::free(),
         context_window,
-        max_tokens: 16_384,
+        max_tokens: 0,
         compat: None,
         thinking_level_map: None,
         headers: None,

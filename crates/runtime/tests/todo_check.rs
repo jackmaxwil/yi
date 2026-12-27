@@ -306,7 +306,6 @@ fn a_container_check_is_not_probed_on_the_host() -> TestResult {
     let (root, session) = session("container-probe")?;
     let checker = yi_runtime::goal::Checker::new(
         None,
-        None,
         yi_runtime::wall::Wall {
             container: Some("yi-image".to_owned()),
             ..yi_runtime::wall::Wall::default()

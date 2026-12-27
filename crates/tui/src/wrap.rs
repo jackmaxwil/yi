@@ -89,8 +89,17 @@ pub(crate) fn flatten_spans(spans: &[Span<'_>]) -> Vec<Cell> {
     cells
 }
 
+/// Invariant: a row's own style is carried into its cells, so a line painted as a whole (a card's
+/// digest) keeps its tone where the row is wrapped or rebuilt.
 fn flatten(line: &Line<'_>) -> Vec<Cell> {
+    let base = line.style;
     flatten_spans(&line.spans)
+        .into_iter()
+        .map(|mut cell| {
+            cell.style = base.patch(cell.style);
+            cell
+        })
+        .collect()
 }
 
 pub(crate) fn take_cells(cells: &[Cell], budget: usize) -> &[Cell] {

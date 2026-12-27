@@ -49,6 +49,7 @@ impl Note {
             label: self.label.clone(),
             address: Address::new(Kind::Screen, screen).ok()?.part(region),
             excerpt: Some(self.words.clone()).filter(|words| !words.is_empty()),
+            image: None,
         })
     }
 }

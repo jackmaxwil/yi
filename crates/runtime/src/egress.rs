@@ -152,31 +152,7 @@ pub fn connect_head(head: &[u8]) -> Result<Connect, BadHead> {
 /// A public address: anything that reaches this machine or a private network is refused, here on
 /// the address dialed, since a name may resolve to one. Incident: Linux routes 0.0.0.0/8 to this host.
 pub fn public_address(address: IpAddr) -> bool {
-    let v4 = |ip: Ipv4Addr| {
-        let [a, b, ..] = ip.octets();
-        !(ip.is_loopback()
-            || ip.is_private()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || ip.is_documentation()
-            || a == 0
-            || a >= 224
-            || (a == 100 && (64..128).contains(&b)))
-    };
-    match address {
-        IpAddr::V4(ip) => v4(ip),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(mapped) => v4(mapped),
-            None => {
-                let first = ip.segments().first().copied().unwrap_or_default();
-                !(ip.is_loopback()
-                    || ip.is_unspecified()
-                    || (first & 0xfe00) == 0xfc00
-                    || (first & 0xffc0) == 0xfe80)
-            }
-        },
-    }
+    yi_permission::public_address(address)
 }
 
 pub type Dialer = Arc<dyn Fn(&Domain, u16) -> io::Result<TcpStream> + Send + Sync>;
@@ -216,6 +192,7 @@ enum Decision {
 struct Holder {
     broker: Arc<PermissionBroker>,
     wall: Wall,
+    command: String,
     decisions: Mutex<HashMap<Domain, Decision>>,
     decided: Condvar,
     rows: Mutex<Vec<String>>,
@@ -243,13 +220,19 @@ impl Holder {
 
     /// One ask per domain, on its own thread since a person may never answer; a connection waits
     /// [`Limits::patience`] for it, then gets a 403 naming the open ask.
-    fn allows(self: &Arc<Self>, domain: &Domain) -> Result<(), String> {
+    fn allows(self: &Arc<Self>, domain: &Domain, port: u16) -> Result<(), String> {
         let refused = |why: String| format!("[egress: refused {domain}: {why}]");
         if self.wall.denies_host(domain.as_str()) {
             return Err(refused("this session's wall denies it".to_owned()));
         }
         if self.broker.egress_allowed(domain) {
             return Ok(());
+        }
+        if self.broker.mode() == yi_permission::PermissionMode::Auto {
+            return self
+                .broker
+                .auto_egress(domain, port, &self.command)
+                .map_err(&refused);
         }
         let mut decisions = self
             .decisions
@@ -412,11 +395,23 @@ impl Proxy {
     /// # Errors
     /// [`Error::Entropy`] or a poisoned table, either of which refuses the spawn.
     pub fn lease(&self, broker: Arc<PermissionBroker>, wall: Wall) -> Result<Lease, Error> {
+        self.lease_for(broker, wall, "")
+    }
+
+    /// # Errors
+    /// [`Error::Entropy`] or a poisoned table, either of which refuses the spawn.
+    pub fn lease_for(
+        &self,
+        broker: Arc<PermissionBroker>,
+        wall: Wall,
+        command: &str,
+    ) -> Result<Lease, Error> {
         let token = Token::mint(&self.entropy)?;
         let key = digest(&credential(&token));
         let holder = Arc::new(Holder {
             broker,
             wall,
+            command: command.to_owned(),
             decisions: Mutex::new(HashMap::new()),
             decided: Condvar::new(),
             rows: Mutex::new(Vec::new()),
@@ -594,7 +589,7 @@ fn serve(mut counted: Counted, mut client: TcpStream) {
         return;
     }
     counted.holder = Some(Arc::clone(&holder));
-    if let Err(row) = holder.allows(&connect.domain) {
+    if let Err(row) = holder.allows(&connect.domain, connect.port) {
         holder.row(row);
         answer(&mut client, &format!("403 {} refused", connect.domain));
         return;

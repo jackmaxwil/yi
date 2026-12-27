@@ -1,7 +1,9 @@
-//! The screen surface: [`Screen::push`] and [`Screen::push_png`] from any thread, [`surface`] draws
+//! The screen surface: [`Screen::push`] and [`Screen::push_picture`] from any thread, [`surface`] draws
 //! it and hands input to a callback, [`marks`] draws labelled boxes. It knows nothing of the page.
 
 use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use png::{ColorType, Decoder, Limits, Transformations};
 use rune::{Align, Drag, El, KeyEvent, Phase, Pixels, SurfaceFit, Tx, WheelEvent, col, el, text};
@@ -15,6 +17,8 @@ use crate::theme::scale::ON_MODEL;
 
 /// A mark's label: 10 at 600, as the record's agent tag.
 const TAG: rune::TextStyle = rune::TextStyle::new(10.0, 600.0).lh(14.0);
+/// How far a finger travels before it scrolls, in points: iOS's own touch slop.
+const SLOP: f32 = 8.0;
 
 pub const SCENES: &[Scene] = &[];
 
@@ -54,7 +58,7 @@ impl std::fmt::Display for BadPicture {
             BadPicture::Length { wanted, got } => {
                 write!(f, "a picture of {wanted} bytes came with {got}")
             }
-            BadPicture::Damaged(why) => write!(f, "the PNG did not read: {why}"),
+            BadPicture::Damaged(why) => write!(f, "the picture did not read: {why}"),
         }
     }
 }
@@ -65,6 +69,10 @@ impl std::error::Error for BadPicture {}
 #[derive(Debug, Clone, Default)]
 pub struct Screen {
     pixels: Pixels,
+    /// How wide the picture is in its page's own points; 0 is one a pixel.
+    points: Arc<AtomicU32>,
+    /// How many of the display's pixels the surface was last laid out across.
+    glass: Arc<AtomicU32>,
 }
 
 impl Screen {
@@ -87,16 +95,41 @@ impl Screen {
         Ok(())
     }
 
-    /// Decodes a PNG on the caller's thread, then pushes it as [`Screen::push`] does.
-    pub fn push_png(&self, png: &[u8]) -> Result<(), BadPicture> {
-        let frame = decode(png)?;
+    /// Decodes a frame that is a PNG or a JPEG, by its first bytes, on the caller's thread, then
+    /// pushes it as [`Screen::push`] does.
+    pub fn push_picture(&self, bytes: &[u8]) -> Result<(), BadPicture> {
+        let frame = if bytes.starts_with(&[0xFF, 0xD8]) {
+            decode_jpeg(bytes)?
+        } else {
+            decode(bytes)?
+        };
         self.push(frame.width, frame.height, frame.rgba)
     }
 
-    /// The picture's size in pixels; none before the first.
+    /// [`Screen::push_picture`] for a page `points` wide: input, marks and [`Screen::size`] are
+    /// in the page's points, however sharp each frame of it is.
+    pub fn push_page(&self, bytes: &[u8], points: u32) -> Result<(), BadPicture> {
+        self.points.store(points, Ordering::Relaxed);
+        self.push_picture(bytes)
+    }
+
+    /// The picture's size, in pixels or its page's points; none before the first.
     pub fn size(&self) -> Option<(u32, u32)> {
         let (w, h) = self.pixels.size();
-        (w > 0 && h > 0).then_some((w, h))
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let wide = match self.points.load(Ordering::Relaxed) {
+            0 => return Some((w, h)),
+            wide => wide,
+        };
+        let tall = u64::from(h).saturating_mul(u64::from(wide)) / u64::from(w);
+        Some((wide, u32::try_from(tall).unwrap_or(u32::MAX).max(1)))
+    }
+
+    /// How many of the display's pixels the surface is across; 0 before it is laid out.
+    pub fn glass(&self) -> u32 {
+        self.glass.load(Ordering::Relaxed)
     }
 }
 
@@ -146,6 +179,36 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, BadPicture> {
     })
 }
 
+/// Decodes one JPEG frame to RGBA. The header's size is checked against [`MAX_SIDE`] and
+/// [`MAX_PIXELS`] before any pixel is decoded, as a PNG's is.
+pub fn decode_jpeg(bytes: &[u8]) -> Result<Frame, BadPicture> {
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let side = usize::try_from(MAX_SIDE).unwrap_or(usize::MAX);
+    let options = DecoderOptions::default()
+        .set_max_width(side)
+        .set_max_height(side)
+        .set_strict_mode(true)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    let damaged = |why: zune_jpeg::errors::DecodeErrors| BadPicture::Damaged(why.to_string());
+    decoder.decode_headers().map_err(damaged)?;
+    let info = decoder.info();
+    let (width, height) = info.map_or((0, 0), |info| {
+        (u32::from(info.width), u32::from(info.height))
+    });
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width == 0 || height == 0 || pixels > MAX_PIXELS {
+        return Err(BadPicture::Size { width, height });
+    }
+    let rgba = decoder.decode().map_err(damaged)?;
+    Ok(Frame {
+        width,
+        height,
+        rgba,
+    })
+}
+
 /// Every `N` bytes of `drawn` as one RGBA pixel.
 fn spread<const N: usize>(drawn: &[u8], pixel: impl Fn(&[u8; N]) -> [u8; 4]) -> Vec<u8> {
     drawn.as_chunks::<N>().0.iter().flat_map(pixel).collect()
@@ -160,6 +223,42 @@ pub struct Mark {
     pub label: String,
 }
 
+/// What a finger on the picture is: it scrolls what it drags, and presses where it is lifted
+/// when it did not travel. The scroll is where the finger landed. `d.data` says it scrolls.
+fn finger(d: &mut Drag, at: Option<Point>) -> Vec<Input> {
+    let [x, y] = d.data_xy();
+    match d.phase {
+        Phase::Down => at.map(Input::Move).into_iter().collect(),
+        Phase::Move if d.data > 0.0 || d.dx.hypot(d.dy) > SLOP => {
+            let (dx, dy) = ((d.dx - x).round(), (d.dy - y).round());
+            d.data = 1.0;
+            d.set_data_xy([x + dx, y + dy]);
+            let (dx, dy) = (dx as i32, dy as i32);
+            let moved = (dx, dy) != (0, 0);
+            moved
+                .then_some(Input::Wheel { dx, dy })
+                .into_iter()
+                .collect()
+        }
+        Phase::Up if d.data == 0.0 && !d.cancelled() => {
+            let tap = at.map(|at| [Input::Press(at), Input::Release(at)]);
+            tap.into_iter().flatten().collect()
+        }
+        Phase::Move | Phase::Up => Vec::new(),
+    }
+}
+
+/// Says `el`'s size through `on` as `screen`'s own, so a page is told it before it has a picture.
+pub fn measured<S: 'static>(el: El, screen: &Screen, on: impl Fn(&mut S, Input) + 'static) -> El {
+    let glass = Arc::clone(&screen.glass);
+    el.on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
+        let side = |v: f32| v.max(0.0).round() as u32;
+        let (width, height) = (side(r[2]), side(r[3]));
+        glass.store(side(r[2] * tx.scale()), Ordering::Relaxed);
+        on(s, Input::Resized { width, height });
+    })
+}
+
 /// The picture fitted whole to the box it is given, held top-left, keyed `key`. Presses, drags,
 /// wheels and keys on it, and the box's size, reach `on` as [`Input`].
 pub fn surface<S: 'static>(
@@ -167,10 +266,11 @@ pub fn surface<S: 'static>(
     screen: &Screen,
     on: impl Fn(&mut S, Input) + Clone + 'static,
 ) -> El {
-    let (drag, wheel, keys, laid) = (on.clone(), on.clone(), on.clone(), on);
+    let (drag, wheel, keys) = (on.clone(), on.clone(), on.clone());
     let shown = screen.clone();
     let focus = key.to_owned();
-    el().key(key)
+    let surface = el().key(key);
+    measured(surface, screen, on)
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -183,7 +283,12 @@ pub fn surface<S: 'static>(
                 tx.focus(focus.clone(), false);
             }
             let Some(size) = shown.size() else { return };
-            let Some(at) = to_picture(size, (d.w, d.h), (d.x, d.y)) else {
+            let at = to_picture(size, (d.w, d.h), (d.x, d.y));
+            if d.touch() {
+                finger(d, at).into_iter().for_each(|input| drag(s, input));
+                return;
+            }
+            let Some(at) = at else {
                 return;
             };
             drag(
@@ -194,11 +299,6 @@ pub fn surface<S: 'static>(
                     Phase::Up => Input::Release(at),
                 },
             );
-        })
-        .on_layout_tx(move |s: &mut S, r: [f32; 4], _: &mut Tx| {
-            let side = |v: f32| v.max(0.0).round() as u32;
-            let (width, height) = (side(r[2]), side(r[3]));
-            laid(s, Input::Resized { width, height });
         })
         .on_wheel(move |s: &mut S, e: WheelEvent, _: &mut Tx| {
             let (dx, dy) = (e.dx.round() as i32, e.dy.round() as i32);

@@ -117,6 +117,66 @@ pub fn valid_name(name: &str) -> bool {
         && (name.chars()).all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
+/// The default session name `yi mcp connect <server>` uses: the config entry name, else the
+/// first host label, lowercased and cleaned.
+pub fn default_session_name(server: &str) -> String {
+    let base = server
+        .rsplit_once(':')
+        .map_or(server, |(_, entry)| entry)
+        .trim_end_matches('/');
+    let host = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let candidate = host.split('/').next().unwrap_or(host);
+    let candidate = candidate.split('.').next().unwrap_or(candidate);
+    let cleaned: String = candidate
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "session".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Text of a `prompts/get` result: text blocks and text resource bodies, plus
+/// the content kinds left out.
+pub fn prompt_text(value: &Value) -> (String, Vec<String>) {
+    let mut parts = Vec::new();
+    let mut skipped = Vec::new();
+    let Some(messages) = value.get("messages").and_then(Value::as_array) else {
+        return (String::new(), skipped);
+    };
+    for message in messages {
+        let items: Vec<&Value> = match message.get("content") {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(item) => vec![item],
+            None => continue,
+        };
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        parts.push(text.to_owned());
+                    }
+                }
+                Some("resource") => match item.pointer("/resource/text").and_then(Value::as_str) {
+                    Some(text) => parts.push(text.to_owned()),
+                    None => skipped.push("resource".to_owned()),
+                },
+                Some(kind) => skipped.push(kind.to_owned()),
+                None => skipped.push("unknown".to_owned()),
+            }
+        }
+    }
+    (parts.join("\n\n"), skipped)
+}
+
 /// One config entry from what `yi mcp add` and the walkthrough take: an http(s) address, a
 /// command line split on whitespace, or JSON (one entry, or a README's one-server `mcpServers`).
 pub fn config_entry(text: &str) -> Result<(Option<String>, Value), String> {
@@ -163,5 +223,24 @@ pub fn config_entry(text: &str) -> Result<(Option<String>, Value), String> {
             None,
             serde_json::json!({ "command": command, "args": args }),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_text_keeps_text_and_names_other_content() {
+        let value = serde_json::json!({"messages": [
+            {"content": {"type": "text", "text": "one"}},
+            {"content": [
+                {"type": "text", "text": "two"},
+                {"type": "image", "data": "", "mimeType": "image/png"}
+            ]}
+        ]});
+        let (text, skipped) = prompt_text(&value);
+        assert_eq!(text, "one\n\ntwo");
+        assert_eq!(skipped, vec!["image".to_owned()]);
     }
 }

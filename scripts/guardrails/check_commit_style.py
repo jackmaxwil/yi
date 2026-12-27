@@ -4,15 +4,16 @@ judges a PR title, but from check_pr_metadata.py — `subject_errors` is the one
 implementation and CI imports it rather than re-deriving it.
 Incident: every commit across the five open PRs carried an assistant co-author
 trailer. Scans HEAD --not origin/main, so the landed history stays untouched."""
-import argparse, pathlib, re, sys
+import argparse, os, pathlib, re, subprocess, sys, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from _common import base_commit, fail, git
+from _common import ROOT, base_commit, fail, git
 
 ASSISTANTS = ("claude", "anthropic", "copilot", "cursor", "codex", "gemini", "devin")
 NAMED = re.compile(r"\b(" + "|".join(ASSISTANTS) + r")\b", re.I)
 # git's own trailer parser, not a regex over the body: the gate's first commit
 # named the trailer in its prose, which any line-matching pattern would flag.
-FORMAT = "%H%x00%s%x00%(trailers:only,unfold,separator=%x0b)%x1e"
+TRAILERS = "%(trailers:only,unfold,separator=%x0b)"
+FORMAT = f"%H%x00%s%x00{TRAILERS}%x1e"
 # The optimizer's run record is landed law (prompt-flywheel plan §8) and git
 # appends the sign-off itself; every other key is the drift this gate stops.
 TRAILER_OK = re.compile(r"^(Opt-(Run|Delta|Lever|Cases)|Signed-off-by)$", re.I)
@@ -21,6 +22,9 @@ TRAILER_OK = re.compile(r"^(Opt-(Run|Delta|Lever|Cases)|Signed-off-by)$", re.I)
 # because a trailer nothing can resolve indexes nothing.
 PLAN_TRAILER = re.compile(r"^plan://[a-z0-9.-]+/[^\s]+$")
 GITHUB_COMMIT = re.compile(r"[0-9a-f]{40}")
+# The squash intake (scripts/intake/bridge.py) writes these from here; `GitHub-Commit` is the older import's.
+INTAKE = ("GitHub-Head", "Mirror-Base", "Forge-Base")
+IMPORTED = {key.lower() for key in ("GitHub-Commit", *INTAKE)}
 
 LIMIT = 72
 PREFIX = "Ratchet: "
@@ -75,9 +79,9 @@ def trailer_errors(trailers):
         key = key.strip()
         if not key or TRAILER_OK.match(key):
             continue
-        if key.lower() == "github-commit":
+        if key.lower() in IMPORTED:
             if not GITHUB_COMMIT.fullmatch(value.strip()):
-                errs.append(f"GitHub-Commit trailer {value.strip()!r} is not a full commit id")
+                errs.append(f"{key} trailer {value.strip()!r} is not a full commit id")
             continue
         if key.lower() == "plan":
             if not PLAN_TRAILER.match(value.strip()):
@@ -113,6 +117,19 @@ def mix_errors(parents, edits):
     return []
 
 
+def hook_refuses(message, reason=""):
+    """The real commit-msg hook under a real `git commit`: refused for `reason`, or accepted ([])."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "hooks").mkdir()
+        (pathlib.Path(tmp) / "hooks/commit-msg").symlink_to(ROOT / "scripts/hooks/commit-msg")
+        subprocess.run(["git", "init", "-q", tmp], env=env, check=True)
+        ran = subprocess.run(["git", "-C", tmp, "-c", f"core.hooksPath={tmp}/hooks", "-c", "user.name=t", "-c", "user.email=t@t",
+                              "commit", "-q", "--allow-empty", "-F", "-"], input=message, capture_output=True, text=True, env=env)
+    said = ran.stdout + ran.stderr
+    return [said] if ran.returncode and reason in said else []
+
+
 def selfcheck():
     b, code = BASELINES + "panic_budget.json", "scripts/guardrails/check_panic.py"
     cases = {
@@ -126,6 +143,12 @@ def selfcheck():
         "a doc beside a baseline": (mix_errors(1, [("M", b), ("M", "docs/FORGE.md")]), False),
         "a forge source trailer": (trailer_errors("GitHub-Commit: d9417b163c2d704763d347b1eecb066b79183a91"), False),
         "a malformed forge source trailer": (trailer_errors("GitHub-Commit: d941"), True),
+        "the squash intake's trailers": (trailer_errors("\x0b".join(f"{key}: {'a1' * 20}" for key in INTAKE)), False),
+        "a malformed intake trailer": (trailer_errors("Mirror-Base: main"), True),
+        "the commit-msg hook on a 72-char subject": (hook_refuses("Add " + "x" * 68 + "\n\nbody\n"), False),
+        "the commit-msg hook on a 73-char subject": (hook_refuses("Add " + "x" * 69 + "\n", "73 chars > 72"), True),
+        "the commit-msg hook on a co-author trailer": (hook_refuses("Add a thing\n\nCo-authored-by: Claude <c@a.invalid>\n",
+                                                                    "assistant co-author trailer"), True),
     }
     fail([f"{name}: {'not refused' if refuse else 'refused'}" for name, (errs, refuse) in cases.items() if bool(errs) != refuse],
          "commit_style selfcheck")

@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","method":"_yi/feed_put","params":{"feed":"lsp","rows":[{"id":"server:rust","dim":false,"cells":{"name":{"text":"rust-analyzer"}}}]}}
+{"jsonrpc":"2.0","method":"_yi/feed","params":{"feed":"lsp","rows":[{"id":"server:rust","dim":false,"cells":{"name":{"text":"rust-analyzer"}}}]}}
+{"jsonrpc":"2.0","id":2,"method":"_yi/feed_get","params":{"feed":"lsp"}}
+{"jsonrpc":"2.0","id":2,"result":{"feed":"lsp","rows":[{"id":"server:rust","dim":false,"cells":{"name":{"text":"rust-analyzer"}}}],"cut":"[… 500 of 501 rows (MAX_FEED_ROWS 500); the rest are in Desktop on the host]"}}

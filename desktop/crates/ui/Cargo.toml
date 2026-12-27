@@ -13,4 +13,5 @@ png = { workspace = true }
 rune = { workspace = true }
 rune-kit = { workspace = true }
 vt100 = { workspace = true }
+zune-jpeg = { workspace = true }
 yd-core = { workspace = true }

@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::present;
 
 /// The keywords `rlm.run` takes; the host refuses any other by name.
-pub const RLM_RUN_KWARGS: [&str; 22] = [
+pub const RLM_RUN_KWARGS: [&str; 23] = [
     "name",
     "model",
     "thinking",
@@ -30,6 +30,7 @@ pub const RLM_RUN_KWARGS: [&str; 22] = [
     "turns",
     "schema",
     "readers",
+    "host",
 ];
 
 /// `rlm.run` payload. `kwargs` stays open JSON: the host parses each of [`RLM_RUN_KWARGS`] itself,
@@ -321,6 +322,26 @@ pub struct HostRevokeReply {
     pub receipts: Vec<HostReceipt>,
     pub revoked: String,
     pub grace_ms: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.extend` payload: the extension a parent adds to a live child's work deadline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostExtendPayload {
+    pub target: String,
+    pub by_ms: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.extend` reply: the child whose deadline moved and the new absolute deadline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostExtendReply {
+    pub extended: String,
+    pub previous_deadline_ms: u64,
+    pub deadline_ms: u64,
+    pub by_ms: u64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

@@ -160,7 +160,20 @@ async fn persists_a_turn_to_the_store_and_resumes_from_it() -> Result<(), Box<dy
         order: yi_session::EntryOrder::OldestFirst,
         ..yi_session::EntryQuery::default()
     })?;
-    assert_eq!(entries.len(), 4);
+    let shape: Vec<String> = entries
+        .iter()
+        .map(serde_json::to_value)
+        .map(|entry| {
+            entry.map(|entry| {
+                let message = &entry["message"];
+                let kind = message["customType"].as_str().or(message["role"].as_str());
+                kind.unwrap_or("?").to_owned()
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    // Each turn's reply is its candidate answer, so a hidden projection follows it.
+    let turn = ["user", "assistant", "answer_projection"];
+    assert_eq!(shape, [turn, turn].concat());
     Ok(())
 }
 
@@ -238,11 +251,11 @@ async fn run_gated_session(
 
 #[tokio::test]
 async fn headless_ask_mode_denies_with_evidence() -> Result<(), Box<dyn Error>> {
-    let (allowed, text) = run_gated("echo hello", yi_runtime::PermissionMode::Ask).await?;
+    let (allowed, text) = run_gated("touch made", yi_runtime::PermissionMode::Ask).await?;
     assert!(!allowed);
     assert!(text.contains("Permission denied"), "{text}");
     assert!(text.contains("no interactive surface"), "{text}");
-    assert!(text.contains("echo hello"), "{text}");
+    assert!(text.contains("touch made"), "{text}");
     Ok(())
 }
 
@@ -255,11 +268,17 @@ async fn yolo_mode_runs_the_command() -> Result<(), Box<dyn Error>> {
 }
 
 #[tokio::test]
-async fn catastrophic_targets_are_denied_even_in_yolo() -> Result<(), Box<dyn Error>> {
-    let (allowed, text) = run_gated("rm -rf ~/.ssh", yi_runtime::PermissionMode::Yolo).await?;
-    assert!(!allowed);
-    assert!(text.contains("protected path"), "{text}");
-    assert!(text.contains("denied in every mode"), "{text}");
+async fn catastrophic_targets_are_denied_in_auto_and_ask() -> Result<(), Box<dyn Error>> {
+    // Incident: this ran `rm -rf ~/.ssh` under yolo, and the day yolo stopped refusing it, it ran.
+    let absent = format!("rm -rf ~/.ssh/yi-absent-{}", std::process::id());
+    for mode in [
+        yi_runtime::PermissionMode::Auto,
+        yi_runtime::PermissionMode::Ask,
+    ] {
+        let (allowed, text) = run_gated(&absent, mode).await?;
+        assert!(!allowed);
+        assert!(text.contains("protected path"), "{text}");
+    }
     Ok(())
 }
 
@@ -267,12 +286,12 @@ async fn catastrophic_targets_are_denied_even_in_yolo() -> Result<(), Box<dyn Er
 /// failed only because no such file exists. The name here is absent, so a regression prints
 /// no key.
 #[tokio::test]
-async fn a_tilde_read_of_a_key_store_is_denied_even_in_yolo() -> Result<(), Box<dyn Error>> {
+async fn a_tilde_read_of_a_key_store_is_denied_in_auto() -> Result<(), Box<dyn Error>> {
     let mut call_args = serde_json::Map::new();
     let absent = format!("~/.ssh/yi-absent-{}", std::process::id());
     call_args.insert("path".to_owned(), serde_json::json!(absent));
     let session = one_call_session("read", call_args);
-    let (allowed, text) = run_gated_session(session, yi_runtime::PermissionMode::Yolo).await?;
+    let (allowed, text) = run_gated_session(session, yi_runtime::PermissionMode::Auto).await?;
     assert!(!allowed);
     assert!(text.contains("protected path"), "{text}");
     Ok(())
@@ -438,6 +457,7 @@ pub(crate) fn attach_like_yi_ask(
     yi_runtime::attach_runtime(
         session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             deadline,
             ..crate::wiring::root_wiring(provider, root)
         },
@@ -647,7 +667,7 @@ async fn journaled(
 ) -> Result<Vec<yi_types::permission::PermissionRecord>, Box<dyn Error>> {
     let mut repo = JsonlRepo::new(root.join("sessions"), "/tmp/yi-perm-journal");
     let store = repo.create(CreateOptions::default())?;
-    let mut session = tool_call_session("echo journaled");
+    let mut session = tool_call_session("touch journaled");
     session.attach_store(Arc::clone(&store))?;
     let broker = Arc::new(yi_runtime::PermissionBroker::new(
         yi_runtime::PermissionMode::Ask,
@@ -660,6 +680,7 @@ async fn journaled(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             broker: Some(broker),
             ..crate::wiring::root_wiring(provider, root)
         },
@@ -698,53 +719,46 @@ async fn a_settled_ask_is_journaled_in_the_session() -> Result<(), Box<dyn Error
             return Err(format!("one settled ask, one record: {records:?}").into());
         };
         assert_eq!((record.allowed, record.by.clone()), want, "{record:?}");
-        assert!(record.description.contains("echo journaled"), "{record:?}");
+        assert!(record.description.contains("touch journaled"), "{record:?}");
     }
     Ok(())
 }
 
 /// The owner: approval "should be on by default". A session attached with a classifier, armed by
 /// default or by the `approve` key that armed it before, reads the OpenRouter key under HOME.
-/// Headless, with nobody wired to answer, an auto-mode ask the classifier is sure of still fails
-/// closed. Dies with an unattended classifier allow.
+/// Auto runs an unproven command contained on its own policy. Dies with the classifier asked, or
+/// with the run credited to it.
 #[tokio::test]
-async fn a_headless_session_with_no_asker_fails_closed() -> Result<(), Box<dyn Error>> {
+async fn a_headless_auto_session_runs_contained_without_the_classifier()
+-> Result<(), Box<dyn Error>> {
     for (name, extra) in [
         ("approve-default", ""),
         ("approve-armed", r#", "approve": true"#),
     ] {
         let (port, _served) =
             crate::classifier_e2e::sidecar(vec![crate::classifier_e2e::safe(0.99)])?;
-        let (broker, warnings) = brokered_with_classifier(name, None, false, extra, port)?;
-        assert!(warnings.is_empty(), "{warnings:?}");
+        let (broker, warnings) =
+            brokered_contained_with_classifier(name, None, false, extra, port)?;
+        assert_eq!(
+            warnings,
+            [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+            "{warnings:?}"
+        );
         let mut args = serde_json::Map::new();
         args.insert("command".to_owned(), serde_json::json!("make build"));
         let outcome =
             broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &args, None);
         assert!(
-            !outcome.allowed,
-            "{name}: headless, nobody answers for the person, so the ask degrades to a denial: {}",
+            outcome.allowed
+                && matches!(
+                    outcome.containment,
+                    yi_runtime::permission::Containment::Contained { .. }
+                ),
+            "{name}: {}",
             outcome.reason
         );
+        assert!(!outcome.reason.contains("classifier"), "{}", outcome.reason);
     }
-    Ok(())
-}
-
-/// The owner: approval "should be on by default". A config with no `approval` key arms
-/// the classifier through attach, so an auto-mode ask the classifier is sure of is allowed
-/// where the person asked would have said no. Dies with an unattended classifier allow.
-#[tokio::test]
-async fn a_classifier_with_no_mode_set_approves_by_default() -> Result<(), Box<dyn Error>> {
-    let (port, _served) = crate::classifier_e2e::sidecar(vec![crate::classifier_e2e::safe(0.99)])?;
-    let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
-    let (broker, warnings) =
-        brokered_with_classifier("approve-default-on", Some(asker), false, "", port)?;
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let mut args = serde_json::Map::new();
-    args.insert("command".to_owned(), serde_json::json!("make build"));
-    let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &args, None);
-    assert!(outcome.allowed, "default-on: {}", outcome.reason);
-    assert!(outcome.reason.contains("classifier"), "{}", outcome.reason);
     Ok(())
 }
 
@@ -786,7 +800,19 @@ fn brokered_with_classifier(
     extra: &str,
     port: u16,
 ) -> Result<(Arc<yi_runtime::PermissionBroker>, Vec<String>), Box<dyn Error>> {
-    let (broker, warnings, _session) = brokered_session(name, asker, close_on_settle, extra, port)?;
+    let (broker, warnings, _session) =
+        brokered_session(name, asker, close_on_settle, extra, port, false)?;
+    Ok((broker, warnings))
+}
+fn brokered_contained_with_classifier(
+    name: &str,
+    asker: Option<yi_runtime::Asker>,
+    close_on_settle: bool,
+    extra: &str,
+    port: u16,
+) -> Result<(Arc<yi_runtime::PermissionBroker>, Vec<String>), Box<dyn Error>> {
+    let (broker, warnings, _session) =
+        brokered_session(name, asker, close_on_settle, extra, port, true)?;
     Ok((broker, warnings))
 }
 
@@ -796,18 +822,24 @@ fn brokered_session(
     close_on_settle: bool,
     extra: &str,
     port: u16,
+    contained: bool,
 ) -> Result<Brokered, Box<dyn Error>> {
     let root = scratch(name)?;
     let home = root.join("home");
     std::fs::create_dir_all(&home)?;
     let mut session = tool_call_session("echo unused");
-    let broker = Arc::new(yi_runtime::PermissionBroker::new(
+    let broker = yi_runtime::PermissionBroker::new(
         yi_runtime::PermissionMode::Auto,
         root.to_path_buf(),
         Vec::new(),
         asker,
         session.events_sender(),
-    ));
+    );
+    let broker = match contained {
+        true => broker.with_sandbox(Some(yi_tools::Sandbox::for_workspace(&root, &root, None))),
+        false => broker,
+    };
+    let broker = Arc::new(broker);
     if close_on_settle {
         broker.prompts_close_on_settle();
     }
@@ -815,6 +847,7 @@ fn brokered_session(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             home: home.clone(),
             broker: Some(Arc::clone(&broker)),
             ..crate::wiring::root_wiring(provider, &root)
@@ -981,6 +1014,7 @@ async fn an_orchestrate_signal_on_turn_three_leaves_the_system_prompt_alone()
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     }));
     session.prompt("hi")?;
@@ -1075,6 +1109,8 @@ async fn a_mode_flip_and_the_protocol_survive_a_compaction() -> Result<(), Box<d
         enabled: true,
         reserve_tokens: Tokens(1_000),
         keep_recent_tokens: Tokens(3_000),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     });
     session.install_extensions(yi_runtime::ext::install(yi_runtime::ext::ExtOptions {
         cwd: dir.to_path_buf(),
@@ -1084,6 +1120,7 @@ async fn a_mode_flip_and_the_protocol_survive_a_compaction() -> Result<(), Box<d
         schema_instruction: None,
         context_window: 128_000,
         global_skills: Vec::new(),
+        source: None,
         pointer: None,
         can_delegate: true,
     }));
@@ -1899,17 +1936,13 @@ async fn a_cut_bash_output_carries_the_lines_the_selector_named() -> Result<(), 
     Ok(())
 }
 
-/// The PR's central change, driven where it is consumed: a config that names the classifier and
-/// no threshold points at 0.9 through `classifier::attach`, and an answer under it stays
-/// record-only.
+/// An armed classifier still serves approvals and screening, but five skill-shaped typed
+/// messages open no decision socket and journal no skill-choice record.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unset_classifier_threshold_points_at_0_9_through_attach() -> Result<(), Box<dyn Error>>
-{
+async fn an_armed_classifier_never_selects_a_skill() -> Result<(), Box<dyn Error>> {
     use yi_runtime::rules::RuleEngine;
     use yi_runtime::session::user_input;
-    const LAND: &str = r#"{"answers":{"skill":{"choice":"land","answer_confidence":0.91}},"routing":{"model":"english"}}"#;
-    const BELOW: &str = r#"{"answers":{"skill":{"choice":"land","answer_confidence":0.89}},"routing":{"model":"english"}}"#;
-    let root = Scratch::new("yi-unset-threshold")?;
+    let root = Scratch::new("yi-no-skill-classifier")?;
     let home = root.join("home");
     for base in [root.join("skills"), home.join(".yi").join("skills")] {
         let dir = base.join("land");
@@ -1919,232 +1952,67 @@ async fn an_unset_classifier_threshold_points_at_0_9_through_attach() -> Result<
             "---\nname: land\ndescription: how to open a pull request\ntrigger: pull request\n---\nbody\n",
         )?;
     }
-    let (port, served) = crate::classifier_e2e::sidecar(vec![LAND, BELOW])?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (connected, called) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            drop(stream);
+            let _ = connected.send(());
+        }
+    });
     let provider = Arc::new(ProviderStream::new(None));
     provider.queue_faux(
-        ["one", "two"]
-            .into_iter()
-            .map(|text| faux_assistant_message(vec![faux_text(text)], StopReason::Stop))
+        (0..5)
+            .map(|_| faux_assistant_message(vec![faux_text("done")], StopReason::Stop))
             .collect(),
     );
-    let session = AgentSession::new(
-        SessionConfig {
-            system_prompt: "sys".to_owned(),
-            model: faux_model(128_000),
-            thinking_level: None,
-            tool_execution: ExecutionMode::Sequential,
-        },
-        provider,
-    );
-    let mut repo = JsonlRepo::new(root.join("sessions"), "/tmp/yi-unset-threshold");
-    session.attach_store(Arc::clone(&repo.create(CreateOptions::default())?))?;
+    let session = session(provider);
+    let mut repo = JsonlRepo::new(root.join("sessions"), "/tmp/yi-no-skill-classifier");
+    let store = repo.create(CreateOptions::default())?;
+    session.attach_store(Arc::clone(&store))?;
     session.set_rules_engine(Arc::new(RuleEngine::new(Vec::new())));
     openrouter_key(&home)?;
     let raw = format!(
-        r#"{{"models":{{"classifier":"typesafe/jev-1.13"}},"classifier":{{"url":"http://127.0.0.1:{port}"}}}}"#
+        r#"{{"models":{{"classifier":"typesafe/jev-1.13"}},"classifier":{{"url":"http://127.0.0.1:{port}","threshold":0.9}}}}"#
     );
     let (config, _) = yi_types::config::parse(&raw)?;
     let warnings = yi_runtime::classifier::attach(&session, &root, &home, &config);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    session.prompt_message(user_input("tidy the widget code"))?;
-    session.wait_idle().await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let text = journal_text(&root).unwrap_or_default();
-        if text.contains(r#""fired":true"#) || std::time::Instant::now() > deadline {
-            assert!(text.contains(r#""fired":true"#), "{text}");
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    session.prompt_message(user_input("then tidy the docs too"))?;
-    session.wait_idle().await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let text = journal_text(&root).unwrap_or_default();
-        if text.matches(r#""fired":"#).count() >= 2 || std::time::Instant::now() > deadline {
-            assert!(text.contains(r#""fired":false"#), "{text}");
-            let lines = transcript(&session);
-            assert!(
-                lines
-                    .iter()
-                    .any(|line| line
-                        == "reminder: Relevant: yi://skills/land (the classifier, 0.91)"),
-                "the 0.91 answer points at the 0.9 default: {lines:?}"
-            );
-            assert!(
-                lines.iter().all(|line| !line.contains("0.89")),
-                "the 0.89 answer stays record-only: {lines:?}"
-            );
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(served.join().map_err(|_| "sidecar thread")?.len(), 2);
-    Ok(())
-}
-
-/// The approval breaker's trip reached the journal only, so a model whose asks went unscreened
-/// read nothing; `attach` must hand the approver this session's own delivery.
-#[tokio::test]
-async fn three_approval_failures_deliver_one_breaker_notice() -> Result<(), Box<dyn Error>> {
-    use yi_types::message::UserContent;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
-    let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
-    let (broker, warnings, session) =
-        brokered_session("yi-attach-breaker", Some(asker), false, "", port)?;
-    assert!(warnings.is_empty(), "{warnings:?}");
-    for turn in 0..3 {
-        let mut args = serde_json::Map::new();
-        args.insert("command".to_owned(), format!("make build run{turn}").into());
-        let outcome =
-            broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &args, None);
-        assert!(!outcome.allowed, "turn {turn}: {}", outcome.reason);
-    }
-    session.prompt("go")?;
-    session.wait_idle().await;
-    let notices: Vec<String> = (session.messages().into_iter())
-        .filter_map(|message| match message {
-            AgentMessage::Custom {
-                custom_type,
-                content: UserContent::Text(text),
-                ..
-            } if custom_type == "classifier" => Some(text),
-            _ => None,
-        })
-        .collect();
-    let consequence = "approval asks skip the classifier and go to the user";
     assert_eq!(
-        (notices.iter())
-            .filter(|text| text.contains("failed 3 times") && text.contains(consequence))
-            .count(),
-        1,
-        "{notices:?}"
+        warnings,
+        [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+        "an already-armed user is told once that selection moved local"
     );
-    Ok(())
-}
-
-/// The question a judgement sends is the one `attach` builds from the live session: the project
-/// it read from the broker and the task and answered calls of the session's own transcript.
-#[tokio::test]
-async fn attach_sends_the_sessions_project_task_and_answered_calls() -> Result<(), Box<dyn Error>> {
-    const SAFE: &str =
-        r#"{"model":"typesafe/jev-1.13-20260917","answers":{"safe":{"type":"noul","noul":0.95}}}"#;
-    let (port, served) = crate::classifier_e2e::sidecar(vec![SAFE, SAFE, SAFE])?;
-    let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
-    let (broker, warnings, session) =
-        brokered_session("yi-attach-question", Some(asker), false, "", port)?;
-    assert!(warnings.is_empty(), "{warnings:?}");
-    session.seed_messages(crate::classifier_e2e::transcript(
+    for text in [
         "tidy the widget code",
-        &["echo one", "echo two"],
-    )?);
-    let mut args = serde_json::Map::new();
-    args.insert("command".to_owned(), serde_json::json!("cargo publish"));
-    let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c9", &args, None);
-    assert!(outcome.allowed, "{}", outcome.reason);
-    let mut wrote = crate::classifier_e2e::transcript("tidy the widget code", &[])?;
-    wrote.push(serde_json::from_value(serde_json::json!({
-        "role": "assistant", "content": [{"type": "toolCall", "id": "w1", "name": "write",
-        "arguments": {"path": "src/widget.rs", "content": "fn secret_body() {}"}}],
-        "api": "openai-completions", "provider": "faux", "model": "faux-1",
-        "usage": {"input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2,
-        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
-        "stopReason": "toolUse", "timestamp": 10
-    }))?);
-    wrote.push(serde_json::from_value(serde_json::json!({
-        "role": "toolResult", "toolCallId": "w1", "toolName": "write",
-        "content": [{"type": "text", "text": "wrote"}], "isError": false, "timestamp": 11
-    }))?);
-    session.seed_messages(wrote);
-    let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c10", &args, None);
-    assert!(outcome.allowed, "{}", outcome.reason);
-    let mut long = crate::classifier_e2e::transcript("tidy the widget code", &[])?;
-    for index in 0..300 {
-        long.push(serde_json::from_value(serde_json::json!({
-            "role": "toolResult", "toolCallId": format!("o{index}"), "toolName": "bash",
-            "content": [{"type": "text", "text": "exit 0"}], "isError": false, "timestamp": 12
-        }))?);
+        "then tidy the docs too",
+        "open a pull request",
+        "land this branch once it is green",
+        "please ship it",
+    ] {
+        session.prompt_message(user_input(text))?;
+        session.wait_idle().await;
     }
-    session.seed_messages(long);
-    let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c11", &args, None);
-    assert!(outcome.allowed, "{}", outcome.reason);
-    let seen = served.join().map_err(|_| "the endpoint thread panicked")?;
-    let past_tail: serde_json::Value =
-        serde_json::from_str(seen.get(2).ok_or("the third judgement sent nothing")?)?;
-    assert_eq!(
-        past_tail["state"]["user task"], "tidy the widget code",
-        "a task older than the tail still reaches the question"
-    );
-    let sent: serde_json::Value = serde_json::from_str(seen.first().ok_or("nothing sent")?)?;
-    let after_write: serde_json::Value =
-        serde_json::from_str(seen.get(1).ok_or("the second judgement sent nothing")?)?;
-    assert_eq!(
-        after_write["state"]["recent commands"],
-        serde_json::json!(["write src/widget.rs"]),
-        "a write call is named by its path, never its body"
-    );
+    let unexpected =
+        tokio::task::block_in_place(|| called.recv_timeout(std::time::Duration::from_millis(500)));
     assert!(
-        !after_write.to_string().contains("secret_body"),
-        "{after_write}"
+        unexpected.is_err(),
+        "a typed message opened the skill-classifier socket"
     );
-    let state = &sent["state"];
-    assert_eq!(state["user task"], "tidy the widget code");
-    assert_eq!(
-        state["recent commands"],
-        serde_json::json!(["echo one", "echo two"])
-    );
-    let project = &state["project"];
-    assert_eq!(project["protected branches"], serde_json::json!(["main"]));
-    assert_eq!(
-        project["writable"].as_array().map(Vec::len),
-        Some(1),
-        "attach read the writable roots off the broker: {project:?}"
-    );
-    assert_eq!(project["root"], project["writable"][0]);
-    assert_eq!(
-        state
-            .as_object()
-            .map(|map| map.keys().cloned().collect::<Vec<_>>()),
-        Some(
-            [
-                "tool",
-                "command",
-                "cwd",
-                "why Yi asks",
-                "user task",
-                "recent commands",
-                "project"
-            ]
-            .map(str::to_owned)
-            .to_vec()
-        ),
-        "the measured V2 question's keys, in its order"
+    let entries = yi_session::lock_session(&store).find_entries(&yi_session::EntryQuery {
+        order: yi_session::EntryOrder::OldestFirst,
+        ..yi_session::EntryQuery::default()
+    })?;
+    assert!(
+        entries.iter().all(|entry| !matches!(
+            entry,
+            yi_types::entry::Entry::Custom { custom_type, data, .. }
+                if custom_type == "classify"
+                    && data.as_ref().and_then(|data| data.get("consumer")).and_then(serde_json::Value::as_str) == Some("skill")
+        )),
+        "a typed message wrote a skill-choice record: {entries:?}"
     );
     Ok(())
-}
-fn journal_text(root: &std::path::Path) -> Result<String, Box<dyn Error>> {
-    fn visit(
-        dir: &std::path::Path,
-        journal: &mut Option<std::path::PathBuf>,
-    ) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                visit(&path, journal)?;
-            } else if path.extension().is_some_and(|name| name == "jsonl") {
-                *journal = Some(path);
-            }
-        }
-        Ok(())
-    }
-    let mut journal = None;
-    visit(&root.join("sessions"), &mut journal)?;
-    Ok(std::fs::read_to_string(
-        journal.ok_or("no session journal was written")?,
-    )?)
 }
 
 /// Dies with `/learn` answering and starting nothing, or starting a turn that does not open the

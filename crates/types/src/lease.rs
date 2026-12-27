@@ -71,6 +71,21 @@ pub enum LeaseRecord {
     Returned(Returned),
 }
 
+/// One line of the parent's lease journal recording a parent-granted deadline extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseExtension {
+    pub lease: Lease,
+    pub at: u64,
+    pub previous_deadline_ms: u64,
+    pub deadline_ms: u64,
+    pub by_ms: u64,
+}
+
+impl crate::entry::CustomRecord for LeaseExtension {
+    const TYPE: &'static str = "lease_extended";
+}
+
 pub const DEFAULT_GRACE_MS: u64 = 30_000;
 
 /// What happens to a running child when its parent closes. There is no `Abandon`: nothing

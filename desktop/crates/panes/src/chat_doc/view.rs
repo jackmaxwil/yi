@@ -6,15 +6,15 @@ pub(crate) mod scene;
 mod tests;
 
 use rune::{Cx, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{Message, Turn};
+use yd_core::reduce::turns::{CallId, Message, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::kit::icons::glyph;
+use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::line_icon;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::colour;
@@ -23,9 +23,11 @@ use yd_ui::theme::scale::{LINE_BAR, LINE_QUIET, LINE_SOFT, RADIUS_CARET, SEMIBOL
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{Block as Part, clean, clock, line, model_name};
-use crate::chat::pane::{Chat, chat_mut, jump};
+use crate::chat::composer::{Composer, Form, Send, again, back, drawn, refused};
+use crate::chat::messages::{
+    Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
+};
+use crate::chat::pane::{Chat, acts, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
 use crate::chat_doc::turn_map;
@@ -34,6 +36,10 @@ use yd_ui::states::status::{Status, bar, body};
 use crate::copy::empty::{SERVER, THREADLESS, down, threadless};
 
 pub static CHEVRON: Icon = line_icon!("chevron", r#"<path d="M9 6l6 6-6 6"/>"#);
+
+pub(crate) fn chevron(tokens: &Tokens, open: bool, size: f32) -> El {
+    glyph(if open { &DOWN } else { &CHEVRON }, size, tokens.faint)
+}
 
 /// The reading column, in both forms: record 9.1 found the mockup using two widths.
 pub const WIDTH: f32 = 770.0;
@@ -76,6 +82,11 @@ pub const SCENES: &[Scene] = &[
         name: "chat-doc/hover",
         stage: Stage::View(page),
         setup: scene::hover,
+    },
+    Scene {
+        name: "chat-doc/thought",
+        stage: Stage::View(page),
+        setup: crate::chat::pane::scenes::answered,
     },
     Scene {
         name: "chat-doc/empty",
@@ -223,19 +234,15 @@ pub fn page_of(win: &Win, hub: &Hub, cx: &mut Cx<Win>, pane: PaneId) -> El {
         )
 }
 
-/// Markdown at the reading size: 13.5 on 21.6, inline code 12 mono on the raised fill.
+/// Markdown at the reading size: 13.5 on 21.6.
 fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
     let (shown, _) = clean(words, MAX_TEXT);
-    let style = MarkdownStyle::neutral(true)
-        .body_font(READ_PROSE)
-        .text(colour(tokens.fg))
-        .inline_code_bg(colour(tokens.raised))
-        .inline_code_font(12.0 / 13.5, 400.0)
-        .list(18.0, 2.0);
+    let style = yd_ui::theme::prose::prose(tokens, READ_PROSE);
     let plain = shown.replace('`', "");
-    let body = Markdown::new(shown)
+    let body = Markdown::new(marked(&shown, streaming))
         .streaming(streaming)
         .selectable(true)
+        .wrap_anywhere(true)
         .render(&style);
     let caret = streaming.then(|| {
         let caret = el()
@@ -292,6 +299,8 @@ fn heading(tokens: &Tokens, words: &str) -> El {
 /// What the document draws from; one per view run.
 struct Page<'a> {
     hover: Hover<'a>,
+    /// The chat pane's state, which keeps the thoughts the reader opened.
+    chat: Option<&'a Chat>,
     model: &'a Model,
     thread: &'a Thread,
     moving: bool,
@@ -302,9 +311,15 @@ impl Page<'_> {
         self.hover.tokens
     }
 
-    fn said(&self, words: &str, message: &Message) -> Said {
+    /// The whole message a block is of: a block draws a part of it, or no more than a cap.
+    fn said(&self, at: usize, message: &Message) -> Said {
+        let words = message.said().map(|said| acts::words(&said, false));
         Said {
-            words: words.to_owned(),
+            edit: message.opens_turn().then(|| {
+                let busy = self.model.wire.busy(&self.thread.id);
+                (at, again::refusal(busy, message))
+            }),
+            words: words.unwrap_or_default(),
             thread: self.thread.id.clone(),
             entry: message.entry.clone(),
         }
@@ -332,7 +347,7 @@ impl Page<'_> {
             .h(22.0)
             .gap(8.0)
             .center_y()
-            .child(glyph(&CHEVRON, 11.0, tokens.faint))
+            .child(chevron(tokens, false, 11.0))
             .child(
                 text(format!("Turn {}", turn.number))
                     .font(TextStyle::new(12.0, SEMIBOLD))
@@ -394,11 +409,12 @@ impl Page<'_> {
             .map(|(at, _)| at)
             .last();
         for (at, message) in messages(self.thread, turn) {
+            out.extend(self.thoughts(at, message));
             let Some((user, said)) = words(message) else {
                 continue;
             };
             if user {
-                out.push(self.ask(message, &said));
+                out.push(self.ask(at, message, &said));
                 if at == turn.first && !steps.is_empty() {
                     out.push(self.steps(&steps, worked));
                 }
@@ -418,13 +434,13 @@ impl Page<'_> {
             for (n, (title, body)) in rest.into_iter().enumerate() {
                 out.push(heading(tokens, &title));
                 if closing && n.saturating_add(1) == count {
-                    out.push(self.changes(message, &body, &edits, files, added, removed));
+                    out.push(self.changes((at, message), &body, &edits, files, added, removed));
                 } else {
                     out.push(prose(tokens, &body, false, false));
                 }
             }
             if closing && count == 0 {
-                out.push(self.changes(message, "", &edits, files, added, removed));
+                out.push(self.changes((at, message), "", &edits, files, added, removed));
             }
         }
         let open = self
@@ -443,13 +459,47 @@ impl Page<'_> {
         })
     }
 
-    fn ask(&self, message: &Message, said: &str) -> El {
+    /// The message's thoughts, each folded to its line until pressed, as the chat pane has them.
+    fn thoughts(&self, at: usize, message: &Message) -> Vec<El> {
+        let Some(said) = message.said().filter(|said| !said.user) else {
+            return Vec::new();
+        };
+        let opened = self
+            .chat
+            .map(|chat| chat.steps.as_slice())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (n, block) in said.blocks.iter().enumerate() {
+            if let Part::Thinking(words) = block {
+                let id = CallId::new(format!("thought.{at}.{n}"));
+                let key = format!("{}.message.{at}.thought.{n}", self.hover.key);
+                if message.thinks(n, said.blocks.len()) {
+                    let took = message.thought(n);
+                    out.extend(thinking(self.tokens(), &key, words, took, THINKING));
+                    continue;
+                }
+                let open = opened.contains(&id);
+                let rows = thought(
+                    self.tokens(),
+                    self.hover.pane,
+                    (&key, id),
+                    words,
+                    (open, message.thought(n)),
+                    READ_SMALL,
+                );
+                out.extend(rows);
+            }
+        }
+        out
+    }
+
+    fn ask(&self, at: usize, message: &Message, said: &str) -> El {
         let tokens = self.tokens();
         let attached = said
             .split_whitespace()
             .filter_map(|word| word.parse::<yd_core::address::uri::Address>().ok())
             .collect::<Vec<_>>();
-        let typed = said.split(" yi://").next().unwrap_or_default().trim();
+        let typed = crate::chat::messages::typed(said);
         let (shown, _) = clean(typed, MAX_TEXT);
         let mut facts = vec![clock(message.at), "you".to_owned()];
         if !attached.is_empty() {
@@ -474,8 +524,8 @@ impl Page<'_> {
                     .selectable(true)
                     .selection_color(a11y::selection(tokens)),
             );
-        let said = self.said(&shown, message);
-        self.hover.block(Block::Ask, &facts, Some(said), body)
+        let said = self.said(at, message);
+        self.hover.block(Block::Ask(at), &facts, Some(said), body)
     }
 
     fn steps(&self, steps: &[&yd_core::reduce::turns::ToolCall], worked: u64) -> El {
@@ -520,14 +570,14 @@ impl Page<'_> {
             ),
         ];
         let body = prose(self.tokens(), lead, false, false);
-        let said = self.said(lead, message);
+        let said = self.said(at, message);
         self.hover
             .block(Block::Answer(at), &facts, Some(said), body)
     }
 
     fn changes(
         &self,
-        message: &Message,
+        (at, message): (usize, &Message),
         body: &str,
         edits: &[&yd_core::reduce::turns::ToolCall],
         files: usize,
@@ -535,7 +585,7 @@ impl Page<'_> {
         removed: u64,
     ) -> El {
         let tokens = self.tokens();
-        let noun = if files == 1 { "file" } else { "files" };
+        let noun = crate::changes::pane::noun(files as u64);
         let mut counts = format!("+{added}");
         if removed > 0 {
             counts.push_str(&format!(" −{removed}"));
@@ -550,7 +600,7 @@ impl Page<'_> {
             .gap(10.0)
             .children((!body.trim().is_empty()).then(|| prose(tokens, body, false, false)))
             .children(shown);
-        let said = self.said(body, message);
+        let said = self.said(at, message);
         self.hover
             .block(Block::Changes, &facts, Some(said), content)
     }
@@ -583,7 +633,9 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             pane: pane.pane,
             tokens,
             doc: pane.state::<Doc>(),
+            copied: acts::copied(pane.hub),
         },
+        chat: pane.state::<Chat>(),
         model,
         thread,
         moving: !cx.is_reduced_motion(),
@@ -607,6 +659,17 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     blocks.extend(earlier.iter().skip(hidden).map(|turn| page.folded(*turn)));
     let popover = current.and_then(|turn| page.current(turn, &mut blocks));
+    let orb = crate::chat::orb::pinned(pane.hub, &key, (pane.pane, thread), cx);
+    let since = current.map_or(Millis(0), |turn| turn.started);
+    let notes = thread.notes.iter().enumerate();
+    let answers = notes.filter(|(_, note)| note.asked && note.at >= since);
+    blocks.extend(answers.map(|(n, note)| {
+        let said = text(note.text.clone()).font(READ_SMALL).wrap();
+        said.key(format!("{key}.answer-note.{n}"))
+            .color(colour(tokens.dim))
+    }));
+    let recap = thread.recapped(since);
+    blocks.extend(recap.map(|recap| crate::chat::recap::view(tokens, &key, recap, READ_SMALL)));
     let pick = pane.state::<Chat>().map_or(0, |chat| chat.pick);
     let (waiting, pick) = queue(&model.wire.asks, thread, pick);
     let card = Card {
@@ -618,17 +681,40 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         wide: true,
     }
     .view(&waiting, pick);
+    let answered = pane.state::<Chat>().map(|chat| chat.answers.as_slice());
+    let asked = crate::chat::question::waiting(thread);
+    let question =
+        crate::chat::question::card(tokens, &key, pane.pane, asked, answered.unwrap_or_default());
     let composer = Composer {
         key: &key,
         pane: pane.pane,
         tokens,
         thread: Some(thread),
+        starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: model.wire.queued(&thread.id).collect(),
+        joining: model.wire.joining(&thread.id),
+        recall: model
+            .wire
+            .recallable(&thread.id)
+            .into_iter()
+            .map(|(words, _)| words)
+            .collect(),
         held: model.wire.holds(&thread.id),
         files: model.tables.get(yd_core::feed::FILES),
         hint: "Reply, or ask for a change to any section",
+        stopping: crate::chat::composer::stopping(pane, thread),
+        rewrite: pane.state(),
+        improve: crate::chat::composer::rewrite::position(&model.wire, Some(thread), false),
+        search: crate::chat::composer::history::line(pane),
+        unattached: pane
+            .state::<crate::chat::composer::Unattached>()
+            .and_then(|u| u.0.as_deref()),
+        again: again::standing(pane.hub, pane.pane, Some(thread)),
+        back: back::standing(pane.hub, pane.pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
+        room: 0.0,
         send: Send::Prompt,
     };
     let entries = turn_map::entries(&model.wire, thread, &turns);
@@ -637,41 +723,41 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         pane.state::<Chat>().is_some_and(|chat| chat.away),
     );
     let column = |child: El| row().w_full().justify_center().child(child);
+    let doc = col()
+        .key(format!("{key}.doc"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .on_at_bottom(move |win: &mut Win, at_tail| {
+            chat_mut(win, id, |chat| chat.away = !at_tail);
+        })
+        .child(column(
+            col()
+                .key(format!("{key}.chat-column"))
+                .w(WIDTH)
+                .px(SIDE)
+                .pt(16.0)
+                .pb(10.0)
+                .gap(10.0)
+                .children(blocks),
+        ));
     col()
         .key(key.clone())
         .w_full()
         .h_full()
-        .child(
-            col()
-                .key(format!("{key}.doc"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_at_bottom(move |win: &mut Win, at_tail| {
-                    chat_mut(win, id, |chat| chat.away = !at_tail);
-                })
-                .child(column(
-                    col()
-                        .key(format!("{key}.chat-column"))
-                        .w(WIDTH)
-                        .px(SIDE)
-                        .pt(16.0)
-                        .pb(10.0)
-                        .gap(10.0)
-                        .children(blocks),
-                )),
-        )
-        .children(jump(tokens, &key, id, format!("{key}.doc"), away))
+        .child(jump(tokens, &key, id, format!("{key}.doc"), away, doc))
         .child(column(
             col()
                 .w(WIDTH)
                 .px(SIDE)
                 .pb(16.0)
                 .gap(10.0)
+                .children(orb)
                 .children(down(pane).map(|down| bar(pane, &key, &down, &SERVER)))
                 .children(crate::chat::tray::view(pane))
                 .children(card)
+                .children(question)
                 .child(composer.view()),
         ))
         .child(

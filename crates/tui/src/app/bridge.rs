@@ -102,18 +102,22 @@ pub(crate) fn spawn_runtime_bridge(
     host: &Arc<SubagentHost>,
     ask_rx: Receiver<AskRequest>,
     roster_every: Duration,
+    start_notice: Option<String>,
 ) -> Bridge {
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
     let handle = runtime.handle().clone();
     handle.spawn(forward_root(Arc::clone(session), ui_tx.clone()));
     if let Some(rewriter) = session.rewriter() {
-        let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.start())));
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.length())));
     }
     if session.suggester().is_some() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Suggester));
     }
     if let Some(notice) = yi_types::settings::unset_roles_notice(&session.unset_roles()) {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
+    }
+    if let Some(notice) = start_notice {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
     }
     if let Some(notice) = crate::highlight::pack_notice() {
@@ -169,6 +173,11 @@ pub(crate) fn spawn_runtime_bridge(
                         }
                     }
                     Command::Steer(text) => driver_session.steer_message(user_input(&text)),
+                    Command::Unsteer(text) => {
+                        if !driver_session.unsteer(&text) {
+                            let _ = reply_tx.send(UiEvent::Reply(Reply::Untaken(text)));
+                        }
+                    }
                     Command::PromptImages(text, images) => {
                         let message =
                             AgentMessage::user_input_with_images(&text, image_parts(images));
@@ -192,6 +201,29 @@ pub(crate) fn spawn_runtime_bridge(
                             let _ = tx.send(UiEvent::Reply(Reply::Rewritten { ask, outcome }));
                         });
                     }
+                    Command::RewriteLength(length) => {
+                        let saved = match crate::theme_file::home() {
+                            Some(home) => {
+                                yi_runtime::rewrite::remember_length(&driver_session, &home, length)
+                            }
+                            None => {
+                                Err("no home directory, so the choice was not saved".to_owned())
+                            }
+                        };
+                        if let Err(why) = saved {
+                            let _ = reply_tx
+                                .send(UiEvent::Reply(Reply::Notice(format!("improve: {why}"))));
+                        }
+                    }
+                    Command::Recap { ask, auto } => {
+                        let (session, tx) = (Arc::clone(&driver_session), reply_tx.clone());
+                        tokio::spawn(async move {
+                            let recap = yi_runtime::recap::recap_session(&session, auto).await;
+                            let result = yi_types::recap::AcpRecapResult::of(recap);
+                            let ask = Some(ask);
+                            let _ = tx.send(UiEvent::Reply(Reply::Recap { ask, result }));
+                        });
+                    }
                     Command::Suggest { ask } => {
                         let (session, tx) = (Arc::clone(&driver_session), reply_tx.clone());
                         tokio::spawn(async move {
@@ -200,7 +232,12 @@ pub(crate) fn spawn_runtime_bridge(
                         });
                     }
                     Command::Slash(line) => {
-                        crate::port::slash_off_thread(&driver_session, line, &reply_tx);
+                        crate::port::slash_off_thread(
+                            &driver_session,
+                            &driver_host,
+                            line,
+                            &reply_tx,
+                        );
                     }
                     Command::KeepSecret { name, value } => {
                         let (ok, text) =

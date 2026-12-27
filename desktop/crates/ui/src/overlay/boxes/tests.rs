@@ -326,6 +326,7 @@ fn a_full_tray_says_so_and_takes_no_more() -> Check {
                 label: format!("line {n}"),
                 address: Address::new(Kind::Lines, "src/lib.rs")?.part(format!("L{n}")),
                 excerpt: None,
+                image: None,
             };
             step(&mut hub.model, Msg::Attach(AttachMsg::Toggle(thing)));
         }
@@ -386,6 +387,7 @@ fn the_lookup_finds_the_nearest_thing_above_an_element() -> Check {
     assert_eq!((hit.key.as_str(), &hit.thing), (row.as_str(), &thing));
     assert_eq!(find(&hub, &format!("root/{KEY}/{BASE}/containers-2")), None);
     assert_eq!(find(&hub, "root/#0/#4"), None);
+
     assert_eq!(thing_at(&hub, "containers-2.row.no-such-row"), None);
     assert_eq!(thing_at(&hub, "gadgets-2.row.atlas-db"), None);
     // A pane's tab is a thing whatever the pane: the chrome gives every one the same key.
@@ -429,6 +431,7 @@ fn file_line(_: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: String::new(),
         address: address.part(format!("L{line}-L{}", line.saturating_add(2))),
         excerpt: None,
+        image: None,
     })
 }
 
@@ -440,6 +443,7 @@ fn file_row(_: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: String::new(),
         address,
         excerpt: None,
+        image: None,
     })
 }
 
@@ -502,8 +506,9 @@ fn a_range_of_lines_wears_one_box_round_every_line_of_it() -> Check {
         let context = hub.panes.get_mut::<Context>(None).ok_or("no context")?;
         context.find_with(PaneKind::Code, Finder::Keyed(file_line));
         context.find_with(PaneKind::Files, Finder::Keyed(file_row));
-        // A key that holds `/` is found whole, from a word inside its row.
-        let row = format!("root/{KEY}/{BASE}/files-5/files-5.rows/files-5.row.src/a/b.rs/#0");
+        // A key that holds `/` is found whole, from a word inside its row. Incident: Rune writes
+        // such a key escaped in the path, and a held diff line was found as a file named `%2F…`.
+        let row = format!("root/{KEY}/{BASE}/files-5/files-5.rows/#!files-5.row.src%2Fa%2Fb.rs/#0");
         let file = find(&hub, &row).ok_or("a file row is a thing")?;
         assert_eq!(file.key, "files-5.row.src/a/b.rs");
         assert_eq!(file.thing.label, "file · b.rs");

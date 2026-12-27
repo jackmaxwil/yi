@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 
+use super::kind::DraftKind;
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::model::SessionId;
@@ -22,12 +23,49 @@ impl App {
     }
 
     pub(super) fn absorb_side(&mut self, kind: &RequestKind, reply: &Value) -> bool {
+        if let RequestKind::Draft(kind) = kind {
+            match kind {
+                DraftKind::Text(id) => self.draft_answered(*id, reply),
+                DraftKind::Clashes(id) => self.settle_answered(*id, reply),
+                DraftKind::Bring(session, ask) => self.brought(session, ask, reply),
+            }
+            return true;
+        }
+        if let RequestKind::History(id) = kind {
+            self.past_answered(*id, reply);
+            return true;
+        }
+        if let RequestKind::WhoWrote(id, line) = kind {
+            self.told_who_wrote(*id, *line, reply);
+            return true;
+        }
+        if self.search_answered(kind, Some(reply)) {
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
         }
         if let RequestKind::Suggest(session, ask) = kind {
             self.absorb_suggest(session, *ask, reply);
+            return true;
+        }
+        if let RequestKind::Recap(session, ask) = kind {
+            self.absorb_recap(session, *ask, reply);
+            return true;
+        }
+        if let RequestKind::Steer(Some((session, text))) = kind {
+            if reply.get("error").is_some() {
+                self.fan_out(session, || UiEvent::Reply(Reply::Untaken(text.clone())));
+            }
+            return true;
+        }
+        if let RequestKind::SetRewriteLength(session) = kind {
+            if let Some(error) = reply.pointer("/error/message").and_then(Value::as_str) {
+                self.fan_out(session, || {
+                    UiEvent::Reply(Reply::Notice(format!("improve: {error}")))
+                });
+            }
             return true;
         }
         false
@@ -40,6 +78,28 @@ impl App {
         }
         if let RequestKind::Suggest(session, ask) = kind {
             return self.answer_suggest(session, *ask, Err(gone()));
+        }
+        if let RequestKind::Recap(session, ask) = kind {
+            return self.no_recap(session, *ask, &gone());
+        }
+        if let RequestKind::Draft(DraftKind::Text(id) | DraftKind::Clashes(id)) = kind {
+            return self.lose_draft(*id);
+        }
+        if let RequestKind::Draft(DraftKind::Bring(session, _)) = kind {
+            return self.lose_bring(session);
+        }
+        if let RequestKind::History(id) = kind {
+            return self.lose_past(*id);
+        }
+        if self.search_answered(kind, None) {
+            return;
+        }
+        if let RequestKind::SetRewriteLength(session) = kind {
+            return self.fan_out(session, || {
+                UiEvent::Reply(Reply::Notice(
+                    "improve: the daemon did not answer".to_owned(),
+                ))
+            });
         }
         if let RequestKind::Watch(pane) = kind {
             return self.absorb_watch(*pane, &serde_json::json!({}));

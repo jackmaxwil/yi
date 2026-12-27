@@ -186,7 +186,13 @@ pub fn submit(
         return Err(refused.into());
     }
     let op = op_name(request.op.kind());
-    let Some(confirmer) = confirmer.filter(|confirmer| confirmer.broker.can_confirm()) else {
+    // Invariant: auto's yes is policy's, not a person's, so it closes a todo and nothing more.
+    let answered = |confirmer: &&Confirmer| {
+        confirmer.broker.can_confirm()
+            && (confirmer.broker.mode() != yi_permission::PermissionMode::Auto
+                || check_actor(&Actor::Classifier, &request.op).is_ok())
+    };
+    let Some(confirmer) = confirmer.filter(answered) else {
         return Err(SubmitError::NoConfirmer { op });
     };
     confirmed(engine, confirmer, request, op)

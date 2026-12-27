@@ -1,0 +1,21 @@
+FAIL file_size
+  crates/acp/src/daemon.rs: 1004 production lines, 997 at the fork; a file past 1000 may not grow, split it at a seam first
+FAIL fn_size
+  crates/console/src/app/mouse.rs:171 fn press: 155 lines > 150
+FAIL public_surface
+  docs/CHANGELOG.md:13: | 0.1438.0 | 2026-12-12 | The intake's allowlist now names a contributor's two accounts: `someone-a`, which is the renamed `someone-b` and keeps its
+  docs/changes/2026-12-07-intake-goes-live.md:15: The identity check compared commit addresses as exact strings, so a commit authored `Someone.Else@corp.example` was refused against the pinned `someone.e
+  the mirror would publish these: drop the path in scripts/mirror/exclude.txt, reword
+  a commit's message, or substitute the text in replace.txt (docs/FORGE.md, D172)
+error: answer contains no JSON value
+error: answer contains no JSON value
+error: answer contains no JSON value
+error: answer contains no JSON value
+error: answer contains no JSON value08:32:51 autofix: model turn 1 starts on openrouter/anthropic/claude-haiku-5.5
+error: answer contains no JSON value
+error: answer contains no JSON value
+error: answer contains no JSON value
+error: answer contains no JSON value
+error: answer contains no JSON value
+error[E0308]: mismatched types
+   |

@@ -1,6 +1,9 @@
 //! The one status vocabulary every surface draws: sidebar, rail, child card, roster, tool
 //! cells, plan tree, timeline and gate jobs. Owner: "? = needs you, ✕ = failed" (D336).
 
+/// A pinned session's mark in a terminal list, one cell wide like every status glyph.
+pub const PIN_MARK: &str = "▴";
+
 /// What a status mark means; `glyph` is the only table of what each one looks like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusMark {

@@ -136,6 +136,9 @@ fn a_fill_waits_while_its_pane_does_not_show() -> Check {
             },
         );
     };
+    tell(&mut model, "b");
+    let kind = Code;
+    change(&mut model, GridMsg::Open { window, kind });
     tell(&mut model, "a");
     change(
         &mut model,

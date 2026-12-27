@@ -79,6 +79,31 @@ fn enter_shows_the_rewrite_over_the_typed_words_and_a_second_enter_sends_both() 
     Ok(())
 }
 
+/// A length pick is saved: alt-i from medium to long leaves rewrite.length long in the config
+/// the next session starts from.
+#[test]
+fn a_length_picked_with_alt_i_is_saved_for_the_next_session() -> TestResult {
+    let keys = "wait-frame 20000 improve: off · short · [medium] · long\n\
+                key alt-i\n\
+                wait-frame 20000 improve: off · short · medium · [long]\n\
+                quit\n";
+    let (output, dir) = drive(
+        "yi-rewrite-pick-saves",
+        rewriter(serde_json::json!({})),
+        &[],
+        keys,
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "drive run must exit 0: {stderr}");
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("home/.yi/config.json"))?)?;
+    assert_eq!(
+        saved["rewrite"]["length"], "long",
+        "the pick was not saved: {saved}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_rewrite_that_cannot_run_says_why_and_the_draft_goes_as_typed() -> TestResult {
     let keys = "wait-frame 20000 improve: off\ntype fix the tset\nkey enter\n\
@@ -129,11 +154,13 @@ fn a_console_pane_shows_the_control_and_sends_the_rewrite_with_the_typed_words()
             &keys,
             "wait-frame 8000 !connecting\u{2026}\nkey alt-n\n\
              wait-frame 20000 improve: off \u{b7} short \u{b7} [medium] \u{b7} long\n\
+             key alt-i\n\
+             wait-frame 20000 improve: off \u{b7} short \u{b7} medium \u{b7} [long]\n\
              type fix the tset\nkey enter\n\
              wait-frame 30000 improved \u{b7} enter sends \u{b7} esc restores\n\
              wait-frame 20000 My words, verbatim:\n\
              wait-frame 20000 > fix the tset\n\
-             key enter\nwait-idle 30000\nquit\n",
+             key enter\nwait-frame 30000 No more faux responses queued\nwait-idle 30000\nquit\n",
         )?;
         let output = yi_command(&home)
             .args(["console", "--headless", "--socket"])
@@ -155,6 +182,12 @@ fn a_console_pane_shows_the_control_and_sends_the_rewrite_with_the_typed_words()
     let session = session_text(&dir.join("sessions"))?;
     let sent = r"My words, verbatim:\n> fix the tset";
     assert!(session.contains(sent), "not sent: {session}");
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(".yi/config.json"))?)?;
+    assert_eq!(
+        saved["rewrite"]["length"], "long",
+        "the console's pick was not saved: {saved}"
+    );
     Ok(())
 }
 

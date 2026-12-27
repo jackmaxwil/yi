@@ -33,7 +33,7 @@ mod scenes;
 mod tests;
 mod view;
 
-pub use apart::{APART, apart, cycle};
+pub use apart::{APART, alone, apart, cycle};
 pub use scenes::SCENES;
 
 use apart::{APART_AT, APART_SIZE, least};
@@ -225,18 +225,17 @@ impl Registry {
             .init(move || Win::new(hub, id))
             .on_close(closed)
             .on_focus(front)
+            .on_quit_request(root::may_quit)
             .on_quit(root::quit)
             .on_visibility(visible);
         let handle = app.handle();
         let placed = frame.map(|frame| places::pixels(frame, &self.screens));
-        let options = WindowOptions {
-            transparent: true,
-            visible: state == State::Up,
-            position: placed.map(|(at, _)| at),
-            physical_size: placed.map(|(_, size)| size),
-            min_size: (id != MAIN).then_some(least),
-            ..WindowOptions::default()
-        };
+        let mut options = WindowOptions::default();
+        options.transparent = true;
+        options.visible = state == State::Up;
+        options.position = placed.map(|(at, _)| at);
+        options.physical_size = placed.map(|(_, size)| size);
+        options.min_size = (id != MAIN).then_some(least);
         let key = match (id == MAIN, self.serial) {
             (true, _) => "main".to_owned(),
             (false, 0) => format!("window-{}", id.0),
@@ -626,7 +625,7 @@ pub fn quit(win: &mut Win, _: &mut Tx) {
 
 /// Rune's close hook, for every window: its red button, or the app quitting. A window the
 /// grid closed is out of the registry by now, and its thread is closed from another.
-pub fn closed(win: &mut Win, tx: &mut Tx) {
+pub fn closed(win: &mut Win, _: &mut Tx) {
     let id = win.window;
     keep(&win.hub);
     let gone = with(&win.hub, |registry, wins| {
@@ -641,14 +640,13 @@ pub fn closed(win: &mut Win, tx: &mut Tx) {
             registry.open.remove(at);
             wins.retain(|(window, _)| *window != id);
         }
-        let last = !registry.open.iter().any(|open| open.state == State::Up);
-        Some(last)
+        Some(())
     });
-    let Some(Some(quits)) = gone else {
+    if gone.flatten().is_none() {
         return;
-    };
-    // Invariant: the main window only goes away; its thread stays open and its asks wait
-    // until the app quits.
+    }
+    // Invariant: the main window only goes away, the last one too; its thread stays open and
+    // its asks wait until the app quits.
     if id != MAIN {
         part(win, id);
     }
@@ -669,11 +667,7 @@ pub fn closed(win: &mut Win, tx: &mut Tx) {
     for change in changes {
         dispatch(win, Msg::Grid(change));
     }
-    if quits {
-        root::quit(win, tx);
-    } else {
-        keep(&win.hub);
-    }
+    keep(&win.hub);
 }
 
 /// Rune's focus hook, for every window. The window in front points the file, git and

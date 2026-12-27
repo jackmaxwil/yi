@@ -308,6 +308,7 @@ pub(crate) fn handle_execution_message(inner: &Arc<Inner>, message: &JupyterMess
     }
     if done {
         inner.resolve_active(parent.as_deref(), true, None);
+        inner.touch();
     }
 }
 
@@ -410,6 +411,7 @@ fn start_host_request(inner: &Arc<Inner>, comm_id: &str, data: Option<&Value>) {
                 "failed to send host request reply for comm {comm_id}"
             ));
         }
+        inner_task.touch();
     });
     if let Ok(mut in_flight) = inner.in_flight_host.lock() {
         in_flight.retain(|(_, task)| !task.is_finished());
@@ -442,3 +444,26 @@ async fn dispatch_host_request(
 #[cfg(test)]
 #[path = "../tests/unit/pump.rs"]
 mod tests;
+
+impl Inner {
+    pub(crate) fn touch(&self) {
+        if let Ok(mut since) = self.quiet_since.lock() {
+            *since = std::time::Instant::now();
+        }
+    }
+}
+
+impl crate::client::KernelManager {
+    /// How long the kernel has run no cell and served no host request; `None` while it does.
+    pub fn idle_for(&self) -> Option<std::time::Duration> {
+        let inner = &self.inner;
+        let cell = inner.active.lock().map_or(true, |active| active.is_some());
+        let serving = (inner.in_flight_host.lock()).map_or(true, |tasks| {
+            tasks.iter().any(|(_, task)| !task.is_finished())
+        });
+        if !self.is_running() || cell || serving {
+            return None;
+        }
+        inner.quiet_since.lock().ok().map(|since| since.elapsed())
+    }
+}

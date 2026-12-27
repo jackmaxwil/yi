@@ -20,7 +20,10 @@ impl App {
                 });
                 if fits {
                     let root = self.session_dir();
-                    self.state.files = Some(Files::open(&root));
+                    self.state.files = Some(match self.files_off() {
+                        Some(notice) => Files::off(&root, notice),
+                        None => Files::open(&root),
+                    });
                 } else {
                     self.note("the tree needs 60 columns beside the session sidebar");
                 }
@@ -95,6 +98,7 @@ impl App {
             KeyCode::Home => files.edge(false),
             KeyCode::End => files.edge(true),
             KeyCode::Char('r') => files.refresh(),
+            KeyCode::Char('t') => return self.toggle_timeline(),
             _ => {}
         }
         files.scrolled(rows);

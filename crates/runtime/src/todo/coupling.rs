@@ -152,27 +152,38 @@ pub fn stop_posture(list: &TodoList, children_running: bool) -> StopPosture {
     if children_running || super::mirror::plan_of(list).is_some() {
         return StopPosture::Quiet;
     }
-    let mut open = false;
-    let mut cadence = false;
+    // Incident: one row blocked on the user ended the turn over rows that could still move,
+    // in 58 of 76 stops with work open.
+    let held = |item: &yi_types::plan::doc::Todo| {
+        list.items()
+            .any(|dep| item.after.contains(&dep.label) && !dep.state.clears_edge())
+    };
+    let (mut open, mut asks, mut child, mut cadence) = (false, false, false, false);
     for item in list.items() {
         match &item.state {
             TodoState::Blocked { on, .. } => match on {
-                BlockedOn::User => return StopPosture::Ask,
-                BlockedOn::Child(_) => return StopPosture::Quiet,
+                BlockedOn::User => asks = true,
+                BlockedOn::Child(_) => child = true,
                 BlockedOn::Channel { .. } | BlockedOn::Watch(_) => {}
                 BlockedOn::External { .. } | BlockedOn::Other(_) => cadence = true,
             },
-            TodoState::Pending | TodoState::Running { .. } => open = true,
+            // The store starts the next open row by itself, one held by its `after` included.
+            TodoState::Pending | TodoState::Running { .. } if held(item) => open = true,
+            TodoState::Pending | TodoState::Running { .. } => return StopPosture::Continue,
             TodoState::Done { .. }
             | TodoState::Failed { .. }
             | TodoState::Abandoned
             | TodoState::Other(_) => {}
         }
     }
-    if open {
-        StopPosture::Continue
+    if asks {
+        StopPosture::Ask
+    } else if child {
+        StopPosture::Quiet
     } else if cadence {
         StopPosture::Cadence
+    } else if open {
+        StopPosture::Continue
     } else {
         StopPosture::Quiet
     }
@@ -211,7 +222,7 @@ fn open_moves(list: &TodoList) -> String {
 pub fn prelude_text(list: &TodoList) -> String {
     let open = list.progress().open.saturating_add(list.progress().blocked);
     if open == 0 {
-        return "Before substantive work, write the todo list yourself: one `init` (phases and items) or `set` (a checklist), in your own words, covering what this request needs plus investigation and verification, in the same message as your first reads. Nothing was written for you; the list holds only what you put in it. A pasted document, log or output is context, not a checklist: take from it only what the request asks for. Then continue.".to_owned();
+        return "Before substantive work, write the todo list yourself: one `init` (phases and items) or `set` (a checklist), in your own words, covering what this request needs plus investigation and verification, in the same message as your first reads. Nothing was written for you; the list holds only what you put in it. A pasted document, log or output is context, not a checklist: take from it only what the request asks for. Then put `todo=\"t1\"` on your first work call.".to_owned();
     }
     format!(
         "The todo list still holds {open} open item(s) from before. Reconcile first: `drop` with a reason what no longer applies, keep what does, and `append` this request's items; then continue.\n{}",
@@ -379,7 +390,7 @@ pub fn artifact_text(path: &str, figures: &[String]) -> String {
 
 pub fn nudge_text(list: &TodoList) -> String {
     format!(
-        "Work has landed since the todo list last moved. Step what you finished (`done` with its evidence), `start` what you are on, and batch the op with your next real call.\n{}",
+        "Work has landed since the todo list last moved. Put todo=\"<id>\" on your next bash, edit, write or ipython call, and todo=\"<id> done\" on the call that finishes it. Do not fix the list with a todo call alone.\n{}",
         open_moves(list)
     )
 }
@@ -624,7 +635,10 @@ fn claim_redrive(
             .as_deref()
             .map(|history| seen_text(history, printed))
             .unwrap_or_default();
-        let numbers = unsourced(text, &seen);
+        // Incident: "continue" forgot what the last prompt measured, and 326 of 368 flagged
+        // numbers were ones a tool had already printed.
+        let mut numbers = unsourced(text, &seen);
+        numbers.retain(|number| !history.as_deref().is_some_and(|past| past.showed(number)));
         if !numbers.is_empty() {
             cycle.unsourced = true;
             cycle.awaiting_unsourced = true;

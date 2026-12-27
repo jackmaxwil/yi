@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use yi_types::lease::{
-    Disposition, Lease, LeaseRecord, ParentClose, Repossession, Returned, Revocation,
+    Disposition, Lease, LeaseExtension, LeaseRecord, ParentClose, Repossession, Returned,
+    Revocation,
 };
 use yi_types::mail::Kind;
 use yi_types::message::AgentMessage;
@@ -20,6 +21,7 @@ use crate::subagent::{ChildRecord, Children, PARENT_NAME, Step, SubagentHost};
 pub(crate) const LEASE_ENTRY: &str = "lease";
 /// What a parent keeps of its own clock to settle and record the children it outlives.
 pub const CLEANUP_GRACE_MS: u64 = 30_000;
+pub const MIN_INHERITED_WORK_MS: u64 = 60_000;
 /// How long a stopped run may take to go idle before its repossession is left pending.
 const JOIN_MS: u64 = 10_000;
 /// Invariant: an exiting shell outwaits a full join plus its settle, or the repossession drops.
@@ -128,6 +130,34 @@ impl SubagentHost {
         clock.map_or_else(yi_session::now_ms, |clock| clock())
     }
 
+    pub(crate) fn schedule_deadline(&self, deadline_ms: Option<u64>) {
+        if let Some(ends) = deadline_ms {
+            self.arm_timer(ends.saturating_sub(self.lease_now()));
+        }
+    }
+
+    fn arm_timer(&self, ms: u64) {
+        let timer = self.grant.lock().ok().and_then(|grant| grant.timer.clone());
+        if let Some(timer) = timer {
+            timer(Duration::from_millis(ms));
+        }
+    }
+
+    pub fn set_deadline(&self, ends: Option<std::time::Instant>) {
+        self.follow_deadline(Arc::new(move || ends));
+    }
+
+    pub(crate) fn follow_deadline(&self, ends: crate::session::deadline::RunEnds) {
+        if let Ok(mut slot) = self.deadline.lock() {
+            *slot = Some(ends);
+        }
+    }
+
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        let ends = self.deadline.lock().ok()?.clone()?;
+        ends()
+    }
+
     /// Invariant: a lease is drawn, never minted: an ask past what this host holds is refused
     /// with both numbers, never clamped. Runs under the roster lock, so no token is drawn twice.
     pub(crate) fn draw(&self, children: &Children, name: &str, ask: &Ask) -> Result<Lease, String> {
@@ -146,6 +176,15 @@ impl SubagentHost {
         {
             return Err(format!(
                 "deadline_s asks for {asked} ms and the parent has {bound} ms to lease ({CLEANUP_GRACE_MS} ms of its clock is kept for cleanup); nothing is clamped, ask for less"
+            ));
+        }
+        if ask.deadline_ms.is_none()
+            && let Some(bound) = bound
+            && bound < MIN_INHERITED_WORK_MS
+        {
+            return Err(format!(
+                "an inherited deadline would be {bound} ms and the parent has {} ms to lease ({CLEANUP_GRACE_MS} ms of its clock is kept for cleanup, so an inherited child needs at least {MIN_INHERITED_WORK_MS} ms); pass deadline_s up to {bound} for a shorter child",
+                left.unwrap_or(0)
             ));
         }
         let now = self.lease_now();
@@ -173,7 +212,7 @@ impl SubagentHost {
         })
     }
 
-    fn journal(&self, record: &LeaseRecord) -> Result<(), String> {
+    fn journal<T: yi_types::entry::CustomRecord>(&self, record: &T) -> Result<(), String> {
         let store =
             (self.options.store)().ok_or("the parent has no transcript to journal a lease on")?;
         yi_session::lock_session(&store)
@@ -261,12 +300,99 @@ impl SubagentHost {
         }
         let cancel = Draft::of(Kind::Cancel, reason);
         let mut reply = self.route_mail(PARENT_NAME, &name, &cancel)?;
-        let timer = self.grant.lock().ok().and_then(|grant| grant.timer.clone());
-        if let Some(timer) = timer {
-            timer(Duration::from_millis(grace_ms));
-        }
+        self.arm_timer(grace_ms);
         reply.insert("revoked".to_owned(), Value::String(name));
         reply.insert("grace_ms".to_owned(), Value::from(grace_ms));
+        Ok(reply)
+    }
+
+    pub fn extend(&self, target: &str, by_ms: u64) -> Result<Map<String, Value>, String> {
+        if by_ms == 0 {
+            return Err("rlm.extend requires a positive by_s".to_owned());
+        }
+        let now = self.lease_now();
+        let (key, previous, session) = {
+            let children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            let key = Self::key_of(&children, target)?;
+            let record = children.get(&key).ok_or("the child is gone")?;
+            if record.exit.is_some() {
+                return Err(format!(
+                    "child \"{target}\" has already ended; reap it instead"
+                ));
+            }
+            if record.remote {
+                return Err(format!(
+                    "child \"{target}\" runs on a remote host; rlm.extend is local only"
+                ));
+            }
+            if record.lease.revoked.is_some() {
+                return Err(format!(
+                    "child \"{target}\" is revoked and cannot be extended"
+                ));
+            }
+            if record.deadline_hit {
+                return Err(format!(
+                    "child \"{target}\" has already reached its deadline"
+                ));
+            }
+            if record.session.past_last_word() {
+                return Err(format!(
+                    "child \"{target}\" is writing its final answer and cannot be extended"
+                ));
+            }
+            let Some(previous) = record.lease.deadline_ms else {
+                return Err(format!("child \"{target}\" has no deadline to extend"));
+            };
+            if previous <= now {
+                return Err(format!(
+                    "child \"{target}\" has already reached its deadline"
+                ));
+            }
+            (key, previous, Arc::clone(&record.session))
+        };
+        let new_end = previous.saturating_add(by_ms);
+        if let Some(ends) = self.deadline() {
+            let left = ends.saturating_duration_since(Instant::now()).as_millis();
+            let left = u64::try_from(left).unwrap_or(u64::MAX);
+            let bound = now.saturating_add(left.saturating_sub(CLEANUP_GRACE_MS));
+            if new_end > bound {
+                return Err(format!(
+                    "rlm.extend asks for deadline {new_end} ms and the parent's bound is {bound} ms ({CLEANUP_GRACE_MS} ms of its clock is kept for cleanup); nothing is clamped, ask for less"
+                ));
+            }
+        }
+        let mut lease = {
+            let children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            children.get(&key).ok_or("the child is gone")?.lease.clone()
+        };
+        lease.deadline_ms = Some(new_end);
+        let extension = LeaseExtension {
+            lease: lease.clone(),
+            at: now,
+            previous_deadline_ms: previous,
+            deadline_ms: new_end,
+            by_ms,
+        };
+        self.journal(&extension)?;
+        session.extend_deadline(Duration::from_millis(by_ms))?;
+        if let Ok(mut children) = self.children.lock()
+            && let Some(record) = children.get_mut(&key)
+        {
+            record.lease = lease.clone();
+            children.touch(&key, crate::family::Cause::Held);
+        }
+        self.schedule_deadline(Some(new_end));
+        let mut reply = Map::new();
+        reply.insert("extended".to_owned(), Value::String(key));
+        reply.insert("previous_deadline_ms".to_owned(), Value::from(previous));
+        reply.insert("deadline_ms".to_owned(), Value::from(new_end));
+        reply.insert("by_ms".to_owned(), Value::from(by_ms));
         Ok(reply)
     }
 
@@ -294,6 +420,17 @@ impl SubagentHost {
                     grace.unwrap_or(yi_types::lease::DEFAULT_GRACE_MS),
                     &reason,
                 )
+            })
+        });
+        let host = Arc::clone(self);
+        registry.register("rlm.extend", move |payload| {
+            let target = payload.str_of("target").map(str::to_owned);
+            let by_ms = payload.u64_of("by_ms");
+            let host = Arc::clone(&host);
+            Box::pin(async move {
+                let target = target.ok_or("rlm.extend requires a target")?;
+                let by_ms = by_ms.ok_or("rlm.extend requires by_s")?;
+                host.extend(&target, by_ms)
             })
         });
     }
@@ -352,18 +489,30 @@ impl SubagentHost {
         if first && let Err(reason) = self.resume_revocations() {
             (self.options.notice)(&format!("[lease resume refused: {reason}]"), None);
         }
-        let due: Vec<String> = self
+        let (due, deadline_due): (Vec<String>, Vec<String>) = self
             .children
             .lock()
             .map(|children| {
-                children
-                    .iter()
-                    .filter(|(_, record)| {
-                        let revoked = record.lease.revoked.as_ref();
-                        record.exit.is_none() && revoked.is_some_and(|revoked| revoked.due() <= now)
-                    })
-                    .map(|(key, _)| key.clone())
-                    .collect()
+                let mut due = Vec::new();
+                let mut deadlines = Vec::new();
+                for (key, record) in children.iter() {
+                    if record.exit.is_some() {
+                        continue;
+                    }
+                    if let Some(revoked) = record.lease.revoked.as_ref() {
+                        if revoked.due() <= now {
+                            due.push(key.clone());
+                        }
+                        continue;
+                    }
+                    if record.deadline_hit {
+                        continue;
+                    }
+                    if record.lease.deadline_ms.is_some_and(|ends| ends <= now) {
+                        deadlines.push(key.clone());
+                    }
+                }
+                (due, deadlines)
             })
             .unwrap_or_default();
         let mut outcomes = Vec::new();
@@ -393,7 +542,27 @@ impl SubagentHost {
                 Err(reason) => self.leave_pending(&key, &reason),
             }
         }
+        for key in deadline_due {
+            self.hit_deadline(&key);
+        }
         repossessed
+    }
+
+    fn hit_deadline(&self, key: &str) {
+        if let Ok(mut children) = self.children.lock()
+            && let Some(record) = children.get_mut(key)
+            && record.exit.is_none()
+            && record.lease.revoked.is_none()
+            && !record.deadline_hit
+            && record
+                .lease
+                .deadline_ms
+                .is_some_and(|ends| ends <= self.lease_now())
+        {
+            record.deadline_hit = true;
+            record.session.stop();
+            children.touch(key, crate::family::Cause::Held);
+        }
     }
 
     /// Invariant: a stop, a settle or a record that failed leaves the child visible as

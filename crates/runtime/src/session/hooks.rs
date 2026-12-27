@@ -1,10 +1,11 @@
 //! The session's handle vocabulary: every closure the runtime hands a subsystem so it can
 //! steer, notice or read this session without holding it. The run loop stays out.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use yi_types::entry::Entry;
-use yi_types::message::{AgentMessage, Usage};
+use yi_types::message::{AgentMessage, Attribution, Usage};
 use yi_types::model::{Effort, Model};
 use yi_types::wire::SessionStats;
 
@@ -14,7 +15,7 @@ use super::{
     dispatch_ext, host_text, record_store_error, store_of,
 };
 
-pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats) + Send;
+pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats, Option<&Path>) + Send;
 
 pub(super) enum Choice {
     Restore(Model),
@@ -115,7 +116,7 @@ impl AgentSession {
     /// `fold` reads each store attached after this call (id, branch, totals) before a request.
     pub(crate) fn on_attach(
         &self,
-        fold: impl FnMut(&str, &[Entry], &SessionStats) + Send + 'static,
+        fold: impl FnMut(&str, &[Entry], &SessionStats, Option<&Path>) + Send + 'static,
     ) {
         let mut folds = self
             .on_attach
@@ -205,11 +206,12 @@ impl AgentSession {
         }
         let restored = self.model().clamp_effort(effort.unwrap_or(self.effort()));
         let _ = write_slot(&self.shared.effort, restored);
-        let (id, stats) = store_of(&self.shared).map_or_else(
-            || (String::new(), SessionStats::zero()),
+        let (id, stats, file) = store_of(&self.shared).map_or_else(
+            || (String::new(), SessionStats::zero(), None),
             |store| {
                 let session = yi_session::lock_session(&store);
-                (session.metadata().id.clone(), session.stats())
+                let file = session.file_path().cloned();
+                (session.metadata().id.clone(), session.stats(), file)
             },
         );
         let mut folds = self
@@ -217,7 +219,7 @@ impl AgentSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         for fold in folds.iter_mut() {
-            fold(&id, entries, &stats);
+            fold(&id, entries, &stats, file.as_deref());
         }
     }
 
@@ -268,6 +270,24 @@ impl AgentSession {
             || follow.lock().is_ok_and(|queue| queue.iter().any(held))
     }
 
+    /// Takes back the user's text-only steer `text` before any run reads it, so the queue does not
+    /// also deliver what the person is editing; a steer with a picture stays, the box cannot hold it.
+    pub fn unsteer(&self, text: &str) -> bool {
+        let Ok(mut queue) = self.shared.steer.lock() else {
+            return false;
+        };
+        let held = |queued: &Queued| {
+            queued.message.attribution() == Attribution::User
+                && !super::prompt::carries_image(&queued.message)
+                && super::prompt::prompt_text(&queued.message) == text
+        };
+        let Some(at) = queue.iter().position(held) else {
+            return false;
+        };
+        queue.remove(at);
+        true
+    }
+
     /// True from an [`Self::abort`] until the next run starts: what stops work between runs.
     pub(crate) fn abort_flag(&self) -> yi_tools::CancelFlag {
         let shared = Arc::clone(&self.shared);
@@ -285,6 +305,20 @@ impl AgentSession {
             _ => std::ops::ControlFlow::Continue(None),
         })
         .await;
+    }
+
+    /// Returns once the last run's end checkpoint and turn-end records are in the store.
+    pub async fn wait_settled(&self) {
+        super::until(&self.shared.idle, || match self.settling() {
+            true => std::ops::ControlFlow::Continue(None),
+            false => std::ops::ControlFlow::Break(()),
+        })
+        .await;
+    }
+
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        (self.shared.settling).load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn ext_hook(&self) -> ExtHook {
@@ -566,24 +600,10 @@ impl AgentSession {
         self.set_wall(wall);
     }
 
-    /// Hooks, sandbox and wall for a check this session runs.
-    pub(crate) fn checker(&self, cwd: &std::path::Path) -> crate::goal::Checker {
+    /// Sandbox and wall for a check this session runs.
+    pub(crate) fn checker(&self) -> crate::goal::Checker {
         let broker = self.permission.lock().ok().and_then(|slot| slot.clone());
-        crate::goal::Checker::new(self.claude_hooks(cwd), broker, self.wall())
-    }
-
-    pub(crate) fn claude_hooks(
-        &self,
-        cwd: &std::path::Path,
-    ) -> Option<Arc<crate::claude_hooks::Hooks>> {
-        let broker = self.permission.lock().ok().and_then(|slot| slot.clone());
-        match broker {
-            Some(broker) => broker.claude_hooks(),
-            None => self
-                .claude_hooks
-                .get_or_init(|| crate::claude_hooks::Hooks::load(cwd))
-                .clone(),
-        }
+        crate::goal::Checker::new(broker, self.wall())
     }
 
     /// Invariant: an idle queue holds inboxed notices and held follow-ups waiting for another
@@ -591,8 +611,7 @@ impl AgentSession {
     pub fn heartbeat_deliverer(&self) -> Arc<crate::schedule::DeliverFn> {
         let shared = Arc::clone(&self.shared);
         let compactor = self.compactor.clone();
-        let cwd = self.tool_cwd.lock().ok().and_then(|slot| slot.clone());
-        let checker = self.checker(cwd.as_deref().unwrap_or_else(|| std::path::Path::new(".")));
+        let checker = self.checker();
         let (hook, quiet) = (self.heartbeat_hook(), self.deliver_hook());
         Arc::new(move |job, firing| {
             let is_streaming = shared
@@ -606,7 +625,9 @@ impl AgentSession {
                 is_compacting: compactor.as_ref().is_some_and(|c| c.compacting()),
                 has_pending_session_work: is_streaming && queued,
             };
-            if crate::schedule::should_defer(job, &activity) {
+            // Paused and idle, the tick stays owed: its wake would wait in a queue already copied.
+            let paused = shared.paused.load(std::sync::atomic::Ordering::SeqCst);
+            if (paused && !is_streaming) || crate::schedule::should_defer(job, &activity) {
                 return Ok(crate::schedule::RunOutcome::Deferred);
             }
             let todos = shared
@@ -668,10 +689,17 @@ impl AgentSession {
         self.shared
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        yi_tools::jobs::registry().retire(self.shared.job_owner);
+        for report in yi_tools::jobs::registry().retire(self.shared.job_owner) {
+            let _settled_once = self.tasks().settle_job(&report);
+        }
         if let Some(lane) = self.lane() {
             let _kept = lane.release();
         }
+        let _the_shells_this_session_was_holding_will_never_report_their_own_end =
+            self.tasks().settle_open(
+                &yi_types::task::TaskKind::Shell,
+                yi_types::task::TaskOutcome::Killed,
+            );
         let Some(kernel) = self.kernel_service() else {
             return;
         };
@@ -822,6 +850,7 @@ mod tests {
             kernel_prewarm: false,
             mcp_read: None,
             sessions_dir: None,
+            compact: Default::default(),
             kernels: crate::fetch::KernelServiceMap::new(),
         }
     }
@@ -931,6 +960,51 @@ mod tests {
             [1, 2, 3],
             "a child's settled usage missed the parent"
         );
+        Ok(())
+    }
+
+    /// Dies with a clock copied at build: an extended worker's plan checks abstained at the old
+    /// end, and a copy stamped through the borrowed host moved the parent's clock instead.
+    #[test]
+    fn an_extension_reaches_the_plan_check_and_the_host_of_that_session_alone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _reactor = runtime.enter();
+        let dir = std::env::temp_dir().join(format!("yi-run-ends-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cwd"))?;
+        std::fs::create_dir_all(dir.join("home"))?;
+        let stream = Arc::new(crate::provider::ProviderStream::new(None));
+        let mut root = super::AgentSession::new(settle_test_config(), Arc::clone(&stream));
+        root.attach_store(store("root"))?;
+        let mut wired = wiring(&stream, &dir, None);
+        wired.deadline = Some(std::time::Duration::from_secs(1_000));
+        let host = crate::attach_runtime(&mut root, wired);
+        let spawn = |name: &str| -> Result<Arc<super::AgentSession>, Box<dyn std::error::Error>> {
+            let kwargs = serde_json::json!({"name": name, "role": "root", "deadline_s": 60});
+            let kwargs = kwargs.as_object().cloned().ok_or("kwargs")?;
+            let reply = host.spawn("hold".to_owned(), kwargs)?;
+            let id = reply["rlm_child_id"].as_str().ok_or("no child id")?;
+            let children = host.children.lock().map_err(|_| "poisoned")?;
+            Ok(Arc::clone(&children.get(id).ok_or("no child")?.session))
+        };
+        let (extended, sibling) = (spawn("extended")?, spawn("sibling")?);
+        let checks = |session: &super::AgentSession| {
+            let (engine, _) = session.plan_service()?.engine()?;
+            engine.verifier.deadline()
+        };
+        let before = (checks(&extended), checks(&sibling), host.deadline());
+        let by = std::time::Duration::from_secs(600);
+        host.extend("extended", 600_000)?;
+        let after = (checks(&extended), checks(&sibling), host.deadline());
+        let end = before.0.ok_or("the worker's plan check has no clock")?;
+        assert_eq!(after, (end.checked_add(by), before.1, before.2));
+        assert!(before.1.is_some() && before.2.is_some());
+        root.extend_deadline(by)?;
+        let moved = before.2.and_then(|end| end.checked_add(by));
+        assert_eq!((host.deadline(), checks(&root)), (moved, moved));
+        let _cleanup = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-//! Web app pane: the running app, live, with its browser bar.
+//! Browser pane: a page, the running app's or any address typed, live under its bar.
 
 pub mod bar;
 pub mod pane;

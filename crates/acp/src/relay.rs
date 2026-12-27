@@ -5,9 +5,23 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use yi_types::pairing_wire::{
+    JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_PURPOSE_PAIR, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST,
+    JOIN_ROLE_PEER, join_line,
+};
 
+mod keep;
 mod serve;
+pub(crate) use keep::keep;
+pub use keep::{answers, orphaned};
 pub use serve::{LIMITS, Limits, serve};
+
+/// Where a server waits for its paired devices, and where it keeps a relay of its own, if it does.
+#[derive(Clone)]
+pub struct Waits {
+    pub url: String,
+    pub listen: Option<String>,
+}
 
 /// Incident: a fresh host made from yi-host has no config, so the relay it dials is built in;
 /// the public name waits on the the infra repository deployment, and moving to it changes this line only.
@@ -32,8 +46,8 @@ pub enum Purpose {
 impl Role {
     fn word(self) -> &'static str {
         match self {
-            Self::Host => "host",
-            Self::Peer => "peer",
+            Self::Host => JOIN_ROLE_HOST,
+            Self::Peer => JOIN_ROLE_PEER,
         }
     }
 }
@@ -41,8 +55,8 @@ impl Role {
 impl Purpose {
     fn word(self) -> &'static str {
         match self {
-            Self::Pair => "pair",
-            Self::Connect => "connect",
+            Self::Pair => JOIN_PURPOSE_PAIR,
+            Self::Connect => JOIN_PURPOSE_CONNECT,
         }
     }
 }
@@ -81,7 +95,7 @@ pub async fn enter(
     id: &str,
     wait: Option<Duration>,
 ) -> Result<TcpStream, String> {
-    let line = format!("YI-RELAY 1 {} {} {id}\n", role.word(), purpose.word());
+    let line = join_line(role.word(), purpose.word(), id);
     stream
         .write_all(line.as_bytes())
         .await
@@ -92,8 +106,8 @@ pub async fn enter(
             .map_err(|_| format!("nobody joined at the relay within {} s", wait.as_secs()))??,
         None => read_line(&mut stream).await?,
     };
-    match answer.strip_prefix("refused ") {
-        _ if answer == "ok" => Ok(stream),
+    match answer.strip_prefix(JOIN_REFUSED_PREFIX) {
+        _ if answer == JOIN_OK => Ok(stream),
         Some(why) => Err(format!("the relay at {url} refused: {why}")),
         None => Err(format!("the relay at {url} answered `{answer}`")),
     }

@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"bring","method":"_yi/bring","params":{"do":"start","sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"bring","result":{"from":"main","into":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","active":true,"files":[{"path":"src/limit.rs","left":2}]}}
+{"jsonrpc":"2.0","id":"finish","method":"_yi/bring","params":{"do":"finish","sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"finish","result":{"from":"main","into":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","files":[],"said":"main is in yi/01a2a93e-7f37-736c-8fe7-18ba994295e4 now, 1 file settled."}}
+{"jsonrpc":"2.0","id":"stop","method":"_yi/bring","params":{"do":"stop","sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"stop","result":{"from":"main","into":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","active":true,"files":[],"said":"Stopped. git stopped part way. It left 1 file in /home/me/.yi/lanes/a72c8b49adbd0a60/0: 1.big. To take out only these: `git -C '/home/me/.yi/lanes/a72c8b49adbd0a60/0' --literal-pathspecs stash push --all --pathspec-from-file='/home/me/.yi/merges/fbf85e164a93b43d870030bf7ce6f00e260f0e109d585816ccd3a29f568d57c9.files' --pathspec-file-nul`. Your answers are kept."}}

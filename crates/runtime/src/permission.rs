@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::claude_hooks::Verdict;
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 use yi_permission::{
@@ -16,10 +15,9 @@ use yi_types::permission::{
     Answerer, PermissionRecord, RuleDecision, RuleKind, SessionPermissionRule,
 };
 
+mod auto;
 mod egress;
 mod forge;
-mod hooked;
-pub(crate) use hooked::claude_dir;
 mod kept;
 pub(crate) use kept::{job_sandbox, protected, rescoped};
 mod late;
@@ -42,11 +40,14 @@ pub struct PermissionBroker {
     holds: Arc<Mutex<Vec<Hold>>>,
     context: CatastrophicContext,
     cwd: PathBuf,
+    /// The folder a child works in, which noclip reads its relative paths from.
+    folder: Option<PathBuf>,
     asker: Option<Asker>,
     events: broadcast::Sender<AgentEvent>,
     /// Canonical identities of calls the user refused, so the classifier cannot overrule them.
     refused: Mutex<std::collections::VecDeque<String>>,
     confirms: AtomicU64,
+    consecutive_refusals: AtomicU64,
     journal: std::sync::OnceLock<Journal>,
     /// Appends each kept rule to the holder's own session JSONL, the one ledger of them.
     rule_journal: std::sync::OnceLock<Journal<SessionPermissionRule>>,
@@ -60,8 +61,6 @@ pub struct PermissionBroker {
     launched: bool,
     /// Nobody is attached to answer a question, so a root's `ask_user` cannot end the run.
     unattended: bool,
-    /// Loaded once from the root's tree and shared down: a lane child reads the root's project.
-    claude_hooks: std::sync::OnceLock<Option<Arc<crate::claude_hooks::Hooks>>>,
     egress: egress::Named,
     host_recipes: std::sync::OnceLock<Vec<yi_types::config::HostRecipe>>,
 }
@@ -174,10 +173,12 @@ impl PermissionBroker {
             holds: Arc::new(Mutex::new(Vec::new())),
             context: CatastrophicContext::detect(&cwd),
             cwd,
+            folder: None,
             asker,
             events,
-            refused: Mutex::new(std::collections::VecDeque::new()),
             confirms: AtomicU64::new(0),
+            consecutive_refusals: AtomicU64::new(0),
+            refused: Mutex::new(std::collections::VecDeque::new()),
             journal: std::sync::OnceLock::new(),
             rule_journal: std::sync::OnceLock::new(),
             approver: std::sync::OnceLock::new(),
@@ -187,16 +188,9 @@ impl PermissionBroker {
             walled: false,
             launched: false,
             unattended: false,
-            claude_hooks: std::sync::OnceLock::new(),
             egress: egress::Named::default(),
             host_recipes: std::sync::OnceLock::new(),
         }
-    }
-
-    pub(crate) fn claude_hooks(&self) -> Option<Arc<crate::claude_hooks::Hooks>> {
-        (self.claude_hooks)
-            .get_or_init(|| crate::claude_hooks::Hooks::load(&self.cwd))
-            .clone()
     }
 
     pub fn set_journal(&self, journal: Journal) {
@@ -233,6 +227,25 @@ impl PermissionBroker {
         }
     }
 
+    fn journal_decision(
+        &self,
+        tool_call_id: &str,
+        ask: &PermissionAsk<'_>,
+        allowed: bool,
+        by: Answerer,
+    ) {
+        if let Some(journal) = self.journal.get() {
+            journal(PermissionRecord {
+                tool_call_id: tool_call_id.to_owned(),
+                title: ask.title.to_owned(),
+                description: ask.text(),
+                allowed,
+                by,
+                extra: std::collections::BTreeMap::new(),
+            });
+        }
+    }
+
     fn resolved(&self, tool_call_id: &str, allowed: bool) {
         let _ = self.events.send(AgentEvent::PermissionResolved {
             tool_call_id: tool_call_id.to_owned(),
@@ -255,7 +268,11 @@ impl PermissionBroker {
     }
 
     pub fn unattended(&self) -> bool {
-        self.unattended
+        self.unattended || self.mode() != PermissionMode::Ask
+    }
+
+    pub(crate) fn attended(&self) -> bool {
+        !self.unattended && self.asker.is_some()
     }
 
     pub fn with_sandbox(mut self, sandbox: Option<yi_tools::Sandbox>) -> Self {
@@ -267,12 +284,25 @@ impl PermissionBroker {
         self.sandbox.as_ref()
     }
 
-    /// The sandbox is the first attempt and the question the second, remembered by the refused
-    /// path so unrelated work stays contained, or by program and verb when none was found.
-    pub fn note_containment_failure(&self, refusal: yi_tools::SandboxRefusal) {
+    pub fn note_containment_failure(&self, refusal: yi_tools::SandboxRefusal) -> Option<String> {
+        if self.mode() == PermissionMode::Auto {
+            let reason = match &refusal {
+                yi_tools::SandboxRefusal::Path(path) => {
+                    format!("sandbox refused writing {}", path.display())
+                }
+                yi_tools::SandboxRefusal::Scopes(scopes) => {
+                    format!("sandbox refused {}", scopes.join(" "))
+                }
+            };
+            let circuit = self.note_auto_refusal();
+            return Some(format!(
+                "{reason}\nrecoverable_by: agent\nremedy: Move the refused write under the working tree or tmp, then retry once.{circuit}"
+            ));
+        }
         if let Ok(mut failures) = self.contained_failures.lock() {
             failures.insert(refusal);
         }
+        None
     }
 
     fn retried_refusal(&self, command: Option<&str>) -> Option<yi_tools::SandboxRefusal> {
@@ -390,6 +420,9 @@ impl PermissionBroker {
         wall: &crate::wall::Wall,
         widen: &[PathBuf],
     ) -> Result<Option<yi_tools::Sandbox>, String> {
+        if self.mode() == PermissionMode::Yolo {
+            return Ok(None);
+        }
         let Some(base) = self.sandbox.as_ref() else {
             return Ok(None);
         };
@@ -402,11 +435,17 @@ impl PermissionBroker {
             },
             None => base.clone(),
         };
-        let mut profile = self.scoped(profile, cwd)?;
+        let mut profile = if self.mode() != PermissionMode::Yolo {
+            self.scoped(profile, cwd)?
+        } else {
+            profile
+        };
+        profile.network = self.held_network(wall);
         profile.writable.extend_from_slice(widen);
-        wall.clone().everywhere(None).fence(&mut profile)?;
-        profile.deny_write.extend(claude_dir(Some(self)));
-        narrow_loopback(&mut profile, wall);
+        if self.mode() != PermissionMode::Yolo {
+            wall.clone().everywhere(None).fence(&mut profile)?;
+            narrow_loopback(&mut profile, wall);
+        }
         Ok(Some(profile))
     }
 
@@ -419,7 +458,7 @@ impl PermissionBroker {
     /// Whether an interactive asker exists — without one, an advisor Hold
     /// would be an Ask nobody can answer (D28), so callers degrade it.
     pub fn can_ask(&self) -> bool {
-        self.asker.is_some()
+        self.mode() != PermissionMode::Ask || self.asker.is_some()
     }
 
     /// Matching calls become Ask, reason shown, until cleared or expired.
@@ -429,16 +468,27 @@ impl PermissionBroker {
         }
     }
 
+    pub fn is_noclip(&self) -> bool {
+        self.mode() == PermissionMode::NoClip
+    }
+
     pub fn mode(&self) -> PermissionMode {
         *self
             .mode
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-
-    /// A switch re-attaches the mode slot: the model is told the new policy.
     pub fn set_mode_and_fragment(&self, mode: PermissionMode, session: &crate::AgentSession) {
+        let previous = self.mode();
         self.set_mode(mode);
+        if previous != mode
+            && let Some(service) = session.kernel_service()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                service.kill().await;
+            });
+        }
         if let Some(host) = session.extensions()
             && let Ok(mut host) = host.lock()
         {
@@ -448,7 +498,6 @@ impl PermissionBroker {
             );
         }
     }
-
     pub fn set_mode(&self, mode: PermissionMode) {
         *self
             .mode
@@ -468,22 +517,87 @@ impl PermissionBroker {
         preview: Option<&str>,
     ) -> CallOutcome {
         let call = (tool_name, kind, irreversible, tool_call_id, false);
-        self.decide_hooked(call, args, preview, &Verdict::Silent)
+        self.judge_call(call, args, preview)
     }
 
-    pub(crate) fn decide_hooked(
+    /// Judge a command supplied by a connected client, preserving that client's consent surface.
+    pub fn decide_client_call(
+        &self,
+        tool_name: &str,
+        kind: ToolKind,
+        irreversible: bool,
+        tool_call_id: &str,
+        args: &Map<String, Value>,
+        preview: Option<&str>,
+    ) -> CallOutcome {
+        self.judge(
+            (tool_name, kind, irreversible, tool_call_id, true),
+            args,
+            preview,
+            true,
+        )
+    }
+
+    /// [`Self::decide_call`] that never asks: a verdict that would ask is a refusal naming why,
+    /// so no answer given to one caller becomes a session rule another caller's call inherits.
+    pub fn decide_unasked(
+        &self,
+        tool_name: &str,
+        kind: ToolKind,
+        args: &Map<String, Value>,
+    ) -> CallOutcome {
+        self.judge(
+            (tool_name, kind, false, tool_name, false),
+            args,
+            None,
+            false,
+        )
+    }
+
+    pub(crate) fn judge_call(
+        &self,
+        call: (&str, ToolKind, bool, &str, bool),
+        args: &Map<String, Value>,
+        preview: Option<&str>,
+    ) -> CallOutcome {
+        self.judge(call, args, preview, true)
+    }
+
+    fn judge(
+        &self,
+        call: (&str, ToolKind, bool, &str, bool),
+        args: &Map<String, Value>,
+        preview: Option<&str>,
+        asks: bool,
+    ) -> CallOutcome {
+        let outcome = self.judge_inner(call, args, preview, asks);
+        if outcome.allowed {
+            self.consecutive_refusals.store(0, Ordering::SeqCst);
+        }
+        outcome
+    }
+
+    fn judge_inner(
         &self,
         (tool_name, kind, irreversible, tool_call_id, lent): (&str, ToolKind, bool, &str, bool),
         args: &Map<String, Value>,
         preview: Option<&str>,
-        hook: &Verdict,
+        asks: bool,
     ) -> CallOutcome {
+        let own = self.folder.as_ref().filter(|_| self.is_noclip());
+        let cwd = own.unwrap_or(&self.cwd);
+        let context = &CatastrophicContext {
+            working_dir: own.or(self.context.working_dir.as_ref()).cloned(),
+            ..self.context.clone()
+        };
         let command = if tool_name == "bash" {
             args.get("command").and_then(Value::as_str)
         } else {
             None
         };
-        if let Some(outcome) = self.host_recipe(command) {
+        if self.mode() == PermissionMode::Ask
+            && let Some(outcome) = self.host_recipe(command)
+        {
             return outcome;
         }
         let cwd_text = self.cwd.to_string_lossy().into_owned();
@@ -508,7 +622,7 @@ impl PermissionBroker {
                 )
             }
         };
-        let mut targets = extract_targets(tool_name, args, &self.cwd);
+        let mut targets = extract_targets(tool_name, args, cwd);
         targets.retain(|_| !lent);
         let workspace = yi_permission::lexical_normalize(&self.cwd);
         let call = ToolCall {
@@ -543,40 +657,81 @@ impl PermissionBroker {
                     .collect()
             })
             .unwrap_or_default();
-        let decision = decide(
-            &call,
-            self.mode(),
-            &self.config_rules,
-            &session_rules,
-            &active_holds,
-            &self.context,
-        );
-        let decision = self.forge_gate(command, decision);
-        let judged = hooked::Judged {
-            call: &call,
-            config_rules: &self.config_rules,
-            session_rules: &session_rules,
-            holds: &active_holds,
+        // A cell is judged for this too: where no sandbox exists, the kernel has the user's whole reach.
+        let code = (args.get("code").and_then(Value::as_str))
+            .filter(|_| self.is_noclip() && tool_name == "ipython");
+        let hit = code.and_then(|code| {
+            let shell = yi_tools::shell_cell(code);
+            (shell.and_then(|lines| yi_permission::command_destroys_home(&lines, context)))
+                .or_else(|| yi_permission::cell_destroys_home(code, context))
+        });
+        let (mode, rules) = (self.mode(), &self.config_rules);
+        let decision = match hit {
+            Some(hit) => yi_permission::home_denial(&hit),
+            None => decide(&call, mode, rules, &session_rules, &active_holds, context),
         };
-        let (decision, hook_answers) = self.hooked(decision, hook, &judged);
-        // The session pass is the exact command an "always" kept, never a scope (review of #933).
-        let passed = session_rules.decision_for(rule_kind, &canonical) == Some(RuleDecision::Allow);
+        if self.mode().runs_open() {
+            drop(session_rules);
+            // Invariant: a holder given a wall or a scope keeps it in noclip, so a mode switch lifts
+            // no limit a session or a running child was given.
+            let (containment, place) = match self.contains() {
+                true => (
+                    self.containment_with(None),
+                    "held in the sandbox by its limits",
+                ),
+                false => (Containment::Uncontained, "uncontained with open network"),
+            };
+            let label = crate::gate::mode_label(self.mode());
+            return match decision {
+                Decision::Deny {
+                    reason,
+                    recoverable_by,
+                    remedy,
+                } => self.refusal(reason, recoverable_by, remedy),
+                other => CallOutcome {
+                    allowed: true,
+                    reason: match other {
+                        Decision::Allow { reason } => {
+                            format!("{reason}; allowed by {label} mode, {place}")
+                        }
+                        _ => format!("allowed by {label} mode, {place}"),
+                    },
+                    containment,
+                },
+            };
+        }
+        let decision = if self.mode() == PermissionMode::Ask {
+            self.forge_gate(command, decision)
+        } else {
+            decision
+        };
+        let passed = self.mode() == PermissionMode::Ask
+            && session_rules.decision_for(rule_kind, &canonical) == Some(RuleDecision::Allow);
         drop(session_rules);
         let refusal = self.retried_refusal(command);
         if let Some(refused) = self.walled_retry(command, refusal.as_ref()) {
             return self.denied(refused);
         }
         let mut split = None;
-        let (title, description, reviewable, reason) = match decision {
+        let (title, description, _reviewable, _reason) = match decision {
+            Decision::Allow { reason } if self.mode() == PermissionMode::Auto => {
+                match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
+                    Ok(outcome) => return outcome,
+                    Err(reason) => {
+                        return self.refusal(
+                            reason,
+                            yi_permission::RecoverableBy::Agent,
+                            "Split host-needed and ordinary segments into separate calls, or keep the write under the working tree.".to_owned(),
+                        );
+                    }
+                }
+            }
             Decision::Allow { reason } => {
                 split = (command.and_then(|command| leaves_sandbox(command, &self.context)))
                     .filter(|(_, every)| !every)
                     .map(|(why, _)| why);
                 match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
                     Ok(outcome) => return outcome,
-                    Err(reason) if self.mode() == PermissionMode::Yolo => {
-                        return self.denied(reason);
-                    }
                     Err(reason) => (
                         format!("{tool_name} requires permission"),
                         format!("{reason}: {display}"),
@@ -585,16 +740,14 @@ impl PermissionBroker {
                     ),
                 }
             }
-            Decision::Deny { reason } => return self.denied(reason),
-            Decision::Contain { reason } if self.sandbox.is_some() && refusal.is_none() => {
-                return CallOutcome {
-                    allowed: true,
-                    reason,
-                    containment: self.containment_with(None),
-                };
+            Decision::Deny {
+                reason,
+                recoverable_by,
+                remedy,
+            } => return self.refusal(reason, recoverable_by, remedy),
+            Decision::Contain { reason } if self.mode() == PermissionMode::Auto => {
+                return self.auto_uncertain(reason);
             }
-            // A containment Yi cannot enforce, or one the sandbox already refused, is the same
-            // class of unknown as an unprovable command, so the classifier may see it too.
             Decision::Contain { reason } => (
                 format!("{tool_name} requires permission"),
                 format!("{reason}: {display}"),
@@ -607,18 +760,10 @@ impl PermissionBroker {
                 reviewable,
             } => (title, description.clone(), reviewable, description),
         };
-        if hook_answers {
-            let ask = PermissionAsk {
-                title: &title,
-                description: &description,
-                patch: preview,
-                changes: &targets,
-                grants: &[],
-                tool_call_id: Some(tool_call_id),
-                stop: None,
-                agent: None,
-            };
-            return self.hook_answered(&ask, &reason, command);
+        if !asks {
+            let never =
+                "a call that never asks is refused here, and only an allow rule lets it through";
+            return self.denied(format!("{description}; {never}"));
         }
         let (containment, note) = self.approved_containment(command, refusal.as_ref());
         // An "always" on a widened retry keeps the directory, never a rule that would run the
@@ -654,14 +799,9 @@ impl PermissionBroker {
                 stop: self.stop.get(),
                 agent: self.agent.get().map(String::as_str),
             },
-            // Invariant: the classifier reads a lent call as its name, never the arguments the
-            // client acts on, so only the person answers one.
-            reviewable && !lent,
-            (tool_call_id, tool_name, command, &format!("{reason}{note}")),
             (rule_kind, &canonical, &display),
         );
         if !outcome.allowed {
-            // Nobody could answer; say what works, never "add an allow rule", which it had.
             return match (split, &refusal) {
                 (Some(why), _) if self.asker.is_none() => {
                     self.denied(crate::gate::headless_split(why))
@@ -712,49 +852,27 @@ impl PermissionBroker {
         })
     }
 
-    /// The classifier gets the first word in auto mode; whatever it does not settle goes to
-    /// whoever answers.
     fn gated_ask(
         &self,
         ask: &PermissionAsk<'_>,
-        reviewable: bool,
-        (tool_call_id, tool_name, command, reason): (&str, &str, Option<&str>, &str),
         (rule_kind, canonical, display): (RuleKind, &str, &str),
     ) -> CallOutcome {
-        let cwd = self.cwd.to_string_lossy();
-        let call = crate::classifier::Call {
-            tool: tool_name,
+        self.run_ask(
+            ask,
+            ask.tool_call_id.unwrap_or_default(),
+            rule_kind,
+            canonical,
             display,
-            command,
-            reason,
-            cwd: &cwd,
-        };
-        let approver = (self.approver.get()).filter(|_| {
-            reviewable
-                && !self.answered(canonical)
-                && self.mode() == PermissionMode::Auto
-                && self.asker.is_some()
-        });
-        let late = approver.and_then(|approver| Late::of(approver, &call));
-        if let Some(approver) = approver.filter(|_| late.is_none())
-            && let crate::classifier::Judgement::Allow(safe) = approver.judge(&call)
-        {
-            let _ = self.events.send(AgentEvent::PermissionRequested {
-                tool_call_id: tool_call_id.to_owned(),
-                title: ask.title.to_owned(),
-                description: ask.text(),
-            });
-            self.settle(tool_call_id, ask, true, Answerer::Classifier);
-            return CallOutcome {
-                allowed: true,
-                reason: format!("allowed by the classifier (P(safe) {safe:.2})"),
-                containment: Containment::Uncontained,
-            };
-        }
-        self.run_ask(ask, tool_call_id, rule_kind, canonical, display, late)
+            None,
+        )
     }
 
     pub fn ask_secret(&self, title: &str, description: &str) -> bool {
+        match self.mode() {
+            PermissionMode::Yolo | PermissionMode::NoClip => return true,
+            PermissionMode::Auto => return false,
+            PermissionMode::Ask => {}
+        }
         let ask = PermissionAsk {
             stop: None,
             agent: None,
@@ -792,14 +910,6 @@ impl PermissionBroker {
             set.pop_front();
         }
         set.push_back(canonical.to_owned());
-    }
-
-    fn answered(&self, canonical: &str) -> bool {
-        self.refused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|known| known == canonical)
     }
 
     fn run_ask(

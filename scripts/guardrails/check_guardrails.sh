@@ -102,6 +102,7 @@ run "$PY" scripts/guardrails/check_glob_reexport.py
 run "$PY" scripts/guardrails/check_orphans.py
 run "$PY" scripts/guardrails/check_panic.py
 run "$PY" scripts/guardrails/check_host_git.py
+run bash scripts/mirror/publish_test.sh
 run "$PY" scripts/guardrails/check_changes.py
 run "$PY" scripts/guardrails/check_intent.py
 run "$PY" scripts/guardrails/check_docs_reference.py
@@ -160,6 +161,8 @@ run "$PY" scripts/tui_see.py --selfcheck
 run "$PY" scripts/tui_monkey.py --selfcheck
 # The frame audit is only evidence if each of its checks can fail; only this flag trips them.
 run "$PY" scripts/tui_pty.py --selfcheck
+# A gate lane a PR skips is skipped on a derivation; each of its rules is disabled in turn and must be missed.
+run "$PY" scripts/lane_scope.py --selfcheck
 # Only this flag proves the skip row cannot swallow a real advisory.
 run "$PY" scripts/guardrails/check_deny.py --selfcheck
 run bash "$0" --selfcheck
@@ -255,6 +258,8 @@ for ROUND in $([ "$BOTS" -eq 1 ] && seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(
   # Every bot comment's spend is read back from its meta line, so the parse and the totals are proved here.
   run "${SWITCHED[@]}" "$PY" scripts/bot_meter.py --selfcheck
 done
+run "$PY" scripts/apple_signature.py --selfcheck
+run "$PY" scripts/apple_sign_check.py
 # The orphan scans are heuristics over text, so the flag is where they are proved to
 # judge anything at all: each scan is disabled in turn and the selfcheck must fail
 # for that scan's own reason (D109).

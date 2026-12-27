@@ -5,6 +5,7 @@ mod scenes;
 #[cfg(test)]
 mod tests;
 
+use crate::copy::plural;
 use std::collections::BTreeSet;
 
 use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
@@ -15,7 +16,7 @@ use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{CallId, ToolCall};
 use yd_core::tokens::Tokens;
 use yd_ui::code::view::Look;
-use yd_ui::grid_view::view::show_pane;
+use yd_ui::grid_view::view::{narrow, show_pane};
 use yd_ui::kit::bars::{header, lead};
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::states::status::{self, Status};
@@ -50,7 +51,7 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::long_cell,
         },
     ],
-    commands: &[],
+    commands: &[crate::starts::RUN_CODE_COMMAND],
     settings: &[],
     tabs: None,
     on_tab: None,
@@ -67,8 +68,8 @@ pub struct Notebook {
     full: BTreeSet<String>,
 }
 
-/// Under an `ipython` step of the thread's own conversation: the way to that cell here. A
-/// child's step is not one: its cells ran in the child's own kernel.
+/// Under an opened `ipython` step of the thread's own conversation: the way to that cell here.
+/// A child's step is not one: its cells ran in the child's own kernel.
 pub fn link(key: &str, tokens: &Tokens, thread: &Thread, call: &str) -> Option<El> {
     let found = thread
         .transcript
@@ -83,8 +84,9 @@ pub fn link(key: &str, tokens: &Tokens, thread: &Thread, call: &str) -> Option<E
         .color(colour(tokens.accent))
         .cursor(Cursor::Pointer)
         .label(words)
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &id));
-    Some(row().h(16.0).pl(19.0).center_y().child(link))
+        .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, &id));
+    let tall = yd_ui::theme::scale::line_hit(tokens).max(16.0);
+    Some(row().h(tall).pl(19.0).center_y().child(link))
 }
 
 /// Shows the window's IPython pane, opening one when it has none, scrolled to cell `call`.
@@ -144,11 +146,9 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
     let tokens = pane.tokens();
     let cells: Vec<&ToolCall> = thread.transcript.cells().collect();
     let title = thread.title.as_deref().unwrap_or("Untitled");
-    let count = match cells.len() {
-        1 => "1 cell".to_owned(),
-        n => format!("{n} cells"),
-    };
-    let count = text(count).font(LABEL).color(colour(tokens.dim));
+    let count = text(plural(cells.len(), "cell", "cells"))
+        .font(LABEL)
+        .color(colour(tokens.dim));
     let bar = header(tokens, vec![lead(tokens, title)], vec![count]);
     let linked = down(pane).map(|link| status::bar(pane, key, &link, &WORDS));
     let page = col()
@@ -162,6 +162,7 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
     }
     let book = pane.state::<Notebook>();
     let look = Look::of(tokens);
+    let window = pane.hub.model.grid.window_of(pane.pane);
     let drawn = cell::Drawn {
         key,
         pane: pane.pane,
@@ -173,6 +174,7 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
             .state::<crate::live_page::Page>()
             .map(|page| &page.screen),
         stamp: yd_ui::theme::look::stamp(tokens),
+        narrow: window.is_some_and(|window| narrow::of(pane.hub, window).is_some()),
     };
     let left_out = cells.len().saturating_sub(MAX_CELLS);
     let notice = (left_out > 0).then(|| {

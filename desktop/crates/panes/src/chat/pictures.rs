@@ -41,7 +41,7 @@ pub fn picture(folder: &str, src: &str) -> Option<Image> {
 
 pub fn pressable(folder: String) -> impl Fn(El, &ImageFrame<'_>) -> El {
     move |image, frame| match linked(&folder, frame.src) {
-        Some(path) => image.on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
+        Some(path) => image.on_press(move |win: &mut Win, tx: &mut rune::Tx| {
             super::messages::open_file(win, tx, &path)
         }),
         None => image,
@@ -65,7 +65,7 @@ pub fn returned(key: &str, call: &ToolCall) -> Vec<El> {
             (face
                 .cursor(Cursor::Pointer)
                 .label("Open the picture in the web pane"))
-            .on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
+            .on_press(move |win: &mut Win, tx: &mut rune::Tx| {
                 if let Ok(file) = yi_browser::page_file(&page) {
                     super::messages::open_file(win, tx, &file);
                 }

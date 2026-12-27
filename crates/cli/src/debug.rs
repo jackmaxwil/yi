@@ -99,8 +99,8 @@ fn info(args: &Args) -> i32 {
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let socket = shells::daemon_socket(args);
     let daemon = if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-        let sessions =
-            yi_acp::daemon::read_ledger(&socket).map_or(0, |ledger| ledger.sessions.len());
+        let sessions = yi_runtime::slash::read_daemon_ledger(&socket)
+            .map_or(0, |ledger| ledger.sessions.len());
         format!("listening, {sessions} sessions in the ledger")
     } else {
         "not running".to_owned()
@@ -192,6 +192,78 @@ fn show_config(args: &Args) -> i32 {
     0
 }
 
+/// What a session in this directory would put behind `text`, a loaded body cut to its first line.
+fn skill_notes(engine: &yi_runtime::rules::RuleEngine, text: &str) -> Vec<String> {
+    engine.rearm();
+    let notes = engine.observe_user(&yi_types::message::AgentMessage::user_input(
+        yi_types::message::UserContent::Text(text.to_owned()),
+        0,
+    ));
+    let first = |note: &yi_types::message::AgentMessage| match note {
+        yi_types::message::AgentMessage::Custom {
+            content: yi_types::message::UserContent::Text(text),
+            ..
+        } => text.lines().next().map(str::to_owned),
+        _ => None,
+    };
+    notes.iter().filter_map(first).collect()
+}
+
+fn route_skills(args: &Args, cwd: &Path, home: &Path) -> Option<i32> {
+    let rest = args.prompt.trim_start_matches("skills").trim_start();
+    let query = rest.strip_prefix("--match").map(str::trim);
+    let replay = rest.strip_prefix("--replay").map(str::trim);
+    if query.is_none() && replay.is_none() {
+        return None;
+    }
+    let rules = yi_runtime::rules::discover_armed(cwd, home).rules;
+    let engine = yi_runtime::rules::RuleEngine::new_with_skills(rules, cwd, home, Vec::new());
+    if let Some(query) = query {
+        let notes = skill_notes(&engine, query);
+        match (args.json, notes.is_empty()) {
+            (true, _) => println!("{}", json!({"match": query, "notes": notes})),
+            (false, true) => println!("silent"),
+            (false, false) => println!("{}", notes.join("\n")),
+        }
+        return Some(0);
+    }
+    let raw = match std::fs::read_to_string(replay?) {
+        Ok(raw) => raw,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Some(1);
+        }
+    };
+    let text_of = |line: &str| {
+        let row = serde_json::from_str::<Value>(line).ok();
+        let text = row.and_then(|row| row.get("text").and_then(Value::as_str).map(str::to_owned));
+        text.unwrap_or_else(|| line.to_owned())
+    };
+    let lines = raw.lines().filter(|line| !line.trim().is_empty());
+    let messages: std::collections::BTreeSet<String> = lines.map(text_of).collect();
+    let mut counts = BTreeMap::from([("load", 0_usize), ("silent", 0), ("suggest", 0)]);
+    let mut rows = Vec::new();
+    for text in &messages {
+        let notes = skill_notes(&engine, text);
+        let decision = match notes.first() {
+            None => "silent",
+            Some(note) if note.starts_with("Loaded skill:") => "load",
+            Some(_) => "suggest",
+        };
+        if let Some(count) = counts.get_mut(decision) {
+            *count = count.saturating_add(1);
+        }
+        if !notes.is_empty() {
+            rows.push(json!({"text": text, "notes": notes}));
+        }
+    }
+    println!(
+        "{}",
+        json!({"messages": messages.len(), "decisions": counts, "rows": rows})
+    );
+    Some(0)
+}
+
 fn skills(args: &Args) -> i32 {
     let (cwd, home) = (effective_cwd(args), home());
     let named = crate::config()
@@ -199,7 +271,11 @@ fn skills(args: &Args) -> i32 {
         .as_ref()
         .and_then(|skills| skills.global.clone())
         .unwrap_or_default();
+    if let Some(code) = route_skills(args, &cwd, home) {
+        return code;
+    }
     let (global, project) = yi_runtime::skills::discover_split(&cwd, home);
+
     let shown =
         |skill: &yi_runtime::skills::Skill| match yi_runtime::ext::listed(skill, home, &named) {
             true => "listed",

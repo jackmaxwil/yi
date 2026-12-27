@@ -318,7 +318,7 @@ pub fn attach_configured(
 pub fn attach(session: &AgentSession, alarm: SpendAlarm) {
     let alarm = Arc::new(Mutex::new(alarm));
     let resumed = Arc::clone(&alarm);
-    session.on_attach(move |id, _, stats| {
+    session.on_attach(move |id, _, stats, _| {
         let mut alarm = resumed.lock().unwrap_or_else(PoisonError::into_inner);
         alarm.seed(id, stats);
     });

@@ -22,6 +22,7 @@ Type `/` in a chat to open the list, Tab to fill the highlighted command and Ent
 | `/permissions` | show the permission mode |
 | `/compact` | compact the session |
 | `/sessions` | list sessions |
+| `/pin` | pin or unpin this session atop every list |
 | `/lanes` | show the lanes |
 | `/land` | land the lane |
 | `/discard` | discard the lane |
@@ -32,4 +33,8 @@ Type `/` in a chat to open the list, Tab to fill the highlighted command and Ent
 | `/learn` | read a skill |
 | `/queue` | run a message after this turn |
 | `/quota` | show subscription quota and when it resets |
+| `/recap` | say where the work stands and what comes next |
+| `/host` | list machines boxes can start on, or pick one |
+| `/update` | install the latest release and restart onto it |
+| `/reload` | load this session, project or all of Yi again |
 | `/local` | install, start, stop or remove a local inference engine |

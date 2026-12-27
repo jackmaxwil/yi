@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 miniz_oxide = { workspace = true }
+png = { workspace = true }
 yi-types = { workspace = true }
 yi-runtime = { workspace = true }
 yi-orb = { workspace = true }

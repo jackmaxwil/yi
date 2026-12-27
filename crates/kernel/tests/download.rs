@@ -39,7 +39,9 @@ fn serve(chunks: usize, gap: Duration) -> Result<String, Box<dyn std::error::Err
 #[test]
 fn a_body_that_keeps_arriving_outlives_the_stall_timeout() -> TestResult {
     let url = serve(8, Duration::from_millis(150))?;
-    let agent = agent_with(Duration::from_millis(500)).build();
+    let agent = agent_with(Duration::from_millis(500))
+        .try_proxy_from_env(false)
+        .build();
     assert_eq!(download(&agent, &url)?.len(), 8);
     Ok(())
 }
@@ -47,7 +49,9 @@ fn a_body_that_keeps_arriving_outlives_the_stall_timeout() -> TestResult {
 #[test]
 fn a_stalled_body_names_the_stall_and_the_remedy() -> TestResult {
     let url = serve(0, Duration::from_secs(5))?;
-    let agent = agent_with(Duration::from_millis(300)).build();
+    let agent = agent_with(Duration::from_millis(300))
+        .try_proxy_from_env(false)
+        .build();
     let Err(error) = download(&agent, &url) else {
         return Err("a stalled body was accepted".into());
     };
@@ -55,5 +59,33 @@ fn a_stalled_body_names_the_stall_and_the_remedy() -> TestResult {
         error.contains("no bytes arrived") && error.contains("faster link"),
         "{error}"
     );
+    Ok(())
+}
+
+#[test]
+fn an_archive_download_uses_the_environment_proxy() -> TestResult {
+    if std::env::var_os("TARBALL_PROXY_CHILD").is_some() {
+        let agent = agent_with(Duration::from_secs(1)).build();
+        assert_eq!(download(&agent, "http://archive.invalid/pin.zip")?, b"x");
+        return Ok(());
+    }
+    let proxy = serve(1, Duration::ZERO)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the proxy environment belongs to the spawned test process"
+    )]
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "an_archive_download_uses_the_environment_proxy"])
+        .env("TARBALL_PROXY_CHILD", "1")
+        .env("HTTP_PROXY", proxy.trim_end_matches("/pin.zip"))
+        .env_remove("http_proxy")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .status()?;
+    assert!(status.success(), "tarball download ignored HTTP_PROXY");
     Ok(())
 }

@@ -755,7 +755,11 @@ pub async fn run_loop<S: StreamFn>(
             if let Some(should_stop) = &config.should_stop_after_turn
                 && should_stop(&snapshot)
             {
-                let word = config.last_word.as_ref().filter(|_| has_more_tool_calls);
+                let forced = config.last_word_due.as_ref().is_some_and(|due| due());
+                let word = config
+                    .last_word
+                    .as_ref()
+                    .filter(|_| has_more_tool_calls || forced);
                 if let Some(word) = word
                     .filter(|_| !last_word_said)
                     .and_then(|word| word(&snapshot))

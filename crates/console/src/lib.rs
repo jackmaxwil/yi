@@ -9,6 +9,10 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+#[cfg(test)]
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
+mod draft;
 mod editor_model;
 mod editor_view;
 pub mod files;
@@ -19,17 +23,23 @@ pub mod kitty;
 pub mod layout;
 pub mod menu;
 pub mod model;
+mod names;
 pub mod notify;
 pub mod palette;
 pub mod panes;
+mod past_view;
 pub mod placed;
 mod primes;
 pub mod pty;
 pub mod render;
+pub mod search_view;
 pub mod select;
 pub mod settings;
+mod settle;
 pub mod sidebar;
+pub mod sound;
 mod start;
+mod steps;
 mod title;
 
 use std::io::Stdout;
@@ -59,24 +69,49 @@ pub use title::{TitleOptions, UnknownScene};
 use title::{title_playing, title_tick, title_wake, window_title};
 
 pub struct ConsoleOptions {
-    pub socket: PathBuf,
+    pub link: client::Dial,
+    pub version: String,
+    /// The command that updates the daemon's machine, for a refusal that names it.
+    pub update_daemon: String,
     pub root: String,
     pub autostart: bool,
     pub auto_side: bool,
     pub auto_watch: bool,
+    pub sound: bool,
     pub title: Option<TitleOptions>,
     pub open_apps: Vec<String>,
     pub sidebar: crate::model::SidebarMode,
     pub project_order: Vec<String>,
     pub pace: u16,
     pub follow: yi_types::config::FollowMode,
+    pub subagent_linger: std::time::Duration,
     pub browser: Option<PathBuf>,
     pub engine: yi_types::config::BrowserEngine,
     pub chrome_pin: Option<crate::browser::Pinned>,
     pub home: Option<String>,
+    pub remote: Option<crate::model::RemoteHome>,
     pub theme: Option<yi_types::config::ThemeConfig>,
     pub assist: Option<(yi_tui::assist::AssistSettings, PathBuf)>,
+    pub mode: Option<String>,
     pub ensure_daemon: Option<client::RespawnDaemon>,
+    pub restart: Option<Restart>,
+}
+
+/// Asked at each connect: `Some(Ok)` when this console's own installed file was replaced by
+/// one that starts, so it quits for its caller to run that file; `Some(Err)` says why not.
+pub type Restart = std::sync::Arc<dyn Fn() -> Option<Result<(), String>> + Send + Sync>;
+
+/// Invariant: asked once per connect, so a console restarts only with its server back to resume
+/// its panes on; a reconnect inside one drain still counts.
+fn restart_due(app: &mut App, connected: bool, restart: Option<&Restart>) -> bool {
+    match restart.filter(|_| connected).and_then(|check| check()) {
+        Some(Ok(())) => true,
+        Some(Err(why)) => {
+            app.note(&why);
+            false
+        }
+        None => false,
+    }
 }
 
 pub struct DriveOptions {
@@ -96,6 +131,21 @@ pub enum ConsoleStep {
     Mouse(MouseKind, u16, u16),
     Cmd(yi_tui::keymap::SingleKey),
     Paste(String),
+}
+
+/// What a terminal sends for `step`; `None` for one that types nothing or many keys.
+pub fn input_event(step: &ConsoleStep) -> Option<CtEvent> {
+    Some(match step {
+        ConsoleStep::Mouse(kind, x, y) => CtEvent::Mouse(mouse_event(*kind, *x, *y)),
+        ConsoleStep::Tui(Step::Key(key)) => CtEvent::Key(key_event(key)),
+        ConsoleStep::Cmd(key) => {
+            let mut event = key_event(key);
+            event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
+            CtEvent::Key(event)
+        }
+        ConsoleStep::Paste(text) => CtEvent::Paste(text.clone()),
+        ConsoleStep::Tui(_) => return None,
+    })
 }
 
 /// The drive harness speaks crossterm, so a script runs the same button mapping a terminal does.
@@ -223,11 +273,17 @@ fn tick(
 /// The idle tick: request deadlines, the list poll and animations advance at least this often.
 const IDLE_POLL: Duration = Duration::from_millis(50);
 
-fn drain(app: &mut App, outbound: &Outbound, events: &std::sync::mpsc::Receiver<ClientEvent>) {
+/// Whether a connect was among the events.
+fn drain(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+) -> bool {
     let mut span = yi_types::trace::span("console.drain");
-    let mut count = 0_u64;
+    let (mut count, mut connected) = (0_u64, false);
     while let Ok(event) = events.try_recv() {
         count = count.saturating_add(1);
+        connected |= matches!(event, ClientEvent::Connected);
         app.reduce_client(outbound, event);
     }
     span.set("events", count);
@@ -235,6 +291,7 @@ fn drain(app: &mut App, outbound: &Outbound, events: &std::sync::mpsc::Receiver<
     app.tick(outbound);
     app.settle_theme_preview();
     title_tick(app);
+    connected
 }
 
 fn draw<B: Backend>(
@@ -291,7 +348,7 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     yi_tui::highlight::prewarm();
     let (event_tx, events) = client::events();
     let (outbound, threads) = client::spawn_restarting(
-        options.socket.clone(),
+        options.link.clone(),
         event_tx.clone(),
         options.ensure_daemon.clone(),
     );
@@ -339,11 +396,23 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     let stop_input = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let input = client::spawn_input(event_tx, std::sync::Arc::clone(&stop_input));
     drop(setup);
-    let code = run_interactive(&mut app, &mut terminal, &events, &outbound, control);
+    let restart = options.restart.as_ref();
+    let code = run_interactive(
+        &mut app,
+        &mut terminal,
+        &events,
+        &outbound,
+        control,
+        restart,
+    );
     stop_input.store(true, std::sync::atomic::Ordering::SeqCst);
     restore_terminal();
     let _ = input.join();
+    let kept = app.kept_line();
     teardown(&mut app, &outbound, events, threads);
+    if let Some(kept) = kept {
+        println!("{kept}");
+    }
     code
 }
 
@@ -353,11 +422,18 @@ fn run_interactive(
     events: &std::sync::mpsc::Receiver<ClientEvent>,
     outbound: &Outbound,
     mut control: Option<Control>,
+    restart: Option<&Restart>,
 ) -> i32 {
     let mut orb_owners = std::collections::HashMap::new();
     let mut scheduler = yi_tui::frame::FrameScheduler::default();
+    let mut connected = false;
     while !app.state.quit {
-        drain(app, outbound, events);
+        connected |= drain(app, outbound, events);
+        // Invariant: a restart drops what is typed, so it waits for the host to keep it.
+        let safe = connected && !app.owes_drafts();
+        if safe && restart_due(app, std::mem::take(&mut connected), restart) {
+            return 0;
+        }
         if app.dirty {
             scheduler.request();
         }
@@ -367,6 +443,7 @@ fn run_interactive(
             .min(chat_wake(app))
             .min(app.avatars.wake().unwrap_or(IDLE_POLL))
             .min(title_wake(app).unwrap_or(IDLE_POLL))
+            .min(app.state.name_wake(app.clock.now()).unwrap_or(IDLE_POLL))
             .min(
                 control
                     .as_ref()
@@ -378,11 +455,14 @@ fn run_interactive(
                 eprintln!("error: input: {error}");
                 return 1;
             }
-            Ok(event) => app.reduce_client(outbound, event),
+            Ok(event) => {
+                connected |= matches!(event, ClientEvent::Connected);
+                app.reduce_client(outbound, event);
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return 1,
         }
-        drain(app, outbound, events);
+        connected |= drain(app, outbound, events);
         if yi_tui::drive::serve(&mut control, |step, at| {
             timing_step(app, outbound, events, step, at)
         }) {
@@ -393,7 +473,8 @@ fn run_interactive(
         }
         let mut out = std::io::stdout();
         app.flush_osc(&mut out);
-        if step_frame(app, terminal, &mut scheduler, &mut orb_owners, &mut out).is_err() {
+        let owners = &mut orb_owners;
+        if step_frame(app, terminal, &mut scheduler, owners, &mut out, sound::ping).is_err() {
             return 1;
         }
     }
@@ -408,7 +489,11 @@ fn step_frame<B: Backend>(
     scheduler: &mut yi_tui::frame::FrameScheduler,
     orb_owners: &mut crate::app::ids::Owners,
     out: &mut impl std::io::Write,
+    chime: impl FnOnce(),
 ) -> std::io::Result<()> {
+    if std::mem::take(&mut app.chime.due) {
+        chime();
+    }
     if scheduler.should_draw(Instant::now()) {
         let start = Instant::now();
         let theme = app.theme;
@@ -485,7 +570,9 @@ fn chat_wake(app: &App) -> Duration {
                 let orb =
                     (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
                 let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
-                    .min(chat.app.suggest_wake());
+                    .min(chat.app.suggest_wake())
+                    .min(chat.app.recap_wake())
+                    .min(chat.app.expiry_wake());
                 Some(wake.min(orb.unwrap_or(Duration::MAX)))
             }
             _ => None,
@@ -526,6 +613,7 @@ fn place_chat_orbs(app: &mut App, out: &mut impl std::io::Write) {
         };
         if shown.contains(id) {
             yi_tui::orb::tick(&mut chat.app, out, &mut chat.orb, Some(*id) == focused);
+            yi_tui::picture::tick(&mut chat.app, out);
             yi_tui::question::tick(&chat.app, out, &mut chat.card);
         } else {
             chat.orb.hide(out);
@@ -614,6 +702,7 @@ fn teardown(
     threads: client::ClientThreads,
 ) {
     app.cancel_asks(outbound);
+    app.flush_drafts(outbound);
     outbound.shutdown();
     drop(events);
     join_with_deadline(threads);
@@ -638,12 +727,40 @@ fn drive_idle(app: &App) -> bool {
         || app.state.link == Link::Connecting
 }
 
+/// Invariant: a script waits up to 2 s for the daemon's hello and first session list.
+fn settle_opening(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && (app.state.link == Link::Connecting || !app.pending.is_empty())
+    {
+        drain_headless(app, outbound, events, restart);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn drain_headless(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let connected = drain(app, outbound, events);
+    if restart_due(app, connected, restart) {
+        eprintln!("console: this program's file was replaced; a headless console carries on");
+    }
+}
+
 /// The same loop over an in-memory screen, driven by a script (the
 /// .ruler/085-tui.md drive contract for this crate).
 pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let theme = Theme::new(ColorTier::Ansi16, true).carded(options.theme.as_ref());
     let (event_tx, events) = client::events();
-    let (outbound, threads) = client::spawn(options.socket.clone(), event_tx.clone());
+    let (outbound, threads) =
+        client::spawn_restarting(options.link.clone(), event_tx.clone(), None);
     let mut app = App::new(options.root.clone(), theme);
     app.wake = Some(event_tx);
     if drive
@@ -683,13 +800,15 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let deadline = Deadline::new(drive.deadline_secs);
     let (mut exit_code, mut type_ms, mut pending_snap) = (0, 0, None);
 
+    let restart = options.restart.as_ref();
+    settle_opening(&mut app, &outbound, &events, restart);
     while !app.state.quit {
         if deadline.passed() {
             deadline.report();
             exit_code = 1;
             break;
         }
-        drain(&mut app, &outbound, &events);
+        drain_headless(&mut app, &outbound, &events, restart);
 
         let step = match current.take() {
             Some(pending) => pending,
@@ -699,20 +818,18 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             },
         };
         match step {
-            (ConsoleStep::Mouse(kind, x, y), _) => {
-                app.handle_event(&outbound, CtEvent::Mouse(mouse_event(kind, x, y)));
+            (
+                step @ (ConsoleStep::Mouse(..)
+                | ConsoleStep::Cmd(_)
+                | ConsoleStep::Paste(_)
+                | ConsoleStep::Tui(Step::Key(_))),
+                _,
+            ) => {
+                if let Some(event) = input_event(&step) {
+                    app.handle_event(&outbound, event);
+                }
             }
-            (ConsoleStep::Tui(Step::Key(key)), _) => {
-                app.handle_event(&outbound, CtEvent::Key(key_event(&key)));
-            }
-            (ConsoleStep::Cmd(key), _) => {
-                let mut event = key_event(&key);
-                event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
-                app.handle_event(&outbound, CtEvent::Key(event));
-            }
-            (ConsoleStep::Paste(text), _) => {
-                app.handle_event(&outbound, CtEvent::Paste(text.clone()));
-            }
+            (ConsoleStep::Tui(Step::Click(..)), _) => {}
             (ConsoleStep::Tui(Step::TypeMs(ms)), _) => type_ms = ms,
             (ConsoleStep::Tui(Step::Snap(name)), _) => pending_snap = Some(name),
             (ConsoleStep::Tui(Step::Tick(ms)), _) => tick(&mut app, &outbound, &events, ms),
@@ -787,8 +904,11 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
 
 fn configure(app: &mut App, options: &ConsoleOptions) {
     app.autostart = options.autostart;
+    app.version.clone_from(&options.version);
+    app.update_daemon.clone_from(&options.update_daemon);
     app.state.auto_side = options.auto_side;
     app.state.auto_watch = options.auto_watch;
+    app.state.sound = options.sound;
     app.state.title_start = app.clock.now();
     app.state.title = options
         .title
@@ -799,14 +919,17 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.side.order = options.project_order.clone();
     app.state.chat_pace = options.pace;
     app.state.chat_follow = options.follow;
+    app.state.chat_subagent_linger = options.subagent_linger;
     app.state.chat_assist = options.assist.clone();
     app.state.follow_fallback = options.follow;
     app.state.home.clone_from(&options.home);
+    app.state.remote.clone_from(&options.remote);
     app.state.chrome = crate::browser::Chrome::new(
         options.engine,
         options.browser.clone(),
         options.chrome_pin.clone(),
     );
+    app.launch_mode.clone_from(&options.mode);
 }
 
 /// What the console wrote outside the grid (clipboard, title), kept beside the frames; the
@@ -868,6 +991,29 @@ mod tests {
                 ..crate::model::NbCell::default()
             }],
         );
+    }
+
+    /// Dies with a chime asked for and never played, or played again on the next frame.
+    #[test]
+    fn a_due_chime_plays_once_with_the_frame() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _theme, mut terminal) = notebook_app("iVBORw0KGgo=")?;
+        let mut scheduler = yi_tui::frame::FrameScheduler::default();
+        let mut owners = crate::app::ids::Owners::default();
+        let mut played = 0;
+        for due in [false, true, false] {
+            app.chime.due |= due;
+            let out = &mut Vec::new();
+            step_frame(
+                &mut app,
+                &mut terminal,
+                &mut scheduler,
+                &mut owners,
+                out,
+                || played += 1,
+            )?;
+        }
+        assert_eq!(played, 1);
+        Ok(())
     }
 
     /// Incident: a same-size resize now draws a clear, which takes the kitty image with it,
@@ -1096,7 +1242,7 @@ mod tests {
             3 + caps,
             "gear, closers, dock and key caps"
         );
-        assert!(out.contains("s=32,v=48,a=t,i=8000"), "{out:?}");
+        assert!(out.contains("a=t,i=8000"), "{out:?}");
         assert!(out.contains("a=p,i=8000,p=1,q=2,C=1,c=4,r=3"), "{out:?}");
         let hits = app.hits.as_ref();
         let gear = hits.and_then(|hits| hits.gear).ok_or("no gear")?;

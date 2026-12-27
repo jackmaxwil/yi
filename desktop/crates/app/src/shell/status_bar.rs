@@ -17,7 +17,7 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::theme::scale::LINE_BAR;
 use yd_ui::win::{Hub, Win};
 
-use crate::shell::view::{current, project, repo, roots};
+use crate::shell::view::{changed, current, project, repo, roots};
 
 pub const HEIGHT: f32 = 17.0;
 
@@ -133,10 +133,15 @@ fn left(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
             facts.push(format!("↑{ahead} ↓{behind}"));
         }
         facts.extend(repo.words("commit").map(str::to_owned));
+        // Changed paths are reported for the feed's own repository, row `repo`, alone.
+        let dirty = Some(changed(model)).filter(|n| *n > 0 && repo.id.as_str() == "repo");
         out.push(
             item("branch")
                 .child(glyph(&BRANCH, 10.0, tokens.dim))
                 .child(words(branch, tokens.dim))
+                .children(
+                    dirty.map(|n| words(format!("+{n}"), tokens.warn).key("shell.status.dirty")),
+                )
                 .child(words(facts.join(" · "), tokens.faint)),
         );
     }
@@ -177,6 +182,10 @@ fn left(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
         let cost = format!("${:.2}", thread.cost());
         out.push(item("cost").child(text(cost).font(NUMBERS).color(colour(tokens.dim))));
     }
+    if let Some(share) = thread.cached() {
+        let said = format!("{share}% cached");
+        out.push(item("cache").child(text(said).font(NUMBERS).color(colour(tokens.faint))));
+    }
     if let Some(turn) = turn(model, thread) {
         out.push(item("turn").child(words(turn, tokens.faint)));
     }
@@ -193,9 +202,23 @@ fn differs(server: &str) -> Option<String> {
     (server != own).then(|| format!("yi {server} ≠ Desktop {own}"))
 }
 
+/// The file whose words held back a quit; asked again, the app goes without them.
+#[derive(Default)]
+pub struct Unkept(pub Option<(String, u64)>);
+
+/// What held back a quit, until the words are kept.
+fn held(hub: &Hub) -> Option<String> {
+    let (path, _) = hub.panes.get::<Unkept>(None)?.0.as_ref()?;
+    let mut owed = hub.model.wire.drafts.owed();
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let said = || format!("What you typed in {file} is not kept yet. Quit again to lose it.");
+    owed.any(|(id, _)| id.path == *path).then(said)
+}
+
 fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
     let wire = &hub.model.wire;
     let mut out = Vec::new();
+    out.extend(held(hub).map(|said| item("unkept").child(words(said, tokens.warn))));
     let need = needs_you(wire);
     if need > 0 {
         out.push(

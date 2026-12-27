@@ -4,9 +4,17 @@ use std::error::Error;
 
 use serde_json::Value;
 use yi_types::acp_method::{
-    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpRewindResult,
-    AcpRewriteResult, AcpSessionList, AcpSettingsResult, AcpTextResult, AcpTodoResult,
-    AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
+    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpReadParams,
+    AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
+    AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
+};
+use yi_types::draft::{DraftParams, DraftResult};
+use yi_types::edits::{EditsParams, EditsResult};
+use yi_types::history::{HistoryParams, HistoryResult, HistoryRow};
+use yi_types::lane::{MergeParams, MergeResult};
+use yi_types::search::{SearchParams, SearchResult};
+use yi_types::settle::{
+    BringParams, BringResult, SettleAsk, SettleParams, SettleResult, WHOLE, left, place, text_of,
 };
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
@@ -26,7 +34,13 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 9] = [
+    let typed: [(&str, Through); 15] = [
+        ("draft-v1.jsonl", through::<DraftResult>),
+        ("settle-v1.jsonl", through::<SettleResult>),
+        ("bring-v1.jsonl", through::<BringResult>),
+        ("search-v1.jsonl", through::<SearchResult>),
+        ("edits-v1.jsonl", through::<EditsResult>),
+        ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
         ("child-answer-v1.jsonl", through::<AcpTextResult>),
@@ -38,7 +52,181 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 14);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 42);
+    Ok(())
+}
+
+/// Dies with a `_yi/read` key renamed: a client builds [`AcpReadParams`], and the worker reads
+/// `address`, `offset` and `limit` by those names; a refused request's -1 no client can write.
+#[test]
+fn a_recorded_read_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let text = std::fs::read_to_string(dir.join("read-v1.jsonl"))?;
+    let lines: Vec<&str> = text.lines().collect();
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        if serde_json::from_str::<Value>(reply)?
+            .get("result")
+            .is_none()
+        {
+            continue;
+        }
+        let params = serde_json::from_str::<Value>(request)?["params"].clone();
+        let typed: AcpReadParams = serde_json::from_value(params.clone())?;
+        assert!(typed.extra.is_empty(), "a key no field names: {params}");
+        assert_eq!(serde_json::to_value(typed)?, params);
+    }
+    Ok(())
+}
+
+/// Dies with a `_yi/draft` ask renamed or a hash moved to another key: an app of one version types
+/// into a host of another by these names.
+#[test]
+fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    for line in std::fs::read_to_string(dir.join("draft-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let Some(params) = frame.get("params") else {
+            continue;
+        };
+        let typed: DraftParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+        asks = asks.saturating_add(1);
+    }
+    assert_eq!(asks, 7);
+    Ok(())
+}
+
+/// Dies with a settle or bring ask renamed, a clash's texts or id moved, or a refused merge that no
+/// longer names its files: an app of one version settles on a host of another by these.
+#[test]
+fn a_recorded_settle_and_merge_read_as_they_were_written() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let frames = |name: &str| -> Result<Vec<Value>, Box<dyn Error>> {
+        let text = std::fs::read_to_string(dir.join(name))?;
+        Ok(text
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?)
+    };
+    let settle = frames("settle-v1.jsonl")?;
+    for params in settle.iter().filter_map(|frame| frame.get("params")) {
+        let typed: SettleParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+    }
+    // An answer names a clash of the pieces before it, unless they moved on.
+    let mut pieces = Vec::new();
+    for frame in &settle {
+        if let Some(result) = frame.get("result") {
+            pieces = serde_json::from_value::<SettleResult>(result.clone())?.pieces;
+        } else if let SettleAsk::Pick { id, .. } =
+            serde_json::from_value::<SettleParams>(frame["params"].clone())?.ask
+        {
+            let named = id == WHOLE || frame["id"] == "gone";
+            assert!(named || place(&pieces, &id).is_some(), "{id}");
+        }
+    }
+    let mut open = Vec::new();
+    for result in settle.iter().filter_map(|frame| frame.get("result")) {
+        let result: SettleResult = serde_json::from_value(result.clone())?;
+        open.push(left(&result.pieces));
+        if !result.pieces.is_empty() {
+            let text = text_of(&result.pieces);
+            assert_eq!(yi_types::draft::hash(text.as_bytes()), result.hash);
+        }
+    }
+    assert_eq!(open, [2, 1, 0, 0, 0, 0, 2, 1, 0]);
+    for params in frames("bring-v1.jsonl")?
+        .iter()
+        .filter_map(|f| f.get("params"))
+    {
+        let typed: BringParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+    }
+    let merge = frames("merge-v1.jsonl")?;
+    for params in merge.iter().filter_map(|frame| frame.get("params")) {
+        let typed: MergeParams = serde_json::from_value(params.clone())?;
+        let mut typed = serde_json::to_value(typed)?;
+        typed["sessionId"] = params["sessionId"].clone();
+        assert_eq!(&typed, params);
+    }
+    let results = merge.iter().filter_map(|frame| frame.get("result"));
+    let results = results.map(|result| {
+        let typed: MergeResult = serde_json::from_value(result.clone())?;
+        assert_eq!(&serde_json::to_value(&typed)?, result);
+        Ok(typed)
+    });
+    let results: Vec<MergeResult> = results.collect::<Result<_, serde_json::Error>>()?;
+    assert_eq!(results[0].clashes, ["src/limit.rs"]);
+    assert!(results[1].said.is_some() && results[2].running);
+    Ok(())
+}
+
+/// Dies with a `_yi/history` ask renamed, or a row losing a key a newer host sent: an app of one
+/// version lists the past a host of another recorded.
+#[test]
+fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    let recorded = ["history-v1.jsonl", "history-renamed-v1.jsonl"];
+    let recorded = recorded.map(|name| std::fs::read_to_string(dir.join(name)));
+    let recorded = recorded.into_iter().collect::<Result<String, _>>()?;
+    for line in recorded.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        if let Some(params) = frame.get("params") {
+            let typed: HistoryParams = serde_json::from_value(params.clone())?;
+            assert_eq!(&serde_json::to_value(typed)?, params);
+            asks = asks.saturating_add(1);
+        }
+        if let Some(rows) = frame["result"].get("rows").and_then(Value::as_array) {
+            for row in rows {
+                let mut newer = row.clone();
+                newer["kind"] = Value::from("teleport");
+                newer["zzNewer"] = serde_json::json!([1.5, null]);
+                assert_eq!(through::<HistoryRow>(row)?["kind"], row["kind"]);
+                let read: HistoryRow = serde_json::from_value(newer.clone())?;
+                assert_eq!(serde_json::to_value(read)?, newer);
+            }
+        }
+    }
+    let typed: [(&str, Through); 3] = [
+        ("history-v1.jsonl", through::<HistoryResult>),
+        ("history-renamed-v1.jsonl", through::<HistoryResult>),
+        ("why-v2.jsonl", through::<AcpWhyResult>),
+    ];
+    assert_eq!((asks, checked(&dir, typed.into_iter())?), (12, 13));
+    Ok(())
+}
+
+/// Dies with a search field or an edit's key renamed: the apps write these requests.
+#[test]
+fn a_recorded_search_or_edits_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>>
+{
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let typed: [(&str, Through); 2] = [
+        ("search-v1.jsonl", |params| {
+            let typed: SearchParams = serde_json::from_value(params.clone())?;
+            Ok(serde_json::to_value(typed)?)
+        }),
+        ("edits-v1.jsonl", |params| {
+            let typed: EditsParams = serde_json::from_value(params.clone())?;
+            Ok(serde_json::to_value(typed)?)
+        }),
+    ];
+    let mut asks = 0_usize;
+    for (name, through) in typed {
+        for line in std::fs::read_to_string(dir.join(name))?.lines() {
+            let frame: Value = serde_json::from_str(line)?;
+            if let Some(params) = frame.get("params") {
+                assert_eq!(&through(params)?, params);
+                asks = asks.saturating_add(1);
+            }
+        }
+    }
+    assert_eq!(asks, 7);
     Ok(())
 }
 
@@ -101,12 +289,13 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v9.jsonl")?, 59);
     assert_eq!(host_replies("host-v10.jsonl")?, 61);
     assert_eq!(host_replies("host-v11.jsonl")?, 67);
+    assert_eq!(host_replies("host-v12.jsonl")?, 67);
     Ok(())
 }
 
 fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
     use yi_types::host_verb::{
-        HostAgents, HostDeleteReply, HostInterruptReply, HostModels, HostReceipts,
+        HostAgents, HostDeleteReply, HostExtendReply, HostInterruptReply, HostModels, HostReceipts,
         HostReceiveReply, HostRequestReply, HostResultReply, HostRevokeReply, HostSpawnReply,
         HostStatusReply, HostSubagents, HostWaitReply,
     };
@@ -144,6 +333,7 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
             Some("rlm.interrupt") => through::<HostInterruptReply>,
             Some("rlm.delete_subagent") => through::<HostDeleteReply>,
             Some("rlm.revoke") => through::<HostRevokeReply>,
+            Some("rlm.extend") => through::<HostExtendReply>,
             Some("rlm.find_models") => through::<HostModels>,
             Some("agent_message.send") => through::<HostReceipts>,
             Some("agent_message.request") => through::<HostRequestReply>,
@@ -321,4 +511,161 @@ fn newer(value: &Value) -> Value {
         object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
     }
     value
+}
+
+/// Dies with a `_yi/page` key renamed or dropped (the phone draws nothing), an input a phone
+/// sends read as another, or a newer client's input kind failing the whole request.
+#[test]
+fn a_recorded_page_note_and_a_phones_inputs_read_as_their_types() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_page::{AcpPageInputParams, AcpPageNote, AcpPageOpenParams, PageInput};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp");
+    let text = std::fs::read_to_string(dir.join("page/page-v1.jsonl"))?;
+    let frames = text.lines().map(serde_json::from_str::<Value>);
+    let frames = frames.collect::<Result<Vec<_>, _>>()?;
+    let of = |method: &str| -> Vec<Value> {
+        let named = frames.iter().filter(|frame| frame["method"] == method);
+        named.map(|frame| frame["params"].clone()).collect()
+    };
+    let notes = of("_yi/page");
+    assert_eq!(notes.len(), 2);
+    for note in &notes {
+        let mut newer = note.clone();
+        newer["zzNewer"] = serde_json::json!([1.5, null]);
+        assert_eq!(through::<AcpPageNote>(note)?, newer);
+    }
+    let frame: AcpPageNote = serde_json::from_value(notes.first().cloned().unwrap_or_default())?;
+    assert_eq!(
+        (frame.seq, frame.page, frame.session_id.as_str()),
+        (Some(1), 1, "s1")
+    );
+    assert!(
+        frame
+            .data
+            .is_some_and(|data| data.starts_with("iVBORw0KGgo"))
+    );
+    let open: AcpPageOpenParams =
+        serde_json::from_value(of("_yi/page_open").into_iter().next().unwrap_or_default())?;
+    assert_eq!(open.url.as_deref(), Some("http://127.0.0.1:3000/"));
+    assert_eq!(
+        (open.page, open.width, open.height, open.peer),
+        (1, Some(390), Some(700), None)
+    );
+    let inputs = of("_yi/page_input")
+        .into_iter()
+        .map(serde_json::from_value::<AcpPageInputParams>);
+    let inputs = inputs.collect::<Result<Vec<_>, _>>()?;
+    let said: Vec<_> = inputs
+        .iter()
+        .map(|ask| (ask.seen, ask.input.clone()))
+        .collect();
+    let scroll = PageInput::Scroll {
+        x: 195,
+        y: 46,
+        dx: 0,
+        dy: 120,
+    };
+    let expected = [
+        (Some(1), None),
+        (None, Some(PageInput::Tap { x: 195, y: 46 })),
+        (None, Some(scroll)),
+        (None, Some(PageInput::Other)),
+        (None, None),
+    ];
+    assert_eq!(said, expected);
+    Ok(())
+}
+
+/// Dies with a pick's question or its answer renamed on either side: the phone then never learns
+/// what it pressed. The answer is the pinned page engine's own, as its journey printed it.
+#[test]
+fn a_recorded_pick_is_what_its_types_write() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_page::{AcpPageInputParams, AcpPageNote, PageInput};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp");
+    let text = std::fs::read_to_string(dir.join("page/page-v2.jsonl"))?;
+    let frames = text.lines().map(serde_json::from_str::<Value>);
+    let frames = frames.collect::<Result<Vec<_>, _>>()?;
+    let [ask, found, gone] = frames.as_slice() else {
+        return Err("three frames".into());
+    };
+    let asked: AcpPageInputParams = serde_json::from_value(ask["params"].clone())?;
+    let Some(PageInput::Ask { id: 1, args }) = &asked.input else {
+        return Err(format!("read as {:?}", asked.input).into());
+    };
+    assert_eq!(args.get("op"), Some(&Value::from("at")));
+    assert_eq!(serde_json::to_value(&asked)?, ask["params"]);
+    for (frame, id, answered) in [(found, 1, true), (gone, 2, false)] {
+        let note: AcpPageNote = serde_json::from_value(frame["params"].clone())?;
+        assert_eq!(serde_json::to_value(&note)?, frame["params"]);
+        let answer = note.answer.ok_or("no answer")?;
+        assert_eq!((answer.id, answer.result.is_some()), (id, answered));
+        assert_eq!(answer.error.is_some(), !answered);
+    }
+    Ok(())
+}
+
+/// Dies with a `_yi/pty_*` key renamed on either side of a far terminal: each recorded request
+/// is what [`AcpPtyParams`] writes, each open's result and each output frame keeps its body.
+#[test]
+fn the_recorded_terminal_verbs_are_what_their_types_write() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_pty::{AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_METHOD};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/pty");
+    let (mut asked, mut opened, mut output) = (0, 0, 0);
+    for line in std::fs::read_to_string(dir.join("pty-v2.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let params = frame["params"].clone();
+        if frame["method"] == PTY_METHOD {
+            let typed: AcpPtyOutput = serde_json::from_value(params.clone())?;
+            assert!(typed.extra.is_empty(), "a key no field names: {params}");
+            assert_eq!(serde_json::to_value(typed)?, params);
+            output += 1;
+        } else if frame.get("method").is_some() {
+            let typed: AcpPtyParams = serde_json::from_value(params.clone())?;
+            assert!(typed.extra.is_empty(), "a key no field names: {params}");
+            assert_eq!(serde_json::to_value(typed)?, params);
+            asked += 1;
+        } else if frame["result"].get("terminalId").is_some() {
+            let mut expected = frame["result"].clone();
+            expected["zzNewer"] = serde_json::json!([1.5, null]);
+            assert_eq!(through::<AcpPtyResult>(&frame["result"])?, expected);
+            opened += 1;
+        }
+    }
+    assert_eq!((asked, opened, output), (9, 3, 6));
+    Ok(())
+}
+
+/// Dies with a shared feed's key renamed or dropped (a phone's Language servers stays empty), the
+/// daemon's cut lost on the way, or a newer key failing the whole set.
+#[test]
+fn a_recorded_shared_feed_reads_as_its_type_with_its_cut() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_feed::{AcpFeed, FEED_GET_METHOD, FEED_METHOD, FEED_PUT_METHOD};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp");
+    let text = std::fs::read_to_string(dir.join("feed/feed-v1.jsonl"))?;
+    let frames = text.lines().map(serde_json::from_str::<Value>);
+    let frames = frames.collect::<Result<Vec<_>, _>>()?;
+    let methods: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| frame["method"].as_str())
+        .collect();
+    assert_eq!(methods, [FEED_PUT_METHOD, FEED_METHOD, FEED_GET_METHOD]);
+    let sets = frames
+        .iter()
+        .map(|frame| frame.get("params").or(frame.get("result")));
+    for set in sets.flatten() {
+        let mut newer = set.clone();
+        newer["zzNewer"] = serde_json::json!([1.5, null]);
+        assert_eq!(through::<AcpFeed>(set)?, newer);
+    }
+    let answer = frames
+        .last()
+        .map(|frame| frame["result"].clone())
+        .unwrap_or_default();
+    let answer: AcpFeed = serde_json::from_value(answer)?;
+    assert_eq!((answer.feed.as_str(), answer.rows.len()), ("lsp", 1));
+    assert!(
+        answer
+            .cut
+            .is_some_and(|cut| cut.starts_with("[… 500 of 501 rows"))
+    );
+    Ok(())
 }

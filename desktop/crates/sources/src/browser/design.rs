@@ -74,7 +74,7 @@ fn played(asks: Vec<SourceCmd>) -> Result<Table, Box<dyn Error>> {
         super::Page::navigate(&mut page, url);
         Ok::<_, Missing>(page)
     };
-    serve(launch, |_| Ok(()), sender.feed(FEED), rx)?;
+    serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)?;
     let mut model = Model::default();
     inbox.drain(&mut model);
     Ok(model.tables.get(FEED).cloned().unwrap_or_default())

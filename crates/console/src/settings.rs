@@ -21,18 +21,18 @@ mod tabs;
 use search::{list_height, list_span, listed};
 use tabs::{strip, tab_bar};
 
-pub const SESSION: usize = 0;
-pub const KEYS: usize = TABS.len() + 1;
+pub const KEYS: usize = TABS.len();
 pub const PLUGINS: usize = KEYS + 1;
 pub const MCP: usize = KEYS + 2;
+pub const PROVIDERS: usize = MCP + 1;
 
 pub fn tab_name(tab: usize) -> &'static str {
     match tab {
-        SESSION => "Session",
         KEYS => "Keys",
         PLUGINS => "Plugins",
         MCP => "MCP",
-        n => TABS.get(n.saturating_sub(1)).copied().unwrap_or("?"),
+        PROVIDERS => "Providers",
+        n => TABS.get(n).copied().unwrap_or("?"),
     }
 }
 
@@ -62,6 +62,8 @@ pub struct Settings {
     pub engines: Vec<Value>,
     /// Every `provider/id` the daemon's last `_yi/settings` answer offered to a model search.
     pub models: Vec<String>,
+    /// Providers whose model list the daemon did not have yet, as that answer named them.
+    pub asking: Vec<String>,
     /// The Models tab shows its tuning rows below the cards.
     pub advanced: bool,
 }
@@ -82,6 +84,7 @@ impl Settings {
             busy: None,
             engines: Vec::new(),
             models: Vec::new(),
+            asking: Vec::new(),
             advanced: false,
         }
     }
@@ -129,6 +132,10 @@ pub enum Intent {
     Note(String),
     LoadManage,
     Manage(ext::Ask),
+    Paste {
+        id: String,
+        key: String,
+    },
     /// An engine verb for `_yi/local`: `status`, `install splash`, `start mlx <model>`, …
     Local(String),
 }
@@ -142,20 +149,6 @@ fn current_of(option: &acp::SessionConfigOption) -> String {
     }
 }
 
-fn choices_of(option: &acp::SessionConfigOption) -> Vec<&acp::SessionConfigSelectOption> {
-    match &option.kind {
-        acp::SessionConfigKind::Select(select) => match &select.options {
-            acp::SessionConfigSelectOptions::Ungrouped(options) => options.iter().collect(),
-            acp::SessionConfigSelectOptions::Grouped(groups) => groups
-                .iter()
-                .flat_map(|group| group.options.iter())
-                .collect(),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
-}
-
 fn default_of(config_id: &str) -> Option<&'static str> {
     match config_id {
         "model" => Some("model"),
@@ -165,6 +158,14 @@ fn default_of(config_id: &str) -> Option<&'static str> {
     }
 }
 
+fn option_for<'a>(
+    row: &str,
+    options: &'a [acp::SessionConfigOption],
+) -> Option<&'a acp::SessionConfigOption> {
+    options
+        .iter()
+        .find(|option| default_of(&option.config_id.0) == Some(row))
+}
 /// `models.primary` wins over `model` when both are set, so a default model goes where it reads.
 fn primary_over<'a>(settings: &Settings, id: &'a str) -> &'a str {
     let primary = settings
@@ -178,20 +179,18 @@ fn primary_over<'a>(settings: &Settings, id: &'a str) -> &'a str {
         id
     }
 }
-
-pub(crate) fn count(settings: &Settings, options: &[acp::SessionConfigOption]) -> usize {
+pub(crate) fn count(settings: &Settings) -> usize {
     match settings.tab {
-        SESSION => options.len(),
         KEYS => crate::keys::CHORDS.len(),
-        PLUGINS | MCP => ext::len(settings),
+        PLUGINS | MCP | PROVIDERS => ext::len(settings),
         _ => settings.tab_rows().len(),
     }
 }
 
 fn waiting(settings: &Settings) -> bool {
     match settings.tab {
-        SESSION | KEYS => false,
-        PLUGINS | MCP => settings.wizard.is_none() && settings.manage.is_none(),
+        KEYS => false,
+        PLUGINS | MCP | PROVIDERS => settings.wizard.is_none() && settings.manage.is_none(),
         _ => settings.rows.is_none(),
     }
 }
@@ -258,7 +257,7 @@ fn stepped(picks: &[String], current: &str) -> Option<String> {
 }
 
 pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfigOption]) -> Intent {
-    let rows = count(settings, options);
+    let rows = count(settings);
     match settings.edit.take() {
         Some(Edit::Pick {
             options: picks,
@@ -324,18 +323,18 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
     }
     match key.code {
         KeyCode::Left | KeyCode::Right => {
-            let tabs = MCP.saturating_add(1);
+            let tabs = PROVIDERS.saturating_add(1);
             settings.tab = if key.code == KeyCode::Right {
                 settings.tab.saturating_add(1) % tabs
             } else {
-                settings.tab.checked_sub(1).unwrap_or(MCP)
+                settings.tab.checked_sub(1).unwrap_or(PROVIDERS)
             };
             settings.cursor = 0;
             ext::entered(settings)
         }
         KeyCode::Char(digit @ '1'..='9') => {
             let tab = usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1');
-            if tab > MCP {
+            if tab > PROVIDERS {
                 return Intent::None;
             }
             settings.tab = tab;
@@ -355,14 +354,12 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
         }
         KeyCode::Char('a') if models::active(settings) => {
             settings.advanced = !settings.advanced;
-            settings.cursor = settings
-                .cursor
-                .min(count(settings, options).saturating_sub(1));
+            settings.cursor = settings.cursor.min(count(settings).saturating_sub(1));
             Intent::None
         }
         KeyCode::Enter => begin(settings, options, How::Key),
         KeyCode::Char(' ') => begin(settings, options, How::Click),
-        KeyCode::Char('u') if settings.tab != SESSION && settings.tab != KEYS => {
+        KeyCode::Char('u') if settings.tab != KEYS => {
             let Some(row) = settings.tab_rows().get(settings.cursor).copied() else {
                 return Intent::None;
             };
@@ -375,14 +372,17 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
                 | Control::Model => commit(settings, options, Value::Null),
             }
         }
-        KeyCode::Char('d') if settings.tab == SESSION => {
-            let option = options.get(settings.cursor);
-            match option.and_then(|option| Some((default_of(&option.config_id.0)?, option))) {
-                Some((id, option)) => Intent::SaveDefault {
-                    id: primary_over(settings, id).to_owned(),
-                    value: Value::String(current_of(option)),
-                },
-                None => Intent::None,
+        KeyCode::Char('d') if settings.tab != KEYS && !ext::is_ext(settings.tab) => {
+            let rows = settings.tab_rows();
+            let Some(row) = rows.get(settings.cursor).copied() else {
+                return Intent::None;
+            };
+            let value = option_for(&row.id, options)
+                .map(|option| Value::String(current_of(option)))
+                .unwrap_or_else(|| effective(settings, row).clone());
+            Intent::SaveDefault {
+                id: primary_over(settings, &row.id).to_owned(),
+                value,
             }
         }
         _ => Intent::None,
@@ -406,31 +406,6 @@ pub(crate) fn click(
 
 fn begin(settings: &mut Settings, options: &[acp::SessionConfigOption], how: How) -> Intent {
     if settings.tab == KEYS || ext::is_ext(settings.tab) {
-        return Intent::None;
-    }
-    if settings.tab == SESSION {
-        let Some(option) = options.get(settings.cursor) else {
-            return Intent::None;
-        };
-        let picks: Vec<String> = choices_of(option)
-            .into_iter()
-            .map(|choice| choice.value.0.to_string())
-            .collect();
-        let current = current_of(option);
-        if how == How::Click {
-            return stepped(&picks, &current).map_or(Intent::None, |value| Intent::SetSession {
-                config_id: option.config_id.0.to_string(),
-                value,
-            });
-        }
-        let cursor = picks
-            .iter()
-            .position(|value| *value == current)
-            .unwrap_or(0);
-        settings.edit = Some(Edit::Pick {
-            options: picks,
-            cursor,
-        });
         return Intent::None;
     }
     if let Some(engine) = ext::engine_row(settings) {
@@ -510,28 +485,24 @@ fn in_config(row: &SettingRow) -> Intent {
 }
 
 fn commit(settings: &Settings, options: &[acp::SessionConfigOption], value: Value) -> Intent {
-    if settings.tab == SESSION {
-        let Some(option) = options.get(settings.cursor) else {
-            return Intent::None;
-        };
-        return match value {
-            Value::String(value) => Intent::SetSession {
-                config_id: option.config_id.0.to_string(),
-                value,
-            },
-            _ => Intent::None,
-        };
-    }
-    match settings.tab_rows().get(settings.cursor) {
-        Some(row) => Intent::SaveDefault {
-            id: primary_over(settings, &row.id).to_owned(),
+    let rows = settings.tab_rows();
+    let Some(row) = rows.get(settings.cursor) else {
+        return Intent::None;
+    };
+    let id = primary_over(settings, &row.id).to_owned();
+    match (option_for(&row.id, options), value) {
+        (Some(option), Value::String(value)) if settings.session.is_some() => Intent::SetSession {
+            config_id: option.config_id.0.to_string(),
             value,
         },
-        None => Intent::None,
+        (_, value) => Intent::SaveDefault { id, value },
     }
 }
 
 fn commit_typed(settings: &Settings, options: &[acp::SessionConfigOption], text: &str) -> Intent {
+    if settings.tab == PROVIDERS {
+        return ext::commit_paste(settings, text);
+    }
     if let Some(engine) = ext::engine_row(settings) {
         return match text.split_whitespace().collect::<Vec<_>>().as_slice() {
             [model] => Intent::Local(format!("model {engine} {model}")),
@@ -638,12 +609,7 @@ pub(crate) fn hits(
         else {
             continue;
         };
-        let options = settings
-            .session
-            .as_ref()
-            .and_then(|id| app.state.session_options.get(id));
-        let picks = options.map_or(&[][..], Vec::as_slice);
-        for (rect, target) in targets(settings, picks, view.rect.inner(view.margin)) {
+        for (rect, target) in targets(settings, view.rect.inner(view.margin)) {
             hits.push((rect, view.id, target));
         }
     }
@@ -651,11 +617,7 @@ pub(crate) fn hits(
 }
 
 /// Where every target sits inside the pane: the strip's tabs, then every row the frame draws.
-pub(crate) fn targets(
-    settings: &Settings,
-    options: &[acp::SessionConfigOption],
-    inner: Rect,
-) -> Vec<(Rect, Target)> {
+pub(crate) fn targets(settings: &Settings, inner: Rect) -> Vec<(Rect, Target)> {
     let mut out = Vec::new();
     let mut x = 0_u16;
     for (text, tab) in strip(settings, usize::from(inner.width)) {
@@ -666,7 +628,7 @@ pub(crate) fn targets(
         }));
         x = x.saturating_add(cells);
     }
-    if models::active(settings) && matches!(settings.edit, Some(Edit::Search { .. })) {
+    if matches!(settings.edit, Some(Edit::Search { .. })) {
         return out;
     }
     let visible_rows: Vec<(usize, usize)> = if models::active(settings) {
@@ -683,7 +645,7 @@ pub(crate) fn targets(
             .filter_map(|(offset, row)| row.map(|row| (offset, row)))
             .collect()
     } else {
-        let total = count(settings, options);
+        let total = count(settings);
         let (first, room) = window(settings, usize::from(inner.height));
         let listed = list_height(settings);
         (first..total.min(first.saturating_add(room)))
@@ -723,27 +685,6 @@ fn shown_rows<'a>(
     cmd: bool,
 ) -> Vec<Shown<'a>> {
     match settings.tab {
-        SESSION => options
-            .iter()
-            .map(|option| {
-                let current = current_of(option);
-                let named = choices_of(option)
-                    .into_iter()
-                    .find(|choice| *choice.value.0 == *current)
-                    .map_or(current.clone(), |choice| choice.name.clone());
-                let help = default_of(&option.config_id.0).map_or_else(String::new, |id| {
-                    format!("this session only; d saves it as the default {id}")
-                });
-                (
-                    option.name.clone(),
-                    named,
-                    "now".to_owned(),
-                    help,
-                    false,
-                    Control::Pick(&[]),
-                )
-            })
-            .collect(),
         KEYS => crate::keys::CHORDS
             .iter()
             .map(|chord| {
@@ -762,31 +703,63 @@ fn shown_rows<'a>(
                 )
             })
             .collect(),
-        PLUGINS | MCP => ext::shown(settings),
+        PLUGINS | MCP | PROVIDERS => ext::shown(settings),
         _ => settings
             .tab_rows()
             .into_iter()
             .map(|row| match yi_types::config::local_engine_of(&row.id) {
                 Some(engine) => ext::engine_shown_row(settings, row, engine),
-                None => (
-                    row.label.clone(),
-                    shown(row),
-                    yi_tui::manage::applies_text(row.applies).to_owned(),
-                    format!(
-                        "{} · {} · applies {}{}",
-                        row.id,
-                        row.help,
-                        yi_tui::manage::applies_text(row.applies),
-                        off_when_unset(&row.id)
-                            .filter(|_| row.value.is_null())
-                            .map_or_else(String::new, |effect| format!(" · unset: {effect}")),
-                    ),
-                    row.value.is_null() || row.value == row.default,
-                    control(row),
-                ),
+                None => {
+                    let mut plain = plain_shown(row);
+                    if let Some(live) = live_of(settings, options, row) {
+                        plain.1 = live;
+                        plain.2 = "this session".to_owned();
+                    }
+                    plain
+                }
             })
             .collect(),
     }
+}
+
+fn plain_shown(row: &SettingRow) -> Shown<'_> {
+    (
+        row.label.clone(),
+        shown(row),
+        yi_tui::manage::applies_text(row.applies).to_owned(),
+        format!(
+            "{} · {} · applies {}{}",
+            row.id,
+            row.help,
+            yi_tui::manage::applies_text(row.applies),
+            off_when_unset(&row.id)
+                .filter(|_| row.value.is_null())
+                .map_or_else(String::new, |effect| format!(" · unset: {effect}")),
+        ),
+        row.value.is_null() || row.value == row.default,
+        control(row),
+    )
+}
+
+fn effective<'a>(settings: &'a Settings, row: &'a SettingRow) -> &'a Value {
+    if row.id != models::MAIN {
+        return &row.value;
+    }
+    settings
+        .rows
+        .iter()
+        .flatten()
+        .find(|other| other.id == models::PRIMARY && !other.value.is_null())
+        .map_or(&row.value, |primary| &primary.value)
+}
+pub(super) fn live_of(
+    settings: &Settings,
+    options: &[acp::SessionConfigOption],
+    row: &SettingRow,
+) -> Option<String> {
+    let option = option_for(&row.id, options).filter(|_| settings.session.is_some())?;
+    let live = current_of(option);
+    (live != effective(settings, row).as_str().unwrap_or_default()).then_some(live)
 }
 
 /// The pane's lines; `options` is the session's, `visible` its text rows.
@@ -803,7 +776,7 @@ pub fn view(
         Line::styled("─".repeat(width), theme.dim_style()),
     ];
     if models::active(settings) {
-        lines.extend(models::body(settings, theme, width, visible));
+        lines.extend(models::body(settings, options, theme, width, visible));
         return lines;
     }
     for (index, text) in settings.wizard.iter().flat_map(|w| w.header()).enumerate() {
@@ -823,8 +796,7 @@ pub fn view(
         ));
     } else if rows.is_empty() {
         let empty = match settings.tab {
-            SESSION => " no session in this pane",
-            PLUGINS | MCP => ext::empty(settings),
+            PLUGINS | MCP | PROVIDERS => ext::empty(settings),
             _ => " nothing here",
         };
         lines.push(Line::styled(empty, theme.dim_style()));
@@ -844,8 +816,11 @@ pub fn view(
         let editing = chosen
             .then_some(settings.edit.as_ref())
             .flatten()
-            .filter(|_| !ext::is_ext(settings.tab));
+            .filter(|_| !ext::is_ext(settings.tab) || settings.tab == PROVIDERS);
         let shown = match editing {
+            Some(Edit::Type(text)) if settings.tab == PROVIDERS => {
+                format!("{}▌", "*".repeat(text.chars().count()))
+            }
             Some(Edit::Type(text)) => format!("{text}▌"),
             Some(Edit::Search { query, .. }) => format!("search: {query}▌"),
             Some(Edit::Pick { options, cursor }) => options
@@ -938,6 +913,11 @@ pub fn view(
         lines.push(Line::styled(second, theme.dim_style()));
         return lines;
     }
+    let on_session_row = settings.session.is_some()
+        && settings
+            .tab_rows()
+            .get(settings.cursor)
+            .is_some_and(|row| option_for(&row.id, options).is_some());
     let hint = match (&settings.edit, settings.tab) {
         (Some(Edit::Type(_)), _) => " type · enter save · empty unsets · esc cancel",
         (Some(Edit::Search { .. }), _) => " type to search · ↑↓ choose · enter save · esc cancel",
@@ -951,11 +931,11 @@ pub fn view(
             " ↑↓ choose · enter saves it for a dark terminal · esc cancel"
         }
         (Some(Edit::Pick { .. }), _) => " ↑↓ choose · enter save · esc cancel",
-        (None, SESSION) => " ↑↓ move · ←→ tab · space next · enter pick · d make default",
         (None, KEYS) => " ↑↓ move · ←→ tab",
         (None, _) if ext::engine_row(settings).is_some() => {
             " enter model · i install · s start/stop · x remove"
         }
+        (None, _) if on_session_row => " ↑↓ move · ←→ tab · enter this session · d make default",
         (None, _) => match control {
             Control::Step => " ↑↓ move · ←→ tab · space toggle · u unset",
             Control::Pick(_) | Control::Theme => {
@@ -1021,26 +1001,25 @@ mod tests {
         let rows = yi_types::settings::rows();
         let at = rows
             .iter()
-            .position(|row| row.id == "classifier.threshold")
+            .position(|row| row.id == "classifier.timeoutMs")
             .unwrap_or(0);
         let tab = TABS
             .iter()
             .position(|tab| *tab == rows[at].tab)
-            .unwrap_or(0)
-            + 1;
+            .unwrap_or(0);
         let mut settings = Settings::new(None, tab);
         settings.rows = Some(rows);
         settings.cursor = settings
             .tab_rows()
             .iter()
-            .position(|row| row.id == "classifier.threshold")
+            .position(|row| row.id == "classifier.timeoutMs")
             .unwrap_or(0);
         key(
             &mut settings,
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &[],
         );
-        assert!(matches!(&settings.edit, Some(Edit::Type(text)) if text == "0.9"));
+        assert!(matches!(&settings.edit, Some(Edit::Type(text)) if text == "1000"));
     }
 
     fn strip(tab: usize, width: usize) -> String {
@@ -1057,7 +1036,7 @@ mod tests {
     #[test]
     fn a_tab_target_never_reaches_past_its_pane() {
         let inner = Rect::new(5, 0, 6, 10);
-        let hits = targets(&Settings::new(None, 2), &[], inner);
+        let hits = targets(&Settings::new(None, 1), inner);
         assert!(!hits.is_empty(), "the narrow pane lost its tab targets");
         for (rect, _) in hits {
             assert!(
@@ -1080,8 +1059,8 @@ mod tests {
 
     #[test]
     fn a_wide_strip_shows_every_tab_and_a_narrow_one_keeps_the_current_in_view() {
-        let wide = strip(SESSION, 100);
-        for tab in 0..=MCP {
+        let wide = strip(0, 100);
+        for tab in 0..=PROVIDERS {
             assert!(wide.contains(tab_name(tab)), "{wide}");
         }
         assert!(!wide.contains('‹') && !wide.contains('›'), "{wide}");
@@ -1109,8 +1088,7 @@ mod tests {
         let tab = TABS
             .iter()
             .position(|tab| *tab == rows[at].tab)
-            .unwrap_or(0)
-            + 1;
+            .unwrap_or(0);
         let mut settings = Settings::new(None, tab);
         settings.rows = Some(rows);
         settings.advanced = true;
@@ -1148,8 +1126,7 @@ mod tests {
             let tab = TABS
                 .iter()
                 .position(|tab| *tab == rows[at].tab)
-                .ok_or("no tab")?
-                + 1;
+                .ok_or("no tab")?;
             let mut settings = Settings::new(None, tab);
             settings.advanced = true;
             settings.rows = Some(rows);
@@ -1209,8 +1186,7 @@ mod local_rows {
         let tab = TABS
             .iter()
             .position(|tab| *tab == LOCAL_TAB)
-            .ok_or("no Local tab")?
-            + 1;
+            .ok_or("no Local tab")?;
         let mut settings = Settings::new(None, tab);
         settings.rows = Some(yi_types::settings::rows());
         settings.cursor = (settings.tab_rows().iter())
@@ -1294,8 +1270,7 @@ mod theme_rows {
         let tab = TABS
             .iter()
             .position(|tab| *tab == row.tab)
-            .ok_or("no tab")?
-            + 1;
+            .ok_or("no tab")?;
         let mut settings = Settings::new(None, tab);
         settings.rows = Some(rows);
         let at = settings
@@ -1326,7 +1301,7 @@ mod theme_rows {
             .map(|row| row.label.clone())
             .collect();
         let mut below = 0;
-        for (rect, target) in targets(&settings, &[], inner) {
+        for (rect, target) in targets(&settings, inner) {
             let Target::Row(row) = target else { continue };
             let drawn = lines.get(usize::from(rect.y)).map(text).unwrap_or_default();
             let label = labels.get(row).ok_or("a target past the rows")?;
@@ -1457,7 +1432,7 @@ mod theme_rows {
 
     fn on_suggester(models: &[&str]) -> Result<Settings, Box<dyn std::error::Error>> {
         let rows = yi_types::settings::rows();
-        let mut settings = Settings::new(None, 1);
+        let mut settings = Settings::new(None, 0);
         settings.rows = Some(rows);
         settings.models = models.iter().map(|route| (*route).to_owned()).collect();
         settings.cursor = settings
@@ -1579,6 +1554,45 @@ mod theme_rows {
         Ok(())
     }
 
+    /// Dies with a fuzzy match saved over the whole id of a provider still being asked.
+    #[test]
+    fn a_full_id_of_a_provider_still_being_asked_is_saved_as_typed() -> TestResult {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (asking, downs, want) in [
+            (vec!["or".to_owned()], 0, "or/gpt-5"),
+            (vec!["or".to_owned()], 1, "openrouter/openai/gpt-5"),
+            (vec!["or".to_owned()], 2, "or/gpt-5"),
+            (Vec::new(), 0, "openrouter/openai/gpt-5"),
+        ] {
+            let mut settings = on_suggester(&["openrouter/openai/gpt-5"])?;
+            settings.asking.clone_from(&asking);
+            press(&mut settings, KeyCode::Enter);
+            for ch in "or/gpt-5".chars() {
+                press(&mut settings, KeyCode::Char(ch));
+            }
+            for _ in 0..downs {
+                press(&mut settings, KeyCode::Down);
+            }
+            let drawn: Vec<String> = view(&settings, &[], false, 80, 40, &theme)
+                .iter()
+                .map(text)
+                .collect();
+            let said = drawn.iter().any(|row| row.contains("still asking or ·"));
+            assert_eq!(said, !asking.is_empty(), "{drawn:#?}");
+            let lit = drawn
+                .iter()
+                .find_map(|row| row.trim_start().strip_prefix("▌ "))
+                .ok_or("no highlighted model")?;
+            assert!(lit.starts_with(want), "lit {lit:?}, want {want}");
+            let saved = press(&mut settings, KeyCode::Enter);
+            assert!(
+                matches!(&saved, Intent::SaveDefault { value, .. } if value == want),
+                "{asking:?} {downs} down saved another model than {want}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn an_open_search_draws_the_role_its_query_and_the_matching_models() -> TestResult {
         let mut settings = on_suggester(&["anthropic/claude-haiku-5-5", "openai/gpt-5"])?;
@@ -1628,7 +1642,7 @@ mod theme_rows {
     }
 
     fn on_models() -> Settings {
-        let mut settings = Settings::new(None, 1);
+        let mut settings = Settings::new(None, 0);
         settings.rows = Some(yi_types::settings::rows());
         settings
     }
@@ -1659,7 +1673,7 @@ mod theme_rows {
                     .ok_or("selected card title is not visible")?;
                 let inner = Rect::new(0, 0, u16::try_from(width)?, u16::try_from(height)?);
                 assert!(
-                    targets(&settings, &[], inner)
+                    targets(&settings, inner)
                         .iter()
                         .any(|(rect, target)| usize::from(rect.y) == y
                             && *target == Target::Row(cursor)),
@@ -1682,6 +1696,32 @@ mod theme_rows {
         }
         let then = commit(&settings, &[], Value::String("a/b".to_owned()));
         assert!(matches!(&then, Intent::SaveDefault { id, .. } if id == "models.primary"));
+    }
+
+    #[test]
+    fn default_key_saves_displayed_model() {
+        let mut settings = on_models();
+        if let Some(rows) = settings.rows.as_mut() {
+            for row in rows {
+                match row.id.as_str() {
+                    "model" => row.value = Value::String("old/model".to_owned()),
+                    "models.primary" => row.value = Value::String("shown/model".to_owned()),
+                    _ => {}
+                }
+            }
+        }
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let drawn: Vec<String> = view(&settings, &[], false, 80, 40, &theme)
+            .iter()
+            .map(text)
+            .collect();
+        assert!(
+            drawn.iter().any(|line| line.contains("shown/model")),
+            "{drawn:?}"
+        );
+        let saved = press(&mut settings, KeyCode::Char('d'));
+        assert!(matches!(saved, Intent::SaveDefault { id, value }
+            if id == "models.primary" && value == "shown/model"));
     }
 
     #[test]

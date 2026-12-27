@@ -6,7 +6,7 @@ use crate::{AcpState, respond};
 impl AcpState {
     /// `_yi/slash`: `/quota` and `/compact` run off the request loop so `session/cancel` keeps
     /// being served while they wait; every other verb is inline.
-    pub(crate) fn slash(
+    pub(crate) async fn slash(
         &mut self,
         request: Value,
         params: &Value,
@@ -14,6 +14,9 @@ impl AcpState {
         let asked: AcpSlashParams = crate::method::parse(params);
         let line = asked.line.trim();
         let (command, args) = yi_runtime::slash::split(line);
+        if command == "reload" {
+            return Some(self.reload_session(params).await);
+        }
         if !matches!(command, "quota" | "compact") {
             return Some(self.handle("_yi/slash", params));
         }

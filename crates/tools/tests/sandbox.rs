@@ -104,6 +104,10 @@ fn the_policy_denies_by_default_and_names_its_roots() -> TestResult {
             && arg.ends_with("-Djava.net.preferIPv4Stack=true")),
         "a JVM gets IPv4 sockets, which reach loopback"
     );
+    assert!(
+        args.iter().any(|arg| arg == "RUSTC_WRAPPER="),
+        "a configured rustc wrapper is disabled inside the sandbox"
+    );
 
     let own = Path::new("/home/user/.yi/kernel-connections/1-0");
     let (program, prefix) = sandbox.kernel_prefix(own, &[]);
@@ -150,6 +154,7 @@ fn a_value_error_is_no_network_refusal() {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
     let refused = |code, output: &str, command: &str| {
         sandbox_refusal(&sandbox, cwd, Some(code), output, command).is_some()
@@ -184,6 +189,7 @@ fn a_denial_is_only_claimed_when_the_output_says_so() {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
     let hint = |code, output: &str, command: &str| {
         sandbox_refusal(&sandbox, cwd, Some(code), output, command)
@@ -236,6 +242,7 @@ fn home_project() -> Result<(Sandbox, PathBuf), Box<dyn Error>> {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
     Ok((sandbox, home))
 }
@@ -488,6 +495,7 @@ fn a_contained_command_writes_only_where_the_policy_says() -> TestResult {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
 
     let (code, output) = run("echo contained > inside.txt", &project, Some(&sandbox))?;
@@ -682,6 +690,22 @@ fn a_contained_command_inherits_no_secret_variable() -> TestResult {
     Ok(())
 }
 
+/// Incident: sccache's server needs a home cache write and a unix socket the sandbox denies.
+#[test]
+fn a_contained_command_ignores_a_rustc_wrapper() -> TestResult {
+    seatbelt()?;
+    // SAFETY: nextest runs each test in a process of its own, so no thread reads the env.
+    unsafe { std::env::set_var("RUSTC_WRAPPER", "scripts/rustc_cached.sh") };
+    let (_root, project, home) = workspace("wrapper")?;
+    let sandbox = Sandbox::for_workspace(&project, &home, None);
+    let (code, contained) = run("env", &project, Some(&sandbox))?;
+    assert!(
+        code == 0 && contained.contains("RUSTC_WRAPPER=\n"),
+        "a contained command still saw the inherited wrapper: {contained}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_contained_command_reads_the_tree_but_not_the_keys() -> TestResult {
     seatbelt()?;
@@ -696,6 +720,7 @@ fn a_contained_command_reads_the_tree_but_not_the_keys() -> TestResult {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
 
     let ordinary = format!("cat {}", home.join("notes.md").display());
@@ -740,6 +765,7 @@ fn a_spared_writable_root_takes_writes_and_a_spared_path_only_reads() -> TestRes
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     };
     let script = "cat store/state/f store/spill/f store/f store/state/secret/f; \
         echo x > store/state/new && echo wrote-state; echo x > store/spill/new && echo wrote-spill; \
@@ -1478,6 +1504,13 @@ fn a_refused_ping_gets_its_own_hint() -> TestResult {
     let refusal = sandbox_refusal(&sandbox, &project, Some(code), &output, mixed)
         .ok_or_else(|| format!("exit {code}: {output}"))?;
     assert!(!denial_hint(&refusal).contains("ICMP"), "{refusal:?}");
+    let (host_code, host_output) = run("ping -c1 127.0.0.1", &project, None)?;
+    if host_code != 0 {
+        eprintln!(
+            "skip: this host cannot ping its own loopback without a sandbox (exit {host_code}): {host_output}"
+        );
+        return Ok(());
+    }
     let (code, output) = run("ping -c1 127.0.0.1", &project, Some(&sandbox))?;
     assert_eq!(code, 0, "loopback ping works: {output}");
     assert_eq!(

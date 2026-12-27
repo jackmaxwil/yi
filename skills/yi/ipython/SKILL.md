@@ -70,6 +70,9 @@ qs = ["Where is the retry budget set?", "Who calls select_parts?"]
 answers = await asyncio.gather(*map(rlm.ask, qs))
 ```
 
+Briefing a child, carrying one on after a bad ending, its limits and a child on another machine
+are in `yi://skills/subagents`.
+
 `rlm.map` is the same fan-out when the question is one and the items are many, or when each
 child takes a lane or a tree and the host may have no room for all of them at once:
 
@@ -102,34 +105,6 @@ A program you will run again, such as a loop over files or a cell rerun after a 
 without spawning while the question, the partition's current text, the model and the schema are
 the same; a changed file asks again. It never covers a reader with tools, which raises
 `ValueError` (it could look past its brief), an answer that failed its schema, or another session.
-
-## Reading a child's brief report
-
-When a child ends, its finish notice and the `brief` key of its `result` say what the child's own
-calls show about the brief you wrote:
-
-```text
-Its brief: 412 bytes sent; it pulled 48112 bytes of tool results.
-It looked up 3 files itself:
-  src/retry.rs: you already held L40-90
-  scripts/check.sh: 4 of your children looked it up
-  src/lib.rs
-Missing, in its words: "the caller of select_parts"
-```
-
-| The line | What it says about the brief | In the next brief |
-|---|---|---|
-| few bytes sent, many pulled | the child gathered what you could have named | pass the files it looked up as `partition` URLs |
-| `you already held L40-90` | you had read those lines and it fetched them again | `partition=["local://src/retry.rs#L40-90"]` |
-| `4 of your children looked it up` | every sibling paid for the same file | put it in each sibling's partition, or state its one fact in the prompt |
-| `2 cut rows in it` beside few bytes pulled | the brief hit its 65,536-byte cap and the child needed little of it | pass line ranges, not whole files |
-| `Missing, in its words` | what the reader needed and was not given | add it and ask again |
-
-Only a read that names its lines is judged: `read` with `ranges` or `offset`, `sed -n A,Bp`, an
-unpiped `cat`. A search over a file is listed and never called held. Held means your own uncut
-read, made before the spawn, of a file unchanged since. A reader's `Missing:` line is its last
-line; give its schema a `missing` string property to get it as data. The list shows 12 files;
-`read history://<name>` has every call.
 
 ## Long commands from a cell
 

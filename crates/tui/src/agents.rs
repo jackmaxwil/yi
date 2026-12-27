@@ -13,7 +13,7 @@ use yi_types::status_mark::StatusMark;
 /// stray key does not stay armed while the reader looks away.
 pub(crate) const CONFIRM: Duration = Duration::from_secs(2);
 const BAR_CELLS: u64 = 10;
-/// Finished cards kept once committed; older ones live on in the transcript.
+/// Live rows kept at most; older finished rows leave through their deadline or the header ✕.
 pub(crate) const FINISHED_CARDS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,7 +208,7 @@ impl BottomView for AgentsPopup {
             let shown = shown.count();
             let all = shown.saturating_add(self.dropped);
             out.push(Line::from(Span::styled(
-                format!("[…] agents: {shown} of {all} finished shown · cap {FINISHED_CARDS} finished children · older cards are in the transcript"),
+                format!("[…] agents: {shown} of {all} finished shown · cap {FINISHED_CARDS} live rows · finished rows leave on their deadline or the header ✕"),
                 theme.dim_style(),
             )));
         }

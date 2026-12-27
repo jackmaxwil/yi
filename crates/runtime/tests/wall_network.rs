@@ -76,8 +76,9 @@ mod seatbelt {
     fn broker(cwd: &Path, home: &Path) -> PermissionBroker {
         let sandbox = yi_tools::Sandbox::for_workspace(cwd, home, None);
         let events = tokio::sync::broadcast::channel(8).0;
-        let mode = yi_permission::PermissionMode::Auto;
-        PermissionBroker::new(mode, cwd.to_path_buf(), Vec::new(), None, events)
+        let mode = yi_permission::PermissionMode::Ask;
+        let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::AllowOnce);
+        PermissionBroker::new(mode, cwd.to_path_buf(), Vec::new(), Some(asker), events)
             .with_sandbox(Some(sandbox))
     }
 

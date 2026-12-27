@@ -14,6 +14,7 @@ use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::row::Row;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{self, Tabs};
+use yd_ui::kit::button::{Button, button};
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Scene, Stage, TabAsk};
 use yd_ui::states::status::{Status, bar, view as state_view};
 use yd_ui::term::view::state::{FEED, Shell, Shells, Tab};
@@ -177,10 +178,20 @@ fn shell_body(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(bar(pane, key, &Status::Offline(None), &WORDS))
+            .child(bar(pane, key, &Status::Offline(None), &WORDS).child(again(pane, key, shell)))
             .child(surface(pane, shell)),
-        Some(FeedStatus::Error(why)) => state_view(pane, key, &Status::Error(why.clone()), &WORDS),
+        Some(FeedStatus::Error(why)) => state_view(pane, key, &Status::Error(why.clone()), &WORDS)
+            .child(again(pane, key, shell).mt(6.0)),
     }
+}
+
+/// Starts a shell in the place of one that ended or never started, and hangs that one up: a
+/// phone draws no tab strip, so the + a Mac has is not there to press.
+fn again(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
+    let (id, feed) = (pane.pane, shell.feed);
+    button(pane.tokens(), Button::Plain, "Start a new shell", None)
+        .key(format!("{key}.again"))
+        .on_press(move |win: &mut Win| replace(win, id, feed))
 }
 
 /// Whether the shell has printed nothing: no line scrolled off and a blank screen. A screen
@@ -475,6 +486,27 @@ pub fn type_in(win: &mut Win, tx: &mut Tx, line: &str) -> bool {
     let typed = SourceCmd::Input(line.as_bytes().to_vec());
     dispatch(win, Msg::Source(feed, typed));
     true
+}
+
+/// Opening Terminal lands on a live shell: one that ended or could not start is replaced by a
+/// new one, as the "Start a new shell" press does, and a live one is attached to again.
+pub(crate) fn revive(win: &mut Win, pane: PaneId) {
+    let dead = win.hub.try_borrow().ok().and_then(|hub| {
+        let Tab::Shell(feed) = hub.panes.get::<Shells>(Some(pane))?.active else {
+            return None;
+        };
+        let status = hub.model.tables.get(feed).map(Table::status);
+        matches!(status, Some(FeedStatus::Offline | FeedStatus::Error(_))).then_some(feed)
+    });
+    if let Some(feed) = dead {
+        replace(win, pane, feed);
+    }
+}
+
+/// Starts a shell in `pane` and hangs up `feed`, the one it stands in for.
+fn replace(win: &mut Win, pane: PaneId, feed: FeedId) {
+    open(win, pane);
+    close(win, pane, feed);
 }
 
 /// Closes a shell tab and tells its source to hang the shell up.

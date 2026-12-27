@@ -63,12 +63,13 @@ fn stat(tokens: &Tokens, key: &str, label: &str, value: &str, role: Option<Tone>
         .py(6.0)
         .radius(6.0)
         .fill(colour(yd_ui::theme::scale::STAT.of(tokens)))
-        .child(text(value).font(NUMBER).color(colour(ink)))
+        .child(text(value).font(NUMBER).color(colour(ink)).truncate())
         .child(
             text(label)
                 .font(META.tracking(0.57))
                 .text_case(TextCase::Uppercase)
-                .color(colour(tokens.faint)),
+                .color(colour(tokens.faint))
+                .truncate(),
         );
     match role {
         Some(role) => tile.border(1.0, colour(tone(tokens, role).alpha(0.5))),
@@ -121,7 +122,7 @@ fn one(tokens: &Tokens, key: &str, plugin: &str, piece: &Piece) -> El {
             row().px(8.0).py(4.0).child(
                 button(tokens, Button::Plain, title, None)
                     .key(format!("{key}.button.{}", part(title)))
-                    .on_press_tx(press),
+                    .on_press(press),
             )
         }
         Piece::Code(words) => block(tokens, words.lines(), tokens.fg),
@@ -207,7 +208,9 @@ fn table(
         .px(tokens.gutter)
         .center_y()
         .children(columns.iter().enumerate().map(|(at, name)| {
-            let title = text(capital(name)).font(META).color(colour(tokens.faint));
+            let title = text(crate::logs::desc::capitalised(name))
+                .font(META)
+                .color(colour(tokens.faint));
             sized(row().child(title), at, columns.len())
         }));
     let body = rows.iter().map(|cells| {
@@ -238,12 +241,4 @@ fn sized(cell: El, at: usize, of: usize) -> El {
         _ if at.saturating_add(1) == of => cell.w(COLUMN * 0.5).justify_end(),
         _ => cell.w(COLUMN),
     }
-}
-
-/// A column's field name as its title: `tries` is "Tries".
-fn capital(name: &str) -> String {
-    let mut chars = name.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }

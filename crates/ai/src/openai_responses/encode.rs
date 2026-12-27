@@ -331,6 +331,50 @@ fn convert_tool_choice(choice: &ToolChoice, tools: Option<&[ToolDef]>) -> Value 
 }
 
 fn apply_reasoning(model: &Model, options: &OpenAiOptions, params: &mut Value) {
+    if model.codex_meta().is_some() {
+        let effort = options.reasoning_effort.or_else(|| model.default_effort());
+        let mapped = effort.and_then(|effort| match effort {
+            yi_types::model::Effort::Off => Some("none"),
+            effort => mapped_effort(model, effort),
+        });
+        if let Some(mapped) = mapped {
+            let mut reasoning = serde_json::Map::new();
+            reasoning.insert("effort".to_owned(), json!(mapped));
+            if model.supports_reasoning_summary_parameter()
+                && options.reasoning_summary.as_deref() != Some("none")
+            {
+                let summary = options
+                    .reasoning_summary
+                    .as_deref()
+                    .or_else(|| model.default_reasoning_summary())
+                    .unwrap_or("auto");
+                if summary != "none" {
+                    reasoning.insert("summary".to_owned(), json!(summary));
+                }
+            }
+            if model.use_responses_lite() {
+                reasoning.insert("context".to_owned(), json!("all_turns"));
+            }
+            params["reasoning"] = Value::Object(reasoning);
+            let mut include = vec![json!("reasoning.encrypted_content")];
+            if options.include_output_encrypted_content {
+                include.push(json!("output.encrypted_content"));
+            }
+            params["include"] = Value::Array(include);
+        }
+        if let Some(verbosity) = options
+            .verbosity
+            .as_deref()
+            .or_else(|| model.default_verbosity())
+            && (options.verbosity.is_some() || model.supports_verbosity())
+        {
+            if !params.get("text").is_some_and(Value::is_object) {
+                params["text"] = json!({});
+            }
+            params["text"]["verbosity"] = json!(verbosity);
+        }
+        return;
+    }
     let off = model
         .thinking_level_map
         .as_ref()
@@ -356,25 +400,42 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
         .arg("api", "responses")
         .arg("messages", context.messages.len());
     let (input, transient) = convert_input(model, context);
+    let explicit_incremental = options.incremental_input.clone();
+    let input = explicit_incremental.clone().unwrap_or(Value::Array(input));
     let mut params = object([
         ("model", json!(model.id)),
-        ("input", Value::Array(input)),
+        ("input", input),
         ("stream", json!(true)),
         ("store", json!(false)),
     ]);
     if model.provider == "openai-codex" {
         params["instructions"] = json!(system_text(&context.system_prompt));
     }
-    if let Some(session_id) = &options.session_id {
-        params["prompt_cache_key"] = json!(session_id);
+    if let Some(key) = options
+        .prompt_cache_key
+        .as_deref()
+        .or(options.session_id.as_deref())
+    {
+        params["prompt_cache_key"] = json!(key);
     }
-    if let Some(ttl) = crate::openai::prompt_cache_retention(model) {
+    if let Some(ttl) = &options.prompt_cache_ttl {
+        params["prompt_cache_options"] = json!({"ttl": ttl});
+    }
+    if let Some(previous) = &options.previous_response_id {
+        params["previous_response_id"] = json!(previous);
+    }
+    if let Some(generate) = options.generate {
+        params["generate"] = json!(generate);
+    }
+    if model.provider != "openai-codex"
+        && let Some(ttl) = crate::openai::prompt_cache_retention(model)
+    {
         params["prompt_cache_retention"] = json!(ttl);
     }
     if let Some(schema) = &context.schema {
         params["text"]["format"] = crate::schema::responses(schema);
     }
-    if let Some(max_tokens) = options.max_tokens {
+    if let Some(max_tokens) = options.max_tokens.filter(|max_tokens| *max_tokens > 0) {
         params["max_output_tokens"] = json!(max_tokens);
     }
     if let Some(tools) = &context.tools
@@ -386,6 +447,48 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
         params["tool_choice"] = convert_tool_choice(choice, context.tools.as_deref());
     }
     apply_reasoning(model, options, &mut params);
+    if explicit_incremental.is_none()
+        && model.provider == "openai-codex"
+        && let Some(continuation) = options.continuation.as_ref()
+        && let Ok(mut state) = continuation.lock()
+    {
+        let properties = Value::Object(
+            params
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    !matches!(key.as_str(), "input" | "previous_response_id" | "generate")
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
+        if params.get("previous_response_id").is_none()
+            && state.previous_properties.as_ref() == Some(&properties)
+            && let Some((index, response_id)) =
+                context
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, message)| match message {
+                        yi_types::message::AgentMessage::Assistant {
+                            response_id: Some(response_id),
+                            ..
+                        } => Some((index, response_id.clone())),
+                        _ => None,
+                    })
+        {
+            let mut tail = context.clone();
+            tail.messages = context.messages[index + 1..].to_vec();
+            let (tail_input, _) = convert_input(model, &tail);
+            if !tail_input.is_empty() || !transient.is_empty() {
+                params["previous_response_id"] = json!(response_id);
+                params["input"] = Value::Array(tail_input);
+            }
+        }
+        state.previous_properties = Some(properties);
+    }
     // No explicit breakpoint is known to be accepted on this wire; the provider caches its own
     // prefix, and the per-request facts still render last (design §11).
     Encoded::provider_prefix(params, "input", transient)

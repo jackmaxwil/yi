@@ -48,13 +48,6 @@ hashline edit (+ registers, instrumented) | `hashline_patcher::a_missing_path_na
 hashline edit (+ registers, instrumented) | `write_atomic::readers_polling_during_rewrites_never_read_a_short_file`
 first-run setup (`yi setup`) | `journeys::setup_saves_the_answered_steps_and_keeps_every_other_key`
 first-run setup (`yi setup`) | `journeys::setup_takes_the_key_of_the_provider_picked` (T2)
-Claude Code tool hooks | `claude_hooks::a_hook_allow_never_lifts_a_configured_deny_rule`
-Claude Code tool hooks | `claude_hooks::gates::a_hook_allow_never_answers_a_rule_a_hold_or_a_credential_read`
-Claude Code tool hooks | `claude_hooks::edits::an_edit_reaches_its_hooks_as_claude_codes_edit_input_per_file`
-Claude Code tool hooks | `claude_hooks::a_child_in_a_lane_runs_the_root_projects_hooks`
-Claude Code tool hooks | `claude_hooks::each_tool_reaches_its_hook_in_claude_codes_name_and_input_shape`
-Claude Code tool hooks | `claude_hooks::a_hook_allow_never_widens_an_in_process_write_past_the_sandbox` (T1)
-Claude Code tool hooks | `mcp_cli::a_cells_mcp_call_runs_claude_code_hooks_under_its_mcp_name` (T2)
 permission modes/rules/holds, deterministic auto | `gate_battery::the_battery_lands_where_the_table_says`
 permission modes/rules/holds, deterministic auto | `safety::an_unknown_command_is_contained_not_allowed`
 check probe | `ask_check::a_check_that_cannot_run_exits_2_before_any_request`
@@ -232,12 +225,11 @@ skills: catalog ladder, `$name`, Yi's triggered skills | `request_budget::every_
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::the_catalog_ladder_keeps_every_name_and_clips_descriptions_first`
 skills: catalog ladder, `$name`, Yi's triggered skills | `journeys::a_typed_dollar_name_points_at_the_skill_before_the_first_reply`
 skills: catalog ladder, `$name`, Yi's triggered skills | `journeys::the_agents_own_words_fire_no_skill` (T2)
-skill classifier | `classifier_e2e::below_the_threshold_a_decision_is_recorded_and_nothing_fires`
-skill classifier | `session_faux::an_unset_classifier_threshold_points_at_0_9_through_attach`
-skill classifier | `classifier_e2e::a_dead_sidecar_trips_the_breaker_and_says_so_once` (T1)
-skill classifier | `classifier_e2e::a_page_at_the_cut_is_flagged_and_a_clean_one_journals_nothing` (T1)
-skill classifier | `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line` (T1)
-skill classifier | `web_search::a_child_spawned_by_a_screened_root_marks_and_journals_its_own_page` (T1)
+classifier approvals and injection screening | `session_faux::an_armed_classifier_never_selects_a_skill` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_dead_sidecar_trips_the_breaker_and_says_so_once` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_page_at_the_cut_is_flagged_and_a_clean_one_journals_nothing` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line` (T1)
+classifier approvals and injection screening | `web_search::a_child_spawned_by_a_screened_root_marks_and_journals_its_own_page` (T1)
 runtime facts on the tools: bash contract, chain-stop note, reducer ranges, `ask_user` where someone answers | `tools::a_stopped_chain_says_so_beside_the_exit_code`
 runtime facts on the tools: bash contract, chain-stop note, reducer ranges, `ask_user` where someone answers | `ask_user::a_question_ends_the_turn_and_lists_its_options` (T0)
 session mining: deterministic signals + the prompt drift gate | `extract.py --selfcheck` (run by `check_guardrails.sh`)
@@ -298,8 +290,8 @@ TUI | `toolcells::a_recorded_sessions_results_fill_their_budgets` (T0)
 TUI | `drive::pressing_a_folded_thought_opens_it_in_place` (T2)
 TUI | `toolcells::a_lone_read_shows_live_as_the_cell_it_commits` (T0)
 TUI | `toolcells::a_source_wider_than_the_row_is_cut_with_an_ellipsis` (T0)
-TUI child cards | `tui_e2e::a_card_lands_under_the_cell_its_record_names` (T0)
-TUI child cards | `tui_e2e::a_card_whose_record_names_no_cell_waits_on_none` (T0)
+TUI child cards | `child_rows::a_finished_child_leaves_when_its_window_expires` (T0)
+TUI child cards | `child_rows::close_finished_keeps_a_running_sibling` (T0)
 TUI child cards | `kernel_cell::a_cell_hands_its_call_id_to_the_kernel` (T0)
 TUI child cards | `roster::two_children_get_a_headline_a_header_and_a_frame_of_one_width` (T0)
 TUI child cards | `roster::past_eight_children_the_calm_ones_become_dots_and_the_count_is_exact` (T0)
@@ -316,7 +308,7 @@ TUI child cards | `child_rows::replay_builds_enriched_and_reduced_legacy_rows` (
 TUI child cards | `child_rows::replayed_rows_match_live_bytes_in_every_mode_and_after_resize` (T0)
 TUI child cards | `child_rows::replayed_rows_reach_a_nonzero_vt100_offset_once` (T0)
 TUI child cards | `child_rows::replay_flushes_an_unresolved_antecedent_at_eof` (T0)
-TUI child cards | `drive::replayed_child_rows_render_in_the_shared_console_reducer` (T0)
+TUI child cards | `drive::a_replayed_finished_child_leaves_no_row` (T0)
 TUI child cards | `child_trail::a_repossession_after_parent_close_journals_that_cause` (T0)
 console right-click menu and pane close mark | `drive::a_right_click_on_a_reply_copies_that_reply`
 console right-click menu and pane close mark | `drive::copy_as_plain_text_drops_the_markdown`
@@ -598,7 +590,7 @@ daemon (ACP-router supervisor + worker/root) | `serve_daemon::a_pin_survives_its
 daemon (ACP-router supervisor + worker/root) | `wire_roundtrip::daemon_ledger_with_a_pin_round_trips` (T0)
 TUI | `states::a_change_waits_for_the_next_exit_then_lands_on_the_entry_pose` (T0)
 TUI | `tui_e2e::the_working_orb_is_ten_by_five_with_the_label_on_its_middle_row` (T0)
-TUI | `tui_e2e::a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends` (T0)
+TUI | `tui_e2e::a_reader_that_finishes_first_keeps_its_row_after_its_sibling_ends` (T0)
 TUI | `tui_e2e::each_kind_of_work_puts_its_own_state_on_the_orb` (T0)
 TUI | `waits::each_wait_names_its_cause_and_puts_its_own_state_on_the_orb` (T0)
 TUI | `tui_drive::plan_and_undo_answer_for_the_session_the_turn_ran_in` (T2)
@@ -667,7 +659,7 @@ todo tool + loop coupling | `todo_coupling::an_impossibility_is_a_phrase_of_its_
 todo tool + loop coupling | `todo_e2e::a_done_with_no_target_keeps_blocked_rows_and_names_them` (T0)
 permission modes/rules/holds, deterministic auto | `gate::tests::a_headless_refusal_names_the_model_remedies_and_never_a_persons_flag`
 permission modes/rules/holds, deterministic auto | `cli_surfaces::a_headless_denial_names_the_call_exits_4_and_prints_an_entry_that_runs_it`
-skill classifier | `session_faux::three_approval_failures_deliver_one_breaker_notice`
+classifier approvals and injection screening | `session_faux::three_approval_failures_deliver_one_breaker_notice`
 kernel + ipython + rlm() subagents | `kernel_bootstrap::tests::the_note_points_at_help_on_one_name`
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::every_skill_file_the_binary_ships_is_under_a_skill_root`
 custom providers | `custom_providers::a_declared_provider_streams_through_its_own_base_url_and_key` (T2)
@@ -699,6 +691,9 @@ host-written memory (one file per fact, hook index) | `history::tests::eight_thr
 pure loop + event enum | `loop_events::a_read_re_drive_quotes_nothing_while_an_unread_one_quotes_its_tail`
 goals + autonomous | `goal_e2e::three_idle_continuations_reach_the_next_request_as_one_newest_copy`
 extension system + yard + native voice/method | `ext_e2e::one_instruction_file_attaches_for_two_ruler_renders`
+extension system + yard + native voice/method | `harness::nested_instruction`
+extension system + yard + native voice/method | `harness::clear_skip`
+extension system + yard + native voice/method | `harness::repo_gate_stop`
 GitHub-to-forge intake | `scripts/intake/journey.py` (T2)
 model recommender | `cli_surfaces::models_recommend_prints_three_tagged_picks_from_the_offline_snapshot` (T0)
 model recommender | `recommend::popularity_cannot_flip_a_clearly_better_ratio` (T0)
@@ -714,10 +709,13 @@ lanes: worktree-first sessions, pooled slots, hand-back by move, landing as an e
 lanes: worktree-first sessions, pooled slots, hand-back by move, landing as an event, contained warmer (absorbs B11) | `lanes::a_tree_with_two_lockfiles_syncs_both`
 lanes: worktree-first sessions, pooled slots, hand-back by move, landing as an event, contained warmer (absorbs B11) | `lanes::a_failed_sync_starts_the_session_with_a_notice`
 lanes: worktree-first sessions, pooled slots, hand-back by move, landing as an event, contained warmer (absorbs B11) | `lanes::a_worktree_spawn_names_the_edits_its_child_starts_without`
+lanes: worktree-first sessions, pooled slots, hand-back by move, landing as an event, contained warmer (absorbs B11) | `lanes_unlock::an_orphaned_lane_lock_is_removed_while_git_runs_in_another_tree`
+lanes: worktree-first sessions, pooled slots, hand-back by move, landing as an event, contained warmer (absorbs B11) | `lanes_unlock::a_lock_is_left_while_git_runs_in_its_own_tree`
 web_search (OpenRouter server search) | `web_search_offline_citations_and_cost` (T2)
 web_search (OpenRouter server search) | `invalid_web_search_config_is_refused_with_an_actionable_reason` (T2)
 `yi tool import just` | `tool_import::a_space_and_a_quote_survive_as_one_argv_element`
 console settings pane | `drive::a_press_on_a_settings_row_saves_the_control_it_names`
+console settings pane | `manage_providers::paste_writes_the_login_store_and_logout_removes_it`
 `agent-desktop` plugin | `cli_surfaces::the_gate_says_what_a_desktop_command_would_do`
 `agent-desktop` plugin | `permission_scope::a_yes_for_one_desktop_app_covers_that_app_alone_and_runs_outside`
 `agent-desktop` plugin | `permission_scope::a_desktop_command_with_no_app_is_offered_no_standing_yes_and_keeps_none`
@@ -731,6 +729,7 @@ contained git: a mirror and an outbox | `kernel_sandbox::a_contained_kernels_pus
 a child's fork: a linked worktree per child, cut at HEAD, third-party cargo units carried | `child_forks::a_child_builds_its_own_tree_and_reuses_only_what_names_nothing_in_it`
 a child's fork: a linked worktree per child, cut at HEAD, third-party cargo units carried | `lanes::a_discard_stops_what_still_runs_in_the_tree_and_says_so`
 `Tree`: fork, check, merge and rewind files from the kernel | `tree_verbs::a_merge_folds_what_it_can_names_what_it_cannot_and_commits_nothing`
+`Tree`: fork, check, merge and rewind files from the kernel | `tree_verbs::an_edit_to_an_uncommitted_line_folds_back_into_the_tree_it_was_cut_from`
 Linux containment: Landlock and the git-file seal | `contain::kernel::a_write_outside_the_roots_and_a_read_of_a_store_are_refused`
 Linux containment: Landlock and the git-file seal | `contain::a_planted_config_is_put_back_and_refuses_one_git`
 console run chip | `drive::pressing_a_shell_blocks_run_chip_opens_a_terminal_and_the_label_does_not`
@@ -773,6 +772,15 @@ console notebook pane | `notebook_text::notebook_text_colours_codes_json_and_pat
 openai-codex login | `codex_login::the_login_opens_the_codex_authorize_url_and_exchanges_the_code`
 openai-codex login | `codex_login::a_refresh_keeps_the_account_id_the_response_does_not_repeat`
 openai-codex login | `codex_login::the_codex_login_is_built_in_and_a_user_profile_file_wins`
+openai-codex login | `provider::codex::tests::fixed_headers_match_the_reference_vector_exactly`
+openai-codex login | `provider::codex::tests::conditional_headers_require_real_values_and_are_absent_by_default`
+openai-codex login | `provider::codex::tests::long_identifiers_are_not_truncated`
+openai-codex login | `provider::tests::a_codex_child_stream_uses_its_actual_label`
+openai-codex login | `model_headers::a_response_turn_state_is_captured_and_sent_on_the_next_request`
+openai-codex login | `websocket::tests::handshake_and_frame_roundtrip`
+openai-codex login | `websocket::deflate_tests::inflate_decodes_permessage_deflate_payload`
+openai-codex login | `websocket_parity_tests::deterministic_websocket_headers_match_codex_fixture_exactly`
+openai-codex login | `websocket_parity_tests::websocket_payload_adds_response_create_type_first`
 claude login | `claude_login::a_pasted_code_is_exchanged_as_a_json_body_with_state_and_verifier`
 claude login | `claude_login::a_pasted_state_that_is_not_ours_is_refused_before_any_request`
 claude login | `claude_login::claude_is_built_in_until_a_profile_file_exists_and_anthropic_stays_a_key`
@@ -812,6 +820,7 @@ kernel + ipython + rlm() subagents | `tree_verbs::a_check_with_no_command_runs_t
 kernel + ipython + rlm() subagents | `recipes::fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing` (T2)
 kernel + ipython + rlm() subagents | `recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line` (T2)
 kernel + ipython + rlm() subagents | `recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone` (T2)
+kernel + ipython + rlm() subagents | `recipes::answer_review_fixes_a_finding_on_an_uncommitted_line` (T2)
 kernel + ipython + rlm() subagents | `memo::a_stored_answer_is_recalled_for_the_same_brief`
 kernel + ipython + rlm() subagents | `memo::a_kernel_cell_asks_twice_and_the_second_answer_is_the_kept_one` (T2)
 kernel + ipython + rlm() subagents | `recipes::do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends` (T2)
@@ -831,6 +840,14 @@ todo tool + loop coupling | `todo_drive::an_edit_in_a_root_session_adds_one_driv
 todo tool + loop coupling | `todo_drive::a_drive_rows_done_is_held_until_printed_output_and_a_picture`
 todo tool + loop coupling | `todo_drive::the_stop_ladder_names_what_closes_a_running_drive_row`
 todo tool + loop coupling | `ask_drive::an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back`
+mail between sessions | `session_tools::session_new_creates_a_full_session_with_a_name` (T0)
+mail between sessions | `session_tools::session_search_finds_a_session_by_transcript_text` (T0)
+mail between sessions | `session_tools::session_search_excludes_the_session_that_called_it` (T0)
+TUI | `toolcells::a_session_tool_card_shows_an_open_action_for_each_session` (T0)
+console right-click menu and pane close mark | `toolcells::a_session_tool_card_shows_an_open_action_for_each_session` (T0)
+mail between sessions | `session_tools::offer_presents_do_here_and_new_parent` (T0)
+TUI | `toolcells::an_offer_card_shows_do_here_and_a_new_parent` (T0)
+console right-click menu and pane close mark | `toolcells::an_offer_card_shows_do_here_and_a_new_parent` (T0)
 `yi ask --check CMD` | `launch_wall::a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall`
 ACP v2 server | `acp_check::a_check_red_once_reprompts_once_and_its_one_record_says_green`
 ACP v2 server | `acp_check::a_launch_walled_sessions_check_reaches_nothing_its_wall_names`
@@ -840,6 +857,9 @@ ACP v2 server | `acp_host::a_hook_a_clients_cell_left_meets_the_ask_the_models_c
 todo tool + loop coupling | `ask_drive::commands_that_change_no_file_earn_no_nudge_and_no_drive_row`
 todo tool + loop coupling | `ask_drive::commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row`
 TUI | `resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`
+TUI | `assist::a_click_takes_a_completion_row_and_a_repaint_clears_its_hits` (T0)
+TUI | `assist::a_hit_on_a_scrolled_completion_list_keeps_its_row_index` (T0)
+TUI | `app::mouse::tests::a_completion_row_click_focuses_the_pane_and_takes_the_row` (T0)
 TUI | `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`
 TUI | `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`
 TUI | `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`
@@ -852,6 +872,17 @@ TUI | `plan_rows::two_refusals_of_one_move_on_one_step_are_one_block` (T0)
 TUI | `plan_panel::eight_groups_keep_their_shape_in_six_rows` (T0)
 TUI | `plan_panel::a_list_mirroring_a_plan_counts_only_the_plans_rows` (T0)
 plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries_each_check_and_a_drifted_contract_says_its_checks_changed` (T0)
+place broker | `place::tests::a_real_microvm_runs_a_command_moves_a_file_through_tmp_and_goes_away`
+isolation boxlite | `node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`
+hosts | `place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`
+hosts | `place::hosts::tests::two_sessions_of_one_worker_each_keep_their_own_default_host`
+local skill matching | `rules_e2e::a_skill_with_only_match_phrases_is_pointed_at_once_by_default`
+local skill matching | `rules_e2e::a_polished_message_is_matched_on_the_persons_own_words`
+skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
+skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`
+skill routing diagnostics | `cli_surfaces::the_shipped_completions_offer_every_verb_and_flag_help_names`
+skill revision trust | `skills_e2e::a_project_override_does_not_inherit_a_home_skill_grant`
+gate and staging tool notices | `tools::command_notices_fire_only_for_their_real_shapes`
 permission modes/rules/holds, deterministic auto | `sandbox_seam::yolo_runs_contained_and_refuses_a_write_outside` (T1)
 secret store | `secret_field::a_secret_is_kept_once_and_never_sent_as_text` (T0)
 model show tool | `request_budget::every_deferred_guide_is_one_read_away` (T0)
@@ -872,11 +903,42 @@ fireworks provider | `fireworks::the_generated_catalog_matches_the_bundled_floor
 fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_the_session_cache_key` (T0)
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
+kernel + ipython + rlm() subagents | `remote_child::a_child_placed_on_a_host_runs_there_over_ssh_and_its_reply_reaches_the_parent` (T2)
+kernel + ipython + rlm() subagents | `remote_child::a_remote_childs_command_stops_when_its_parent_is_gone` (T2)
+skills: catalog ladder, `$name`, Yi's triggered skills | `ext_e2e::a_skill_that_needs_the_source_lists_only_when_one_is_configured`
+skills: catalog ladder, `$name`, Yi's triggered skills | `self_repair::a_configured_source_reaches_the_session_and_an_unset_one_lists_no_self_repair` (T2)
+todo tool + loop coupling | `todo_e2e::a_plain_block_on_the_user_points_at_the_unblock_skill` (T0)
+todo tool + loop coupling | `plan_ops::refusals::a_plain_block_on_the_user_under_a_plan_points_at_the_unblock_skill` (T0)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_held_replace_answers_with_what_it_waits_on_and_swaps_when_the_turn_ends` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_trial_wakes_the_session_that_asked_and_shows_in_update_status` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_trial_that_cannot_serve_puts_the_project_back_on_the_installed_build` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_handover_drops_a_trial_and_keeps_a_plain_override` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial::an_approved_trial_builds_the_commit_shown_and_hands_it_over`
+daemon (ACP-router supervisor + worker/root) | `trial::a_child_and_an_unattended_run_are_refused_before_anyone_is_asked` (T0)
+daemon (ACP-router supervisor + worker/root) | `trial::a_change_to_safety_code_is_never_tried` (T0)
+console joined to another machine | `drive::a_console_joined_to_another_daemon_says_what_it_cannot_show` (T0)
+daemon on another host | `daemon_send::a_send_installs_starts_and_records_and_a_rerun_changes_nothing` (T2)
+daemon on another host | `daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build` (T2)
+daemon on another host | `daemon_send::remove_stops_the_service_forgets_the_host_and_names_every_file_it_leaves` (T2)
+workspace binding | `bind_home::a_console_in_a_checkout_bound_elsewhere_refuses_and_an_unbound_one_opens` (T2)
+daemon on another host | `daemon_send::a_host_gets_a_checkout_from_a_bundle_and_its_branch_comes_back_with_one_fetch` (T2)
+ACP v2 server | `acp_protocol::a_resent_prompt_is_answered_once_across_a_worker_restart` (T2)
+ACP v2 server | `remote_attach::two_attached_clients_see_the_same_twelve_messages` (T2)
+ACP v2 server | `remote_attach::a_client_a_revision_away_is_refused_by_name_at_initialize` (T2)
+ACP v2 server | `remote_attach::the_console_on_a_tailnet_peer_trusts_its_keys_and_names_its_path` (T2)
+workspace binding | `bind_home::a_console_in_a_checkout_bound_elsewhere_refuses_and_an_unbound_one_opens` (T2)
+workspace binding | `bind_remote::bare_yi_in_a_bound_checkout_joins_its_home_in_the_homes_checkout` (T2)
+workspace binding | `bind_remote::a_matching_origin_proposes_once_and_binds_only_on_yes` (T2)
+provider login on a host | `remote_login::a_loopback_login_on_a_host_takes_the_callback_here_and_stores_the_token_there` (T2)
+provider login on a host | `remote_login::an_api_key_typed_here_is_stored_on_the_host_and_never_on_a_command_line` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_sigterm_mid_turn_settles_the_daemon_and_exits_0` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
+ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
+pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
+pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_right_code_pins_each_sides_key_on_the_other`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::a_wrong_code_pins_nothing_on_either_side`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::an_expired_code_is_refused_with_its_reason`
@@ -892,3 +954,115 @@ daemon (ACP-router supervisor + worker/root) | `host_file::the_host_file_install
 daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_that_cannot_reach_the_relay_says_so_and_shows_no_code`
 daemon (ACP-router supervisor + worker/root) | `update::host::tests::a_host_file_swapped_with_its_digest_is_refused_by_the_release_key`
 daemon (ACP-router supervisor + worker/root) | `install_script::the_host_file_is_the_archives_own_executable_with_its_digest_and_signature`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting_host_is_displaced_by_the_daemons_next_wait`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_message_two_that_opens_with_the_refusal_byte_still_pairs`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::openers_that_send_nothing_spend_no_try`
+daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_its_verdict_and_no_handshake_message`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
+daemon (ACP-router supervisor + worker/root) | `daemon::page::tests::a_page_verb_is_stamped_with_its_own_sender_whatever_it_claims` (T0)
+ACP v2 server | `page_host::tests::a_tap_on_a_flat_page_is_answered_over_a_held_link` (T2)
+ACP v2 server | `page_host::tests::a_tap_on_a_photo_page_is_answered_over_a_held_link` (T2)
+ACP v2 server | `page_host::tests::a_walled_address_inside_an_allowed_page_is_never_asked_for` (T2)
+ACP v2 server | `acp_protocol::a_host_page_is_served_on_stdio_to_the_client_on_the_pipe` (T2)
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::turns_inside_the_delay_are_one_post_carrying_the_sessions_name`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_session_seen_at_second_nineteen_is_not_pushed`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::an_unpaired_device_gets_no_post`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_watched_or_answered_session_is_not_pushed`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_silent_gateway_never_holds_the_daemon_and_one_post_is_in_flight`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes` (T2)
+ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
+pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
+pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+final answer (`answer`) | `journeys::a_plain_text_correction_records_one_candidate_and_one_revision` (T2)
+ACP v2 server | `acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_square_ends_the_typed_codes_wait_and_pairs_under_its_own_link`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_server_keeps_its_relay_on_the_installed_file_and_takes_it_down_with_itself`
+daemon (ACP-router supervisor + worker/root) | `relay::keep::tests::a_relay_that_takes_a_connection_and_never_answers_is_not_called_reachable`
+MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
+MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
+MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)
+TUI | `session::run::tests::an_mcp_prompt_rides_only_this_turns_request_tail` (T0)
+TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
+TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
+TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
+TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)
+ACP v2 server | `page_host::tests::a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view` (T0)
+desktop app | `desktop/crates/core/src/reduce/orb/tests.rs` (T0: the orb's state at points of real wire recordings, run by `just check` inside `desktop/`)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_output` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
+todo tool + loop coupling | `plan_panel::a_dropped_step_is_never_drawn` (T0)
+daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served` (T2)
+console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
+TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
+desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::touch::an_orb_the_keyboard_hides_asks_for_no_frames` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::phone::all_lists_as_missing_only_what_the_host_does_not_serve` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_long_press_on_a_project_header_opens_its_menu_and_does_not_fold_it` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::far::a_fresh_phone_browses_the_hosts_folders_and_picks_one` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown` (T0, `just check` inside `desktop/`)
+desktop app | `changes::pane::tests::changes_lead_with_what_the_chat_itself_edited` (T0, `just check` inside `desktop/`)
+desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::tests::a_phone_opens_browser_from_all_and_the_host_opens_the_page` (T0, `just check` inside `desktop/`)
+desktop app | `hosts::tests::hosts_lists_the_joined_host_first_with_its_yi_and_its_work` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::shared::tests::a_phone_shows_the_hosts_desktop_language_servers_and_their_cut` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::shared::tests::a_phone_lists_only_the_panels_desktop_on_the_host_has_put` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_lock_turned_off_in_settings_opens_straight_in` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_phone_with_no_passcode_opens_yi` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_failed_check_is_asked_again_once_on_coming_back` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
+finished-turn chime | `app::chat::tests::a_finished_run_chimes_only_for_a_prompt_typed_here` (T0, `just check`)
+desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
+desktop app | `root::tests::all::every_panel_the_host_serves_is_a_tile_on_all` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::all::all_reads_the_host_feeds_its_tiles_speak_for` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::all::an_empty_ipython_runs_code_to_start_its_kernel` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::folders::the_folder_chip_opens_an_ios_menu_of_six_folders` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_long_draft_grows_new_chats_box_to_two_fifths_of_the_room` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::hosts_is_the_right_end_of_new_chats_top_row_and_the_lists_heading` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
+desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
+desktop app | `branch_diff::a_revert_puts_back_the_one_hunk_its_lines_name` (T0, `just check`)
+desktop app | `branch_diff::a_checkouts_branch_merges_into_its_project_folder` (T0, `just check`)
+desktop app | `branch_diff::a_worktree_diff_shows_each_untracked_file_as_new` (T0, `just check`)
+model catalog refresh | `catalog_live::a_model_refreshed_while_the_session_ran_resolves` (T2, `just journeys`; `catalog_refresh::a_miss_on_a_catalog_provider_learns_the_model_once`, T0)
+desktop app | `changes::pane::tests::a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such` (T0, `just check` inside `desktop/`)
+desktop app | `git::commits::tests::only_a_branchs_commits_past_main_are_ahead` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::plugins::tests::a_plugin_yi_built_on_the_host_is_copied_whole_into_the_phones_folder` (T0, `just check` inside `desktop/`)
+reload tool | `reload::tests::reload_queues_waiting_and_reports_result`
+kill and ps | `kill_ps::kill_stops_one_session_and_ps_names_every_row_with_its_stop_command` (T2)
+kill and ps | `kill_ps::kill_stops_the_daemon_and_force_skips_the_settle` (T2)
+kill and ps | `kill_ps::kill_turn_cancels_a_running_turn_and_keeps_the_session_loaded` (T2)
+kill and ps | `kill_ps::kill_takes_a_unique_name_and_refuses_an_ambiguous_one` (T2)
+kill and ps | `kill_ps::ps_lists_held_and_orphan_lanes_and_watchers_with_their_stop_commands` (T2)
+kill and ps | `kill_ps::a_stop_word_a_missing_daemon_and_the_ps_view_answer_without_the_model` (T2)
+kill and ps | `kill_ps::sessions_rm_refuses_a_live_session_and_names_kill` (T2)
+console away recap | `drive::background_session_recaps_when_returned_to` (T2)
+console away recap | `a_finished_turn_gets_a_recap_of_the_work_since_the_last_message`
+todo tool + loop coupling | `todo_e2e::the_todo_schema_requires_op` (T0)
+todo tool + loop coupling | `todo_ride::an_unnamed_work_call_gets_one_note_per_running_item` (T0)
+todo tool + loop coupling | `todo_ride::the_todo_field_help_is_constant_and_says_unnamed_does_not_finish` (T0)
+todo tool + loop coupling | `todo_ride::an_answer_closes_the_running_item_only_with_a_held_proof_and_a_clean_summary` (T0)
+todo tool + loop coupling | `todo_ride::an_answer_does_not_close_a_second_open_row_a_drive_row_or_a_red_check` (T0)
+todo tool + loop coupling | `todo_ride::the_environment_todos_line_names_the_running_item_and_open_ids` (T0)
+spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_artifact_rule_and_the_one_shot_freeze` (T0)
+desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
+TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
+desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+project search and replace | `search_wire::the_terminal_finds_replaces_puts_back_and_adds_to_the_chat` (T2)
+project search and replace | `search_wire::a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_next` (T2)
+desktop app | `search::pane::tests::typed_words_are_found_left_out_replaced_and_put_back` (T0, `just check` inside `desktop/`)
+desktop app | `search::pane::tests::a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger` (T0, `just check` inside `desktop/`)
+console away recap | `recap::a_recap_is_asked_for_at_five_quiet_minutes_and_not_a_second_before`
+console away recap | `recap::an_automatic_recap_needs_new_tool_work_and_the_setting_on`
+pure loop + event enum | `loop_events::a_read_still_runs_after_a_failed_write_and_an_answer_does_not`
+todo tool + loop coupling | `todo_coupling::a_blocked_row_does_not_end_the_turn_over_one_that_can_move`
+final answer (`answer`) | `todo_coupling::a_number_measured_before_continue_is_still_sourced`
+kernel + ipython + rlm() subagents | `child_ending::the_call_a_bad_ending_prints_runs_the_child_again`
+kernel + ipython + rlm() subagents | `child_ending::a_woken_run_that_cannot_save_reports_its_own_cause`
+kernel + ipython + rlm() subagents | `child_ending::a_failed_childs_replies_are_billed_once`

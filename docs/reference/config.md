@@ -10,7 +10,11 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | key | what it does | takes effect |
 |---|---|---|
 | `model` | provider/id a new session starts on; unset, models.primary decides. | next session |
-| `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
+| `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`. | next session |
+| `promptCacheTtl` | prompt_cache_options TTL for Codex requests (30m or 12h); unset, provider default. | next session |
+| `reasoningSummary` | reasoning summary for Codex models; unset, model default or auto. | next session |
+| `verbosity` | text verbosity for models that support it; unset, model default. | next session |
+| `outputEncryptedContent` | include output.encrypted_content in Codex requests; unset is off. | next session |
 | `models.primary` | the main role; wins over model when both are set. | next session |
 | `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
 | `models.summarizer` | compaction and session titles; unset, the primary. | next session |
@@ -22,7 +26,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `models.rewriter` | naming one restates a composer draft before it is sent; unset, no control is drawn. | next session |
 | `models.suggester` | naming one proposes a next prompt in the empty composer when a turn ends and you pause; unset, none is shown. | next session |
 | `rewrite.skill` | a skill whose body guides the rewriter after its own rules; unset, its rules alone. | next session |
-| `rewrite.length` | where the composer's improve control starts: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
+| `rewrite.length` | where the composer's improve control starts, and where a pick in it is saved: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
 | `rewrite.thinking` | reasoning effort of the rewriter, clamped to its model; unset is low. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `catalog.enabled` | false never fetches a provider's model list. | next session |
 | `catalog.refreshHours` | age past which a session refetches the list (24). | next session |
@@ -41,7 +45,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `sandbox.hostRecipes` | a call and the paths pinned to the trunk on origin, under which it runs outside the sandbox; edit in config.json. | next session |
 | `classifier.url` | the sidecar's address; unset, the daemon starts one. | daemon restart |
 | `classifier.timeoutMs` | one decision's deadline. | next session |
-| `classifier.threshold` | the confidence it acts on; unset is 0.9, 1 records without pointing. | next session |
 | `classifier.approve` | before approval existed: false waits for the user. | next session |
 | `classifier.approval` | when it answers an auto-mode ask; unset is instant. One of `instant`, `after-delay`, `wait-for-user`. | next session |
 | `classifier.allowAt` | confidence at which it allows a command. | next session |
@@ -61,6 +64,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
+| `skills.routing` | pointers, preview or auto; unset is pointers. One of `pointers`, `preview`, `auto`. | next session |
 | `plan.staleReminderTurns` | turns before an untouched plan is mentioned. | next session |
 | `plans.dir` | relative to the workspace; unset is .yi/plans. | next session |
 | `browser.engine` | the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin. One of `moli`, `chrome`. | console restart |
@@ -74,12 +78,14 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mail.hopLimit` | letters a chain between sessions may run before a send is refused; unset is 20. | daemon restart |
 | `node.slots` | cap on live kernels this machine holds at once; unset is unlimited. | daemon restart |
 | `node.isolation` | placements a spawn may ask for; edit in config.json. | daemon restart |
-| `hosts` | other machines' daemons by name, each reached over ssh or paired through the relay; yi host pair adds one; edit in config.json. | next session |
 | `relay.url` | host:port of the yi relay a paired host and its laptop dial; unset is the built-in relay. | daemon restart |
+| `relay.listen` | address:port, such as 0.0.0.0:7421, the server on this machine keeps its own yi relay at; unset runs none. | daemon restart |
 | `lanes.enabled` | start each root session in its own worktree. | next session |
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
+| `yi.source` | a checkout of Yi's own code on this machine; set, a session that is blocked by a fault in Yi is told where to fix it. | next session |
 | `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
+| `hosts` | machines by name: one a box may run on is {"build1": {"ssh": "me@build1"}} and needs boxlite on its PATH; one paired through the relay holds the noiseKey yi host pair adds; edit in config.json. | next session |
 
 ## Budget
 
@@ -91,6 +97,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
 | `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
 | `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
+| `compaction.reserve` | the window kept clear for the summary request; unset, the model's own output ceiling plus 13,000, never below 16,384. | next session |
 
 ## Interface
 
@@ -102,9 +109,11 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `console.sidebar` | the state the sidebar starts in: rail, full, or hidden; ⌥b cycles it and writes the state it lands on. One of `rail`, `full`, `hidden`. | console restart |
 | `console.projectOrder` | project directories in the order the sidebar lists them; dragging a project header or ⌥⇧↑↓ writes it. | console restart |
 | `browser.path` | a Chrome, Chromium or Moli to run instead of the engine's own; unset, the engine's is found. | console restart |
+| `recap.auto` | say where finished work stands after five quiet minutes, and on return to a session that finished unseen; /recap works either way. | next session |
 | `telemetry.enabled` | write one span per request, tool call and turn beside the session. | next session |
 | `tui.pace` | the streaming speed in both UIs; 0 paints at once. | console restart |
 | `tui.follow` | slide one row, jump half a page, or hold still as text arrives; unset uses Reduce Motion, then page. One of `slide`, `page`, `still`. | at once |
+| `tui.subagentLingerS` | finished subagent rows leave the table after this many seconds; 0 closes them at once. | console restart |
 | `tui.typos` | underline a misspelled prose word in the composer with the Mac's own spelling checker; no marks elsewhere. | console restart |
 | `tui.complete` | the gray ending after the cursor: ngram uses the words of your recent prompts, apple the Mac's dictionary, auto both. One of `off`, `auto`, `ngram`, `apple`. | console restart |
 | `tui.autocorrect` | on space, replace the word just typed with the Mac's correction for it. | console restart |
@@ -116,6 +125,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
 | `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
+| `console.sound` | play a short chime when a turn you sent from this console ends, through the player the platform ships. | console restart |
 
 ## Local
 
@@ -137,6 +147,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 
 ## Keys
 
-`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. The actions:
+`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. Up and down are bound to `history-prev` and `history-next` unless a config moves them: at the edge row of the box they recall the last prompt, and up takes back a message still waiting to be sent so it can be edited. The actions:
 
 `submit`, `insert-newline`, `abort`, `quit`, `history-prev`, `history-next`, `toggle-expand`, `toggle-hud`, `external-editor`, `focus-child`, `focus-parent`, `focus-next-sibling`, `focus-prev-sibling`, `raise-effort`, `lower-effort`, `cycle-model`, `cycle-model-back`, `open-model-picker`, `history-search`, `paste-image`, `cycle-rewrite`.

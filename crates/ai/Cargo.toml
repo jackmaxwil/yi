@@ -17,6 +17,7 @@ yi-types = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 ureq = { workspace = true }
+ring = { workspace = true }
 h2 = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }
@@ -35,3 +36,7 @@ path = "tests/integration.rs"
 [[test]]
 name = "custom_lyber"
 path = "tests/custom_lyber.rs"
+
+[[test]]
+name = "live_catalog"
+path = "tests/live_catalog.rs"

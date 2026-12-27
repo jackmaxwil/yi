@@ -1,4 +1,5 @@
 ---
+version: 0.1352.0
 shares: #2665 both edit crates/console/src/app/editor.rs on different lines: this branch adds one call in close_tab_or_pane, #2665 reworks the editor's parse checkpoints in its draw path; whichever lands second merges main
 raise: crate console +56, tests +45, comments +2
 ---

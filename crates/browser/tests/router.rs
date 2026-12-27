@@ -120,6 +120,60 @@ fn a_scaled_viewport_asks_for_device_sized_frames() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// Dies with a page on a phone drawn as a desktop's, one left with the soft frame, or one whose
+/// engine will not draw a still taken for dead.
+#[test]
+fn a_phones_page_says_so_and_a_still_is_one_more_frame() -> Result<(), Box<dyn std::error::Error>> {
+    let mut router = Router::new("about:blank", (402, 570), 3);
+    router.phone();
+    router.take();
+    router.feed(serde_json::from_str(
+        r#"{"id": 1, "result": {"targetId": "T"}}"#,
+    )?);
+    router.feed(serde_json::from_str(
+        r#"{"id": 2, "result": {"sessionId": "S"}}"#,
+    )?);
+    let commands = sent(&mut router)?;
+    let params = |method: &str| {
+        let found = commands.iter().find(|command| command["method"] == method);
+        found.map_or(Value::Null, |command| command["params"].clone())
+    };
+    let agent = params("Emulation.setUserAgentOverride")["userAgent"].clone();
+    assert!(agent.as_str().is_some_and(|agent| agent.contains("iPhone")));
+    assert_eq!(
+        params("Emulation.setTouchEmulationEnabled")["enabled"],
+        true
+    );
+    let metrics = params("Emulation.setDeviceMetricsOverride");
+    assert_eq!(
+        (&metrics["width"], &metrics["screenWidth"]),
+        (&402.into(), &402.into())
+    );
+
+    router.still();
+    let still = sent(&mut router)?;
+    assert_eq!(still[0]["method"], "Page.captureScreenshot");
+    let drawn = router.feed(answer(
+        &still[0]["id"],
+        serde_json::json!({"data": "cGFnZQ=="}),
+    )?);
+    assert!(matches!(drawn, Some(Update::Frame(data)) if data == "cGFnZQ=="));
+    router.still();
+    let refused = serde_json::json!({
+        "id": sent(&mut router)?[0]["id"], "error": {"code": -32000, "message": "no"},
+    });
+    let refused = router.feed(serde_json::from_value(refused)?);
+    assert!(refused.is_none(), "the soft frame stays: {refused:?}");
+    router.freeze();
+    sent(&mut router)?;
+    router.still();
+    assert!(
+        sent(&mut router)?.is_empty(),
+        "a frozen page keeps its picture"
+    );
+    Ok(())
+}
+
 /// A bad URL is a page outcome, not a dead browser.
 #[test]
 fn a_navigation_error_is_not_a_failure() -> Result<(), Box<dyn std::error::Error>> {
@@ -255,6 +309,90 @@ fn a_frozen_page_stops_its_screencast_until_thawed() -> Result<(), Box<dyn std::
         sent(&mut router)?
             .iter()
             .any(|c| c["method"] == "Page.startScreencast")
+    );
+    Ok(())
+}
+
+/// Dies with a photograph page's next view still sent as JPEG, or with the screencast started
+/// twice for one page view: a view starts as PNG, in the one restart the navigation makes.
+#[test]
+fn a_lossy_screencast_is_jpeg_until_the_next_page_view() -> Result<(), Box<dyn std::error::Error>> {
+    let mut router = Router::new("about:blank", (10, 10), 1);
+    attached(&mut router)?;
+    let starts = |router: &mut Router| -> Result<Vec<Value>, serde_json::Error> {
+        let calls = sent(router)?.into_iter();
+        Ok(calls
+            .filter(|call| call["method"] == "Page.startScreencast")
+            .map(|call| call["params"]["format"].clone())
+            .collect())
+    };
+    router.lossy();
+    router.lossy();
+    assert_eq!(starts(&mut router)?, ["jpeg"], "one start for one change");
+    router.feed(serde_json::from_str(
+        r#"{"method": "Page.frameNavigated", "sessionId": "S", "params": {"frame": {"id": "F", "url": "https://example.com/"}}}"#,
+    )?);
+    assert_eq!(starts(&mut router)?, ["png"], "one start for the page view");
+    Ok(())
+}
+
+fn answer(id: &Value, result: Value) -> Result<CdpMessage, serde_json::Error> {
+    serde_json::from_value(serde_json::json!({"id": id, "result": result}))
+}
+
+/// Dies with a gated page sent somewhere before the engine has said it pauses requests, or
+/// loading at all on an engine that refuses to: the first requests would leave unjudged.
+#[test]
+fn a_gated_page_is_ready_only_once_the_engine_pauses_requests()
+-> Result<(), Box<dyn std::error::Error>> {
+    let attached = |gated: bool| -> Result<(Router, Vec<Value>), Box<dyn std::error::Error>> {
+        let mut router = Router::new(FIRST, (64, 48), 1);
+        if gated {
+            router.gate();
+        }
+        let target = sent(&mut router)?;
+        let id = target
+            .first()
+            .map(|call| call["id"].clone())
+            .unwrap_or_default();
+        router.feed(answer(&id, serde_json::json!({"targetId": "T"}))?);
+        let attach = sent(&mut router)?;
+        let id = attach
+            .first()
+            .map(|call| call["id"].clone())
+            .unwrap_or_default();
+        router.feed(answer(&id, serde_json::json!({"sessionId": "S"}))?);
+        let calls = sent(&mut router)?;
+        Ok((router, calls))
+    };
+    let (plain, calls) = attached(false)?;
+    assert!(plain.ready(), "an ungated page waits for nothing");
+    assert!(!calls.iter().any(|call| call["method"] == "Fetch.enable"));
+    let (mut router, calls) = attached(true)?;
+    let pause = calls.iter().find(|call| call["method"] == "Fetch.enable");
+    let pause = pause.ok_or("a gated page asked for no pause")?;
+    let every = serde_json::json!([{"urlPattern": "*", "requestStage": "Request"}]);
+    assert_eq!(pause["params"]["patterns"], every);
+    assert!(
+        router.attached() && !router.ready(),
+        "ready before the engine answered"
+    );
+    router.feed(answer(&pause["id"], serde_json::json!({}))?);
+    assert!(router.ready());
+    let (mut refused, calls) = attached(true)?;
+    let pause = calls.iter().find(|call| call["method"] == "Fetch.enable");
+    let id = pause.map(|call| call["id"].clone()).unwrap_or_default();
+    let no: CdpMessage = serde_json::from_value(
+        serde_json::json!({"id": id, "error": {"code": -32601, "message": "no such method"}}),
+    )?;
+    let failed = refused.feed(no);
+    assert_eq!(
+        failed,
+        Some(Update::Failed("Fetch.enable: no such method".to_owned()))
+    );
+    assert!(
+        !refused.ready(),
+        "an engine that will not pause is never ready"
     );
     Ok(())
 }

@@ -2,6 +2,7 @@ use serde_json::Value;
 use yi_types::subagent::ChildFlag;
 
 use super::App;
+use crate::app::Bottom;
 use crate::cell::{Cell, TaskStatus};
 
 #[derive(Debug, Clone)]
@@ -51,10 +52,7 @@ impl App {
 
     /// The step every live child shares, as the list numbers and names it now.
     pub(crate) fn shared_step(&self) -> Option<(usize, String)> {
-        let live = self
-            .task_order
-            .iter()
-            .filter(|id| !self.committed_tasks.contains(*id));
+        let live = self.task_order.iter();
         let mut steps = live
             .filter_map(|id| self.tasks.get(id))
             .map(|state| state.step.as_deref());
@@ -71,7 +69,8 @@ impl App {
         Some((at.saturating_add(1), row.label.as_str().to_owned()))
     }
 
-    /// The live children as the table lists them: every child not yet landed in scrollback.
+    /// The children the table lists: every child the session still holds, ended or not, so a
+    /// finished one keeps a row a mouse can open.
     pub(crate) fn roster(&self) -> Vec<crate::roster::Child<'_>> {
         let now = self.clock.now();
         let mut children = Vec::new();
@@ -79,16 +78,25 @@ impl App {
             let Some(state) = self
                 .tasks
                 .get(id)
-                .filter(|_| !self.committed_tasks.contains(id))
+                .filter(|_| !self.retired_tasks.contains(id))
             else {
                 continue;
             };
+            let finished = state.cell.status != TaskStatus::Running;
+            let pinned = self.child_pinned(id);
+            let leaves_in = finished.then(|| {
+                state.grace_until.map_or(std::time::Duration::ZERO, |at| {
+                    at.saturating_duration_since(now)
+                })
+            });
             children.push(crate::roster::Child {
                 cell: &state.cell,
                 elapsed_ms: match state.finished {
                     None => crate::motion::elapsed_ms(state.started, now),
                     Some(_) => state.cell.elapsed_ms,
                 },
+                leaves_in,
+                held: finished && pinned,
             });
         }
         children
@@ -98,20 +106,30 @@ impl App {
         let children = self.roster();
         let (order, rows) = crate::roster::order(&children, pick.filter());
         let ids = order.iter().filter_map(|at| children.get(*at));
-        pick.sync(ids.map(|child| child.cell.child_id.clone()).collect(), rows);
+        let close = children
+            .iter()
+            .any(|child| child.cell.status != TaskStatus::Running);
+        pick.sync(
+            ids.map(|child| child.cell.child_id.clone()).collect(),
+            rows,
+            close,
+        );
     }
 
-    /// Agent mode has work to do once two children share the table; one child is opened outright.
     pub(crate) fn picks_agents(&self) -> bool {
-        let live = self.task_order.iter();
-        let live = live.filter(|id| !self.committed_tasks.contains(*id));
-        self.focused.is_none() && live.count() > 1
+        let finished = self
+            .tasks
+            .values()
+            .any(|state| state.cell.status != TaskStatus::Running);
+        self.focused.is_none() && (self.task_order.len() > 1 || finished)
     }
 
-    /// Enter on a child that asks binds the next draft to its question; on any other it opens it.
     pub(crate) fn act_on_pick(&mut self, act: Option<crate::pick::Act>) {
         match act {
-            Some(crate::pick::Act::Stop(id)) => self.stop_child(&id),
+            Some(crate::pick::Act::Stop(id)) if id != crate::pick::CLOSE => {
+                self.stop_child(&id);
+            }
+            Some(crate::pick::Act::Close) => self.dismiss_finished(),
             Some(crate::pick::Act::Open(id)) => {
                 let asks = self.tasks.get(&id).is_some_and(|state| {
                     let asking = matches!(state.cell.flag, Some(ChildFlag::NeedsYou { .. }));
@@ -124,9 +142,33 @@ impl App {
                     crate::focus::set_focus(self, Some(id));
                 }
             }
-            None => {}
+            Some(crate::pick::Act::Stop(_)) | None => {}
         }
         self.scheduler.request();
+    }
+
+    /// Enter on a picked row, for a host that opens the child itself instead of focusing it.
+    /// Invariant: a child that asks keeps the draft, so it never opens a pane.
+    pub fn open_picked_child(&mut self) -> Option<String> {
+        if !matches!(self.bottom, Some(Bottom::Pick(_))) {
+            return None;
+        }
+        let Some(Bottom::Pick(pick)) = self.bottom.take() else {
+            return None;
+        };
+        let id = pick.picked()?;
+        let asks = self.tasks.get(&id).is_some_and(|state| {
+            let asking = matches!(state.cell.flag, Some(ChildFlag::NeedsYou { .. }));
+            asking && state.cell.status == TaskStatus::Running
+        });
+        if asks {
+            self.reply_pick = Some(id);
+            self.reply_bound = self.reply_target();
+            self.scheduler.request();
+            return None;
+        }
+        self.scheduler.request();
+        Some(id)
     }
 
     pub(crate) fn reply_title(&self) -> Option<String> {

@@ -8,9 +8,16 @@ pub const ROOMY_HOST: &str = "cpus=8 load=200";
 pub fn bin() -> &'static Path {
     use std::sync::OnceLock;
     static PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
+    // Incident: yi-runtime's tests get no CARGO_BIN_EXE_yi, and the checkout's target/ was empty in
+    // the fixer's worker, which builds elsewhere; yi sits beside this test's own deps/ dir.
     PATH.get_or_init(|| {
-        std::env::var("CARGO_BIN_EXE_yi").map_or_else(
-            |_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/yi"),
+        std::env::var_os("CARGO_BIN_EXE_yi").map_or_else(
+            || {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|test| Some(test.parent()?.parent()?.join("yi")))
+                    .unwrap_or_default()
+            },
             std::path::PathBuf::from,
         )
     })

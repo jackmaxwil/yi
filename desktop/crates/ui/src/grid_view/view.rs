@@ -1,8 +1,8 @@
 //! Places every pane of a window's layout and glides it on a layout change.
 
 use rune::{
-    Chord, Curve, Cx, Easing, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Spring, Tx,
-    WheelEvent, col, el,
+    Curve, Cx, Easing, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Spring, Tx, WheelEvent, col,
+    el,
 };
 use yd_core::address::uri::Address;
 use yd_core::command::run::PREVIEW;
@@ -27,6 +27,7 @@ use crate::theme::look::colour;
 use crate::theme::scale::LINE_BAR;
 use crate::win::{Edits, Hub, Win, dispatch};
 
+pub mod narrow;
 mod scenes;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,8 @@ pub struct Grip {
     pub pinch: f32,
     /// How far the swipe along a bar has gone, in points, since the last tab it turned.
     pub swipe: f32,
+    /// The pane whose bar the swipe under way began on.
+    pub swiping: Option<PaneId>,
 }
 
 /// Every window's grip. It lives in the hub so that a scene can pose one; a window reads
@@ -188,14 +191,25 @@ const SWIPE: f32 = 48.0;
 /// A sideways scroll over a pane's bar turns its tabs, one for each [`SWIPE`] points: fingers
 /// going left bring the next. Coasting after they lift turns none; an up or down scroll is not taken.
 pub(crate) fn swipe(win: &mut Win, tx: &mut Tx, pane: PaneId, event: WheelEvent) -> bool {
-    if event.dx.abs() <= event.dy.abs() {
+    // Incident: Rune hands a gesture on when its handler declines one event, so the motionless
+    // lift was let go and the coast after it was no longer known as momentum and turned tabs.
+    let still = event.dx == 0.0 && event.dy == 0.0;
+    if event.dx.abs() <= event.dy.abs() && !still {
         return false;
     }
-    if event.momentum {
+    if event.momentum || still {
         return true;
     }
     let mut ways = Vec::new();
     grip(win, |grip| {
+        if event.phase == GesturePhase::Began {
+            grip.swiping = Some(pane);
+        }
+        // Invariant: among stacked panes a swipe turns one tab however long it is; the rest of
+        // it reaches the next pane's bar, which Rune now hands it to, and turns nothing there.
+        if grip.swiping != Some(pane) {
+            return;
+        }
         began(event.phase, &mut grip.swipe);
         grip.swipe += event.dx;
         while grip.swipe.abs() >= SWIPE {
@@ -224,7 +238,7 @@ pub(super) fn kind_of(hub: &Hub, pane: PaneId) -> Option<PaneKind> {
 
 /// What a pane's bar shows: the tabs its definition keeps, else the tabs kept for it, else
 /// the one tab its kind names.
-pub(super) fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
+pub fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
     let hub = context.hub;
     let own = hub
         .def(kind)
@@ -236,7 +250,7 @@ pub(super) fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
 
 /// What `pane` is called where it is not drawn: a pane about a file by the file's name, as
 /// on its own bar, any other by its kind.
-pub(super) fn named(grid: &Windows, pane: PaneId, kind: PaneKind) -> String {
+pub fn named(grid: &Windows, pane: PaneId, kind: PaneKind) -> String {
     let about = grid.thing(pane).filter(|thing| thing.kind() == Kind::File);
     let name = about.and_then(|file| file.id().rsplit('/').next());
     name.unwrap_or(kind.title()).to_owned()
@@ -512,6 +526,7 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
         Act::Focus(pane) => {
             tx.color_motion(FOCUS);
             grip(win, |grip| grip.focus = Some(pane));
+            narrow::follow(win, pane);
         }
         Act::Tab(pane, tab) => {
             with_tabs(win, pane, |tabs| tabs.select(tab));
@@ -567,6 +582,7 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Across { pane, on }));
         }
+        Act::Fill(pane) if narrow::fills(win, pane) => {}
         Act::Fill(pane) => {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Fill(pane)));
@@ -706,10 +722,9 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     // Incident: ⌘, in a pane's window docked Settings there; the window opens it apart.
     let apart = [picker::SHOW_SETTINGS, picker::SHOW_THEMES];
     let pressed = |(key, id): &(&str, CommandId)| {
-        let chord = key.parse::<Chord>().ok();
         commands().any(|command| command.id == *id)
             && !apart.contains(id)
-            && chord.is_some_and(|chord| chord.matches_tx(event, tx))
+            && command_box::bound(key, event, tx)
     };
     let hit = map.bound().find(pressed).map(|(_, id)| id);
     hit.is_some_and(|command| run(win, tx, command))
@@ -785,7 +800,7 @@ fn pane(frame: &Frame<'_>, cx: &mut Cx<Win>, id: PaneId, kind: PaneKind, rect: R
     .absolute(rect.x, rect.y)
     .size(rect.w, rect.h)
     .opacity_motion(FADE)
-    .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Focus(id)))
+    .on_background_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Focus(id)))
     .on_magnify(move |win: &mut Win, event: MagnifyEvent, tx: &mut Tx| pinch(win, tx, id, event))
     .on_smart_magnify(move |win: &mut Win, _, _, tx: &mut Tx| {
         act(win, tx, Act::Fill(id));
@@ -840,6 +855,18 @@ fn body(context: &PaneCx<'_>, cx: &mut Cx<Win>, kind: PaneKind, bare: bool) -> E
             colour(LINE_BAR.of(context.tokens())),
         )
         .child(def.map_or_else(el, |def| (def.view)(context, cx)))
+}
+
+/// A pane's own view with no bar over it and no frame round it, for a window that draws one
+/// pane at a time under chrome of its own.
+pub fn bare(win: &Win, hub: &Hub, cx: &mut Cx<Win>, pane: PaneId, kind: PaneKind) -> El {
+    let context = PaneCx {
+        hub,
+        pane,
+        focused: true,
+        edits: Some(&win.edits),
+    };
+    body(&context, cx, kind, true)
 }
 
 /// One pane filling its window under its bar, outside any grid: what a scene of one pane

@@ -79,6 +79,8 @@ fn drawn(cells: &[TaskCell], width: usize) -> Vec<String> {
         .map(|cell| Child {
             cell,
             elapsed_ms: cell.elapsed_ms,
+            leaves_in: None,
+            held: false,
         })
         .collect();
     let theme = Theme::new(ColorTier::TrueColor, true);
@@ -168,7 +170,6 @@ fn two_children_get_a_headline_a_header_and_a_frame_of_one_width() -> TestResult
 /// one headed `Result` over a child still at work.
 #[test]
 fn the_fourth_column_reads_result_once_every_child_has_ended() -> TestResult {
-    let theme = Theme::new(ColorTier::TrueColor, true);
     let header = |rows: &[String]| -> Result<Vec<String>, String> {
         let header = rows.iter().map(|row| cells(row));
         let header = header.into_iter().find(|row| row.get(1) == Some(&"Name"));
@@ -179,7 +180,7 @@ fn the_fourth_column_reads_result_once_every_child_has_ended() -> TestResult {
         done("writer", "wrote notes.md"),
         failed("reader", "provider error: 429"),
     ];
-    let landed = flat(&roster::cells(&ended, 112, &theme));
+    let landed = drawn(&ended, 112);
     assert_eq!(header(&landed)?, ["", "Name", "State", "Result", "Time"]);
     for running in [working("scout"), asks("scout", "Which file name?")] {
         let mut family = ended.to_vec();
@@ -581,4 +582,43 @@ fn the_headline_fits_the_screen_when_every_chip_shows() {
             width_of(headline)
         );
     }
+}
+
+#[test]
+fn finished_rows_name_the_deadline_and_carry_the_close_control() {
+    let cells = [done("writer", "wrote notes.md"), failed("reader", "error")];
+    fn child<'a>(
+        cell: &'a TaskCell,
+        leaves_in: Option<std::time::Duration>,
+        held: bool,
+    ) -> Child<'a> {
+        Child {
+            cell,
+            elapsed_ms: 1_000,
+            leaves_in,
+            held,
+        }
+    }
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let children: Vec<Child<'_>> = cells
+        .iter()
+        .map(|cell| child(cell, Some(std::time::Duration::from_secs(20)), false))
+        .collect();
+    let rows = flat(&roster::lines(&children, 112, &theme));
+    let all = rows.join("\n");
+    assert!(all.contains("leaves in 20s"), "{all}");
+    assert!(all.contains("✕"), "{all}");
+    let held: Vec<Child<'_>> = cells
+        .iter()
+        .map(|cell| child(cell, Some(std::time::Duration::from_secs(20)), true))
+        .collect();
+    let all = flat(&roster::lines(&held, 112, &theme)).join("\n");
+    assert!(all.contains("held"), "{all}");
+    let single = [child(
+        &cells[0],
+        Some(std::time::Duration::from_secs(5)),
+        false,
+    )];
+    let all = flat(&roster::lines(&single, 80, &theme)).join("\n");
+    assert!(all.contains("✕"), "{all}");
 }

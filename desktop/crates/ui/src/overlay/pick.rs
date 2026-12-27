@@ -99,6 +99,26 @@ fn thread_row(hub: &Hub, key: &str) -> Option<Thing> {
     Some(Thing::at(&hub.model, thread.address().ok()?))
 }
 
+/// Invariant: the sidebar groups threads by folder name, so one project header stands for every
+/// folder of that name, and its menu acts on the folder the group's newest thread runs in.
+fn project_label(hub: &Hub, key: &str) -> Option<Thing> {
+    let name = key
+        .strip_prefix("shell.group.")?
+        .strip_suffix(".sidebar-label")?;
+    let named = |cwd: &str| cwd.rsplit('/').find(|part| !part.is_empty()) == Some(name);
+    let threads = hub
+        .model
+        .wire
+        .threads
+        .values()
+        .filter(|thread| named(&thread.cwd));
+    let newest = threads.max_by_key(|thread| thread.last_activity)?;
+    Some(Thing::at(
+        &hub.model,
+        Address::new(Kind::Place, &newest.cwd).ok()?,
+    ))
+}
+
 /// A pane's tab, `<pane key>.tab-<tab id>.pane-tab`, named by its title.
 fn tab(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
     let (_, id) = key.strip_suffix(".pane-tab")?.rsplit_once(".tab-")?;
@@ -109,6 +129,7 @@ fn tab(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
             label: hub.model.grid.kind(other)?.title().to_owned(),
             address: Address::new(Kind::Pane, other.0.to_string()).ok()?,
             excerpt: None,
+            image: None,
         });
     }
     let id = TabId(id.parse().ok()?);
@@ -131,6 +152,7 @@ fn tab(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
         label: tab.title.clone(),
         address: Address::new(Kind::Tab, format!("{}/{}", pane.0, id.0)).ok()?,
         excerpt: front.then(|| shown(hub, kind, pane)).flatten(),
+        image: None,
     })
 }
 
@@ -194,6 +216,7 @@ pub fn whole(hub: &Hub, pane: PaneId) -> Option<Thing> {
         label: kind.title().to_owned(),
         address: Address::new(Kind::Pane, pane.0.to_string()).ok()?,
         excerpt: shown(hub, kind, pane),
+        image: None,
     })
 }
 
@@ -244,13 +267,21 @@ fn own(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
 /// What the element keyed `key` stands for, under its kind's name: the one lookup the boxes,
 /// pick mode and the right-click menu share. Nothing for an element that is no thing.
 pub fn thing_at(hub: &Hub, key: &str) -> Option<Thing> {
-    let thing = thread_row(hub, key).or_else(|| in_pane(hub, key))?;
+    let thing = thread_row(hub, key)
+        .or_else(|| project_label(hub, key))
+        .or_else(|| in_pane(hub, key))?;
     Some(thing.named(&hub.model))
 }
 
 /// The nearest thing at or above the element at `path`, a tree path as Rune gives one: its
 /// keyed ancestors joined by `/`. A key may hold `/` itself, so every run of parts is tried.
 pub fn find(hub: &Hub, path: &str) -> Option<Found> {
+    // Invariant: Rune writes a key holding `/` as `#!` with `/` and `%` escaped; undone here.
+    let parts = path.split('/').map(|part| match part.strip_prefix("#!") {
+        Some(key) => key.replace("%2F", "/").replace("%25", "%"),
+        None => part.to_owned(),
+    });
+    let path = &parts.collect::<Vec<_>>().join("/");
     let cuts: Vec<usize> = path.match_indices('/').map(|(at, _)| at).collect();
     let ends = cuts.iter().copied().chain([path.len()]).rev();
     let keys = ends.flat_map(|end| {

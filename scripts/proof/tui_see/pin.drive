@@ -1,0 +1,21 @@
+#! console --size 120x34
+# Pinning: the pin key lifts the session under PINNED with ▴ on its row, and the palette marks it.
+wait-frame 15000 command palette
+key alt-n
+wait-frame 10000 untitled
+type hello pin
+key enter
+wait-frame 30000 faux:
+wait-idle 40000
+key alt-b
+wait-frame 5000 Search
+key alt-p
+wait-frame 5000 PINNED
+snap pinned
+key alt-/
+wait-frame 3000 Command Palette
+type hello
+wait-frame 3000 sessions
+snap palette
+key esc
+quit

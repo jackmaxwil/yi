@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use rune::render::{KIND_GLYPH, KIND_SEGMENT};
+use rune::render::{KIND_GLYPH, KIND_SEGMENT, Kind};
 use rune::{Cx, El, ElementInfo, Env, Key, KeyEvent, Mods, PhysicalInput, Runtime, col, el};
 use yd_core::ids::{PaneId, WindowId};
 use yd_core::row::Tone;
@@ -136,7 +136,7 @@ fn glyphs(rt: &Window, n: u32) -> Result<Vec<[f32; 4]>, String> {
     let painted = rt
         .instances
         .iter()
-        .filter(|i| i.params[1] == KIND_GLYPH)
+        .filter(|i| i.kind().map(Kind::as_f32) == Some(KIND_GLYPH))
         .map(|i| i.rect.map(|v| v / SCALE));
     let mut out: Vec<[f32; 4]> = painted.filter(inside).collect();
     out.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -159,7 +159,7 @@ fn strokes(rt: &Window, n: u32) -> Result<Vec<[f32; 4]>, String> {
     let painted = rt
         .instances
         .iter()
-        .filter(|i| i.params[1] == KIND_SEGMENT)
+        .filter(|i| i.kind().map(Kind::as_f32) == Some(KIND_SEGMENT))
         .map(|i| i.rect.map(|v| v / SCALE));
     let mut out: Vec<[f32; 4]> = painted.filter(inside).collect();
     out.sort_by(|a, b| a[0].total_cmp(&b[0]));

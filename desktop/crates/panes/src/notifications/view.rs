@@ -290,7 +290,7 @@ fn card(hub: &Hub, bell: &Bell) -> El {
                 .font(LABEL)
                 .color(colour(tokens.faint))
                 .cursor(Cursor::Pointer)
-                .on_press_tx(|win: &mut Win, _: &mut Tx| {
+                .on_press(|win: &mut Win, _: &mut Tx| {
                     if let Ok(mut hub) = win.hub.try_borrow_mut()
                         && let Some(bell) = hub.panes.get_mut::<Bell>(None)
                     {
@@ -343,7 +343,7 @@ fn line(hub: &Hub, item: &Item, now: Millis) -> El {
             let press = choice.press;
             button(tokens, choice.look, &choice.label, None)
                 .key(format!("notifications.row.{id}.button-{at}"))
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| pressed(win, tx, &press))
+                .on_press(move |win: &mut Win, tx: &mut Tx| pressed(win, tx, &press))
         });
         row().ml(17.0).mt(3.0).gap(5.0).children(made)
     });
@@ -387,7 +387,7 @@ pub fn layer(hub: &Hub) -> Vec<El> {
         .key("notifications.scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .paint_order(OVER)
-        .on_background_press_tx(|win: &mut Win, _: &mut Tx| toggle(win, false));
+        .on_background_press(|win: &mut Win, _: &mut Tx| toggle(win, false));
     let at = card(hub, bell).pin(None, Some(TOP), Some(RIGHT), None);
     vec![scrim, at]
 }
