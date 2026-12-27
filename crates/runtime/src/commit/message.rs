@@ -52,7 +52,14 @@ fn holds_keys(path: &str) -> bool {
         ".keystore",
         ".kdbx",
     ];
-    const BEGINS: [&str; 5] = [".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    const BEGINS: [&str; 6] = [
+        ".env.",
+        ".envrc",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+    ];
     let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
     if ENDS.iter().any(|end| name.ends_with(end)) || BEGINS.iter().any(|at| name.starts_with(at)) {
         return true;
@@ -230,6 +237,8 @@ mod tests {
             "Prod.ENV",
             "süb/server.pem",
             "tls.key",
+            ".envrc",
+            "süb/.envrc.local",
             "id_ed25519",
         ] {
             std::fs::write(root.join(name), "PASSWORT=kurz\n")?;
