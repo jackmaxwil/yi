@@ -18,7 +18,7 @@ use super::colour::Pending;
 use super::doc::{Cols, Doc, LineNo};
 use super::line::ink::{dots, wave};
 use super::line::{Advance, Put, Shown, word_at};
-use super::marks::{Glyph, GutterMark, LineMarks, Marks, Tint};
+use super::marks::{Glyph, LineMarks, Marks, Tint};
 use super::pointer::{CodeEvent, Token};
 use super::rows::{Lines, Row, line_key, line_of, row_at, row_count};
 use super::state::{self, Hear, Pointer};
@@ -37,6 +37,7 @@ pub const SCENES: &[Scene] = &[];
 /// The gutter's columns (record 4.3, 6.2): marks, line number, change sign. A number keeps
 /// eight points clear of the sign column until it has four digits.
 const MARK_W: f32 = 13.0;
+const MARK: f32 = 12.0;
 const NUMBER_W: f32 = 28.0;
 const NUMBER_PAD: f32 = 8.0;
 const SIGN_W: f32 = 11.0;
@@ -476,12 +477,12 @@ impl CodeView {
             line = line.children(sign);
         }
         line = match marks.gutter {
-            Some(GutterMark::Breakpoint) => line.child(
-                el().key(format!("{key}.breakpoint"))
-                    .absolute(3.0, (g.line_h - 7.0) / 2.0)
-                    .size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(l.breakpoint),
+            Some(mark) => line.child(
+                rune::icon(mark.icon(), MARK)
+                    .key(format!("{key}.breakpoint"))
+                    .label(mark.label())
+                    .absolute((MARK_W - MARK) / 2.0, (g.line_h - MARK) / 2.0)
+                    .color(l.breakpoint),
             ),
             None => line,
         };
@@ -689,6 +690,11 @@ impl std::fmt::Debug for CodeView {
 /// Brings `line` of the surface keyed `key` to the top of its view, built or not.
 pub fn reveal(tx: &mut Tx, key: &str, line: LineNo) {
     tx.scroll_key_to(line_key(key, line), 0.0);
+}
+
+/// Brings `line` of the surface keyed `key` to the middle of its view, when it is not in it.
+pub fn centre(tx: &mut Tx, key: &str, line: LineNo) {
+    tx.scroll_center_unless_visible_in(format!("{key}.code"), line_key(key, line));
 }
 
 /// A count of cells as a float; a text of more than 65,535 cells scrolls that wide.

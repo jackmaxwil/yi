@@ -105,8 +105,8 @@ impl App {
         if press {
             self.news.away = false;
         }
-        // Invariant: only a second `l` lands and only a second `B` gives a merge up, so whatever
-        // else is pressed or pasted, anywhere, takes the first one back.
+        // Invariant: only a second `l` lands, a second `B` gives a merge up and a second `0` drops a
+        // file's answers, so whatever else is pressed or pasted, anywhere, takes the first one back.
         let typed = match event {
             Event::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(key.code),
             _ => None,
@@ -119,6 +119,13 @@ impl App {
                 if typed != Some(KeyCode::Char('l')) && diff.land_armed.take().is_some() {
                     diff.rev = diff.rev.saturating_add(1);
                     self.dirty = true;
+                }
+            }
+            for pane in self.state.panes.values_mut() {
+                if let PaneContent::Editor(editor) = &mut pane.content
+                    && let Some(settling) = &mut editor.draft.settling
+                {
+                    settling.armed &= typed == Some(KeyCode::Char('0'));
                 }
             }
         }
@@ -201,7 +208,7 @@ impl App {
                     line,
                     super::editor::Show {
                         quiet: !front,
-                        gone: false,
+                        ..Default::default()
                     },
                 ) {
                     return refused(&error);

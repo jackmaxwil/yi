@@ -13,22 +13,21 @@ const ROOT: Root = Root {
     init: crate::root::init,
     touch: false,
     does: |_| true,
-    debugger: &[&walk::DEBUGGER],
 };
 
 #[test]
 fn every_row_of_every_menu_does_something_on_a_mac() -> Check {
-    all_carried(&ROOT, &menus(&ROOT)?)
+    all_carried(&menus(&ROOT)?)
 }
 
 #[test]
 fn every_button_of_every_pane_does_something_on_a_mac() -> Check {
-    all_carried(&ROOT, &buttons(&ROOT)?)
+    all_carried(&buttons(&ROOT)?)
 }
 
 #[test]
 fn every_entry_of_the_command_box_does_something_on_a_mac() -> Check {
-    all_carried(&ROOT, &entries(&ROOT)?)
+    all_carried(&entries(&ROOT)?)
 }
 
 #[test]

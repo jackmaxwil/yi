@@ -1,6 +1,6 @@
 # HAR audit
 
-Written by task HA at the end of the build: every crate read against the checklist of each HAR skill (`har`, `har-api`, `har-verify`, `har-supply`, `har-layout`, `har-concurrent`, `har-async`, `har-io`, `har-threat`, `har-hot-path`, `har-unsafe`), nothing taken on trust from the per-task gates. Line numbers are as of this commit.
+Written by task HA at the end of the build: every crate read against the checklist of each HAR skill (`har`, `har-api`, `har-verify`, `har-supply`, `har-layout`, `har-concurrent`, `har-async`, `har-io`, `har-threat`, `har-hot-path`, `har-unsafe`), nothing taken on trust from the per-task gates. Line numbers are as of this commit. The debugger (`dap/`) has since moved to the host, `crates/runtime/src/debug`; its rows here are the record of that day.
 
 ## Verdict
 

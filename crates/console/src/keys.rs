@@ -40,6 +40,7 @@ pub enum Action {
     OpenEditor,
     OpenBrowser,
     Search,
+    OpenDebugger,
     Find,
     Save,
     Undo,
@@ -125,6 +126,7 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('g') => Some(Action::ToggleDiff),
         KeyCode::Char('y') => Some(Action::OpenTerminal),
         KeyCode::Char('w') => Some(Action::OpenBrowser),
+        KeyCode::Char('d') => Some(Action::OpenDebugger),
         KeyCode::Char('e') => Some(Action::OpenEditor),
         KeyCode::Char('h') => Some(Action::Timeline),
         KeyCode::Char('l') => Some(Action::WhoWrote),
@@ -257,7 +259,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 37] = [
+pub const CHORDS: [Chord; 39] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord(
@@ -379,6 +381,20 @@ pub const CHORDS: [Chord; 37] = [
         "⌥f",
         "",
         Some(Action::Search),
+    ),
+    chord(
+        "debugger pane: debug a file or program",
+        "⌥d",
+        "⌥d",
+        "",
+        Some(Action::OpenDebugger),
+    ),
+    chord(
+        "debug: continue, over, into, out · breakpoint in a file",
+        "F5 F10 F11 ⇧F11 · F9",
+        "F5 F10 F11 ⇧F11 · F9",
+        "",
+        None,
     ),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),
     chord(

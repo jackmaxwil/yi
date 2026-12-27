@@ -146,6 +146,22 @@ fn daemon_ledger_fixture_round_trips_with_unknown_fields() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Written by the debugger for a project with two breakpoints; a newer Yi's `group` and `color` are
+/// added by hand.
+#[test]
+fn a_projects_breakpoints_round_trip_with_unknown_fields() -> Result<(), Box<dyn Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("breakpoints-v1.json"))?;
+    let held: yi_types::debug::StoredBreakpoints = serde_json::from_str(&stored)?;
+    let first = held.breakpoints.first().ok_or("no breakpoint")?;
+    assert_eq!(
+        (first.line, first.condition.as_deref()),
+        (10, Some("now > 3"))
+    );
+    assert_eq!(first.extra.get("group"), Some(&serde_json::json!("é")));
+    assert_eq!(serde_json::to_string(&held)?, stored.trim_end());
+    Ok(())
+}
+
 /// Written by `yi serve` while handing over two roots, one replaced onto a development build (the
 /// binary's home path scrubbed): the successor reads each root's sessions and binary from it.
 #[test]

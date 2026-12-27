@@ -54,6 +54,7 @@ pub struct App {
     pub pointer: Option<(u16, u16)>,
     pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
+    born: Instant,
     next_list_poll: Instant,
     pub dirty: bool,
     /// Incident: a W1→W2→W1 flip inside one frame left ratatui's size unchanged, so it drew
@@ -69,6 +70,7 @@ pub struct App {
     pub(crate) version: String,
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
+    pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -131,6 +133,7 @@ impl App {
             pointer: None,
             pending: HashMap::new(),
             next_request: 0,
+            born: Instant::now(),
             next_list_poll: Instant::now() + LIST_POLL,
             dirty: true,
             pending_clear: false,
@@ -141,6 +144,7 @@ impl App {
             version: String::new(),
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
+            debugs: Default::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -270,6 +274,7 @@ impl App {
         self.tick_records(outbound, now);
         self.pump_drafts(outbound, now);
         self.pump_searches(outbound, now);
+        self.pump_debug(outbound, now.saturating_duration_since(self.born));
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -460,6 +465,7 @@ impl App {
             | RequestKind::Log(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
+            | RequestKind::Debug(..)
             | RequestKind::History(_)
             | RequestKind::WhoWrote(..)
             | RequestKind::Search(..)
@@ -706,6 +712,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Search => self.open_search(),
+            Action::OpenDebugger => self.toggle_debugger(outbound),
             Action::Find => self.open_navigator("/"),
             Action::Timeline => self.toggle_timeline(),
             Action::WhoWrote => self.ask_who_wrote(outbound),
@@ -833,6 +840,9 @@ impl App {
         if self.state.zone == Zone::Panes && (self.browser_key(&key) || self.terminal_key(&key)) {
             return;
         }
+        if self.state.zone == Zone::Panes && self.debug_key(outbound, &key) {
+            return;
+        }
         let on_chat = self.state.zone == Zone::Panes && self.on_chat();
         let multi = self
             .state
@@ -923,6 +933,7 @@ pub(crate) mod browser;
 mod chat;
 mod child_pane;
 pub(crate) mod comment;
+mod debug;
 mod diffs;
 pub(crate) mod draft;
 mod editor;
@@ -953,6 +964,7 @@ mod suggest;
 mod terminal;
 mod watch;
 
+pub use debug::FileMarks;
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
 pub(crate) use remote::settings_title;

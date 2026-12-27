@@ -212,10 +212,12 @@ impl Wire {
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Debugged(changed) => self.debug_told(&id, *changed),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.lose_merges(&id, at, out);
                     self.look_drafts(Some(&id), at, out);
+                    self.look_debug(Some(&id), out);
                 }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
@@ -295,6 +297,7 @@ impl Wire {
         }
         out.extend(self.answers());
         self.look_drafts(None, at, out);
+        self.look_debug(None, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -322,11 +325,12 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            // What writes a folder has no clock on it: it ends when it is done, waited for or not,
-            // and only its answer says what it did.
+            // What writes a folder or starts a program has no clock on it: it ends when it is
+            // done, waited for or not, and only its answer says what it did.
             let waits = matches!(
                 pending.asked,
                 Asked::Prompt { .. }
+                    | Asked::Debug { .. }
                     | Asked::Edits(_)
                     | Asked::Merge(_, MergeAsk::Go)
                     | Asked::Bring(_, BringAsk::Finish)
@@ -344,6 +348,7 @@ impl Wire {
         self.recap_due(at, out);
         self.send_drafts(at, out);
         self.send_searches(at, out);
+        self.poll_debug(out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -537,6 +542,7 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Debug { thread, look } => self.debugged(&thread, look, Ok(result)),
             Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
             Asked::Bring(thread, _) => self.brought(&thread, Ok(result), at, out),
             Asked::Merge(thread, ask) => self.merged(&thread, ask, Ok(result), at, out),
@@ -572,6 +578,9 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Debug { thread, look }, _) => {
+                return self.debugged(thread, *look, Err(&why));
+            }
             (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
             (Asked::Bring(thread, _), _) => return self.brought(thread, Err(&why), at, out),
             (Asked::Merge(thread, ask), _) => {
@@ -745,6 +754,7 @@ impl Thread {
             | Update::Gap
             | Update::Replaced
             | Update::Drafted(_)
+            | Update::Debugged(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

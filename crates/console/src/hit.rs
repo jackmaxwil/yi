@@ -43,6 +43,8 @@ pub enum Hit {
     Finder(PaneId, crate::search_view::Spot),
     /// A notebook row that says the view was cut: the pane whose press shows every row.
     Cut(PaneId),
+    /// A debugger's control or row.
+    Debug(PaneId, crate::debugger::Press),
     /// A chat pane's completion row. A press inserts that row.
     Assist(PaneId, usize),
 }

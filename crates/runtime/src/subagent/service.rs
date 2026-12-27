@@ -42,8 +42,6 @@ pub(crate) struct Service {
     /// A revoke or the parent's close is a deliberate stop: nothing respawns after it.
     stopped: bool,
     prompt: String,
-    /// Invariant: what admission ran with, a reader's wall included: a respawn builds from these.
-    pub(super) kwargs: Map<String, Value>,
 }
 
 impl Standing {
@@ -144,7 +142,6 @@ impl SubagentHost {
             restarts: Vec::new(),
             stopped: false,
             prompt: prompt.clone(),
-            kwargs: Map::new(),
         };
         self.admit(prompt, kwargs, Standing::Service(service))
     }
@@ -180,8 +177,8 @@ impl SubagentHost {
             if let Err(spent) = spend_restart(&mut service.restarts, service.max, now) {
                 return refused(spent);
             }
-            let kwargs = service.kwargs.clone();
             let next = service.incarnation.saturating_add(1);
+            let kwargs = record.contract.kwargs.clone();
             let (name, dir) = (record.session_name.clone(), record.session_dir.clone());
             let store = record.session.store();
             // The dead incarnation's lease is settled before the next is drawn against it;
@@ -251,13 +248,13 @@ impl SubagentHost {
         let brief = format!(
             "[incarnation {next} of service \"{name}\": the run before this one ended on \"{cause}\". Your transcript and inbox were kept; a message in it addressed to an earlier incarnation was your predecessor's conversation, not yours]"
         );
-        let context = crate::mailbox::context_block(&kwargs).ok().flatten();
+        super::reader::shape_root(&session, &kwargs);
         self.watch(key.to_owned(), &session);
         self.publish(key);
         self.schedule_deadline(lease.deadline_ms);
         let (host, key) = (Arc::clone(self), key.to_owned());
         tokio::spawn(async move {
-            host.run_child(key, name, brief, context, session, (requested, None))
+            host.run_child(key, name, brief, None, session, (requested, None))
                 .await;
         });
         None

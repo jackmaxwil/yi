@@ -11,6 +11,7 @@ use crate::grid::windows::WindowOp;
 use crate::ids::{FeedId, Millis, ThreadId};
 use crate::model::Model;
 use crate::reduce;
+use crate::reduce::debug::DebugAsk;
 use crate::reduce::drafts::{DraftId, DraftMsg};
 use crate::reduce::past::PastAct;
 use crate::reduce::searches::SearchMsg;
@@ -35,6 +36,8 @@ pub enum Msg {
     Triage(TriageMsg),
     /// A file typed into, saved, or settled with a change on disk.
     Draft(DraftMsg),
+    /// Something asked of a thread's debugger.
+    Debug(ThreadId, Box<DebugAsk>),
     /// What a person does to a file's timeline.
     Past(DraftId, PastAct),
     Search(SearchMsg),
@@ -98,6 +101,12 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let mut out = Vec::new();
             model.acted |= matches!(change, DraftMsg::Act(..));
             model.wire.draft(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Debug(thread, ask) => {
+            let mut out = Vec::new();
+            model.acted |= *ask != DebugAsk::Look;
+            model.wire.debug(&thread, *ask, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Past(file, act) => {

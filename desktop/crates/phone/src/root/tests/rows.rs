@@ -36,39 +36,21 @@ const ROOT: Root = Root {
         let shared = SHARED.iter().any(|(_, shared)| *shared == feed);
         far::source(feed).is_some() && !shared
     },
-    debugger: &[
-        &walk::DEBUGGER,
-        // A phone's debugger panel watches the Mac's, so these reach no debugger from here.
-        &[
-            "debug.launch",
-            "debug.attach",
-            "debug.break",
-            "debug.continue",
-            "debug.step-over",
-            "debug.step-in",
-            "debug.step-out",
-            "debug.restart",
-            "debug.stop",
-            "debug.watch",
-            "debug.eval",
-            "debugger.watch-variable",
-        ],
-    ],
 };
 
 #[test]
 fn every_row_of_every_menu_does_something_on_a_phone() -> Check {
-    all_carried(&ROOT, &menus(&ROOT)?)
+    all_carried(&menus(&ROOT)?)
 }
 
 #[test]
 fn every_button_of_every_pane_does_something_on_a_phone() -> Check {
-    all_carried(&ROOT, &buttons(&ROOT)?)
+    all_carried(&buttons(&ROOT)?)
 }
 
 #[test]
 fn every_entry_of_the_command_box_does_something_on_a_phone() -> Check {
-    all_carried(&ROOT, &entries(&ROOT)?)
+    all_carried(&entries(&ROOT)?)
 }
 
 #[test]

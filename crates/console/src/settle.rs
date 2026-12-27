@@ -24,7 +24,7 @@ pub(crate) struct Settling {
     /// The file's text is up and takes the keys: the person's own words for one clash.
     pub writing: bool,
     /// `0` was pressed once; the second throws the answers away.
-    armed: bool,
+    pub armed: bool,
     pub top: usize,
     /// The clash on screen changed, so the next draw brings its texts into view.
     moved: bool,
