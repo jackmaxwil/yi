@@ -476,7 +476,14 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let commit = |at: &Path| -> TestResult {
         git_in(at, &["add", "."])?;
-        git_in(at, &[&who[..], &["commit", "-qm", "Work"]].concat())?;
+        // Git stamps to the second: a commit of the undo's own second would be listed after it.
+        let made = yi_tools::keyless_command("git")
+            .args(who)
+            .args(["commit", "-qm", "Work"])
+            .env("GIT_COMMITTER_DATE", "@1000000000 +0000")
+            .current_dir(at)
+            .status()?;
+        assert!(made.success());
         Ok(())
     };
     std::fs::write(root.join(".gitignore"), ".fake.*\n")?;
