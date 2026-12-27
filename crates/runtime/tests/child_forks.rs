@@ -197,6 +197,21 @@ fn a_child_that_left_its_branch_is_settled_onto_it() -> TestResult {
     Ok(())
 }
 
+/// Dies with a child that worked from an older commit refused, though its branch holds nothing of
+/// its own to lose.
+#[test]
+fn a_child_that_went_back_to_an_older_commit_is_settled_onto_its_branch() -> TestResult {
+    let rig = Rig::new("older")?;
+    git(&rig.repo, &["commit", "-q", "--allow-empty", "-m", "later"])?;
+    let (tree, _) = rig.fork("c1")?;
+    git(tree.path(), &["checkout", "-qb", "fix", "HEAD~1"])?;
+    std::fs::write(tree.path().join("pane.txt"), "ported\n")?;
+    let settled = tree.settle(Choice::Retained, &quiet(), None);
+    settled.map_err(|(_, error)| error)?;
+    assert_eq!(git(&rig.repo, &["show", "yi/c1:pane.txt"])?, "ported");
+    Ok(())
+}
+
 /// Dies with either side dropped when a child's head parted from its branch: the branch's commit
 /// deleted as nothing new, or the head's lost with the checkout. A discard still goes through.
 #[test]
@@ -212,11 +227,28 @@ fn a_child_whose_head_parted_from_its_branch_keeps_both() -> TestResult {
     assert!(refused.to_string().contains("yi/c1"), "{refused}");
     std::fs::write(at.join("two.txt"), "two\n")?;
     drop(tree);
-    assert!(!reclaim(&rig.home, &at));
+    assert!(reclaim(&rig.home, &at).is_err());
     assert!(at.join("two.txt").is_file());
     assert_eq!(git(&rig.repo, &["rev-parse", "yi/c1"])?, one.as_str());
-    let refused = rig.fork("c1").err().ok_or("cut over parted work")?;
-    assert!(refused.to_string().contains("yi/c1"), "{refused}");
+    // The refusal names its own way out, for a child no roster holds any more.
+    let refused = rig
+        .fork("c1")
+        .err()
+        .ok_or("cut over parted work")?
+        .to_string();
+    let shown = refused.split('`').nth(1).ok_or("no command")?;
+    let shown = shown.replace(
+        "git ",
+        "git -c user.name=t -c user.email=t@example.invalid ",
+    );
+    let ran = yi_tools::keyless_command("sh")
+        .args(["-c", &shown])
+        .output()?;
+    assert!(ran.status.success(), "{refused}: {ran:?}");
+    let (tree, _) = rig.fork("c1")?;
+    for file in ["one.txt", "two.txt"] {
+        assert!(tree.path().join(file).is_file(), "{file} is lost");
+    }
 
     let (tree, _) = rig.fork("c2")?;
     std::fs::write(tree.path().join("one.txt"), "one\n")?;
@@ -261,7 +293,7 @@ fn a_recut_that_stopped_half_way_still_has_the_work() -> TestResult {
     let (at, branch) = (tree.path().to_path_buf(), tree.branch().clone());
     std::fs::write(at.join("pane.txt"), "ported\n")?;
     drop(tree);
-    assert!(yi_runtime::lane::fork::reclaim(&rig.home, &at));
+    yi_runtime::lane::fork::reclaim(&rig.home, &at)?;
     git(
         &rig.repo,
         &["update-ref", "refs/yi/recut/c1", branch.as_str()],
@@ -276,7 +308,7 @@ fn a_recut_that_stopped_half_way_still_has_the_work() -> TestResult {
     let at = tree.path().to_path_buf();
     std::fs::write(at.join("pane.txt"), "ported and fixed\n")?;
     drop(tree);
-    assert!(yi_runtime::lane::fork::reclaim(&rig.home, &at));
+    yi_runtime::lane::fork::reclaim(&rig.home, &at)?;
     // An earlier cut that could not start left its mark, and the branch has gone on since.
     let older = format!("{}~1", branch.as_str());
     git(&rig.repo, &["update-ref", "refs/yi/recut/c1", &older])?;
@@ -463,7 +495,7 @@ fn a_dead_holders_work_lands_on_its_branch_before_the_tree_goes() -> TestResult 
     let (path, branch) = (tree.path().to_path_buf(), tree.branch().as_str().to_owned());
     std::fs::write(path.join("work.txt"), "kept\n")?;
     drop(tree);
-    assert!(reclaim(&rig.home, &path));
+    reclaim(&rig.home, &path)?;
     assert!(!path.exists());
     assert_eq!(
         git(&rig.repo, &["show", &format!("{branch}:work.txt")])?,

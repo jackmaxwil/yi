@@ -421,20 +421,27 @@ impl ChildTree {
 }
 
 /// Invariant: a merge by hand and a later cut find a child's work by its branch's name alone, so
-/// one that left the branch has it moved to its commit, and one whose head parted is refused.
-fn keep_on_branch(pool: &Pool, tree: &Path, work: &Candidate) -> Result<(), LaneError> {
+/// one that left the branch has it moved to its commit, and refused while it holds others.
+pub(crate) fn keep_on_branch(pool: &Pool, tree: &Path, work: &Candidate) -> Result<(), LaneError> {
     let (branch, tip) = (work.branch.as_str(), work.commit.as_str());
     let name = format!("refs/heads/{branch}");
-    let holds = ["merge-base", "--is-ancestor", &name, tip];
-    if pool.branch_exists(&work.branch)? && git(pool.repo(), &holds).is_err() {
+    // Unborn reads as empty, which `update-ref` takes as "must not exist".
+    let old = git(pool.repo(), &["rev-parse", "-q", "--verify", &name]).unwrap_or_default();
+    let old = old.trim();
+    let within = |newer: &str| {
+        let holds = ["merge-base", "--is-ancestor", old, newer];
+        git(pool.repo(), &holds).is_ok()
+    };
+    let own = !old.is_empty() && !within(tip);
+    if own && !work.base.as_ref().is_some_and(|base| within(base.as_str())) {
+        let at = tree.display();
         return Err(LaneError::Forge(format!(
-            "its checkout {} is at {}, which does not contain its branch {branch}: merge that branch there first, or discard the child",
-            tree.display(),
+            "the child's head is at {}, which lacks commits its branch {branch} has: `git -C '{at}' merge {branch}` joins the two, then ask again",
             work.commit.short()
         )));
     }
     // A child can write refs, so its branch may point at trunk's name: move only its own.
-    git(pool.repo(), &["update-ref", "--no-deref", &name, tip]).map(drop)
+    git(pool.repo(), &["update-ref", "--no-deref", &name, tip, old]).map(drop)
 }
 
 /// Where a cut starts from, held until it is done: a tree beside this ref is half made.
@@ -456,11 +463,14 @@ fn earlier_work(
     (branch, child_id): (&BranchName, &str),
     base: &Sha,
 ) -> Result<Option<Sha>, LaneError> {
-    if path.exists() && (is_held(path) || !reclaim(pool.home(), path)) {
-        let at = path.display();
-        return Err(LaneError::Forge(format!(
-            "its checkout {at} is still in use, or its files could not be committed onto {branch}"
-        )));
+    if path.exists() {
+        let kept = |why: &str| {
+            LaneError::Forge(format!("its checkout {} was kept: {why}", path.display()))
+        };
+        if is_held(path) {
+            return Err(kept("it is still in use"));
+        }
+        reclaim(pool.home(), path).map_err(|error| kept(&error.to_string()))?;
     }
     // A reclaim ran inside the tree it moved away, so git still lists the branch as checked out.
     git(pool.repo(), &["worktree", "prune", "--expire=now"])?;
@@ -521,38 +531,28 @@ fn retire_at(pool: &Pool, path: &Path) {
 }
 
 /// A tree of a dead holder, work committed on its branch first so it survives, then retired.
-pub fn reclaim(home: &Path, tree: &Path) -> bool {
-    let Ok(pool) = Pool::open(home, tree, 1) else {
-        return false;
-    };
-    let Ok(bytes) = std::fs::read(tree.with_extension("json")) else {
-        return false;
-    };
-    let Ok(record) = serde_json::from_slice::<SlotState>(&bytes) else {
-        return false;
-    };
+pub fn reclaim(home: &Path, tree: &Path) -> Result<(), LaneError> {
+    let unread = |why: String| LaneError::Forge(format!("it has no readable record: {why}"));
+    let pool = Pool::open(home, tree, 1)?;
+    let bytes = std::fs::read(tree.with_extension("json")).map_err(|e| unread(e.to_string()))?;
+    let record: SlotState = serde_json::from_slice(&bytes).map_err(|e| unread(e.to_string()))?;
     let (Some(session), Some(base)) = (record.session, record.base.as_deref().and_then(Sha::parse))
     else {
-        return false;
+        return Err(unread("it names no session or base".to_owned()));
     };
-    let Ok(branch) = BranchName::for_session(&session) else {
-        return false;
-    };
+    let branch = BranchName::for_session(&session)?;
     let quiet = Quiescence {
         at: 0,
         running: Vec::new(),
     };
     let _gone_already_is_fine = std::fs::remove_dir_all(super::carry::temp_of(tree, &session));
     let started = ["rev-parse", "-q", "--verify", &recut_ref(&session)];
-    if git(pool.repo(), &started).is_err()
-        && candidate_of(tree, &session, &branch, Some(base), &quiet, None)
-            .and_then(|work| keep_on_branch(&pool, tree, &work))
-            .is_err()
-    {
-        return false;
+    if git(pool.repo(), &started).is_err() {
+        let work = candidate_of(tree, &session, &branch, Some(base), &quiet, None)?;
+        keep_on_branch(&pool, tree, &work)?;
     }
     retire_at(&pool, tree);
-    true
+    Ok(())
 }
 
 /// `<id>.held` is held by a live process.

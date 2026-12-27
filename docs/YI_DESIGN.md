@@ -1013,8 +1013,9 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   ledger line standing for a child off the roster; tokens it had left carry over. Its worktree is
   cut from the parent's HEAD under the same branch, with work HEAD lacks laid over it uncommitted
   and conflicts marked. A child that left `yi/<id>` has it moved to its commit before its checkout is
-  retired; where its head no longer contains that branch, the checkout stays and the merge or
-  follow-up is refused, never a discard.
+  retired; where that branch holds commits its head lacks, the checkout stays and the merge or
+  follow-up is refused with the `git merge` that joins them, a plan's `done` before the parent's
+  branch moves, and a discard never.
   `refs/yi/recut/<id>` marks a checkout still being made, whose files are
   never taken for the child's work, until the child has heard of its conflicts, and
   `refs/yi/before/<id>` keeps the work whole after one; a discard removes both. A child whose transcript lies outside this

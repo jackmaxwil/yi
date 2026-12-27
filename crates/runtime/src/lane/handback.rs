@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
+use yi_types::plan::doc::AgentId;
 use yi_types::plan::op::Choice;
 
 /// What a host reads off a child's lane for the engine: the candidate committed while quiescent,
@@ -18,6 +19,20 @@ pub struct Held {
     pub candidate: Candidate,
     pub quiescence: Quiescence,
     pub path: PathBuf,
+}
+
+impl Held {
+    /// Refuses what a reap that keeps the work would, while nothing has landed yet.
+    pub(crate) fn settles(&self, by: &AgentId, pool: &Pool) -> Result<(), String> {
+        if !self.quiescence.is_quiet() {
+            return Err(format!(
+                "the child {by} still runs {} command(s) in its lane; done waits for it",
+                self.quiescence.running_commands()
+            ));
+        }
+        super::fork::keep_on_branch(pool, &self.path, &self.candidate)
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl SubagentHost {
