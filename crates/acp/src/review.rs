@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use yi_runtime::AgentSession;
-use yi_types::acp_method::{AcpWhyAnswer, AcpWhyParams};
+use yi_types::acp_method::AcpWhyAnswer;
+use yi_types::history::HistoryRow;
 
 use crate::{INTERNAL_ERROR, INVALID_PARAMS};
 
@@ -57,14 +58,14 @@ impl crate::AcpState {
     }
 }
 
-pub(crate) fn why(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
-    let asked: AcpWhyParams = crate::method::parse(params);
-    why_answers(&root(session, cwd), &asked.path, &asked.lines)
-}
-
-/// A call answers at most [`WHY_LINES`]; the lines past it come back as `unasked`, so the
-/// client can name the cut and `yi why <path>:<line>` for the rest.
-pub fn why_answers(root: &Path, path: &str, lines: &[u32]) -> Value {
+/// A call answers at most [`WHY_LINES`]; the lines past it come back as `unasked`, for the client
+/// to name. `by` says who wrote a line no commit has yet, or why that is not known.
+pub fn why_answers(
+    root: &Path,
+    path: &str,
+    lines: &[u32],
+    by: &dyn Fn(u32) -> Result<Option<HistoryRow>, String>,
+) -> Value {
     let plans = root.join(yi_runtime::plan::PLANS_DIR);
     let (asked, unasked) = lines.split_at(lines.len().min(WHY_LINES));
     let answers = asked
@@ -79,9 +80,15 @@ pub fn why_answers(root: &Path, path: &str, lines: &[u32]) -> Value {
                     goal: found.goal,
                 },
                 Err(yi_runtime::plan::why::WhyError::Uncommitted { .. }) => {
+                    let (by, note) = match by(line) {
+                        Ok(by) => (by.map(Box::new), None),
+                        Err(why) => (None, Some(why)),
+                    };
                     AcpWhyAnswer::Uncommitted {
                         line,
                         uncommitted: true,
+                        by,
+                        note,
                     }
                 }
                 Err(error) => AcpWhyAnswer::Failed {

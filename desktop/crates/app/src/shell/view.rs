@@ -63,9 +63,11 @@ pub const WINDOWED: &[CommandId] = &[
     plugin::OPEN_SOURCE,
     grid_view::picker::SHOW_SETTINGS,
     grid_view::picker::SHOW_THEMES,
+    grid_view::picker::SHOW_SEARCH,
     yd_panes::chat::pane::environment::TOGGLE,
     yd_panes::code_view::edit::SAVE,
     yd_panes::code_view::edit::FIND,
+    yd_panes::code_view::past::WHO,
 ];
 
 /// The saved layout that is the conversation alone: no sidebar, no status bar.

@@ -61,11 +61,15 @@ fn run(
 
 fn blame(cwd: &Path, path: &str, line: u32) -> Result<String, WhyError> {
     let range = format!("{line},{line}");
-    let blamed = git(
-        cwd,
-        "blame",
-        &["blame", "-L", &range, "--porcelain", "--", path],
-    )?;
+    let blame = ["blame", "-L", &range, "--porcelain", "--", path];
+    let uncommitted = || WhyError::Uncommitted {
+        path: path.to_owned(),
+        line,
+    };
+    let blamed = git(cwd, "blame", &blame).map_err(|error| match unheld(cwd, path) {
+        true => uncommitted(),
+        false => error,
+    })?;
     let commit = blamed
         .split_whitespace()
         .next()
@@ -76,12 +80,16 @@ fn blame(cwd: &Path, path: &str, line: u32) -> Result<String, WhyError> {
         })?;
     // Invariant: git blames a line of the work tree that no commit holds on the all-zero id.
     if commit.bytes().all(|byte| byte == b'0') {
-        return Err(WhyError::Uncommitted {
-            path: path.to_owned(),
-            line,
-        });
+        return Err(uncommitted());
     }
     Ok(commit.to_owned())
+}
+
+/// Whether `path` is a file no commit holds: one git ignores or has not been told of, or one in
+/// a repository with no commit or in none.
+fn unheld(cwd: &Path, path: &str) -> bool {
+    let held = git(cwd, "ls-tree", &["ls-tree", "HEAD", "--", path]);
+    cwd.join(path).is_file() && held.map_or(true, |held| held.is_empty())
 }
 
 fn is_commit(id: &str) -> bool {

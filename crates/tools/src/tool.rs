@@ -458,7 +458,8 @@ fn replace(
     let in_place = |mut file: &std::fs::File| {
         file.set_len(0)?;
         file.rewind()?;
-        file.write_all(content)
+        file.write_all(content)?;
+        file.sync_all()
     };
     let fell_back = |file: &std::fs::File| in_place(file).map(|()| Some(IN_PLACE));
     if yi_permission::links(&meta).shared() {
