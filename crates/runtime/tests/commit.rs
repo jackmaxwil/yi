@@ -755,6 +755,42 @@ fn a_repository_inside_this_one_runs_nothing_when_its_changes_are_shown() -> Tes
     Ok(())
 }
 
+/// Dies when a file staged under the name of a folder leads git into a repository in that folder,
+/// which the last commit still has: a look, a put back or a drafted message then runs its filter.
+#[tokio::test]
+async fn a_file_staged_over_a_folder_leads_into_no_repository_in_it() -> TestResult {
+    let repo = Repo::with("yi-commit-over", &[("a.txt", "a\n")])?;
+    let ran = plant_nested(&repo.root)?;
+    repo.git(&["rm", "-q", "--cached", "-f", "übel"])?;
+    std::fs::create_dir(repo.root.join("ö"))?;
+    std::fs::rename(repo.root.join("übel"), repo.root.join("ö/x"))?;
+    let modules = "[submodule \"x\"]\n\tpath = ö/x\n\turl = ./nowhere\n\tignore = none\n";
+    repo.put(".gitmodules", modules)?;
+    let embedded = ["-c", "advice.addEmbeddedRepo=false", "add"];
+    repo.git(&[&embedded[..], &["ö/x", ".gitmodules"]].concat())?;
+    repo.git(&["commit", "-qm", "inside"])?;
+    repo.git(&["update-index", "--force-remove", "ö/x"])?;
+    repo.put("staged", "z\n")?;
+    let blob = repo.git(&["hash-object", "-w", "staged"])?;
+    std::fs::remove_file(repo.root.join("staged"))?;
+    let entry = format!("100644,{},ö", blob.trim());
+    repo.git(&["update-index", "--add", "--cacheinfo", &entry])?;
+    repo.put("a.txt", "a\n2\n")?;
+    let _the_set_up_may_have = std::fs::remove_file(&ran);
+    let quiet = |what: &str| assert!(!ran.exists(), "{what} ran the nested filter");
+    let look = repo.look();
+    quiet("a look");
+    assert_eq!(look.refused, None);
+    let file = repo.file("a.txt")?;
+    let (_, session) = drafter("A message");
+    let drafted = yi_runtime::commit::draft_message(&session, &repo.root, vec![whole(&file)]).await;
+    quiet("a drafted message");
+    assert_eq!(drafted, Ok("A message".to_owned()));
+    put_back(&repo.home, &repo.root, "a.txt", &file.id)?;
+    quiet("a put back");
+    Ok(())
+}
+
 /// Dies when a commit skips the person's signing key: a key that refuses must stop the commit and
 /// say so, as it does when they type it.
 #[test]
@@ -2404,20 +2440,21 @@ fn a_changed_mode_is_said() -> TestResult {
     Ok(())
 }
 
-/// Dies when a draft cannot be stopped, or what a stopped one cost is in no sum.
-#[tokio::test]
-async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
+/// A session whose model answers with `words`, and the model.
+fn drafter(
+    words: &str,
+) -> (
+    std::sync::Arc<yi_runtime::ProviderStream>,
+    yi_runtime::AgentSession,
+) {
     use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
-    let repo = Repo::with("yi-commit-draft", &[("a.txt", "a\n")])?;
-    repo.put("a.txt", "a\n2\n")?;
     let provider = std::sync::Arc::new(ProviderStream::new(None));
-    let words = vec![yi_ai::faux::faux_text("Never shown")];
+    let words = vec![yi_ai::faux::faux_text(words)];
     let mut reply = yi_ai::faux::faux_assistant_message(words, yi_types::message::StopReason::Stop);
     if let yi_types::message::AgentMessage::Assistant { usage, .. } = &mut reply {
         usage.input = 10;
     }
     provider.queue_faux(vec![reply]);
-    provider.faux_hold.arm("text_delta", 1);
     let session = AgentSession::new(
         SessionConfig {
             system_prompt: "sys".to_owned(),
@@ -2427,6 +2464,16 @@ async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
         },
         std::sync::Arc::clone(&provider),
     );
+    (provider, session)
+}
+
+/// Dies when a draft cannot be stopped, or what a stopped one cost is in no sum.
+#[tokio::test]
+async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
+    let repo = Repo::with("yi-commit-draft", &[("a.txt", "a\n")])?;
+    repo.put("a.txt", "a\n2\n")?;
+    let (provider, session) = drafter("Never shown");
+    provider.faux_hold.arm("text_delta", 1);
     let store = crate::support::memory_store("draft");
     session.attach_store(std::sync::Arc::clone(&store)).ok();
     let pieces = vec![whole(&repo.file("a.txt")?)];
