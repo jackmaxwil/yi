@@ -18,6 +18,21 @@ cut: desktop/crates/panes/src/code_view/edit/tests.rs | fn a_touch_screen_begins
 cut: desktop/crates/panes/src/code_view/bars.rs |             button(tokens, Button::Plain, "Edit", None) | typing begins with a tap or a letter, so the Edit button is gone
 cut: desktop/crates/panes/src/code_view/past.rs | pub(super) fn opens(pane: &PaneCx<'_>, key: &str) -> Option<El> { | the clock over a file is gone; History in the file's menu opens the timeline and closes it, and `named` is `menu/file.rs`'s
 cut: desktop/crates/ui/src/menu/context/tests.rs | fn is_it_safe_is_asked_only_of_a_file_a_change_or_a_command() -> Check { | a file's menu asks nothing now; `is_it_safe_is_asked_only_of_a_change_or_a_command` holds the rest
+cut: crates/console/src/app/draft.rs |     pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> { | it takes the chat the file was opened from first
+cut: desktop/crates/app/src/shell/view/tests/beside.rs |     let key = format!("code-{}.breadcrumb", pane.0); | the row over a file says its whole path as one label, so the test reads that and pieces no words together
+cut: desktop/crates/panes/src/changes/pane.rs |     crate::files::pane::copy::under(pane, &key, body) | the line under the files that said whose copy they are is gone
+cut: desktop/crates/panes/src/code_view/edit.rs | /// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so | a tap begins typing now, which `begin.rs` holds, and `place.rs` keeps the lines a file was read at
+cut: desktop/crates/panes/src/code_view/help/tests/meanwhile.rs | fn a_finger_restarts_the_server_beside_its_state() -> Check { | Restart is a row of the file's menu; `a_server_that_fails_marks_the_menu_and_moves_no_line` holds it
+cut: desktop/crates/panes/src/code_view/help/tests/reading.rs | fn a_phone_says_unsaved_in_full_beside_a_server() -> Check { | neither stands over a file now; `a_phones_row_has_only_the_path_and_save` holds the row
+cut: desktop/crates/panes/src/code_view/help/view.rs |     // What is slow to start or has no answer says so here; a server that is not there says why | a server that failed says why in the menu, and Rename is a button that waits for a name
+cut: desktop/crates/panes/src/code_view/pane/tests.rs | fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check { | it says why under Restart in the menu, which `a_server_that_fails_marks_the_menu_and_moves_no_line` holds
+cut: desktop/crates/panes/src/code_view/settle.rs | /// The right of the row over the clashes: how many are settled, Ask Yi and Save. | the words and the buttons come apart now, for the row `head.rs` draws, whose Save this is too
+cut: desktop/crates/panes/src/lsp/marks/surface.rs | /// The server that reads the file at `path`, as its row's dot and name (record 6.4.2); none | the server's name, dot and Restart left the row over a file for its menu
+cut: desktop/crates/panes/src/testing/pane.rs |                 true => compact::show(win, tx, PaneKind::Debugger), | the debugger opens as every page over another does, with this one as its back
+cut: none crates/console/src/app/menu.rs
+cut: none desktop/crates/panes/src/code_view/refs.rs
+cut: none desktop/crates/ui/src/code/view.rs
+cut: none desktop/docs/architecture.md
 cut: none desktop/crates/panes/src/code_view/edit/scenes.rs
 cut: none desktop/crates/ui/src/grid_view/view.rs
 cut: none desktop/crates/ui/src/menu/context.rs
