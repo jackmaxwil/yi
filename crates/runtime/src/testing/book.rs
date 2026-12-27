@@ -717,7 +717,7 @@ impl Book {
                 of && !named && test.run == id && test.state.waits()
             };
             let answered = whole && closed && !broken.contains(&file.path);
-            let answered = answered && (file.loose || !done.is_empty());
+            let answered = answered && (file.loose || !done.is_empty() || self.whole.is_none());
             // Neither the reading nor a run of all there is names it.
             let unknown = |test: &Test| {
                 let known = self.known.get(&(file.path.clone(), test.name.clone()));

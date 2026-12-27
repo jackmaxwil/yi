@@ -383,6 +383,11 @@ fn pytest_is_of_the_projects_environment_then_of_the_active_one() -> TestResult 
     desk.run(file("test_ok.py"))?;
     let python = active.join("bin/python").display().to_string();
     assert_eq!(by(&desk)?.trim(), python);
+    // One with no pytest in it, over the folder of the chat, is not the project's.
+    write(&whole.join(".venv/bin/python"), "")?;
+    std::fs::remove_file(desk.home.join("by"))?;
+    desk.run(file("test_ok.py"))?;
+    assert_eq!(by(&desk)?.trim(), python);
     Ok(())
 }
 
@@ -1372,6 +1377,30 @@ fn a_failure_only_its_runner_names_stays_until_it_passes() -> TestResult {
     std::fs::remove_file(desk.play.root.join(SHARED[0].0))?;
     again(&mut desk);
     assert!(desk.test(SHARED[0].0, SHARED[0].1).is_err());
+    Ok(())
+}
+
+/// Dies with the failures of tests taken out of their files, which stay, shown through every run of
+/// all there is, and keep each from being green.
+#[test]
+fn a_run_of_everything_drops_the_failures_it_no_longer_finds() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    shared(&desk)?;
+    desk.play
+        .replay("python", "pytest-shared.txt", "pytest-shared.xml", 1)?;
+    desk.run(TestsOf::All)?;
+    for (path, name) in SHARED {
+        assert_eq!(desk.test(path, name)?.state, Failed, "{path}");
+        write(&desk.play.root.join(path), "# moved\n")?;
+    }
+    desk.play
+        .replay("python", "pytest-shared-ok.txt", "pytest-shared-ok.xml", 0)?;
+    desk.run(TestsOf::All)?;
+    desk.listed()?;
+    for (path, _) in SHARED {
+        assert_eq!(desk.states(path), []);
+    }
+    assert!(desk.app.passed(), "{}", desk.app.headline());
     Ok(())
 }
 

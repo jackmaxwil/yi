@@ -278,14 +278,17 @@ impl Marks<'_> {
         let [_, _, _, marks @ ..] = MARKS;
         let marked = |dir: &&str| marks.iter().any(|name| self.text(dir, name).is_some());
         let dir = over(path).find(marked).unwrap_or_default();
-        // The project's own environment, in its folder or one over it, over the session's too.
+        // The project's own environment, in its folder or one over it. One over the session's folder
+        // may be anyone's, and is of the project where it has pytest.
         let at = self.root.join(path);
         let own = at.ancestors().skip(1).flat_map(|dir| {
             let names = [".venv/bin", "venv/bin", ".venv/Scripts", "venv/Scripts"];
             names.map(|name| dir.join(name))
         });
-        let own = own.into_iter().find(|bin| bin.is_dir());
         let has = |bin: &Path| bin.join("pytest").exists() || bin.join("pytest.exe").exists();
+        let own = own
+            .into_iter()
+            .find(|bin| has(bin) || (bin.starts_with(self.root) && bin.is_dir()));
         // Then the one the person was in as they started Yi, which may be the project's under a name
         // of its own; what stands on PATH from the project without that is passed over.
         let active = || {
