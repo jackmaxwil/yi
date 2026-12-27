@@ -106,6 +106,9 @@ pub(super) fn prepare(
     if trust == TrustProfile::Convenient {
         let mut command = server::command(&program, root);
         command.args(&args);
+        for variable in yi_ai::auth::custom_key_vars() {
+            command.env_remove(variable);
+        }
         return Ok(Ready {
             command,
             options,

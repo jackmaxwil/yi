@@ -586,6 +586,54 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     told_of(&lane, "src/ours.rs", 2)
 }
 
+/// Dies with the key of a provider the person named themselves in a trusted folder's server, which
+/// runs the folder's own build scripts.
+#[test]
+fn a_providers_own_key_variable_does_not_reach_a_server() -> TestResult {
+    let dir = Scratch::new("yi-lsp-keys")?;
+    let root = folder(&dir, json!({}), "convenient")?;
+    let at = dir.join("home/.yi/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&at)?)?;
+    config["providers"] = json!({"mine": {"baseUrl": "http://127.0.0.1:9/v1",
+        "api": "openai-completions", "apiKeyEnv": "MY_OWN_SECRET",
+        "models": [{"id": "small"}]}});
+    let args = config["lsp"]["servers"][0]["args"]
+        .as_array()
+        .ok_or("no args")?
+        .clone();
+    let run = "env > \"$0\"; exec python3 \"$@\"";
+    let seen = dir.join("seen.env");
+    let mut all = vec![json!("-c"), json!(run), json!(seen)];
+    all.extend(args);
+    config["lsp"]["servers"][0]["program"] = json!("sh");
+    config["lsp"]["servers"][0]["args"] = json!(all);
+    std::fs::write(&at, config.to_string())?;
+    let mut command = crate::yi_bin::yi_command(&dir.join("home"));
+    command.env(yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST);
+    command
+        .env("MY_OWN_SECRET", "né-secret")
+        .env("NOT_A_KEY", "né-plain");
+    let model = ["--model", "faux/faux-1"];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
+    client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request("new", "session/new", json!({"cwd": root}))?;
+    let session = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
+    let ask = json!({"sessionId": session, "path": FILE, "operation": "diagnostics"});
+    client.request("lang", "_yi/lsp", ask)?;
+    let until = Instant::now() + Duration::from_secs(20);
+    let has = |text: &str| {
+        std::fs::read_to_string(&seen)
+            .unwrap_or_default()
+            .contains(text)
+    };
+    while !has("né-plain") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(has("né-plain"), "the server's environment was read");
+    assert!(!has("né-secret"));
+    client.finish()
+}
+
 /// Dies with a file still clean on screen after the agent broke it from another one: nothing told
 /// the servers of the agent's own writes, and nothing told the apps to ask again.
 #[test]
