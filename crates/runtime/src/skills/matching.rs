@@ -33,7 +33,7 @@ pub struct Matcher {
     skills: Vec<String>,
     phrases: Vec<Phrase>,
     by_first: BTreeMap<String, Vec<usize>>,
-    vocabulary: BTreeSet<String>,
+    vocabulary: BTreeMap<(Option<char>, usize), BTreeSet<String>>,
 }
 
 pub fn phrases(frontmatter: &BTreeMap<String, String>) -> Vec<String> {
@@ -68,7 +68,7 @@ fn content(words: &[String]) -> Vec<String> {
 }
 
 /// Words another word hides in: without its ending "theme" is "them", which every request holds.
-const WHOLE: [&str; 6] = ["news", "note", "paste", "plane", "rune", "theme"];
+const WHOLE: [&str; 3] = ["news", "rune", "theme"];
 
 fn stem(word: &str) -> String {
     if !word.is_ascii() {
@@ -99,11 +99,6 @@ fn stem(word: &str) -> String {
     stem
 }
 
-fn near(known: &str, typed: &str) -> bool {
-    let (a, b) = (known.chars().count(), typed.chars().count());
-    b >= 5 && a.abs_diff(b) <= 1 && crate::memory::edit_distance(known, typed) <= 1
-}
-
 fn form(text: &str) -> Option<Form> {
     let plain =
         |c: char| rank::word(c) || c.is_whitespace() || matches!(c, '-' | '\'' | '\u{2019}');
@@ -128,7 +123,7 @@ impl Matcher {
             skills: Vec::new(),
             phrases: Vec::new(),
             by_first: BTreeMap::new(),
-            vocabulary: BTreeSet::new(),
+            vocabulary: BTreeMap::new(),
         };
         for (name, phrases) in skills {
             let skill = matcher.skills.len();
@@ -139,7 +134,11 @@ impl Matcher {
                 };
                 let first = match &form {
                     Form::Loose(words) => {
-                        matcher.vocabulary.extend(words.iter().cloned());
+                        for word in words {
+                            let key = (word.chars().next(), word.chars().count());
+                            let same = matcher.vocabulary.entry(key).or_default();
+                            same.insert(word.clone());
+                        }
                         words.first()
                     }
                     Form::Words(words) => words.first(),
@@ -156,15 +155,18 @@ impl Matcher {
     }
 
     fn known(&self, word: &str) -> Vec<&str> {
-        if let Some(known) = self.vocabulary.get(word) {
+        let (first, long) = (word.chars().next(), word.chars().count());
+        let of = |long: usize| self.vocabulary.get(&(first, long));
+        if let Some(known) = of(long).and_then(|same| same.get(word)) {
             return vec![known];
         }
-        let Some(first) = word.chars().next() else {
+        if long < 5 {
             return Vec::new();
-        };
-        (self.vocabulary.range(first.to_string()..))
-            .take_while(|known| known.starts_with(first))
-            .filter(|known| near(known, word))
+        }
+        (long.saturating_sub(1)..=long.saturating_add(1))
+            .filter_map(of)
+            .flatten()
+            .filter(|known| crate::memory::edit_distance(known, word) <= 1)
             .map(String::as_str)
             .collect()
     }
@@ -293,6 +295,7 @@ mod tests {
             ),
             ("pressure-test", "pressure test this idea"),
             ("make a plan", "making a plan"),
+            ("paste the log", "pasted the logs"),
             ("open pr", "open prs"),
             ("change theme", "changing themes"),
             ("fix the build", "that fixes the build"),
