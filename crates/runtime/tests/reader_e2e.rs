@@ -1131,7 +1131,7 @@ async fn a_workers_reminder_fires_again_after_it_compacts() -> TestResult {
     Ok(())
 }
 
-fn call(id: &str, tool: &str, args: Value) -> AgentMessage {
+pub(crate) fn call(id: &str, tool: &str, args: Value) -> AgentMessage {
     faux_assistant_message(
         vec![faux_tool_call(id, tool, kwargs(args))],
         StopReason::ToolUse,

@@ -1,6 +1,6 @@
 ---
 issue: Closes #3255
-raise: tests +111, comments +3, crate runtime +56, crate types +16
+raise: tests +129, comments +4, crate runtime +57, crate types +16
 cut: none crates/runtime/src/subagent.rs
 cut: none crates/runtime/src/subagent/service.rs
 cut: none crates/runtime/src/subagent/trail.rs

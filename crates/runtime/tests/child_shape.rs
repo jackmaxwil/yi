@@ -1,6 +1,6 @@
 //! The shape a parent gives a child at spawn: its description, and a full child's answer schema.
 
-use crate::reader_e2e::{Family, Setup, child_rows, kwargs, reply, wired_family};
+use crate::reader_e2e::{Family, Setup, call, child_rows, kwargs, reply, wired_family};
 use crate::scratch::Scratch;
 
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,11 @@ fn report() -> Value {
 async fn full_child(
     answers: &[&str],
 ) -> Result<(Family, Vec<(String, String)>), Box<dyn std::error::Error>> {
-    let script = answers.iter().map(|text| reply(text)).collect();
+    let looks = |text: &&str| match text.strip_prefix("$ ") {
+        Some(command) => call("c1", "bash", json!({"command": command})),
+        None => reply(text),
+    };
+    let script = answers.iter().map(looks).collect();
     let family = wired_family(4, Arc::new(Mutex::new(script)), Setup::default())?;
     let args = json!({"name": "porter", "role": "root", "schema": report()});
     family
@@ -42,6 +46,20 @@ async fn a_full_childs_wrong_shaped_answer_gets_one_repair_turn() -> TestResult 
     assert_eq!(said("schema retry:"), 1, "{rows:?}");
     let result = family.host.result("porter", Some(&report()))?;
     assert_eq!(result["json"]["moved"], 3);
+    Ok(())
+}
+
+/// Dies with a full child's repair held to one turn: its parent's next message can join that very
+/// run, and got "answer now" after one tool call.
+#[tokio::test]
+async fn a_full_childs_repair_may_take_the_turns_it_needs() -> TestResult {
+    let script = ["All ported.", "$ true", "$ true", r#"{"moved": 3}"#];
+    let (family, rows) = full_child(&script).await?;
+    let hurried = rows
+        .iter()
+        .any(|(_, text)| text.contains("No more tool calls"));
+    assert!(!hurried, "{rows:?}");
+    assert_eq!(family.host.result("porter", None)?["json"]["moved"], 3);
     Ok(())
 }
 
