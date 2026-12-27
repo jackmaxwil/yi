@@ -1,5 +1,6 @@
 ---
 issue: Closes #3204
+shares: #3272 it brings the terminal's missing features to both apps, and this brings commits to all three; each adds its own arm, screen and rows in the same lists
 shares: #3270 it reports Yi's own failures, and this adds commits a person makes; they meet in the lists of modules and in one path the session miner skips
 shares: #3268 it carries a child on by itself, and this has Yi's own branch deletes and pushes go through one place that nothing can force
 shares: #3267 it sends failed work back to a child, and this has Yi's own branch deletes and pushes go through one place that nothing can force
