@@ -14,6 +14,12 @@ pub struct CheckpointData {
     /// opened on even after a rewind moved the lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaf: Option<String>,
+    /// The folder the tree is of: a session's own checkout, or the one it was started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// On `TurnEnd` only: the milliseconds the capture took that turned the turn's snapshots off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps_off: Option<u64>,
 }
 
 /// `Undo` marks the state a restore replaced, which is what makes `yi undo`
@@ -42,10 +48,34 @@ pub struct TreeSnapshot {
     pub tree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    /// The folder the tree is of, as in [`CheckpointData::root`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 pub const TREE_SNAPSHOT_ENTRY_TYPE: &str = "tree_snapshot";
 
 impl crate::entry::CustomRecord for TreeSnapshot {
     const TYPE: &'static str = TREE_SNAPSHOT_ENTRY_TYPE;
+}
+
+/// The `custom{file_saved}` entry payload: a person's save of one file. `was` and `now` are trees
+/// of the checkpoint store holding that file alone, before and after, kept as snapshots are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSaved {
+    pub root: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    pub now: String,
+    /// The milliseconds at which the file was written, which the record itself is made after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+pub const FILE_SAVED_ENTRY_TYPE: &str = "file_saved";
+
+impl crate::entry::CustomRecord for FileSaved {
+    const TYPE: &'static str = FILE_SAVED_ENTRY_TYPE;
 }

@@ -22,12 +22,14 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
-pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
-    match kind {
+pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
+    Some(match kind {
+        // The files are changed whether or not anybody waits, and only the answer undoes them.
+        RequestKind::Edits(_) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,
         _ => super::REQUEST_DEADLINE,
-    }
+    })
 }
 
 pub(super) fn side_outcome(reply: &Value, nullable: bool) -> Result<Option<String>, String> {
@@ -262,5 +264,12 @@ mod tests {
         );
         outbound.shutdown();
         Ok(())
+    }
+
+    /// Dies with a replace of a large folder said to be lost while it runs, its undo dropped.
+    #[test]
+    fn a_replace_is_waited_for_and_a_search_is_given_up() {
+        assert_eq!(super::deadline_of(&crate::app::RequestKind::Edits(1)), None);
+        assert!(super::deadline_of(&crate::app::RequestKind::Search(1, 1)).is_some());
     }
 }
