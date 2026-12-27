@@ -59,8 +59,7 @@ impl Unit {
     /// Whether it runs a test that is in no file the reading found.
     pub(super) fn owns(&self, loose: &Pick) -> bool {
         match (&loose.package, self.kind) {
-            (Some(_), Kind::Nextest) => !loose.doc(),
-            (Some(_), kind) => kind == Kind::Cargo,
+            (Some(_), kind) => matches!(kind, Kind::Nextest | Kind::Cargo),
             (None, kind) => kind == Kind::Go && loose.path.starts_with(&self.dir),
         }
     }

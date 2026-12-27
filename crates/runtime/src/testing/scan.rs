@@ -295,10 +295,14 @@ impl Places {
         }
     }
 
-    /// Whether the command is of tests at `path`.
+    /// Whether the command is of tests at `path`. Nextest's own is of no doc test.
     pub(super) fn asks(&self, path: &str) -> bool {
         let only = self.only.as_ref();
-        only.is_none_or(|only| only.contains(path)) && (!self.docs || path.ends_with(" doc tests"))
+        let kind = match path.ends_with(" doc tests") {
+            true => self.unit.kind != Kind::Nextest,
+            false => !self.docs,
+        };
+        kind && only.is_none_or(|only| only.contains(path))
     }
 
     /// The rows a program's tests are in, whether the reading found them or only their runner.

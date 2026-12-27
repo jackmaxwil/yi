@@ -1434,6 +1434,59 @@ fn a_test_nextest_only_began_was_ignored() -> TestResult {
     Ok(())
 }
 
+/// The Rust project, its cargo answering `docs` to all but nextest, and no other runner on PATH.
+fn beside_nextest(docs: &str) -> Result<Desk, Box<dyn Error>> {
+    let desk = Desk::new(&["rs"])?;
+    let script = format!(
+        "[ \"$1\" = nextest ] && {{ shift; exec \"${{0%/*}}/cargo-nextest\" \"$@\"; }}\n{docs}"
+    );
+    desk.play.stand_in(&desk.play.bin.join("cargo"), &script)?;
+    let bin = desk.play.bin.display();
+    // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
+    unsafe { std::env::set_var("PATH", format!("{bin}:/usr/bin:/bin")) };
+    Ok(desk)
+}
+
+/// Dies with a failed doc test out of reach where nextest runs the others: refused when it is
+/// pressed, or left out by Run failed with no word of it.
+#[test]
+fn a_failed_doc_test_runs_again_beside_nextest() -> TestResult {
+    const DOC: &str = "crates/b/src/lib.rs - held (line 1)";
+    let said = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/testing/cargo-doc-alone.txt"
+    );
+    let mut desk = beside_nextest(&format!("cat '{said}'\nexit 101"))?;
+    desk.run(TestsOf::All)?;
+    assert_eq!(desk.test("beta doc tests", DOC)?.state, Failed);
+    let alone = "cargo test --doc --no-fail-fast --color never -p beta";
+    for (of, starts) in [(TestsOf::Failed, 2), (one("beta doc tests", DOC), 1)] {
+        let before = desk.play.ran().lines().count();
+        desk.run(of)?;
+        let test = desk.test("beta doc tests", DOC)?;
+        assert_eq!((&test.state, test.missed), (&Failed, false));
+        let ran = desk.play.ran();
+        // Nextest is a program of cargo's, so each start of it is two.
+        let ran: Vec<&str> = ran.lines().skip(before).collect();
+        let nextest = ran.iter().filter(|line| line.starts_with("cargo-nextest"));
+        assert_eq!(nextest.count(), starts - 1, "{ran:?}");
+        assert_eq!(ran.last(), Some(&alone), "{ran:?}");
+        let docs = problems(&desk);
+        assert!(
+            !docs.iter().any(|row| row.starts_with("cargo test")),
+            "{docs:?}"
+        );
+    }
+    // Nextest gave it no result, which says nothing of it.
+    let cargo = desk.play.bin.join("cargo");
+    let script = std::fs::read_to_string(&cargo)?.replace("cat '", "false '");
+    write(&cargo, &script)?;
+    desk.run(TestsOf::All)?;
+    let test = desk.test("beta doc tests", DOC)?;
+    assert_eq!((&test.state, test.missed), (&Failed, true));
+    Ok(())
+}
+
 /// Dies with a green file whose own clean-up threw or whose process was killed: no test of it
 /// failed, and only the file is said to have.
 #[test]

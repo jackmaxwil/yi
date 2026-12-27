@@ -288,6 +288,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         }
         let report = report(dir, at);
         let picks = book.fulls(&picks);
+        let alone = picks.first().is_some_and(Pick::doc);
         let names = runners::names(&marks, unit, &picks);
         let asks = names.is_some();
         let command = match of {
@@ -302,9 +303,9 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             steps.push(Step {
                 unit: at,
                 picks,
-                reads: unit.kind,
+                reads: if alone { Kind::Cargo } else { unit.kind },
                 names: asks,
-                docs: false,
+                docs: alone,
                 command,
             });
         }
