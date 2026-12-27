@@ -205,6 +205,12 @@ async fn a_deleted_childs_name_reaches_the_last_child_that_had_it() -> Fallible<
         .err()
         .ok_or("two writers")?;
     assert!(refused.contains("forked from"), "{refused}");
+    let unknown = send(&forked, "carry on", json!({"target": "portr"}));
+    let unknown = unknown.err().ok_or("taken")?;
+    assert!(
+        !unknown.contains("porter"),
+        "a name it cannot continue: {unknown}"
+    );
 
     family.queue(vec![done("again")])?;
     assert_eq!(send(&family, "carry on", json!({}))?["state"], "woken");
@@ -277,15 +283,7 @@ async fn a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them(
         unfunded["presented"].to_string().contains("tokens="),
         "{unfunded}"
     );
-    family.queue(vec![done("ported")])?;
-    assert_eq!(
-        send(&family, "carry on", json!({"tokens": 5000}))?["state"],
-        "woken"
-    );
-    assert!(family.reaches("porter", "finished").await);
-    assert_eq!(family.host.result("porter", None)?["text"], "ported");
-
-    // Refused new limits lift none: what was handed back is not the child's to spend.
+    // Refused new limits lift none, and take none from a child that still has its own.
     family
         .host
         .set_deadline(std::time::Instant::now().checked_add(std::time::Duration::from_secs(900)));
@@ -295,8 +293,22 @@ async fn a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them(
         json!({"tokens": 9000, "deadline_s": 90_000}),
     );
     assert!(refused.is_err_and(|why| why.contains("ask for less")));
-    let unfunded = send(&family, "carry on", json!({}))?;
-    assert_eq!(unfunded["state"], "inboxed", "{unfunded}");
+    let unfunded = send(&family, "carry on", json!({"deadline_s": 60}));
+    let unfunded = unfunded.err().ok_or("the old tokens again")?;
+    assert!(unfunded.contains("tokens="), "{unfunded}");
+    family.queue(vec![done("ported"), done("tested")])?;
+    assert_eq!(
+        send(&family, "carry on", json!({"tokens": 5000}))?["state"],
+        "woken"
+    );
+    assert!(family.reaches("porter", "finished").await);
+    assert_eq!(family.host.result("porter", None)?["text"], "ported");
+    let refused = send(&family, "again", json!({"deadline_s": 90_000}));
+    assert!(refused.is_err_and(|why| why.contains("ask for less")));
+    assert_eq!(send(&family, "test it", json!({}))?["state"], "woken");
+    let host = Arc::clone(&family.host);
+    let tested = move || (host.result("porter", None)).is_ok_and(|said| said["text"] == "tested");
+    assert!(support::wait_until(12_000, tested).await);
 
     family.queue(vec![done("more"), done("past it")])?;
     assert_eq!(
@@ -330,5 +342,59 @@ async fn a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them(
         let refused = send(&family, "carry on", wrong).err().ok_or("taken")?;
         assert!(refused.contains(says), "{refused}");
     }
+    Ok(())
+}
+
+/// Dies with a used-up deadline handed out again because the parent named only tokens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_out_of_time_gets_more_only_when_its_parent_names_it() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-late")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    family.queue(vec![call("sleep 30"), done("late")])?;
+    let asked = json!({"name": "porter", "role": "root", "tokens": 9000, "deadline_s": 2});
+    family.host.spawn("port".to_owned(), object(asked))?;
+    let running = send(&family, "faster", json!({"tokens": 9000}));
+    let running = running.err().ok_or("two leases")?;
+    assert!(!running.contains("rlm.extend"), "{running}");
+    assert!(family.reaches("porter", "finished").await);
+    // It answered inside the time kept back for that; what is left of its two seconds goes by.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let refused = send(&family, "carry on", json!({"tokens": 5000}));
+    let refused = refused.err().ok_or("two more seconds")?;
+    assert!(refused.contains("deadline_s="), "{refused}");
+    Ok(())
+}
+
+/// Dies with a deleted child's last run, slow to stop, reported as the ending of the run a
+/// follow-up had started on the same child since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dying_run_does_not_end_the_child_built_after_it() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-dying")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let store = support::memory_store("rows");
+    let rows = support::family(rig.root.join("rows"), rig.repo.clone(), store, None);
+    rows.queue(vec![call("sleep 10"), done("read")])?;
+    let row = object(json!({"name": "row", "role": "root"}));
+    rows.host.spawn("read".to_owned(), row)?;
+    *family.nested.lock().map_err(|_| "poisoned")? = Some(Arc::clone(&rows.host));
+    family.queue(vec![done("old")])?;
+    let asked = json!({"name": "porter", "role": "root"});
+    family.host.spawn("port".to_owned(), object(asked))?;
+    let store = family.host.transcript("porter").ok_or("no transcript")?;
+    let said = move || {
+        let query = yi_session::EntryQuery::default();
+        let entries = yi_session::lock_session(&store).find_entries(&query);
+        entries.is_ok_and(|entries| format!("{entries:?}").contains("\"old\""))
+    };
+    assert!(support::wait_until(12_000, said).await);
+
+    // Its row holds that run open, so it sees the delete only at its next look, 5 s on at most.
+    family.host.delete("porter")?;
+    family.queue(vec![call("sleep 10"), done("new")])?;
+    assert_eq!(send(&family, "carry on", json!({}))?["state"], "woken");
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert_eq!(family.state_of("porter").as_deref(), Some("running"));
+    assert!(family.reaches("porter", "finished").await);
+    assert_eq!(family.host.result("porter", None)?["text"], "new");
     Ok(())
 }

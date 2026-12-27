@@ -28,7 +28,7 @@ fn ask_of(contract: &ChildContract, limits: &Map<String, Value>) -> Result<Ask, 
 /// The refusal of a run on limits that ended, which only its parent's own number renews.
 fn unnamed(name: &str, limit: &str) -> String {
     format!(
-        "child \"{name}\" ended on a limit, and only a new one runs it again: rlm.send('{name}', '…', followup=True, {limit}=…)"
+        "child \"{name}\" has used up its {limit}, and only a new number runs it again: rlm.send('{name}', '…', followup=True, {limit}=…)"
     )
 }
 
@@ -110,9 +110,19 @@ impl SubagentHost {
                     ));
                 }
                 if record.exit.is_none() {
-                    return Err(format!(
-                        "child \"{name}\" is still running: await rlm.extend(\"{name}\", by_s=…) moves its deadline"
-                    ));
+                    let extend = match record
+                        .lease
+                        .deadline_ms
+                        .filter(|_| limits.contains_key("deadline_s"))
+                    {
+                        Some(_) => {
+                            format!("await rlm.extend(\"{name}\", by_s=…) moves its deadline")
+                        }
+                        None => {
+                            "send without new limits, or name them once it has ended".to_owned()
+                        }
+                    };
+                    return Err(format!("child \"{name}\" is still running: {extend}"));
                 }
             }
             let service = matches!(record.standing, Standing::Service(_));
@@ -130,6 +140,11 @@ impl SubagentHost {
             let stuck = (unsaved || treeless) && !record.exhausted(self.lease_now());
             if record.exit.is_none() || fixed || !(renew || stuck) {
                 return Ok(());
+            }
+            let late = record.deadline_hit
+                || (record.lease.deadline_ms).is_some_and(|ends| ends <= self.lease_now());
+            if renew && late && !limits.contains_key("deadline_s") {
+                return Err(unnamed(name, "deadline_s"));
             }
             let mut contract = record.contract.clone();
             // What is left of its tokens moves to the new lease; only a named number adds to it.
@@ -167,12 +182,21 @@ impl SubagentHost {
             // The plan disposed of the tree it managed; this one is the parent's to merge.
             (record.worktree, record.container, record.managed) = (Some(tree), container, false);
         }
-        let session = self.rebuild(key, &|_| false)?;
+        let built = self.rebuild(key, &|_| false);
+        let built = built.and_then(|session| match treeless {
+            true => self.recut_done(key).map(|()| session),
+            false => Ok(session),
+        });
         if let Ok(mut children) = self.children.lock()
             && let Some(record) = children.get_mut(key)
         {
             (record.concluding, record.concluded_runs) = (false, 0);
+            if treeless && built.is_err() {
+                // The next follow-up cuts it again, and tells the child what this one could not.
+                record.worktree = None;
+            }
         }
+        let session = built?;
         self.schedule_deadline(lease.and_then(|lease| lease.deadline_ms));
         self.watch(key.to_owned(), &session);
         session.deliver(crate::session::task(&note), false);
@@ -196,36 +220,30 @@ impl SubagentHost {
         Ok(tree)
     }
 
+    fn recut_done(&self, id: &str) -> Result<(), String> {
+        let (home, cwd) = (&self.options.home, &self.options.cwd);
+        crate::lane::Pool::open(home, cwd, self.options.lane_slots)
+            .and_then(|pool| crate::lane::fork::recut_done(&pool, id))
+            .map_err(|error| error.to_string())
+    }
+
     /// Settles what the last lease left and draws the next one on the same record.
-    /// Invariant: a refused draw leaves the record spent, for its old cap is handed back already.
     pub(super) fn renew(&self, key: &str, ask: &Ask) -> Result<Lease, String> {
-        let (drawn, settled) = {
+        let (lease, settled) = {
             let mut children = self
                 .children
                 .lock()
                 .map_err(|_| "subagent state poisoned")?;
+            let drawn = self.redraw(&mut children, key, ask)?;
             let record = children.get_mut(key).ok_or("the child is gone")?;
-            let settled = self.settle_lease(record);
-            record.lease.tokens = None;
             // Invariant: the kept transcript was charged to the lease that ended with it, so the
             // next one is billed from where its own turns begin.
             record.billed_from = record.session.messages().len();
-            let name = record.session_name.clone();
-            let drawn = self.draw(&children, &name, ask);
-            if let Some(record) = children.get_mut(key) {
-                record.spent = record::Billing::default();
-                match &drawn {
-                    Ok(lease) => {
-                        record.lease = lease.clone();
-                        record.deadline_hit = false;
-                    }
-                    Err(_) => record.spent.crossed = true,
-                }
-            }
-            (drawn, settled)
+            (record.spent, record.deadline_hit) = (record::Billing::default(), false);
+            drawn
         };
         self.journal_settled(settled);
-        drawn
+        Ok(lease)
     }
 
     fn cast_again(&self, contract: &ChildContract) -> Result<build::Cast, String> {
@@ -334,19 +352,15 @@ impl SubagentHost {
                 "child \"{name}\" cannot be continued: {why}. Read history://{name}/tail/20 and give a new child what it found"
             )
         };
-        let contract = self.continuable(&line).map_err(|why| refused(&why))?;
-        // A forked session copies the lines of children that are the other session's to run.
-        if !path.starts_with(self.children_dir()) {
-            return Err(refused(
-                "it is a child of the session this one was forked from",
-            ));
-        }
+        let contract = self
+            .continuable(&line, &path)
+            .map_err(|why| refused(&why))?;
         let last = (self.options.store)()
             .map(|store| super::trail::endings(&yi_session::lock_session(&store), &line.id))
             .and_then(|ended| ended.into_iter().next());
         let named = |key: &str| limits.contains_key(key);
         let (spent, late) = (FailClass::LeaseSpent, FailClass::Deadline);
-        match last.map(|last| last.exit) {
+        match last.as_ref().map(|last| last.exit) {
             Some(ChildExit::Failed { class: why }) if why == spent && !named("tokens") => {
                 return Err(unnamed(name, "tokens"));
             }
@@ -358,13 +372,27 @@ impl SubagentHost {
             }
             _ => {}
         }
+        let mut limits = limits.clone();
+        if let Some(cap) = (contract.kwargs.get("tokens").and_then(Value::as_u64))
+            .filter(|_| !limits.contains_key("tokens"))
+        {
+            let left = cap.saturating_sub(last.map_or(0, |last| last.tokens));
+            if left == 0 {
+                return Err(unnamed(name, "tokens"));
+            }
+            limits.insert("tokens".to_owned(), left.into());
+        }
         let kept = self.reaped.get(name).filter(|store| {
             let store = yi_session::lock_session(store);
             store.file_path() == Some(&path) && store.refusal().is_none()
         });
         let store = kept.or_else(|| yi_session::open_shared(&path));
-        let store = store.ok_or_else(|| refused("its transcript is gone"))?;
-        let ask = ask_of(&contract, limits)?;
+        let store = store.ok_or_else(|| {
+            format!(
+                "child \"{name}\" cannot be continued: its transcript is gone; brief a new child"
+            )
+        })?;
+        let ask = ask_of(&contract, &limits)?;
         let check = super::optional_string(&contract.kwargs, "check")?;
         self.admits_one(check.as_deref())?;
         let isolation = isolation_of(self, &contract)?;
@@ -405,6 +433,9 @@ impl SubagentHost {
         record.billed_from = session.messages().len();
         // Ended until the message that asked for it wakes it, as any idle child is.
         (record.exit, record.concluding) = (Some(ChildExit::Interrupted), false);
+        if record.worktree.is_some() {
+            self.recut_done(id)?;
+        }
         self.enter(id, record)?;
         drop(reserved);
         self.schedule_deadline(deadline_ms);
@@ -413,7 +444,11 @@ impl SubagentHost {
         Ok(())
     }
 
-    fn continuable(&self, line: &ChildSpawned) -> Result<ChildContract, String> {
+    pub(super) fn continuable(
+        &self,
+        line: &ChildSpawned,
+        path: &std::path::Path,
+    ) -> Result<ChildContract, String> {
         let Some(contract) = line.contract.clone() else {
             return Err(
                 "an older Yi spawned it and kept no record of its role, tools and walls".to_owned(),
@@ -432,6 +467,10 @@ impl SubagentHost {
             return Err(
                 "it worked in a tree you forked, and that tree is no longer its own".to_owned(),
             );
+        }
+        // A forked session copies the lines of children that are the other session's to run.
+        if !path.starts_with(self.children_dir()) {
+            return Err("it is a child of the session this one was forked from".to_owned());
         }
         if contract.cwd != self.options.cwd.to_string_lossy() {
             return Err(format!(

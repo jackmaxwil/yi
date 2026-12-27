@@ -227,10 +227,11 @@ impl ChildTree {
         let path = forks_dir(pool.home()).join(child_id);
         let base = plan.at.clone().unwrap_or(base);
         let earlier = earlier_work(pool, &path, (&branch, child_id), &base)?;
-        let recut = format!("refs/yi/recut/{child_id}");
-        if let Some(tip) = &earlier {
-            git(pool.repo(), &["update-ref", &recut, tip.as_str()])?;
-        }
+        let from = earlier.as_ref().unwrap_or(&base);
+        git(
+            pool.repo(),
+            &["update-ref", &recut_ref(child_id), from.as_str()],
+        )?;
         let until = Instant::now().checked_add(LIST_BUDGET);
         let args = ["status", "--porcelain", "-z", "--ignored"];
         let status = git_capped(parent, &args, until, PLUMBING_CAP);
@@ -305,7 +306,10 @@ impl ChildTree {
         }
         if let Some(tip) = &earlier {
             tree.clash = lay_over(tree.path(), (tip, child_id))?;
-            git(pool.repo(), &["update-ref", "-d", &recut])?;
+        }
+        // Markers committed as the child's own work would hide the conflict from the next cut.
+        if tree.clash.is_none() {
+            recut_done(pool, child_id)?;
         }
         let ignored = state
             .as_ref()
@@ -407,8 +411,19 @@ impl ChildTree {
     }
 }
 
+/// Where a cut starts from, held until it is done: a tree beside this ref is half made.
+/// Incident: committed as a dead child's work, such a tree deletes every file not yet in it.
+fn recut_ref(child_id: &str) -> String {
+    format!("refs/yi/recut/{child_id}")
+}
+
+/// The child has heard of its conflicts, so from here its checkout is its work.
+pub fn recut_done(pool: &Pool, child_id: &str) -> Result<(), LaneError> {
+    git(pool.repo(), &["update-ref", "-d", &recut_ref(child_id)]).map(drop)
+}
+
 /// The tip this id's earlier work ends at, a dead Yi's tree committed first; none when `base`
-/// holds it. A recut that never finished left that tip on its own ref, which outranks the branch.
+/// holds it. A cut that never finished left its start on a ref, unless the branch went on from it.
 fn earlier_work(
     pool: &Pool,
     path: &Path,
@@ -423,18 +438,27 @@ fn earlier_work(
     }
     // A reclaim ran inside the tree it moved away, so git still lists the branch as checked out.
     git(pool.repo(), &["worktree", "prune", "--expire=now"])?;
-    let recut = format!("refs/yi/recut/{child_id}");
-    if let Ok(tip) = git(pool.repo(), &["rev-parse", "-q", "--verify", &recut]) {
-        return Ok(Sha::parse(tip.trim()));
-    }
-    if !pool.branch_exists(branch)? {
-        return Ok(None);
-    }
-    let tip = git(pool.repo(), &["rev-parse", branch.as_str()])?;
-    let shared = git(pool.repo(), &["merge-base", base.as_str(), branch.as_str()])?;
-    Ok((shared.trim() != tip.trim())
-        .then(|| Sha::parse(tip.trim()))
-        .flatten())
+    let holds = |tip: &str, older: &str| {
+        let shared = git(pool.repo(), &["merge-base", tip, older])?;
+        Ok::<_, LaneError>(shared.trim() == older)
+    };
+    let started = git(
+        pool.repo(),
+        &["rev-parse", "-q", "--verify", &recut_ref(child_id)],
+    );
+    let tip = match pool.branch_exists(branch)? {
+        true => Some(git(pool.repo(), &["rev-parse", branch.as_str()])?),
+        false => None,
+    };
+    let tip = match (started.ok(), tip) {
+        (Some(started), Some(tip)) if holds(tip.trim(), started.trim())? => tip,
+        (Some(started), _) => started,
+        (None, Some(tip)) => tip,
+        (None, None) => return Ok(None),
+    };
+    let tip = tip.trim();
+    let merged = holds(base.as_str(), tip)?;
+    Ok((!merged).then(|| Sha::parse(tip)).flatten())
 }
 
 /// The work up to `tip` as uncommitted changes of a clean tree; the answer names the files where
@@ -492,7 +516,10 @@ pub fn reclaim(home: &Path, tree: &Path) -> bool {
         running: Vec::new(),
     };
     let _gone_already_is_fine = std::fs::remove_dir_all(super::carry::temp_of(tree, &session));
-    if candidate_of(tree, &session, &branch, Some(base), &quiet, None).is_err() {
+    let started = ["rev-parse", "-q", "--verify", &recut_ref(&session)];
+    if git(pool.repo(), &started).is_err()
+        && candidate_of(tree, &session, &branch, Some(base), &quiet, None).is_err()
+    {
         return false;
     }
     retire_at(&pool, tree);
@@ -526,6 +553,11 @@ impl SettledTree {
                 self.pool.repo(),
                 &["branch", "-q", "-D", self.candidate.branch.as_str()],
             )?;
+        }
+        let branch = self.candidate.branch.as_str();
+        let id = branch.strip_prefix("yi/").unwrap_or(branch);
+        for kept in [recut_ref(id), format!("refs/yi/before/{id}")] {
+            git(self.pool.repo(), &["update-ref", "-d", &kept])?;
         }
         Ok(self.candidate)
     }
