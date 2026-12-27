@@ -1,5 +1,7 @@
 #[path = "../../types/tests/support/recorded_read.rs"]
 mod recorded_read;
+#[path = "../../types/tests/support/repo.rs"]
+mod repo;
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
 
@@ -809,34 +811,16 @@ fn a_reply_without_usage_reports_no_context_figure() -> TestResult {
     Ok(())
 }
 
-fn git_in(root: &std::path::Path, args: &[&str]) -> TestResult {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the fixture is a real repository, which `git blame` reads"
-    )]
-    let status = std::process::Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
-        .arg(root)
-        .args(args)
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("git {args:?} failed").into())
-    }
-}
-
 /// Dies with every unanswerable line called uncommitted and the hunks past the cap dropped
 /// unnamed: a stale patch or a non-repo read as work not yet committed.
 #[test]
 fn why_names_an_uncommitted_line_the_real_error_and_the_lines_past_its_cap() -> TestResult {
     let repo = scratch::Scratch::new("yi-acp-why")?;
-    let git = |args: &[&str]| git_in(&repo, args);
+    repo::init_repo(&repo)?;
     let text: String = (1..=10).map(|n| format!("line {n}\n")).collect();
     std::fs::write(repo.join("a.rs"), &text)?;
-    git(&["init", "-q"])?;
-    git(&["add", "a.rs"])?;
-    git(&["commit", "-q", "-m", "Add a"])?;
+    repo::git(&repo, &["add", "a.rs"])?;
+    repo::git(&repo, &["commit", "-q", "-m", "Add a"])?;
     std::fs::write(repo.join("a.rs"), format!("{text}línea once\n"))?;
     let asked = [11, 1, 40, 2, 3, 4, 5, 6, 7, 8];
     let nobody = |_: u32| Ok(None);
@@ -866,13 +850,15 @@ fn who_wrote_a_file_git_does_not_hold_is_asked_of_its_timeline() -> TestResult {
     for case in ["untracked", "ignored", "no-commit", "no-repository"] {
         let root = dir.join(case);
         std::fs::create_dir_all(&root)?;
-        if case != "no-repository" {
-            git_in(&root, &["init", "-q"])?;
-        }
-        if matches!(case, "untracked" | "ignored") {
-            std::fs::write(root.join(".gitignore"), "ignored\n")?;
-            git_in(&root, &["add", "."])?;
-            git_in(&root, &["commit", "-q", "-m", "Start"])?;
+        match case {
+            "no-repository" => {}
+            "no-commit" => repo::git(&root, &["init", "-q"])?,
+            _ => {
+                repo::init_repo(&root)?;
+                std::fs::write(root.join(".gitignore"), "ignored\n")?;
+                repo::git(&root, &["add", "."])?;
+                repo::git(&root, &["commit", "-q", "-m", "Start"])?;
+            }
         }
         std::fs::write(root.join(case), "one\n")?;
         let known = |line: u32| match line {

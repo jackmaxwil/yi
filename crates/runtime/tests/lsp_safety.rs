@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use yi_runtime::lsp_service::{Confined, LspService, Operation, Query, Refusal, Trust, typed};
 
 use crate::lsp_life::{Folder, alive, until};
+use crate::repo::{git, init_repo};
 
 type Done = Result<(), Box<dyn Error>>;
 
@@ -23,27 +24,13 @@ fn copy(test: &str, dir: &Path) -> Result<std::process::Command, Box<dyn Error>>
     Ok(copy)
 }
 
-fn git(dir: &Path, args: &[&str]) -> Done {
-    let done = yi_tools::command("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args(args)
-        .current_dir(dir)
-        .output()?;
-    match done.status.success() {
-        true => Ok(()),
-        false => Err(String::from_utf8_lossy(&done.stderr).into_owned().into()),
-    }
-}
-
 /// Dies with a strange folder's code run because its own files said it was a trusted project's.
 #[test]
 fn a_folder_cannot_answer_the_trust_question_itself() -> Done {
     let folder = Folder::new("trust")?;
     let base = folder.root.parent().ok_or("a parent")?;
     let good = base.join("good");
-    std::fs::create_dir_all(&good)?;
-    git(&good, &["init", "-q"])?;
-    git(&good, &["commit", "-q", "--allow-empty", "-m", "one"])?;
+    init_repo(&good)?;
     git(&good, &["worktree", "add", "-q", "../lane"])?;
     let service = LspService::configured(None, &folder.home);
     service.answer_trust(&good, true)?;
@@ -148,8 +135,7 @@ fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
     };
     refused(project, &bin)?;
     refused(project, &link)?;
-    git(project, &["init", "-q"])?;
-    git(project, &["commit", "-q", "--allow-empty", "-m", "one"])?;
+    init_repo(project)?;
     git(project, &["worktree", "add", "-q", "../lane"])?;
     for root in [&sub, &lane] {
         refused(root, &bin)?;

@@ -61,6 +61,27 @@ fn a_letter_typed_over_an_open_menu_changes_no_file() -> Check {
     Ok(())
 }
 
+/// Dies with a letter that goes into the text under its history, or with a file that takes none
+/// once its history is put away.
+#[test]
+fn a_letter_waits_for_the_text_under_a_history() -> Check {
+    for finger in [false, true] {
+        let mut desk = read(finger)?;
+        desk.history()?;
+        assert!(desk.rect("code-0.past.rows").is_some());
+        desk.typed("é");
+        desk.pass(500)?;
+        assert_eq!(desk.text(), "", "over the history, finger: {finger}");
+        assert!(desk.rect("code-0.past.rows").is_some(), "it stays");
+        desk.tap("code-0.past-close")?;
+        assert!(desk.rect("code-0.past.rows").is_none());
+        desk.typed("é");
+        desk.pass(500)?;
+        assert_eq!(desk.text().matches('é').count(), 1, "finger: {finger}");
+    }
+    Ok(())
+}
+
 /// Dies with a key that is lost because it is no letter, or that overtakes the letters.
 #[test]
 fn keys_between_the_first_letters_do_what_they_say() -> Check {

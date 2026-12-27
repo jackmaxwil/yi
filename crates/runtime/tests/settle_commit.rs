@@ -2,10 +2,10 @@
 //! nobody saved yet, clashes still open, and git's settings changed as a merge is made.
 use std::path::Path;
 
-use yi_runtime::commit::{begin, changes, commit, put_back, running};
+use yi_runtime::commit::{begin, changes, put_back, running};
 use yi_runtime::draft::answer as draft;
 use yi_runtime::draft::edits::answer as edit;
-use yi_types::commit::{CommitParams, CommitPiece, CommitResult, Doing};
+use yi_types::commit::Doing;
 use yi_types::draft::DraftAsk;
 use yi_types::edits::{Edit, EditsAsk, FileEdits};
 use yi_types::settle::{BringAsk, SettleAsk, Side};
@@ -15,23 +15,7 @@ use crate::git_lane::git;
 use crate::settle::{Repo, TestResult, brings, pick, type_into};
 use crate::settle_edges::{TEN, five, put};
 use crate::settle_writes::{HANG, bringing, merge, until, writes};
-
-/// Everything the uncommitted list of `at` shows, committed as a person's press does.
-fn commit_all(repo: &Repo, at: &Path) -> Result<CommitResult, String> {
-    let pieces = changes(&repo.home, at, &[], None).files.into_iter();
-    let pieces = pieces.map(|file| CommitPiece {
-        path: file.path,
-        id: file.id,
-        hunks: Vec::new(),
-    });
-    let asked = CommitParams {
-        message: "by hand 日本".to_owned(),
-        pieces: pieces.collect(),
-        ..CommitParams::default()
-    };
-    let held = begin(&repo.home, at, Doing::Commit, drop)?;
-    Ok(commit(at, &asked, &held.run))
-}
+use crate::two_yis::commit_all;
 
 fn refused<T>(what: Result<T, String>) -> Result<String, Box<dyn std::error::Error>> {
     Ok(what.err().ok_or("it was let in")?)
@@ -236,7 +220,7 @@ fn a_commit_takes_what_is_saved_and_leaves_words_and_clashes_alone() -> TestResu
         .map(|file| (&*file.path, file.unsaved))
         .collect();
     assert_eq!(marked, [("f é", true), ("g", true)]);
-    let made = commit_all(&repo, lane)?;
+    let made = commit_all(&repo.home, lane)?;
     assert!(made.sha.is_some() && made.refused.is_none(), "{made:?}");
     for (name, on_disk) in [("f é", "other"), ("g", "disk")] {
         let committed = git(lane, &["show", &format!("HEAD:{name}")])?;
@@ -257,7 +241,7 @@ fn a_commit_made_while_clashes_are_open_is_merged_too() -> TestResult {
         return Ok(());
     };
     put(&repo.lane, "new é.txt", "mine\n")?;
-    let made = commit_all(&repo, &repo.lane)?;
+    let made = commit_all(&repo.home, &repo.lane)?;
     assert!(made.sha.is_some(), "{made:?}");
     let told = repo.bring(BringAsk::Finish)?;
     assert_eq!(

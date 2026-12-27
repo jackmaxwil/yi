@@ -1,6 +1,7 @@
 //! The Search pane: its fields, the lines found with their ticks, the picked line in its file, and
 //! where the last draw put each of them.
 
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -12,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use yi_tui::colors::{DiffRowKind, Theme};
 use yi_tui::markdown::expand_tabs_at;
 use yi_types::search::{Finder, Piece, Query, SearchFile, SearchHit, Tick};
+use yi_types::text::plural;
 
 use crate::model::{Editor, SessionId};
 
@@ -99,6 +101,9 @@ pub struct SearchPane {
     /// The `[…]` rows, wrapped to the last width drawn.
     cuts: Vec<Line<'static>>,
     width: usize,
+    rows: Arc<[Row]>,
+    /// What `rows` was made from: the files, how many `[…]` rows and the width.
+    made: (Weak<Vec<SearchFile>>, usize, usize),
     pub(crate) looked: Option<Looked>,
     pub(crate) drawn: Vec<(Rect, Spot)>,
     cursor: Option<(u16, u16)>,
@@ -126,6 +131,8 @@ impl SearchPane {
             due: None,
             cuts: Vec::new(),
             width: 0,
+            rows: Arc::default(),
+            made: (Weak::new(), 0, 0),
             looked: None,
             drawn: Vec::new(),
             cursor: None,
@@ -242,7 +249,13 @@ impl SearchPane {
         None
     }
 
-    fn rows(&self) -> Vec<Row> {
+    /// Each cut line is wrapped to be counted, too slow to do again for every draw and key.
+    fn rows(&mut self) -> Arc<[Row]> {
+        let files = Arc::downgrade(self.finder.files());
+        let (cuts, width) = (self.cuts.len(), self.width);
+        if self.made.0.ptr_eq(&files) && (self.made.1, self.made.2) == (cuts, width) {
+            return Arc::clone(&self.rows);
+        }
         let mut rows = Vec::new();
         for (at, file) in self.finder.files().iter().enumerate() {
             if at > 0 {
@@ -254,10 +267,10 @@ impl SearchPane {
                 rows.extend((0..self.short(found).len()).map(|part| Row::Short(at, hit, part)));
             }
         }
-        for cut in 0..self.cuts.len() {
-            rows.push(Row::Cut(cut));
-        }
-        rows
+        rows.extend((0..cuts).map(Row::Cut));
+        self.made = (files, cuts, width);
+        self.rows = rows.into();
+        Arc::clone(&self.rows)
     }
 
     fn short(&self, hit: &SearchHit) -> Vec<Line<'static>> {
@@ -298,7 +311,7 @@ impl SearchPane {
         self.finder.toggle(&path, line);
     }
 
-    fn named(&self, row: usize) -> Option<(&SearchFile, Option<&SearchHit>)> {
+    fn named(&mut self, row: usize) -> Option<(&SearchFile, Option<&SearchHit>)> {
         match self.rows().get(row)? {
             Row::File(at) => Some((self.finder.files().get(*at)?, None)),
             Row::Hit(at, hit) => {
@@ -310,7 +323,7 @@ impl SearchPane {
     }
 
     /// The file and line the picked row stands for; a file stands for its first.
-    pub(crate) fn picked(&self) -> Option<(&SearchFile, &SearchHit)> {
+    pub(crate) fn picked(&mut self) -> Option<(&SearchFile, &SearchHit)> {
         let (file, hit) = self.named(self.row)?;
         Some((file, hit.or_else(|| file.hits.first())?))
     }
@@ -364,21 +377,20 @@ pub(crate) fn aside(pane: &SearchPane) -> String {
     if finder.searching() && found.matches == 0 {
         return "searching…".to_owned();
     }
-    let matches = plural(found.matches, "match", "matches");
-    let files = plural(found.files, "file", "files");
+    let matches = plural(found.matches, "match");
+    let files = plural(found.files, "file");
     let took = match finder.searching() {
         true => "searching…".to_owned(),
         false => seconds(finder.ms()),
     };
-    format!("{matches} · {files} · {took}")
+    format!(
+        "{} {matches} · {} {files} · {took}",
+        found.matches, found.files
+    )
 }
 
 fn seconds(ms: u64) -> String {
     format!("{}.{:02} s", ms / 1000, ms % 1000 / 10)
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 type Drawn = (String, Vec<Line<'static>>, Option<(usize, usize)>);
@@ -899,13 +911,13 @@ fn foot(pane: &SearchPane, width: usize, theme: &Theme, cmd: bool) -> Vec<Line<'
     if found.matches > 0 {
         let chosen = finder.chosen();
         let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
-        let files = plural(chosen.files, "file", "files");
+        let files = plural(chosen.files, "file");
         out.push(Line::from(vec![
             Span::styled(
                 format!("{} of {} chosen", chosen.matches, found.matches),
                 bold,
             ),
-            Span::styled(format!(" · {files}"), theme.muted_style()),
+            Span::styled(format!(" · {} {files}", chosen.files), theme.muted_style()),
         ]));
     }
     let send = if cmd { "⌘↵" } else { "ctrl+↵" };
@@ -952,6 +964,7 @@ pub(crate) fn offer(app: &mut crate::app::App) {
 mod tests {
     use super::*;
     use yi_tui::colors::ColorTier;
+    use yi_types::search::{SearchAfter, SearchRange, SearchResult};
 
     /// Dies with a character of the picked row drawn in the colour of its ground: `x = é` read as
     /// `x   é` where 16 colours are all there are.
@@ -972,5 +985,124 @@ mod tests {
                 assert_ne!(span.style.fg, row.style.bg, "{:?}", span.content);
             }
         }
+    }
+
+    /// `files` of ten matches each, a line of `all` characters cut to 400 where it is longer.
+    fn page(files: std::ops::Range<usize>, all: usize) -> SearchResult {
+        let hit = |line: usize| {
+            SearchHit {
+            line,
+            at: line * 2_000,
+            text: format!("{:<400}", "let upload = LIMIT.min(self.最大);"),
+            ranges: vec![SearchRange {
+                at: line * 2_000 + 13,
+                cut: 5,
+                put: None,
+            }],
+            cut: (all > 400).then(|| {
+                format!("[… 400 of {all} characters shown (SEARCH_LINE 400); open the file for the rest]")
+            }),
+        }
+        };
+        let file = |at: usize| SearchFile {
+            path: format!("src/module_{at}.rs"),
+            hits: (1..=10).map(hit).collect(),
+            ..SearchFile::default()
+        };
+        SearchResult {
+            files: files.map(file).collect(),
+            ..SearchResult::default()
+        }
+    }
+
+    fn answer(pane: &mut SearchPane, page: SearchResult) -> Result<(), &'static str> {
+        let (ask, _) = pane.finder.ask("s").ok_or("a search")?;
+        pane.finder.answered(ask, Ok(page));
+        Ok(())
+    }
+
+    fn typed(pane: &mut SearchPane, words: &str) {
+        let query = words.to_owned();
+        pane.finder.want(Query {
+            query,
+            ..Query::default()
+        });
+    }
+
+    fn empty() -> SearchPane {
+        SearchPane::new(1, SessionId("s".into()), "/repo".to_owned())
+    }
+
+    fn drawn(pane: &mut SearchPane, width: u16) -> Drawn {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        view(pane, Rect::new(0, 0, width, 60), &theme, true)
+    }
+
+    /// Dies with every cut line of a full answer wrapped again for each draw: 40 ms a frame in the
+    /// binary that ships.
+    #[test]
+    fn five_thousand_cut_lines_are_drawn_as_fast_as_whole_ones() -> Result<(), &'static str> {
+        let frame = |all: usize| -> Result<Duration, &'static str> {
+            let mut pane = empty();
+            typed(&mut pane, "LIMIT");
+            answer(&mut pane, page(0..500, all))?;
+            drawn(&mut pane, 100);
+            let one = |_| {
+                let began = Instant::now();
+                pane.look();
+                drawn(&mut pane, 100);
+                began.elapsed()
+            };
+            (0..5).map(one).min().ok_or("a frame")
+        };
+        // Held to the same answer with no line cut, so a busy machine slows both.
+        let (whole, cut) = (frame(400)?, frame(1_260)?);
+        assert!(cut < whole * 4, "{cut:?} for a frame, and {whole:?} whole");
+        Ok(())
+    }
+
+    /// Dies with rows of an older answer or another width drawn, or picked from, after either
+    /// changed.
+    #[test]
+    fn the_rows_are_those_of_the_answer_and_the_width_on_screen() -> Result<(), &'static str> {
+        let same = |pane: &mut SearchPane, width: u16, when: &str| {
+            let mut fresh = empty();
+            fresh.finder = pane.finder.clone();
+            drawn(&mut fresh, width);
+            // A key can land between an answer and the draw of it.
+            assert_eq!(pane.picked(), fresh.picked(), "picked {when}");
+            assert_eq!(drawn(pane, width), drawn(&mut fresh, width), "{when}");
+        };
+        let mut pane = empty();
+        typed(&mut pane, "LIMIT");
+        let next = Some(SearchAfter::default());
+        answer(
+            &mut pane,
+            SearchResult {
+                next,
+                ..page(0..1, 1_260)
+            },
+        )?;
+        same(&mut pane, 100, "at first");
+        same(&mut pane, 40, "narrower");
+        let cut = vec!["[… 1 file not UTF-8 text]".to_owned()];
+        answer(
+            &mut pane,
+            SearchResult {
+                cut,
+                ..page(1..2, 1_260)
+            },
+        )?;
+        same(&mut pane, 40, "after another page");
+        pane.finder.again();
+        answer(&mut pane, page(2..4, 400))?;
+        same(&mut pane, 40, "searched again");
+        pane.finder.again();
+        answer(&mut pane, page(4..7, 1_260))?;
+        same(&mut pane, 40, "searched again, with more found");
+        typed(&mut pane, "");
+        same(&mut pane, 40, "with nothing typed");
+        assert_eq!(pane.picked(), None);
+        Ok(())
     }
 }

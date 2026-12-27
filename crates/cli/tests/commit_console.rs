@@ -63,11 +63,11 @@ impl Limit {
 }
 ";
 
-/// The one checkout beside `root`, once the console's session has made it.
+/// The one checkout beside `root`, once made: git cannot list any while one is half made.
 fn lane(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let begun = Instant::now();
     while begun.elapsed() < Duration::from_secs(30) {
-        let trees = git_in(root, &["worktree", "list", "--porcelain"])?;
+        let trees = git_in(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
         let mut trees = trees
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "));

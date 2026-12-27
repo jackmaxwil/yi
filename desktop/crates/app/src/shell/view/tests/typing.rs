@@ -12,6 +12,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+use yd_core::reduce::searches::stand_in::answer;
 use yd_core::row::Row;
 use yd_panes::code_view::edit;
 use yd_ui::grid_view::picker::BUTTON;
@@ -24,12 +25,8 @@ use super::*;
 const PATH: &str = "src/main.rs";
 const SAID: &str = "fn main() {}\nlet é = 1;\nlet b = 2;\n";
 
-/// A third of a second of frames: the Mac's window has orbs, which never come to rest.
-fn settle(runtime: &mut Runtime<Win>) {
-    for _ in 0..20 {
-        runtime.frame(1.0 / 60.0);
-    }
-}
+/// A third of a second of frames.
+const SOON: usize = 20;
 
 /// A window on a file that is only read.
 struct Read {
@@ -43,21 +40,21 @@ impl Read {
     fn mac() -> Result<Read, Box<dyn Error>> {
         let mut runtime = unframed("shell/everything")?;
         tools::linked(&mut runtime.state.hub.try_borrow_mut()?.model);
-        rest(&mut runtime);
+        settle(&mut runtime, SOON);
         tap(&mut runtime, &format!("files-1.row.{PATH}"))?;
         runtime.update(|win, _| {
             let text = Row::new(format!("file:{PATH}")).text("path", PATH);
             let text = FeedEvent::Upsert(text.text("text", SAID));
             dispatch(win, Msg::Feed(FILES, text));
         });
-        rest(&mut runtime);
+        settle(&mut runtime, SOON);
         Read::on(runtime)
     }
 
     fn phone() -> Result<Read, Box<dyn Error>> {
         let mut runtime = unframed_at("shell/narrow-file", (402.0, 874.0))?;
         runtime.update(|win, _| narrow::change(win, |one| one.insets = None));
-        rest(&mut runtime);
+        settle(&mut runtime, SOON);
         Read::on(runtime)
     }
 
@@ -85,8 +82,22 @@ impl Read {
             let asks = step(model, Msg::Draft(DraftMsg::Now(later)));
             host.answer(model, asks);
         }
-        settle(&mut self.runtime);
+        settle(&mut self.runtime, SOON);
         Ok(host)
+    }
+
+    /// The pane now shows `path`, which the host sends and has nothing against writing.
+    fn opened(&mut self, path: &'static str) -> Check {
+        let id = edit::id_of(&*self.runtime.state.hub.try_borrow()?, self.pane);
+        self.id = id.ok_or("no file")?;
+        assert!(self.id.path.ends_with(path), "{:?}", self.id);
+        self.runtime.update(move |win, _| {
+            let text = Row::new(format!("file:{path}")).text("path", path);
+            let text = FeedEvent::Upsert(text.text("text", SAID));
+            dispatch(win, Msg::Feed(FILES, text));
+        });
+        self.answered()?;
+        Ok(())
     }
 
     /// The person is in the file's pane, with no field that takes the keys.
@@ -96,7 +107,7 @@ impl Read {
             act(win, tx, Act::Focus(pane));
             tx.blur();
         });
-        settle(&mut self.runtime);
+        settle(&mut self.runtime, SOON);
     }
 
     fn typed(&mut self, words: &str) {
@@ -110,7 +121,7 @@ impl Read {
     /// Longer than a letter waits for a tap.
     fn waits(&mut self) {
         std::thread::sleep(Duration::from_millis(300));
-        settle(&mut self.runtime);
+        settle(&mut self.runtime, SOON);
     }
 
     fn press(&mut self, key: &str) -> Check {
@@ -118,7 +129,7 @@ impl Read {
         self.runtime.pointer_move(x, y);
         self.runtime.pointer_down(x, y);
         self.runtime.pointer_up(x, y);
-        settle(&mut self.runtime);
+        settle(&mut self.runtime, SOON);
         Ok(())
     }
 
@@ -208,7 +219,7 @@ fn a_letter_under_an_open_menu_goes_nowhere() -> Check {
         assert_eq!(read.said()?, was, "{at}");
         let (key, mods) = (Key::Escape, Mods::default());
         read.runtime.key(KeyEvent { key, mods });
-        settle(&mut read.runtime);
+        settle(&mut read.runtime, SOON);
         assert!(!open(&read), "{at}: Escape");
         read.typed("ö");
         read.waits();
@@ -285,14 +296,14 @@ fn a_letter_for_a_list_stays_out_of_the_file() -> Check {
         if list == tab {
             read.runtime
                 .update(|_, tx| tx.focus("changes-2.tab-0.pane-tab", true));
-            settle(&mut read.runtime);
+            settle(&mut read.runtime, SOON);
         } else {
             read.press(list)?;
         }
         if *list == row {
             let (key, mods) = (Key::Down, Mods::default());
             read.runtime.key(KeyEvent { key, mods });
-            settle(&mut read.runtime);
+            settle(&mut read.runtime, SOON);
         }
         let holds = |read: &mut Read| {
             let held = Rc::new(RefCell::new(None));
@@ -334,7 +345,7 @@ fn a_letter_after_a_press_on_the_files_tab_goes_into_it() -> Check {
         read.looked_at();
         let at = tab.clone();
         read.runtime.update(move |_, tx| tx.focus(at, true));
-        settle(&mut read.runtime);
+        settle(&mut read.runtime, SOON);
         read.typed("ñ");
         read.waits();
         took.push(read.said()?.contains('ñ'));
@@ -378,7 +389,7 @@ fn a_message_written_again_keeps_its_letters_from_the_file_beside_it() -> Check 
     let edit = key(".edit")?;
     let reveal = rune::rune_a11y::Action::ScrollIntoView;
     read.runtime.accessibility_action(&edit, reveal, None);
-    settle(&mut read.runtime);
+    settle(&mut read.runtime, SOON);
     read.press(&edit)?;
     let chat = one(&read.runtime, PaneKind::Chat)?;
     let boxed = |read: &Read| {
@@ -393,7 +404,7 @@ fn a_message_written_again_keeps_its_letters_from_the_file_beside_it() -> Check 
     assert_eq!(read.said()?, SAID);
     assert_eq!(boxed(&read), words + "ñ");
     read.runtime.update(|_, tx| tx.blur());
-    settle(&mut read.runtime);
+    settle(&mut read.runtime, SOON);
     read.typed("ñ");
     read.waits();
     assert_eq!(read.said()?, SAID, "its box has no keyboard");
@@ -433,14 +444,8 @@ fn a_letter_goes_into_no_file_the_person_has_left() -> Check {
         }
         let was = read.said()?;
         if left == "⌘K" {
-            for (key, cmd) in [(Key::Text("k".to_owned()), true), (Key::Escape, false)] {
-                let mods = Mods {
-                    cmd,
-                    ..Mods::default()
-                };
-                read.runtime.key(KeyEvent { key, mods });
-                settle(&mut read.runtime);
-            }
+            strike(&mut read.runtime, Key::Text("k".to_owned()), cmd());
+            strike(&mut read.runtime, Key::Escape, Mods::default());
         } else if left == "the menu" {
             // Closed by a press on the chat beside it.
             let (sign, chat) = (read.part("menu"), "chat-8.message.5.meta");
@@ -483,15 +488,6 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
         read.waits();
         Ok(read)
     };
-    let cmd = |read: &mut Read, letter: &str| {
-        let mods = Mods {
-            cmd: true,
-            ..Mods::default()
-        };
-        let key = Key::Text(letter.to_owned());
-        read.runtime.key(KeyEvent { key, mods });
-        settle(&mut read.runtime);
-    };
 
     let mut read = typing()?;
     let (text, sign, finds) = (
@@ -504,7 +500,7 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
     assert!(holds(&mut read, &text), "its menu");
     let (key, mods) = (Key::Escape, Mods::default());
     read.runtime.key(KeyEvent { key, mods });
-    cmd(&mut read, "f");
+    strike(&mut read.runtime, Key::Text("f".into()), cmd());
     read.press(&finds)?;
     assert!(holds(&mut read, &finds), "its find bar");
 
@@ -522,7 +518,7 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
         read.runtime.pointer_down(x, y);
         read.runtime.pointer_move(x + 9.0, y);
         read.runtime.pointer_up(x + 9.0, y);
-        settle(&mut read.runtime);
+        settle(&mut read.runtime, SOON);
         assert!(holds(&mut read, &text), "{line}");
     }
 
@@ -548,7 +544,7 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
     let reveal = rune::rune_a11y::Action::ScrollIntoView;
     let bubble = "chat-8.message.2.bubble";
     read.runtime.accessibility_action(bubble, reveal, None);
-    settle(&mut read.runtime);
+    settle(&mut read.runtime, SOON);
     let shown = read.runtime.elements();
     let asked = |text: &&str| text.starts_with("Uploads can be hammered.");
     let asked = |e: &&ElementInfo| !e.exiting && e.text.as_deref().filter(asked).is_some();
@@ -558,16 +554,16 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
     let runtime = &mut read.runtime;
     runtime.pointer_move(x + 1.0, y);
     runtime.pointer_down(x + 1.0, y);
-    settle(runtime);
+    settle(runtime, SOON);
     runtime.pointer_move(right, y);
-    settle(runtime);
+    settle(runtime, SOON);
     runtime.pointer_up(right, y);
-    settle(runtime);
+    settle(runtime, SOON);
     assert!(!holds(&mut read, &text), "the words of the chat");
-    cmd(&mut read, "c");
+    strike(&mut read.runtime, Key::Text("c".into()), main_key());
     let copied = clipboard.text().map(|text| text.to_string());
     assert_eq!(copied.as_deref(), Some("After."), "⌘C from the chat");
-    cmd(&mut read, "s");
+    strike(&mut read.runtime, Key::Text("s".into()), cmd());
     for _ in 0..4 {
         read.waits();
         let asks = std::mem::take(&mut *sent.borrow_mut());
@@ -587,7 +583,7 @@ fn a_finger_that_scrolls_the_chat_leaves_the_keyboard_in_the_file() -> Check {
             hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
         }
     });
-    settle(&mut read.runtime);
+    settle(&mut read.runtime, SOON);
     read.answered()?;
     let line = read.part("L2");
     read.press(&line)?;
@@ -608,7 +604,7 @@ fn a_finger_that_scrolls_the_chat_leaves_the_keyboard_in_the_file() -> Check {
     }
     read.runtime
         .touch(1, TouchPhase::Ended, x, y + 72.0, at + 0.2);
-    settle(&mut read.runtime);
+    settle(&mut read.runtime, SOON);
     let (_, after) = centre(&read.runtime, answer)?;
     assert!(after > before + 30.0, "no scroll: {before}, {after}");
     read.typed("ñ");
@@ -633,7 +629,7 @@ fn a_press_on_the_file_brings_its_typing_back_from_the_chat() -> Check {
             read.press(if ended == "its path" { &path } else { ended })?;
         }
         read.runtime.update(|_, tx| tx.blur());
-        settle(&mut read.runtime);
+        settle(&mut read.runtime, SOON);
         read.typed("ñ");
         read.waits();
         assert!(read.said()?.contains('ñ'), "its menu ended by: {ended:?}");
@@ -653,7 +649,7 @@ fn a_file_opened_from_a_phones_list_takes_the_first_letter() -> Check {
             (files.setup)(&mut hub);
         }
     });
-    settle(&mut read.runtime);
+    settle(&mut read.runtime, SOON);
     for key in [
         "narrow.bar.all",
         "narrow.all.files",
@@ -661,17 +657,56 @@ fn a_file_opened_from_a_phones_list_takes_the_first_letter() -> Check {
     ] {
         read.press(key)?;
     }
-    read.id = edit::id_of(&*read.runtime.state.hub.try_borrow()?, read.pane).ok_or("no file")?;
-    read.runtime.update(|win, _| {
-        let path = "src/middleware/auth.rs";
-        let text = Row::new(format!("file:{path}")).text("path", path);
-        let text = FeedEvent::Upsert(text.text("text", SAID));
-        dispatch(win, Msg::Feed(FILES, text));
-    });
-    assert!(read.id.path.ends_with("auth.rs"), "{:?}", read.id);
-    read.answered()?;
+    read.opened("src/middleware/auth.rs")?;
     read.typed("ñ");
     read.waits();
     assert_eq!(read.said()?, format!("ñ{SAID}"));
+    Ok(())
+}
+
+/// Dies with a line found in another file that opens without its whole path, that takes no letter,
+/// or that has no way back to the lines found.
+#[test]
+fn a_line_found_opens_its_file_to_type_in_and_back_returns_to_the_lines() -> Check {
+    const FOUND: &str = "src/routes/upload.rs";
+    let mut read = Read::phone()?;
+    let hub = Rc::clone(&read.runtime.state.hub);
+    let asked = Rc::<RefCell<Vec<Effect>>>::default();
+    let sink = Rc::clone(&asked);
+    hub.try_borrow_mut()?
+        .set_sink(move |effect| sink.borrow_mut().push(effect));
+    read.press(&read.part("finds"))?;
+    strike(
+        &mut read.runtime,
+        Key::Text("LIMIT".into()),
+        Mods::default(),
+    );
+    read.press(&read.part("find.everywhere"))?;
+    // The window's own poll sends the search once the typing has paused.
+    for _ in 0..4 {
+        read.waits();
+        let owed = std::mem::take(&mut *asked.borrow_mut());
+        answer(&mut hub.try_borrow_mut()?.model, owed);
+        // A frame of the server's wakes the window.
+        read.runtime.update(|_, _| {});
+    }
+    read.waits();
+    let shown = read.runtime.elements();
+    let mut lines = shown.iter().filter_map(|e| e.key.as_deref());
+    let line = lines.find(|key| key.ends_with(&format!(".hit.{FOUND}:24")));
+    let line = line.ok_or("no line found")?;
+    read.press(line)?;
+    let whole = by_key(&read.runtime.elements(), &read.part("path")).and_then(|e| e.label.clone());
+    assert_eq!(whole.as_deref(), Some(FOUND));
+
+    read.opened(FOUND)?;
+    read.typed("ñ");
+    read.waits();
+    let said = read.said()?;
+    assert_eq!(said.replacen('ñ', "", 1), SAID, "{said}");
+    assert_ne!(said, SAID);
+
+    read.press("narrow.back")?;
+    assert!(live(&read.runtime, line), "the lines as they were");
     Ok(())
 }

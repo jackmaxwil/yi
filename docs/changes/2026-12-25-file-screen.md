@@ -4,6 +4,7 @@ growth: +286 the words the terminal's menu of a file shares with the apps, Chang
 raise: comments +4, crate console +223, crate types +63
 raise: tests +327
 shares: #3247 it adds tools to the console and changes files of it this branch changes too; whichever lands second keeps both sides
+shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
 cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `a_files_menu_shows_the_project_folder_and_one_word_says_it_does` holds the row that took its place
@@ -15,6 +16,8 @@ cut: desktop/crates/panes/src/compact/up.rs | pub fn over(win: &mut Win, tx: &mu
 cut: desktop/crates/panes/src/code_view/pane.rs | /// The path of the open file (record 4.3), its name in bright; at the right how safe its unsaved | the row over a file is drawn by `code_view/head.rs`, with the whole path and the menu
 cut: desktop/crates/panes/src/code_view/edit/tests.rs | fn a_touch_screen_begins_with_edit_and_has_its_own_keys() -> Check { | the Edit button is gone; `a_tap_begins_typing_at_the_letter_under_the_finger` holds what took its place
 cut: desktop/crates/panes/src/code_view/bars.rs |             button(tokens, Button::Plain, "Edit", None) | typing begins with a tap or a letter, so the Edit button is gone
+cut: desktop/crates/panes/src/code_view/past.rs | pub(super) fn opens(pane: &PaneCx<'_>, key: &str) -> Option<El> { | the clock over a file is gone; History in the file's menu opens the timeline and closes it, and `named` is `menu/file.rs`'s
+cut: desktop/crates/ui/src/menu/context/tests.rs | fn is_it_safe_is_asked_only_of_a_file_a_change_or_a_command() -> Check { | a file's menu asks nothing now; `is_it_safe_is_asked_only_of_a_change_or_a_command` holds the rest
 cut: none desktop/crates/panes/src/code_view/edit/scenes.rs
 cut: none desktop/crates/ui/src/grid_view/view.rs
 cut: none desktop/crates/ui/src/menu/context.rs
@@ -53,6 +56,7 @@ question whether a folder's code may run is one line with its answers.
 
 Find opens from the row, in a file that is only read too. It says which match of how many, keeps
 the match over the keyboard, and "All files" takes the same words and switches to the search panel.
+A file found there is named by its whole path, over as many lines as that takes.
 The match in view has the text's two colours the other way round, so it is read in every theme, on
 the Mac too. When the find opens or closes the text is at rest in one frame, and a file with no
 caret does not follow the keyboard on its way down, so a tap at once lands in the line under it.

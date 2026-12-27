@@ -106,7 +106,12 @@ fn say(runtime: &mut Runtime<Win>, words: &'static str) {
 }
 
 fn rest(runtime: &mut Runtime<Win>) {
-    for _ in 0..120 {
+    settle(runtime, 120);
+}
+
+/// No more than `frames` of them: a window with an orb in sight never comes to rest.
+fn settle(runtime: &mut Runtime<Win>, frames: usize) {
+    for _ in 0..frames {
         if !runtime.frame(1.0 / 60.0) {
             break;
         }
@@ -154,6 +159,16 @@ fn cmd() -> Mods {
     Mods {
         cmd: cfg!(target_os = "macos"),
         logo: true,
+        ..Mods::default()
+    }
+}
+
+/// The key a text's own copy and select all are held with: ⌘ on a Mac, Ctrl elsewhere.
+fn main_key() -> Mods {
+    Mods {
+        cmd: true,
+        logo: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
         ..Mods::default()
     }
 }

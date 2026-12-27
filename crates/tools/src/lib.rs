@@ -48,7 +48,7 @@ pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, LiveOutput, MAX_TIMEOUT_SECS, Run, run_or_background};
 pub use objects::{Object, objects as repo_objects};
 pub use orient::{
-    GUIDE as GET_CONTEXT_GUIDE, GetContextTool, RoutedGetContextTool, SemanticNeighborhood,
+    GATES, GUIDE as GET_CONTEXT_GUIDE, GetContextTool, RoutedGetContextTool, SemanticNeighborhood,
     SemanticProvider, defined_name, schema as get_context_schema,
 };
 pub use process::{
