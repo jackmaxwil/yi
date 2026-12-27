@@ -68,7 +68,7 @@ fn content(words: &[String]) -> Vec<String> {
 }
 
 /// Words another word hides in: without its ending "theme" is "them", which every request holds.
-const WHOLE: [&str; 3] = ["news", "rune", "theme"];
+const WHOLE: [&str; 5] = ["news", "note", "plane", "rune", "theme"];
 
 fn stem(word: &str) -> String {
     if !word.is_ascii() {
@@ -323,6 +323,7 @@ mod tests {
             ("run just check", "run a security check"),
             ("why not working", "why this works"),
             ("change theme", "rename these files and change them"),
+            ("why not working", "why note working"),
         ] {
             assert!(!said(phrase, message), "`{phrase}` fired on: {message}");
         }
