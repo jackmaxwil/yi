@@ -557,6 +557,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(crumb)
         .children(debugger::refusal(pane, &key))
         .children(bars::unmarked(pane, &key))
+        .children(bars::unrun(pane, &key))
         .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
         .children(past::wrote(pane, &key))
         .children(found)

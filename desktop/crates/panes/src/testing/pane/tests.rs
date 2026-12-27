@@ -13,7 +13,7 @@ use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
 use yd_core::reduce::benches::{
-    AcpTestsChanged, RunState, Test, TestFile, TestState, TestsAct, TestsAsk, TestsOf,
+    AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAct, TestsAsk, TestsOf,
 };
 use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
@@ -393,6 +393,30 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
     assert_ne!(reads(&desk).as_deref(), Some("Run this test, passed"));
     desk.told(|host, hub| host.tell(&mut hub.model, moved(&path, vec![passed])))?;
     assert_eq!(reads(&desk).as_deref(), Some("Run this test, passed"));
+    // The host ran nothing for the first press: a second is refused here, and said here.
+    let going = "Tests are running. Stop them first.";
+    assert!(!desk.says(going));
+    desk.told(|host, hub| {
+        let run = TestRun {
+            id: 3,
+            ..TestRun::default()
+        };
+        let began = AcpTestsChanged {
+            run: Some(run),
+            ..moved(&path, Vec::new())
+        };
+        host.tell(&mut hub.model, began);
+    })?;
+    desk.tap(&signs[1])?;
+    assert!(desk.says(going));
+    let why = Down::NoServer;
+    let gone = Msg::Wire(WireEvent::Down {
+        at: Millis(20_000),
+        why,
+    });
+    desk.told(|_, hub| _ = step(&mut hub.model, gone))?;
+    desk.tap(&signs[1])?;
+    assert!(desk.says("Not connected, so nothing was run."));
     Ok(())
 }
 

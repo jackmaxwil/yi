@@ -166,6 +166,8 @@ struct Page<'a> {
     pane: &'a mut TestsPane,
     area: Rect,
     theme: &'a Theme,
+    /// There is a host to carry out a press; without one nothing offers to run.
+    up: bool,
     out: Vec<Line<'static>>,
 }
 
@@ -220,12 +222,12 @@ impl Page<'_> {
                 u16::try_from(wide).unwrap_or(u16::MAX),
                 1,
             );
-            let style = match (on, act) {
+            let style = match (*on && self.up, act) {
                 (false, _) => theme.dim_style(),
                 (true, Act::Stop) => Style::default().fg(theme.error),
                 (true, _) => Style::default().fg(theme.accent),
             };
-            if *on {
+            if *on && self.up {
                 self.pane
                     .drawn
                     .push((rect.intersection(self.area), Spot::Act(*act)));
@@ -294,7 +296,7 @@ impl Page<'_> {
             };
             let y = self.y();
             let (line, sign) = self.row(bench, *row);
-            if let Some(x) = sign {
+            if let Some(x) = sign.filter(|_| self.up) {
                 let x = self.area.x.saturating_add(x);
                 let sign = Rect::new(x, y, 2, 1).intersection(self.area);
                 self.pane.drawn.push((sign, Spot::Run(at)));
@@ -430,6 +432,7 @@ pub(crate) fn view(
     bench: Option<&Bench>,
     area: Rect,
     theme: &Theme,
+    up: bool,
 ) -> Drawn {
     pane.drawn.clear();
     let title = "▷ Tests".to_owned();
@@ -440,6 +443,7 @@ pub(crate) fn view(
         pane,
         area,
         theme,
+        up,
         out: Vec::new(),
     };
     page.buttons(bench);
@@ -636,7 +640,16 @@ mod tests {
                 bench.answered(ask, Ok(list));
             }
             let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
-            let (_, lines, _) = view(&mut pane, Some(&bench), Rect::new(0, 0, 60, 30), &theme);
+            let area = Rect::new(0, 0, 60, 30);
+            let (_, lines, _) = view(&mut pane, Some(&bench), area, &theme, true);
+            let runs = |pane: &TestsPane| {
+                let runs = |spot: &Spot| matches!(spot, Spot::Act(_) | Spot::Run(_));
+                pane.drawn.iter().filter(|(_, spot)| runs(spot)).count()
+            };
+            assert!(runs(&pane) > 2);
+            // With no host to carry it out, nothing offers a run.
+            view(&mut pane, Some(&bench), area, &theme, false);
+            assert_eq!(runs(&pane), 0);
             let rows = lines.into_iter().filter_map(|line| {
                 let sign = line.spans.iter().find(|span| span.content == "✓ ")?;
                 Some((line.to_string(), sign.style.fg))

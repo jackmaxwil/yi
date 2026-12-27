@@ -13,7 +13,7 @@ use yd_ui::pane::PaneCx;
 use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
-use crate::code_view::edit::id_of;
+use crate::code_view::edit::{Editor, id_of, with};
 
 /// The text the tests were read from: the file as it was read, or a draft by its stamp and
 /// whether it is unsaved.
@@ -97,8 +97,18 @@ pub(crate) fn press(win: &mut Win, pane: PaneId, name: &str) {
         Some((thread, path_of(&hub, pane)?))
     });
     if let Some((thread, path)) = read {
+        with(win, pane, |editor| editor.pressed = Some(path.clone()));
         let name = name.to_owned();
         let run = TestsAsk::Run(TestsOf::One { path, name });
         dispatch(win, Msg::Tests(thread, TestsAct::Press(run)));
     }
+}
+
+/// Why the last press of a sign in the file `pane` shows ran nothing.
+pub(crate) fn refused<'a>(pane: &PaneCx<'a>) -> Option<&'a str> {
+    let path = path_of(pane.hub, pane.pane)?;
+    pane.state::<Editor>()
+        .filter(|editor| editor.pressed.as_ref() == Some(&path))?;
+    let thread = shown::of_pane(pane.hub, pane.pane)?;
+    pane.hub.model.wire.benches.get(&thread.id)?.said()
 }

@@ -5,6 +5,11 @@ use serde_json::Value;
 use super::{Bench, RunState, Test, TestState, took};
 
 impl Bench {
+    /// Says why a press came to nothing: one an app could not send is said as one a host refused.
+    pub fn refuse(&mut self, why: &str) {
+        self.say(Some(why.to_owned()));
+    }
+
     /// The results of the last run, after the failures no run has put right since.
     #[must_use]
     pub fn tally(&self) -> String {

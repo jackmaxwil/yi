@@ -54,12 +54,11 @@ impl Wire {
         match act {
             TestsAct::Want => bench.want(),
             // Invariant: a run starts now or not at all; none waits for a connection.
-            TestsAct::Press(ask) => {
-                if up {
-                    bench.press(ask);
-                    self.benches.rest = Millis(0);
-                }
+            TestsAct::Press(ask) if up => {
+                bench.press(ask);
+                self.benches.rest = Millis(0);
             }
+            TestsAct::Press(_) => bench.refuse("Not connected, so nothing was run."),
             TestsAct::Pick(at) => bench.pick(at),
             TestsAct::Turn(path) => bench.turn(&path),
             TestsAct::OnlyFailed(on) => bench.show_failed_only(on),

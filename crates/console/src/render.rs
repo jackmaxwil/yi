@@ -272,6 +272,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
                     benches: &app.tests.benches,
+                    up: app.state.link == crate::model::Link::Connected,
                 };
                 pane_view_content(pane, view, inner, theme)
             }
@@ -476,6 +477,7 @@ struct PaneData<'a> {
     kitty: bool,
     settings: String,
     benches: &'a std::collections::BTreeMap<SessionId, yi_types::testing::Bench>,
+    up: bool,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -557,7 +559,7 @@ fn pane_view_content(
         PaneContent::Search(search) => crate::search_view::view(search, inner, theme, view.cmd),
         PaneContent::Tests(tests) => {
             let bench = view.benches.get(&tests.session);
-            crate::tests_view::view(tests, bench, inner, theme)
+            crate::tests_view::view(tests, bench, inner, theme, view.up)
         }
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
