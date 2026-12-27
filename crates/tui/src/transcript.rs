@@ -590,6 +590,8 @@ impl AnswerTrack {
     ) -> Option<(Vec<usize>, Vec<usize>, bool)> {
         let candidate = std::mem::take(&mut self.candidate);
         if outcome == "candidate" {
+            // The delivered prose is no draft: a later reply through `answer` leaves it.
+            self.withheld.retain(|cell| !candidate.contains(cell));
             (self.canonical, self.reconciling) = (candidate, false);
             return None;
         }

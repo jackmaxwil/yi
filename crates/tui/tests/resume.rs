@@ -214,6 +214,10 @@ fn drawn(entries: &[Entry], live: bool) -> Vec<String> {
             let Entry::Message { message, .. } = entry else {
                 continue;
             };
+            // The loop appends an answer inside the turn whose reply called for it.
+            if matches!(message, AgentMessage::Assistant { usage, .. } if !usage.unknown) {
+                app.reduce_agent(AgentEvent::TurnStart);
+            }
             app.reduce_agent(AgentEvent::MessageStart {
                 message: message.clone(),
             });
@@ -358,6 +362,7 @@ fn mail_after_a_wake_opens_a_turn_of_its_own() -> TestResult {
         for (needle, count) in [
             ("trimmed old messages", 1),
             ("still running", 1),
+            ("half way", 1),
             ("late.log", 0),
             ("nothing beyond", 0),
             ("The worker says hi.", 1),
@@ -366,6 +371,65 @@ fn mail_after_a_wake_opens_a_turn_of_its_own() -> TestResult {
         ] {
             assert_eq!(has(needle), count, "{needle}: {lines:#?}");
         }
+    }
+    Ok(())
+}
+
+fn both_answers_and_the_news(kind: &str, entries: &[Entry]) {
+    for live in [false, true] {
+        let lines = drawn(entries, live);
+        for needle in [
+            "trimmed old messages",
+            "still running",
+            "says hi.",
+            "is fine.",
+        ] {
+            let count = lines.iter().filter(|line| line.contains(needle)).count();
+            assert_eq!(count, 1, "{kind} {live} {needle}: {lines:#?}");
+        }
+    }
+}
+
+/// Dies with a plain-text answer taken back as a draft: the reply to a worker's message or a goal
+/// step came through `answer`, and the answer before it left the screen.
+#[test]
+fn a_reply_through_answer_to_other_news_keeps_the_plain_answer() -> TestResult {
+    let call = json!([{"type": "toolCall", "id": "a1", "name": "answer",
+        "arguments": {"summary": "Done: asked.", "text": "The worker is fine."}}]);
+    let mut accepted = entry(
+        6,
+        result("a1", "answer", "Answer delivered; the turn ends.")?,
+    );
+    if let Entry::Message { terminate, .. } = &mut accepted {
+        *terminate = Some(true);
+    }
+    for kind in ["agent_message", "goal_prompt", "discovery"] {
+        let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
+        let appended = json!([{"type": "text", "text": "The worker is fine."}]);
+        let entries = [
+            entry(1, typed("did the compaction fail")),
+            entry(2, says(DELIVERED)?),
+            projection(3, 2, 2, 2, "candidate"),
+            entry(4, news),
+            entry(5, reply(call.clone(), 900, false)?),
+            accepted.clone(),
+            entry(7, reply(appended, 0, true)?),
+            projection(8, 7, 7, 7, "candidate"),
+        ];
+        both_answers_and_the_news(kind, &entries);
+    }
+    Ok(())
+}
+
+/// Dies with a worker's message, a finding or a goal step hidden because a job's turn was running
+/// when it landed: the user saw neither it nor what it asked.
+#[test]
+fn news_inside_a_wake_is_drawn_with_its_reply() -> TestResult {
+    for kind in ["agent_message", "goal_prompt", "discovery"] {
+        let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
+        let mut entries = wake_turn("The worker is fine.", projection(6, 5, 5, 5, "candidate"))?;
+        entries.insert(4, entry(4, news));
+        both_answers_and_the_news(kind, &entries);
     }
     Ok(())
 }

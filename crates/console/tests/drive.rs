@@ -1083,9 +1083,24 @@ fn resume_replays_and_prompt_streams() -> TestResult {
     )
 }
 
-/// An answer, a job's edit of its last line, and a worker's message with the reply to it: three
-/// runs as the runtime sends them, their entries counted from `first`.
+/// An answer, a job's edit of its last line, and a worker's message with the reply to it, joined by
+/// a goal step answered through `answer`: three runs, their entries counted from `first`.
 fn answer_runs(first: u64, tag: &str) -> [Vec<AgentMessage>; 3] {
+    let done = format!("{tag} goal is done.");
+    let mut called = assistant("");
+    let mut appended = assistant(&done);
+    if let AgentMessage::Assistant { content, .. } = &mut called {
+        *content = vec![Content::ToolCall {
+            id: "a1".to_owned(),
+            name: "answer".to_owned(),
+            arguments: [("text".to_owned(), json!(done))].into_iter().collect(),
+            thought_signature: None,
+            namespace: None,
+        }];
+    }
+    if let AgentMessage::Assistant { usage, .. } = &mut appended {
+        usage.unknown = true;
+    }
     let record = |target: u64, candidate: u64, outcome: &str| AgentMessage::Custom {
         custom_type: "answer_projection".to_owned(),
         content: UserContent::Text(String::new()),
@@ -1113,6 +1128,20 @@ fn answer_runs(first: u64, tag: &str) -> [Vec<AgentMessage>; 3] {
             AgentMessage::host_note("agent_message", format!("{tag} worker says hi."), 0),
             assistant(&format!("{tag} worker is fine.")),
             record(7, 7, "candidate"),
+            AgentMessage::host_note("goal_prompt", format!("{tag} next goal step."), 0),
+            called,
+            AgentMessage::ToolResult {
+                tool_call_id: "a1".to_owned(),
+                tool_name: "answer".to_owned(),
+                content: Vec::new(),
+                details: None,
+                usage: None,
+                added_tool_names: None,
+                is_error: false,
+                timestamp: 0,
+            },
+            appended,
+            record(12, 12, "candidate"),
         ],
     ]
 }
@@ -1130,9 +1159,12 @@ fn resume_answer_runs(frame: &Value) -> Vec<Value> {
 
 fn live_answer_runs(frame: &Value) -> Vec<Value> {
     let mut events = Vec::new();
-    for run in answer_runs(9, "Live") {
+    for run in answer_runs(14, "Live") {
         events.push(AgentEvent::AgentStart);
         for message in run {
+            if matches!(&message, AgentMessage::Assistant { usage, .. } if !usage.unknown) {
+                events.push(AgentEvent::TurnStart);
+            }
             events.push(AgentEvent::MessageStart {
                 message: message.clone(),
             });
@@ -1168,10 +1200,10 @@ fn only_an_edit_takes_a_delivered_answers_place_in_a_pane() -> TestResult {
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
-         wait-frame 5000 Stored worker is fine.\n\
+         wait-frame 5000 Stored goal is done.\n\
          type did it fail\n\
          key enter\n\
-         wait-frame 5000 Live worker is fine.\n\
+         wait-frame 5000 Live goal is done.\n\
          wait-idle 5000\n\
          quit\n",
     )?;
@@ -1182,6 +1214,8 @@ fn only_an_edit_takes_a_delivered_answers_place_in_a_pane() -> TestResult {
             ("scan is still running.", 0),
             ("worker says hi.", 1),
             ("worker is fine.", 1),
+            ("next goal step.", 1),
+            ("goal is done.", 1),
         ] {
             let words = format!("{tag} {words}");
             assert_eq!(frame.matches(&words).count(), count, "{words}: {frame}");

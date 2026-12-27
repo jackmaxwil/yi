@@ -56,18 +56,24 @@ fn asks(message: &AgentMessage) -> bool {
     }
 }
 
-/// Whether `message` ends a woken turn's hold on the answer: a host's note on that turn does not.
-pub(super) fn reopens(message: &AgentMessage) -> bool {
-    let noted = matches!(
+/// A host's note on the turn it lands in.
+fn noted(message: &AgentMessage) -> bool {
+    matches!(
         message.attribution(),
         Attribution::Host(HostSource::Notice | HostSource::Deadline)
-    );
-    asks(message) && !noted
+    )
+}
+
+/// Whether `message` ends a woken turn's hold on the answer, so that the reply shows below it.
+pub(super) fn reopens(message: &AgentMessage) -> bool {
+    let news = matches!(message, AgentMessage::Custom { custom_type, .. }
+        if yi_types::notice::is_news(custom_type));
+    news || (asks(message) && !noted(message))
 }
 
 fn lets_go(current: Option<&Candidate>, message: &AgentMessage) -> bool {
     let woken = current.is_some_and(|current| current.woken);
-    reopens(message) || (asks(message) && !woken)
+    asks(message) && !(woken && noted(message))
 }
 
 /// The delivered answer a turn opened by `opening` may only edit. Incident: the reply to a
@@ -75,7 +81,7 @@ fn lets_go(current: Option<&Candidate>, message: &AgentMessage) -> bool {
 pub(super) fn wake(shared: &Shared, opening: &[&AgentMessage]) -> Option<String> {
     let mut slot = shared.projection.lock().ok()?;
     let woken = opening.iter().any(|message| wakes(message))
-        && !opening.iter().any(|message| asks(message));
+        && !opening.iter().any(|message| reopens(message));
     if !woken {
         *slot = None;
     }

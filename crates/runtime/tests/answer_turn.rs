@@ -369,6 +369,66 @@ async fn other_news_after_the_answer_is_answered_below_it() -> TestResult {
     Ok(())
 }
 
+/// Dies with a worker's message, a goal step or a finding that lands inside a job's turn, or just
+/// behind the job, answered into the delivered answer: Yi was told nothing it wrote would show.
+#[tokio::test]
+async fn news_inside_a_wake_is_answered_below_the_answer() -> TestResult {
+    for (kind, behind) in [
+        ("agent_message", false),
+        ("goal_prompt", false),
+        ("discovery", false),
+        ("agent_message", true),
+    ] {
+        let root = Scratch::new("yi-answer-news-in-wake")?;
+        let go = root.join("go");
+        let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", go.display());
+        let bash = call("b1", "bash", json!({"command": wait, "wait": 60}));
+        let done = json!({"summary": "Done: built.", "text": "The build passed."});
+        let answer = call("a1", "answer", done);
+        let mut script = match behind {
+            true => vec![calls(vec![bash, answer])],
+            false => vec![calls(vec![answer]), calls(vec![bash])],
+        };
+        script.extend(["The worker is fine."; 3].map(says));
+        let store = memory_store();
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(script);
+        let mut session = session(Arc::clone(&provider));
+        session.attach_store(Arc::clone(&store))?;
+        wired(&mut session, &root, provider);
+        let mut events = session.subscribe();
+        session.prompt("build it")?;
+        if !behind {
+            session.wait_idle().await;
+            session.deliver(job_wake(), true);
+        }
+        while !matches!(events.recv().await?,
+            yi_types::event::AgentEvent::ToolExecutionStart { tool_name, .. } if tool_name == "bash")
+        {
+        }
+        if behind {
+            session.deliver(job_wake(), true);
+        }
+        let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
+        session.deliver(news, true);
+        std::fs::write(&go, "")?;
+        session.wait_idle().await;
+        let messages = session.messages();
+        assert_eq!(
+            answers(&messages),
+            vec!["Done: built.\n\nThe build passed.", "The worker is fine."],
+            "{kind} {behind}: {messages:#?}"
+        );
+        let projections = stored_projections(&store)?;
+        assert_eq!(
+            outcomes(&projections),
+            vec!["candidate", "candidate"],
+            "{kind} {behind}: {projections:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Dies with a refused edit kept: the same patch sent again cut a second row, one the user had,
 /// and a summary alone then put the refused edit in the answer's place.
 #[tokio::test]

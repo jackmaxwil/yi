@@ -24,7 +24,7 @@ pub(crate) fn custom_message(
     } else if beat || (display && app.answer.over()) {
         app.settle_wake();
     }
-    if !display || app.answer.reconciling() {
+    if !display || (app.answer.reconciling() && !yi_types::notice::is_news(custom_type)) {
         return;
     }
     let cell = crate::app::custom_cell(custom_type, content, details);
