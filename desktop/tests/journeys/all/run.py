@@ -125,11 +125,11 @@ def shim_env(work, home, shims, toolchain=False):
 
 
 def act(rig, actions, app, trees):
-    """Does what the journey asks of the server, each once its state is seen."""
+    """Does what the journey asks of the server and the app, each once its state is seen."""
     for step in actions:
         drawn = trees[step["after"]]
         until(step["after"], lambda: whole(drawn) or app.poll() is not None, harness.APP_TIMEOUT)
-        {"stop": rig.stop, "start": rig.start}[step["do"]]()
+        {"stop": rig.stop, "start": rig.start, "kill": app.kill}[step["do"]]()
 
 
 def bodies(expect, tree):
@@ -191,11 +191,10 @@ def launch(work, home, rig, run, n, started, folder, chat):
     argv = [str(harness.BIN), "--realtime", "--script", str(steps), "--snap", str(out / "end.png"),
             "--tree", str(drawn), "--socket", str(rig.sock)]
     # The app writes its tree as its script comes to a mark: how the runner knows it did.
-    marks = [step["after"] for step in run.get("server", [])]
-    marks += ["mark:end"] if run.get("killed") else []
-    trees = {mark: out / f"end.tree.{at}.json" for at, mark in enumerate(marks)}
-    if marks:
-        argv += ["--tree-at", ",".join(marks)]
+    actions = run.get("server", []) + ([{"after": "mark:end", "do": "kill"}] if run.get("killed") else [])
+    trees = {step["after"]: out / f"end.tree.{at}.json" for at, step in enumerate(actions)}
+    if trees:
+        argv += ["--tree-at", ",".join(trees)]
     if run.get("killed"):
         drawn = trees["mark:end"]
     if run.get("size"):
@@ -205,10 +204,7 @@ def launch(work, home, rig, run, n, started, folder, chat):
                         stdout=log, stderr=subprocess.STDOUT)
     problems = []
     try:
-        act(rig, run.get("server", []), app, trees)
-        if run.get("killed"):
-            until("the tree at the end mark", lambda: whole(drawn) or app.poll() is not None, harness.APP_TIMEOUT)
-            app.kill()
+        act(rig, actions, app, trees)
         code = app.wait(timeout=harness.APP_TIMEOUT)
         if run.get("killed") and code == -signal.SIGKILL:
             code = 0
