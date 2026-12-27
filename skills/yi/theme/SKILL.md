@@ -6,6 +6,19 @@ description: >
   `theme.light`). Use when
   asked to colour tool calls and their results, to make them grey again, or to
   change or write a theme.
+match_phrases: |
+  ask: change theme | switch theme | dark palette | light palette
+  ask: write a theme | theme colors | tool results grey | make tool calls grey
+  ask: colour tool calls | color tool results | turn off tool colors
+  ask: result color | change chat colors | light terminal unreadable
+  ask: use dark theme | use light theme | make my own theme
+near_miss: |
+  What is the theme of this essay?
+  Pick colours for the chart in the report.
+  What colour is the logo?
+  Dark mode for my website, please.
+  Add a dark theme to my website.
+  Write them to a csv file.
 ---
 
 # theme

@@ -1657,3 +1657,157 @@ fn a_deferred_tools_refusal_names_the_address() -> TestResult {
     assert!(!core.contains("yi://tools/"), "{core}");
     Ok(())
 }
+
+/// A user's words reach a skill only through its phrases. `har*` copies are locked to a source
+/// outside this repository (`check_skills_sync.py`), so their phrases are written there.
+#[test]
+fn every_skill_here_carries_phrases_that_fire_only_when_they_should() -> TestResult {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut wrong = Vec::new();
+    let mut read = 0_usize;
+    for dir in ["skills/yi", ".ruler/skills", ".yi/skills"] {
+        for entry in std::fs::read_dir(repo.join(dir))? {
+            let path = entry?.path().join("SKILL.md");
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let fields = yi_runtime::skills::frontmatter(&text);
+            let name = fields.get("name").cloned().unwrap_or_default();
+            if name == "har" || name.starts_with("har-") {
+                continue;
+            }
+            read += 1;
+            wrong.extend(
+                (phrase_faults(&fields).into_iter()).map(|fault| format!("{name}: {fault}")),
+            );
+        }
+    }
+    assert!(read > 70, "only {read} skills read");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// What is wrong with one skill's `match_phrases:` and `near_miss:`; the bounds are the ones
+/// `write-skill` teaches.
+fn phrase_faults(fields: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    use yi_runtime::skills::matching::{Matcher, phrases};
+    let own = phrases(fields);
+    let near: Vec<&str> = (fields
+        .get("near_miss")
+        .map(String::as_str)
+        .unwrap_or_default())
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .collect();
+    let lone = own.iter().filter(|text| !text.contains(' ')).count();
+    let mut faults = Vec::new();
+    if !(12..=24).contains(&own.len()) {
+        faults.push(format!("{} phrases, not 12 to 24", own.len()));
+    }
+    if lone > 3 {
+        faults.push(format!("{lone} phrases of one word, not 3 at most"));
+    }
+    if near.len() < 4 {
+        faults.push(format!("{} near misses, not 4 at least", near.len()));
+    }
+    let hears = |phrase: &str, line: &str| {
+        !Matcher::new([("own", vec![phrase.to_owned()])])
+            .hits(line)
+            .is_empty()
+    };
+    for (at, one) in own.iter().enumerate() {
+        if !hears(one, one) {
+            faults.push(format!("`{one}` never fires"));
+        }
+        for other in own.iter().skip(at + 1) {
+            if hears(one, other) && hears(other, one) {
+                faults.push(format!("`{one}` and `{other}` are one phrase"));
+            }
+        }
+    }
+    let words: Vec<&str> = (own.iter()).flat_map(|text| text.split(' ')).collect();
+    let matcher = Matcher::new([("own", own.clone())]);
+    for line in near {
+        if !words.iter().any(|word| hears(word, line)) {
+            faults.push(format!("near miss shares no word with a phrase: {line}"));
+        }
+        for hit in matcher.hits(line) {
+            faults.push(format!("`{}` fires on its near miss: {line}", hit.phrase));
+        }
+    }
+    faults
+}
+
+/// Dies when the check above lets a thin or trigger-happy skill through, at each bound and past it.
+#[test]
+fn a_skill_with_too_few_phrases_or_a_firing_near_miss_is_named() {
+    let faults = |count: usize, lone: usize, near: &[&str]| {
+        let words = (0..count).map(|at| {
+            let word = char::from(b'a' + u8::try_from(at).unwrap_or(0))
+                .to_string()
+                .repeat(4);
+            if at < lone {
+                word
+            } else {
+                format!("polish {word}")
+            }
+        });
+        let rows = words.collect::<Vec<_>>().join(" | ");
+        phrase_faults(&std::collections::BTreeMap::from([
+            ("match_phrases".to_owned(), format!("ask: {rows}")),
+            ("near_miss".to_owned(), near.join("\n")),
+        ]))
+    };
+    let quiet = ["polish one", "polish two", "polish three", "polish four"];
+    for count in [12, 24] {
+        assert_eq!(faults(count, 3, &quiet), Vec::<String>::new());
+    }
+    assert_eq!(faults(11, 0, &quiet), ["11 phrases, not 12 to 24"]);
+    assert_eq!(faults(25, 0, &quiet), ["25 phrases, not 12 to 24"]);
+    assert_eq!(
+        faults(12, 4, &quiet),
+        ["4 phrases of one word, not 3 at most"]
+    );
+    assert_eq!(
+        faults(12, 0, &quiet[..3]),
+        ["3 near misses, not 4 at least"]
+    );
+    assert_eq!(
+        faults(
+            12,
+            0,
+            &[
+                "polish one",
+                "polish two",
+                "polish three",
+                "polish the llll now"
+            ]
+        ),
+        ["`polish llll` fires on its near miss: polish the llll now"]
+    );
+    assert_eq!(
+        faults(
+            12,
+            0,
+            &["polish one", "polish two", "polish three", "unrelated"]
+        ),
+        ["near miss shares no word with a phrase: unrelated"]
+    );
+    let twice = "ask: file issue | file an issue | open ticket | why";
+    let twice = phrase_faults(&std::collections::BTreeMap::from([
+        ("match_phrases".to_owned(), twice.to_owned()),
+        (
+            "near_miss".to_owned(),
+            "file it\nopen it\nan issue\na ticket".to_owned(),
+        ),
+    ]));
+    assert_eq!(
+        twice,
+        [
+            "4 phrases, not 12 to 24",
+            "`file issue` and `file an issue` are one phrase",
+            "`why` never fires"
+        ]
+    );
+}

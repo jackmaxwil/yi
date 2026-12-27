@@ -6,6 +6,19 @@ description: >
   a session, or when one asks every time, is refused, or fails with ERR_NAME_NOT_RESOLVED.
 covers: plugin:agent-browser
 requires: agent-browser
+match_phrases: |
+  ask: agent browser | drive the browser | drive web page
+  ask: use the browser to test | check the web app | test the web app
+  ask: test site in browser | click through the site | walk through the flow
+  ask: fill in the form | log in to the site | screenshot the web page
+  ask: screenshot the site | read page in browser | open url in browser
+  ask: scrape page with browser | browser command refused
+  ask: err name not resolved
+near_miss: |
+  Which browser do most of our users have?
+  Summarize what this URL says about pricing.
+  Design a web page for the launch.
+  The agent forgot what I asked.
 ---
 
 # Driving a web page

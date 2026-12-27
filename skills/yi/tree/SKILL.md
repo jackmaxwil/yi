@@ -2,6 +2,17 @@
 name: tree
 description: Fork, check and merge uncommitted files from the kernel with rlm.tree
 covers: tool:ipython
+match_phrases: |
+  ask: fork the tree | fork uncommitted files | fork working tree
+  ask: copy uncommitted edits | child see uncommitted edits | merge the fork
+  ask: merge fork back | check the fork | rlm tree
+  ask: several attempts same files | try in a fork | uncommitted work to child
+  ask: merge child edits | diff the fork | tree conflict
+near_miss: |
+  Show the directory tree of the repo.
+  Fork the project on GitHub.
+  Draw the plan as a tree of steps.
+  Merge the pull request to main.
 ---
 
 # Trees

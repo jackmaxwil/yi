@@ -6,9 +6,18 @@ description: >
   reusable skill, repair one that never fires or fires too often, or find
   and vet one somebody else wrote. Do NOT use for a single fact (learn), a
   one-line rule or a setting (configure).
-trigger: write a skill, create a skill, make a skill, into a skill, find a skill, install a skill, is there a skill, SKILL.md
 match_phrases: |
-  action.author-skill: teach yi how to | make this a skill | is there a skill for
+  ask: write a skill | create a skill | make a skill | find a skill
+  ask: install a skill | is there a skill | SKILL.md | teach yi how to
+  ask: new skill | add a skill | build a skill | turn this into a skill
+  ask: save as skill | fix the skill | update the skill | improve the skill
+  ask: edit the skill | skill never fires | skill not firing
+  ask: skill fires too often
+near_miss: |
+  Which skills do you have?
+  What skills should I put on my resume?
+  Audit how the skills loader works.
+  Use the har skills on this diff.
 ---
 
 # write-skill
@@ -55,6 +64,8 @@ replaced at each update, so never put one there.
     match_phrases: |
       action.release: release notes | cut a release | update the changelog
       situation.tag: about to tag | what changed since
+    near_miss: |
+      Is version 1.4 released yet?
     ---
 
     # release-notes
@@ -79,6 +90,16 @@ replaced at each update, so never put one there.
   a lone common word: `changelog`, not `write`. Two skills at most are pointed
   at a message, the fullest match first. `trigger:`, a comma list, is the
   older spelling and is read the same way.
+
+  Write about twenty, 12 at least and 24 at most, no more than three of them
+  one word long. Cover the ways one request is put: the plain order (`fix the
+  build`), the complaint (`build is broken`), the question (`why does it
+  fail`), the slang (`ship it`). When the skill is something to do, use at
+  least four different verbs.
+- **near_miss** is four or more sentences, one a line, that share the skill's
+  words and want something else: "Is the build green?" beside `fix the build`.
+  Yi does not read them. They are yours to try against the phrases (below); a
+  phrase that fires on one is too loose.
 - `within: <path>` lists the skill only in a repository that has that path.
 
 ## Writing it

@@ -1,6 +1,18 @@
 ---
 name: yi-ideate
 description: Brainstorm, pressure-test, grill and write up a Yi design the way the owner wants it — few generic primitives, every feature a composition, decisions taken by structured question rounds, plain standard-CS prose
+match_phrases: |
+  ask: yi ideate | ideate | brainstorm | propose a design | propose redesign
+  ask: propose options | multiple options | pressure test | grill me
+  ask: steelman | what other ideas | adversarially review | adversarial review
+  ask: critique the plan | critique the proposal | critique this design
+  ask: critically review | review the plan | review design
+  ask: plan overengineered
+near_miss: |
+  Implement the design we agreed.
+  I have no idea why this fails.
+  Which option did I choose last time?
+  Ship the proposal in a PR.
 ---
 
 # Ideating and planning Yi

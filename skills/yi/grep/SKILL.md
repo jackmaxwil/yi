@@ -9,6 +9,18 @@ description: >
   repository you have not oriented in (get_context first) or to read a
   whole file (read).
 covers: tool:grep
+match_phrases: |
+  ask: grep | grep for pattern | grep the repo | search the code
+  ask: search codebase for | search the repo | find in code
+  ask: where is it defined | find definition | find all uses | find usages
+  ask: find every caller | who calls | replace across files
+  ask: rename everywhere | grep pattern error | grep results cut
+  ask: find function
+near_miss: |
+  Search the web for this error.
+  Find the session about the proxy.
+  Where is the office located?
+  Search my past sessions for the decision.
 ---
 
 # grep

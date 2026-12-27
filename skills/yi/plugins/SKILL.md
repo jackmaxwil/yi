@@ -1,6 +1,17 @@
 ---
 name: plugins
 description: Install and manage pinned plugins: the Plugins tab, /plugins, yi plugin
+match_phrases: |
+  ask: install plugin | remove plugin | update plugin | uninstall plugin
+  ask: list plugins | yi plugin | plugin add | plugins tab | manage plugins
+  ask: plugin out of date | plugin not installed | plugin fails to install
+  ask: which plugins installed | pin plugin | add yi plugin
+near_miss: |
+  Critique the plugin system proposal.
+  Update the date in the header.
+  How does the plugin loader verify a hash in code?
+  List the numbers in this formula.
+  Add a Vite plugin for icons.
 ---
 
 # Plugins

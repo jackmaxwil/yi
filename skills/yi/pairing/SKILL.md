@@ -4,6 +4,17 @@ description: >
   Pair a phone or laptop with a host by a square code or a typed code, then reach its daemon
   through the relay: `yi daemon pair` on the host, the phone's Camera or `yi host pair` on the
   laptop. No SSH and no Tailscale needed.
+match_phrases: |
+  ask: pair my phone | pair iphone | pair laptop | pair device | pairing code
+  ask: scan qr code | qr code to connect | connect my phone
+  ask: connect iphone to yi | daemon pair | host pair
+  ask: reach daemon through relay | use yi from phone | phone not connecting
+  ask: add my phone | relay not reachable | unpair phone
+near_miss: |
+  Pair program with me on this parser.
+  Test this function on a pair of inputs.
+  My phone number changed, update the profile.
+  Write code that generates a square image.
 ---
 
 Usage on the host: `yi serve --relay` (yi-host starts it so; once a device is paired, a plain start

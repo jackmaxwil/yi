@@ -6,9 +6,18 @@ description: >
   dashboard or chart, or when the user says a design looks bland, generic,
   cluttered or off. Do NOT use for drawing a quick picture in a reply, or
   for changes with nothing to see.
-trigger: landing page, redesign the, looks generic, looks bland, look better, ui design, restyle, dashboard design
 match_phrases: |
-  action.design-ui: design a page | build a landing page | style this page | improve the design | polish the ui
+  ask: looks generic | looks bland | look better | ui design | restyle
+  ask: dashboard design | design a page | style this page | improve the design
+  ask: polish the ui | build a web page | landing page | redesign page
+  ask: redesign screen | page is ugly | looks ugly | looks cluttered
+  ask: make it pretty | build the ui | design the component | web component
+  ask: improve the ui
+near_miss: |
+  What is on page 12 of the PDF?
+  Build the project and run it.
+  Which page of the manual covers this?
+  Which framework does this page use?
 ---
 
 # frontend
