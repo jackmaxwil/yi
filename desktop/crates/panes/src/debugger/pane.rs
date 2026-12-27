@@ -321,7 +321,7 @@ pub fn carry(
         thread,
     ) {
         (None, _) | (Some(Does::Nothing), Some(_)) => return false,
-        (Some(Does::Ask(ask)), Some(thread)) => dispatch(win, Msg::Debug(thread, ask)),
+        (Some(Does::Ask(ask)), Some(thread)) => dispatch(win, Msg::Debug(thread, Box::new(ask))),
         (Some(Does::Type(field, words)), Some(_)) => {
             show(win, tx, PaneKind::Debugger);
             let pane = here(win).or(pane).unwrap_or(blank);
@@ -378,7 +378,7 @@ fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
 pub fn look(hub: &Hub, pane: PaneId, key: &str) -> Option<El> {
     let (thread, _) = fields::debugger(hub, pane)?;
     let unknown = hub.model.wire.debugs.unknown(thread);
-    let look = Msg::Debug(thread.clone(), DebugAsk::Look);
+    let look = Msg::Debug(thread.clone(), Box::new(DebugAsk::Look));
     unknown.then(|| ask(format!("{key}.look.{}.ask", thread.as_str()), look))
 }
 

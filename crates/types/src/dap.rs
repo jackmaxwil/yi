@@ -54,7 +54,7 @@ pub fn parse(bytes: &[u8]) -> Option<Message> {
         "response" => Message::Response {
             request_seq: e.request_seq,
             success: e.success,
-            message: e.message,
+            message: refusal(&e.body).or(e.message),
             body: e.body,
         },
         "event" => Message::Event {
@@ -68,6 +68,21 @@ pub fn parse(bytes: &[u8]) -> Option<Message> {
         },
         _ => Message::Other,
     })
+}
+
+/// The words for a person in a refusal's body, where `lldb-dap` has its only ones.
+fn refusal(body: &Value) -> Option<String> {
+    let error = body.get("error")?;
+    let words = error.get("format")?.as_str()?.to_owned();
+    let named = error.get("variables").and_then(Value::as_object);
+    Some(
+        named
+            .into_iter()
+            .flatten()
+            .fold(words, |words, (name, value)| {
+                words.replace(&format!("{{{name}}}"), value.as_str().unwrap_or_default())
+            }),
+    )
 }
 
 /// A typed read of a body; a body of another shape reads as the type's default.
@@ -267,5 +282,37 @@ mod tests {
         );
         assert_eq!(parse(b"not json"), None);
         Ok(())
+    }
+
+    /// Dies with "refused" shown for a reason the protocol puts in the body, or its places for a
+    /// name shown unfilled.
+    #[test]
+    fn a_refusals_words_come_from_its_body_and_then_its_message() {
+        let why = |message: Value, body: Value| {
+            let sent = json!({"type": "response", "message": message, "body": body}).to_string();
+            match parse(sent.as_bytes()) {
+                Some(Message::Response { message, .. }) => message,
+                _ => None,
+            }
+        };
+        let error = |error: Value| json!({"error": error});
+        let filled = json!({"id": 1, "format": "no {what} in {file}", "variables": {"what": "é", "file": "a.c"}});
+        for (message, body, want) in [
+            (
+                Value::Null,
+                error(json!({"format": "invalid thread"})),
+                Some("invalid thread"),
+            ),
+            ("notStopped".into(), error(filled), Some("no é in a.c")),
+            ("no such thread".into(), json!({}), Some("no such thread")),
+            (
+                "no such thread".into(),
+                error(json!({"id": 1})),
+                Some("no such thread"),
+            ),
+            (Value::Null, Value::Null, None),
+        ] {
+            assert_eq!(why(message, body).as_deref(), want);
+        }
     }
 }

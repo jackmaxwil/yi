@@ -54,6 +54,7 @@ pub struct App {
     pub pointer: Option<(u16, u16)>,
     pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
+    born: Instant,
     next_list_poll: Instant,
     pub dirty: bool,
     /// Incident: a W1→W2→W1 flip inside one frame left ratatui's size unchanged, so it drew
@@ -130,6 +131,7 @@ impl App {
             pointer: None,
             pending: HashMap::new(),
             next_request: 0,
+            born: Instant::now(),
             next_list_poll: Instant::now() + LIST_POLL,
             dirty: true,
             pending_clear: false,
@@ -266,8 +268,7 @@ impl App {
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
         self.pump_searches(outbound, now);
-        let wall = Duration::from_micros(yi_types::trace::now_us());
-        self.pump_debug(outbound, wall);
+        self.pump_debug(outbound, now.saturating_duration_since(self.born));
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);

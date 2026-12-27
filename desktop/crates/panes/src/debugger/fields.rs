@@ -1,6 +1,6 @@
 //! The pane's typed lines: what to run, a watch, a breakpoint's condition, and the console.
 
-use rune::{El, TextEdit, Tx, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, text_input};
 use yd_core::command::run::shown_path;
 use yd_core::ids::{PaneId, ThreadId};
 use yd_core::msg::Msg;
@@ -27,6 +27,8 @@ pub struct Typing {
     pub watch: Option<u64>,
     /// What the breakpoint's field changes, the breakpoint with it.
     pub mark: Option<DebugField>,
+    /// What the line to run was filled with; anything else there was typed.
+    pub begun: Option<String>,
     /// Why the line to run could not be read.
     pub said: Option<String>,
     /// Whether a page that scrolls as one shows every frame.
@@ -61,7 +63,7 @@ pub fn ask(win: &mut Win, pane: PaneId, ask: DebugAsk) {
     let thread = win.hub.try_borrow().ok();
     let thread = thread.and_then(|hub| Some(debugger(&hub, pane)?.0.clone()));
     if let Some(thread) = thread {
-        dispatch(win, Msg::Debug(thread, ask));
+        dispatch(win, Msg::Debug(thread, Box::new(ask)));
     }
 }
 
@@ -102,8 +104,13 @@ pub fn submit(win: &mut Win, pane: PaneId, name: &'static str) {
             WATCH => Some(DebugField::Watch(typing.watch.take())),
             _ => typing.mark.take(),
         });
+        let hub = win.hub.try_borrow().ok();
+        let held = hub.and_then(|hub| Some(debugger(&hub, pane)?.1?.view.clone()));
+        let of = of
+            .flatten()
+            .and_then(|of| of.now(&held.unwrap_or_default()));
         let text = field(win, pane, name).text.clone();
-        of.flatten().map(|of| of.ask(&text))
+        of.map(|of| of.ask(&text))
     };
     if name == START {
         let said = asked.as_ref().and_then(|asked| asked.as_ref().err());
@@ -115,6 +122,20 @@ pub fn submit(win: &mut Win, pane: PaneId, name: &'static str) {
     if let Some(Ok(Some(asked))) = asked {
         ask(win, pane, asked);
     }
+}
+
+/// Escape takes back what a watch or a breakpoint was to become.
+fn leave(win: &mut Win, pane: PaneId, name: &'static str, event: &KeyEvent) -> bool {
+    let left = event.key == Key::Escape
+        && with(win, pane, |typing| match name {
+            WATCH => typing.watch.take().is_some(),
+            MARK => typing.mark.take().is_some(),
+            _ => false,
+        }) == Some(true);
+    if left {
+        field(win, pane, name).clear();
+    }
+    left
 }
 
 /// A single-line field of the window, drawn from the edit the window holds.
@@ -134,6 +155,9 @@ pub fn input(pane: &PaneCx<'_>, name: &'static str, label: &str, hint: &str) -> 
         .py(((HIT.of(tokens) - CODE_LINE.line_height) / 2.0).max(0.0))
         .color(colour(tokens.fg))
         .caret(colour(tokens.fg), a11y::selection(tokens))
+        .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
+            leave(win, id, name, event)
+        })
         .on_edit(move |win: &mut Win| field(win, id, name))
         .on_submit(move |win: &mut Win, _: &mut Tx| submit(win, id, name))
 }

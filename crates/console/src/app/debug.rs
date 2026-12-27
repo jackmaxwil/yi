@@ -144,6 +144,7 @@ impl App {
             };
         }
         let (home, dir) = (self.state.focused_pane_id(), self.session_dir());
+        let zone = self.state.zone;
         let zoomed = self.state.tab().is_some_and(|tab| tab.zoomed);
         let show = super::editor::Show {
             stay,
@@ -153,8 +154,9 @@ impl App {
             self.note(&error);
         }
         if let (true, Some(home)) = (stay, home) {
-            self.focus_pane(home);
+            self.state.zone = zone;
             if let Some(tab) = self.state.tab_mut() {
+                tab.layout.focus_pane(home);
                 tab.zoomed = zoomed;
             }
         }
@@ -361,7 +363,9 @@ impl App {
         let shown = self.shown_file().filter(|_| start && typed.is_none());
         if let Some(pane) = self.debugger_mut() {
             let typed = typed.or(shown).unwrap_or_default();
-            pane.typing = Some((field, typed));
+            let open = pane.typing.take();
+            let kept = open.filter(|(open, _)| start && *open == DebugField::Start);
+            pane.typing = kept.or(Some((field, typed)));
         }
     }
 
@@ -685,6 +689,22 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a look nobody answered never asked again: its time was read from a trace, which
+    /// a console that is not traced has none of.
+    #[test]
+    fn a_tick_asks_again_once_a_look_has_had_its_time() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("tick")?;
+        let looks = |sent| asked(sent).iter().filter(|ask| *ask == "look").count();
+        app.tick(&outbound);
+        app.tick(&outbound);
+        assert_eq!(looks(&sent), 1);
+        let earlier = app.born.checked_sub(std::time::Duration::from_secs(3));
+        app.born = earlier.ok_or("the machine just started")?;
+        app.tick(&outbound);
+        assert_eq!(looks(&sent), 1, "no answer came");
+        Ok(())
+    }
+
     /// Dies with a line drawn or opened for a frame whose line nobody knows, no word of why, or the
     /// same words under every frame of the file.
     #[test]
@@ -969,6 +989,113 @@ mod tests {
         let busy = json!({"error": {"code": BUSY, "message": "busy"}});
         app.debug_answered(&session, false, &busy);
         assert_eq!(refused(&app).as_deref(), Some(RESTARTING));
+        Ok(())
+    }
+
+    fn debugger(app: &App) -> Result<PaneId, &'static str> {
+        let mut panes = app.state.panes.iter();
+        let own = panes.find(|(_, pane)| matches!(pane.content, PaneContent::Debugger(_)));
+        own.map(|(id, _)| *id).ok_or("no debugger")
+    }
+
+    fn tell(app: &mut App, state: &Value) {
+        let answer = json!({"result": {"state": state}});
+        app.debug_answered(&SessionId("s-1".to_owned()), true, &answer);
+    }
+
+    /// The last frame sent, and none of those before it.
+    fn last(sent: &std::sync::mpsc::Receiver<String>) -> Result<Value, Box<dyn std::error::Error>> {
+        let line = sent.try_iter().last().ok_or("nothing was asked")?;
+        Ok(serde_json::from_str::<Value>(&line)?["params"].take())
+    }
+
+    /// Dies with a press on `run` putting the last launch over a line being typed, which Return
+    /// then runs in its place.
+    #[test]
+    fn a_press_on_run_keeps_the_line_being_typed() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("typed")?;
+        let launch = json!({"program": "old.py"});
+        tell(
+            &mut app,
+            &json!({"began": 1, "rev": 1, "status": "exited", "launch": launch}),
+        );
+        let pane = debugger(&app)?;
+        app.debug_press(&outbound, pane, Press::Key('g'));
+        for _ in "old.py".chars() {
+            app.debug_key(&outbound, &KeyEvent::from(KeyCode::Backspace));
+        }
+        assert!(app.debug_paste("mine.py --é"));
+        app.debug_press(&outbound, pane, Press::Key('g'));
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
+        assert_eq!(last(&sent)?["program"], "mine.py");
+        Ok(())
+    }
+
+    /// Dies with Return bringing back a breakpoint someone removed while a line was typed for it,
+    /// or taking off the condition another app gave it in the meantime.
+    #[test]
+    fn a_breakpoints_line_goes_with_it() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("gone")?;
+        let stands = |rev: u64, marks: Value| json!({"began": 1, "rev": rev, "status": "exited", "breakpoints": marks});
+        let mark = |on: Value| json!([{"path": "/p/é.py", "line": 3, "condition": on}]);
+        tell(&mut app, &stands(1, mark(Value::Null)));
+        let pane = debugger(&app)?;
+        app.focus_pane(pane);
+        drawn(&mut app)?;
+        app.debug_press(&outbound, pane, Press::Key('l'));
+        tell(&mut app, &stands(2, mark(json!("now > 3"))));
+        assert!(app.debug_paste("né"));
+        drawn(&mut app)?;
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
+        let set = last(&sent)?;
+        assert_eq!(set["log"], "né");
+        assert_eq!(set["condition"], "now > 3", "{set}");
+
+        app.debug_press(&outbound, pane, Press::Key('l'));
+        assert!(drawn(&mut app)?.contains("print"));
+        tell(&mut app, &stands(3, json!([])));
+        drawn(&mut app)?;
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
+        assert!(asked(&sent).is_empty(), "the removed breakpoint came back");
+        Ok(())
+    }
+
+    /// Dies with a stop taking the keys from the session list, where a person was choosing a chat.
+    #[test]
+    fn a_stop_leaves_the_keys_where_they_were() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::model::Zone;
+        let (mut app, _, _) = beside("zone")?;
+        let path = app.editor_mut().ok_or("no file")?.real.clone();
+        let pane = debugger(&app)?;
+        app.focus_pane(pane);
+        for (rev, zone) in [(1, Zone::Sidebar), (2, Zone::Panes)] {
+            app.state.zone = zone;
+            let frame = json!({"name": "take", "path": path, "line": rev});
+            tell(
+                &mut app,
+                &json!({"began": 1, "rev": rev, "status": "paused", "frames": [frame]}),
+            );
+            assert_eq!(app.state.zone, zone);
+            assert_eq!(app.state.focused_pane_id(), Some(pane));
+        }
+        Ok(())
+    }
+
+    /// Dies with a press under a short pane, on whatever is drawn there, stopping the program:
+    /// controls that did not fit were still pressed where they would have been.
+    #[test]
+    fn a_control_that_does_not_fit_takes_no_press() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _, _) = beside("short")?;
+        tell(&mut app, &json!({"began": 1, "rev": 1, "status": "paused"}));
+        let pane = debugger(&app)?;
+        app.focus_pane(pane);
+        for tall in 0..12 {
+            drawn_in(&mut app, (24, tall))?;
+            let held = app.debugger_mut().ok_or("no debugger")?;
+            let under = held.pressed().filter(|at| at.bottom() > tall).count();
+            assert_eq!(under, 0, "in {tall} rows");
+        }
+
         Ok(())
     }
 }

@@ -188,6 +188,41 @@ fn wait(what: &str, done: impl Fn() -> bool) -> TestResult {
     Ok(())
 }
 
+/// Dies with a program nobody can see or stop: a launch still waiting its turn when its chat was
+/// closed made that chat a debugger after the close had ended every one there was.
+#[test]
+fn a_launch_that_crosses_the_close_of_its_chat_leaves_nothing_running() -> TestResult {
+    let dir = Scratch::new("yi-debug-crossed")?;
+    dir.home()?;
+    let (pids, adapter) = (dir.join("pids"), fixture("adapter.py"));
+    let act = format!(
+        "echo $$ >> '{}'\nexec python3 '{adapter}' act",
+        pids.display()
+    );
+    let root = project(&dir, &act)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = Reaped(daemon);
+    let mut mac = App::join(&socket, &root, None)?;
+    let chat = json!({"sessionId": mac.session});
+    let mut launch = json!({"do": "launch", "program": "take.py"});
+    launch["sessionId"] = chat["sessionId"].clone();
+    mac.client.send("launch", "_yi/debug", launch)?;
+    mac.client.send("close", "session/close", chat)?;
+    while mac.heard()?["id"] != "close" {}
+
+    // Another chat's program, asked for later, has started: the closed one's would have too.
+    let mut other = App::join(&socket, &root, None)?;
+    other.ask(json!({"do": "launch", "program": "take.py"}))?;
+    other.until(|view| view.state.status == DebugStatus::Paused)?;
+    wait("one debugger, the open chat's", || {
+        let started = std::fs::read_to_string(&pids).unwrap_or_default();
+        let left = started
+            .lines()
+            .filter(|pid| !matches!(alive(pid), Ok(false)));
+        left.count() == 1
+    })
+}
+
 /// Dies with a program left running when the server is killed outright, with no chance to say so:
 /// `js-debug`'s server reads no stdin, so nothing would tell it.
 #[test]

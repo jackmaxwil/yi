@@ -138,8 +138,7 @@ impl Process {
         }
         let number = u32::try_from(pid).ok()?;
         let below = yi_tools::descendants(self.child.id()).unwrap_or_default();
-        let age = told("etime=", pid).and_then(|age| seconds(&age));
-        let new = age.is_some_and(|age| latest(age, yi_session::now_ms()) >= self.began);
+        let new = born(pid).is_some_and(|(_, age)| latest(age, yi_session::now_ms()) >= self.began);
         Some(Named {
             program,
             pid,
@@ -253,14 +252,34 @@ fn runs(pid: u64) -> bool {
     pid.is_some_and(|pid| test_kill_process(pid) != Err(rustix::io::Errno::SRCH))
 }
 
-/// When the program `pid` started, in ms and at the earliest: `ps` counts its age in seconds.
+/// When the program `pid` started, as the system words it, and its age in whole seconds.
+/// Invariant: a small Linux image has no `ps`, and its clock being set moves what `ps` says.
+#[cfg(target_os = "linux")]
+fn born(pid: u64) -> Option<(String, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let began = stat.rsplit_once(") ")?.1.split(' ').nth(19)?;
+    let up = std::fs::read_to_string("/proc/uptime").ok()?;
+    // Both are in hundredths of a second since the system started.
+    let up: u64 = up.split(' ').next()?.replace('.', "").parse().ok()?;
+    let age = up.saturating_sub(began.parse().ok()?) / 100;
+    Some((began.to_owned(), age))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn born(pid: u64) -> Option<(String, u64)> {
+    let said = told("etime=,lstart=", pid)?;
+    let (age, began) = said.trim().split_once(' ')?;
+    Some((began.trim().to_owned(), seconds(age)?))
+}
+
+/// When the program `pid` started, in ms and at the earliest: its age is in whole seconds.
 pub(super) fn started(pid: u32) -> Option<u64> {
     let now = yi_session::now_ms();
-    let age = seconds(&told("etime=", u64::from(pid))?)?;
+    let (_, age) = born(u64::from(pid))?;
     Some(now.saturating_sub(age.saturating_add(1).saturating_mul(1000)))
 }
 
-/// The latest a program can have started that `ps` gave the age `age` before `now`, in ms.
+/// The latest a program can have started that had the age `age` at `now`, in ms.
 /// Invariant: `ps` takes whole seconds from whole seconds, so the age may be one too many.
 fn latest(age: u64, now: u64) -> u64 {
     now.saturating_add(1000)
@@ -279,6 +298,7 @@ pub(super) fn loaded(pid: u32) -> Option<std::fs::Metadata> {
 }
 
 /// `[[days-]hours:]minutes:seconds`.
+#[cfg(any(test, not(target_os = "linux")))]
 fn seconds(age: &str) -> Option<u64> {
     let (days, clock) = age.trim().split_once('-').unwrap_or(("0", age.trim()));
     let clock = clock.split(':').try_fold(0_u64, |held, part| {
@@ -290,7 +310,7 @@ fn seconds(age: &str) -> Option<u64> {
 
 impl Program {
     pub(super) fn of(pid: u64) -> Option<Self> {
-        let began = told("lstart=", pid)?;
+        let (began, _) = born(pid)?;
         let pid = Pid::from_raw(i32::try_from(pid).ok()?)?;
         Some(Self { pid, began })
     }
@@ -311,7 +331,7 @@ impl Program {
 
 /// The program an adapter says it runs, which is ended with the session only if it is the adapter's.
 pub(super) struct Named {
-    /// None where `ps` did not say, and then it is not known to be the adapter's.
+    /// None where the system did not say, and then it is not known to be the adapter's.
     program: Option<Program>,
     pid: u64,
     ours: bool,
@@ -419,6 +439,18 @@ mod tests {
         assert!(latest(1, 11_100) >= 10_900);
         adapter.began = began + 60_000;
         assert!(!adapter.named(pid).ok_or("no program")?.ours);
+        Ok(())
+    }
+
+    /// Dies on a system where neither a program's start nor its age is read, so that whose it is
+    /// stays unknown and it is left running.
+    #[test]
+    fn a_process_has_one_start_and_an_age() -> Result<(), Box<dyn Error>> {
+        let pid = u64::from(std::process::id());
+        let (began, age) = super::born(pid).ok_or("nothing is known of this process")?;
+        assert!(age < 3600, "{age}");
+        assert_eq!(super::born(pid).ok_or("no longer known")?.0, began);
+        assert_eq!(super::born(u64::from(u32::MAX)), None);
         Ok(())
     }
 

@@ -559,6 +559,109 @@ fn a_line_typed_with_nothing_running_starts_it_and_a_bad_one_says_why() -> Check
     Ok(())
 }
 
+/// Dies with Start running another program than the one typed: a page that scrolls, a window made
+/// wider and a program another app ran each put the suggestion over a line left without Return.
+#[test]
+fn a_typed_line_stays_until_start_and_a_suggestion_follows_what_ran() -> Check {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let ran = |line: &'static str| {
+        move |state: &mut DebugState| {
+            state.status = DebugStatus::Exited;
+            state.launch = DebugLaunch::typed(line).ok();
+        }
+    };
+    let line = |rt: &Window| Ok::<_, String>(find(rt, &format!("{PANE}.start.input"))?.text);
+    for (name, size) in [
+        ("debugger/not-started", (900.0, 700.0)),
+        ("debugger/not-started-phone", (402.0, 874.0)),
+    ] {
+        let (mut rt, sent) = sized(name, size)?;
+        for program in ["one.py", "two.py --é"] {
+            tell(&mut rt, ran(program));
+            assert_eq!(
+                line(&rt)?.as_deref(),
+                Some(program),
+                "{name}: nobody typed yet"
+            );
+        }
+        tap(&mut rt, &format!("{PANE}.start.input"))?;
+        rt.update(|win, _| win.edits.values_mut().for_each(rune::TextEdit::clear));
+        press(&mut rt, Key::Text("mine.py --é".into()));
+        let [x, y, ..] = find(&rt, &format!("{PANE}.source.state"))?.rect;
+        tap_at(&mut rt, (x + 4.0, y + 4.0));
+        rt.touch(1, Started, x + 40.0, y + 4.0, 0.0);
+        for step in 1..=10_u8 {
+            let far = 8.0 * f32::from(step);
+            rt.touch(1, Moved, x + 40.0, y + 4.0 - far, 0.016 * f64::from(step));
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, Ended, x + 40.0, y - 76.0, 1.0);
+        rt.set_viewport((size.0 + 60.0, size.1 - 90.0), 1.0);
+        settle(&mut rt, 90, 1.0 / 60.0);
+        let typed = Some("mine.py --é");
+        assert_eq!(line(&rt)?.as_deref(), typed, "{name}: it moved");
+        tell(&mut rt, ran("three.py"));
+        assert_eq!(line(&rt)?.as_deref(), typed, "{name}: another ran");
+        let start = format!("{PANE}.source.state.start");
+        rt.update(|_, tx| tx.scroll_into_view(start.clone()));
+        settle(&mut rt, 90, 1.0 / 60.0);
+        tap(&mut rt, &start)?;
+        let asked = asked(&sent);
+        let [DebugAsk::Launch(launch)] = asked.as_slice() else {
+            return Err(format!("{name}: {asked:?}").into());
+        };
+        assert_eq!(launch.program, "mine.py", "{name}");
+    }
+    Ok(())
+}
+
+/// Dies with Return bringing back a breakpoint someone removed while its condition was typed, or
+/// with a condition another app set in the meantime taken off, or no way out of the field.
+#[test]
+fn a_breakpoints_field_goes_with_it_and_escape_leaves_it() -> Check {
+    let (mut rt, sent) = sized("debugger/mockup", (900.0, 1_400.0))?;
+    let bp = "breakpoints.row.bp:src/middleware/rate_limit.rs:14";
+    let print = "breakpoints.detail.bp:src/middleware/rate_limit.rs:14.debugger.print";
+    let (print, input) = (format!("{PANE}.{print}"), format!("{PANE}.mark.input"));
+    tap(&mut rt, &format!("{PANE}.{bp}"))?;
+    tap(&mut rt, &print)?;
+    find(&rt, &input)?;
+    press(&mut rt, Key::Text("né".into()));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt, 12, 1.0 / 60.0);
+    assert!(find(&rt, &input).is_err(), "Escape left the field open");
+
+    tap(&mut rt, &print)?;
+    tell(&mut rt, |state| {
+        let held = state.breakpoints.iter_mut().find(|held| held.line == 14);
+        if let Some(held) = held {
+            held.condition = Some("now > 3".to_owned());
+        }
+    });
+    press(&mut rt, Key::Text("né".into()));
+    press(&mut rt, Key::Enter);
+    let asks = asked(&sent);
+    let [DebugAsk::Break(now)] = asks.as_slice() else {
+        return Err(format!("{asks:?}").into());
+    };
+    assert_eq!(now.condition.as_deref(), Some("now > 3"));
+    assert_eq!(now.log.as_deref(), Some("né"));
+
+    settle(&mut rt, 12, 1.0 / 60.0);
+    tap(&mut rt, &print)?;
+    tell(&mut rt, |state| {
+        state.rev += 1;
+        state.breakpoints.retain(|held| held.line != 14);
+    });
+    press(&mut rt, Key::Enter);
+    assert_eq!(asked(&sent).len(), 1, "the removed breakpoint came back");
+    assert!(
+        find(&rt, &input).is_err(),
+        "the field outlived its breakpoint"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_missing_debugger_shows_the_command_that_installs_it_and_the_line_that_ran() -> Check {
     let (rt, _) = scene("debugger/missing")?;

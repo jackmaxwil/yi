@@ -291,7 +291,7 @@ fn played(hub: &mut Hub, recording: &str) {
     let threads = hub.model.wire.listed();
     let threads: Vec<ThreadId> = threads.iter().map(|thread| thread.id.clone()).collect();
     for thread in threads {
-        step(&mut hub.model, Msg::Debug(thread, DebugAsk::Look));
+        step(&mut hub.model, Msg::Debug(thread, Box::new(DebugAsk::Look)));
     }
 }
 

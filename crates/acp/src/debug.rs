@@ -37,8 +37,11 @@ impl AcpState {
         let tell = Arc::new(move |changed| {
             tells(&update_notification(&session, debug_changed(changed)));
         });
+        // Incident: a launch whose chat closed first made the closed chat a debugger off the loop,
+        // and nothing was left to end its program.
+        let debugger = of(owner, place, tell);
         let work = move || {
-            let stands = of(owner, place, tell).ask(asked.ask)?;
+            let stands = debugger.ask(asked.ask)?;
             Ok((json(serde_json::to_value(stands)), ()))
         };
         self.away(request, None, work, |_| ());

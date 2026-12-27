@@ -41,7 +41,7 @@ impl App {
     }
 
     fn ask(&mut self, ask: DebugAsk) -> Vec<Effect> {
-        step(&mut self.0, Msg::Debug(self.1.clone(), ask))
+        step(&mut self.0, Msg::Debug(self.1.clone(), Box::new(ask)))
     }
 
     fn poll(&mut self, at: u64) -> Vec<Effect> {

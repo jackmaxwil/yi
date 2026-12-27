@@ -547,7 +547,7 @@ impl Debugger {
             };
             row.push_span(Span::styled(key.to_string(), cap));
             row.push_span(Span::styled(format!(" {what}"), word));
-            if on {
+            if on && y < area.bottom() {
                 self.drawn.push((rect, Press::Key(key)));
             }
         }
@@ -597,6 +597,8 @@ impl Debugger {
         out.push(Line::default());
         let blank = DebugHeld::default();
         let view = &held.unwrap_or(&blank).view;
+        let typing = self.typing.take();
+        self.typing = typing.and_then(|(field, typed)| Some((field.now(view)?, typed)));
         let rows = lists(view, self.deep, theme);
         let picks = rows.iter().filter_map(|row| row.at.clone()).collect();
         let wrote = output(view, width, theme);
@@ -720,6 +722,13 @@ pub(crate) fn offer(app: &mut crate::app::App) {
         }
     }
     crate::hit::offer(app, found);
+}
+
+#[cfg(test)]
+impl Debugger {
+    pub(crate) fn pressed(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.drawn.iter().map(|(rect, _)| *rect)
+    }
 }
 
 #[cfg(test)]
