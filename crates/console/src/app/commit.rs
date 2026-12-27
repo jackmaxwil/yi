@@ -29,7 +29,7 @@ impl App {
     }
 
     /// The focused review's uncommitted view, for a key or a paste of its message.
-    fn on_commit(&self) -> Option<SessionId> {
+    pub(super) fn on_commit(&self) -> Option<SessionId> {
         match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff {
                 session,
@@ -64,7 +64,6 @@ impl App {
         self.dirty = true;
         let connected = self.connected();
         let commit = self.commit_mut(&session);
-        let armed = commit.armed.take();
         if commit.typing {
             match key.code {
                 KeyCode::Esc => commit.typing = false,
@@ -75,6 +74,10 @@ impl App {
             }
             return true;
         }
+        let armed = match key.code {
+            KeyCode::Char('y' | 'p') => commit.armed.take(),
+            _ => None,
+        };
         let running = commit.running().is_some();
         let stops = running || commit.drafting;
         let asks = match key.code {
@@ -117,7 +120,7 @@ impl App {
     /// A press on a row puts the cursor on it; one on its box ticks it too.
     pub(super) fn commit_press(&mut self, session: &SessionId, at: usize, tick: bool) {
         let commit = self.commit_mut(session);
-        (commit.at, commit.armed) = (at, None);
+        commit.at = at;
         if tick {
             commit.toggle();
         }
@@ -253,7 +256,8 @@ impl App {
         }
         let any = !answer.files.is_empty();
         let commit = self.commit_mut(session);
-        if let Some(Armed::Push(asked) | Armed::Owed(asked)) = &commit.armed
+        if answer.refused.is_none()
+            && let Some(Armed::Push(asked) | Armed::Owed(asked)) = &commit.armed
             && commit.push().map(PushTo::name) != answer.push.as_ref().map(PushTo::name)
             && answer.push.as_ref().map(PushTo::name) != Some(asked.name())
         {
@@ -381,8 +385,9 @@ impl Uncommitted {
             KeyCode::Char('c') => self.commit(None),
             KeyCode::Char('p') => self.commit_and_push(armed),
             KeyCode::Char('u') => {
-                let here = self.here().map(|(_, id)| id.to_owned());
-                self.armed = here.map(Armed::PutBack);
+                if let Some(id) = self.here().map(|(_, id)| id.to_owned()) {
+                    self.arm(Armed::PutBack(id));
+                }
             }
             KeyCode::Char('y') => match armed {
                 Some(Armed::PutBack(id)) if self.here().is_some_and(|(_, now)| now == id) => {
@@ -437,18 +442,22 @@ impl Uncommitted {
     /// goes as it stands.
     fn commit_and_push(&mut self, armed: Option<Armed>) {
         let Some(push) = self.push().cloned() else {
-            let said = "There is nowhere to push from here.";
-            self.said = Some((false, said.to_owned()));
+            let why = self.shown.as_ref().and_then(|shown| shown.refused.clone());
+            let why = why.unwrap_or_else(|| "There is nowhere to push from here.".to_owned());
+            self.said = Some((false, why));
             return;
         };
         let owed = matches!(armed, Some(Armed::Owed(_)));
         let confirm = armed.and_then(|armed| match armed {
             Armed::Push(to) | Armed::Owed(to) => Some(to.branch),
-            Armed::PutBack(_) => None,
+            _ => None,
         });
         let picked = self.picks.tally(self.files()).picked;
         match push.step(confirm.is_some(), owed, picked) {
-            PushStep::Ask => (self.armed, self.said) = (Some(Armed::Push(push)), None),
+            PushStep::Ask => {
+                self.arm(Armed::Push(push));
+                self.said = None;
+            }
             PushStep::Push => {
                 self.confirm = confirm;
                 self.began(Doing::Push);
@@ -524,7 +533,7 @@ impl Uncommitted {
                 branch,
                 ..push.clone()
             };
-            self.armed = Some(Armed::Owed(push));
+            self.arm(Armed::Owed(push));
         }
     }
 }

@@ -650,9 +650,14 @@ impl AcpState {
             "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
             yi_types::lane::REVERT_HUNK_METHOD => {
                 let asked: yi_types::lane::RevertHunkParams = method::parse(params);
-                let root = crate::review::root(&found?.0, &self.cwd);
-                yi_runtime::environment::revert_hunk(&root, &asked.path, &asked.hunk)
-                    .map_err(|why| (INVALID_PARAMS, why))?;
+                let session = found?.0;
+                let (home, root) = (&self.home, crate::review::root(&session, &self.cwd));
+                let failed = |why| (INVALID_PARAMS, why);
+                let back =
+                    yi_runtime::environment::revert_hunk(home, &root, &asked.path, &asked.hunk);
+                if let Some((store, back)) = session.store().zip(back.map_err(failed)?) {
+                    back.record(home, &store).map_err(failed)?;
+                }
                 Ok(method::empty())
             }
             "_yi/slash" => {

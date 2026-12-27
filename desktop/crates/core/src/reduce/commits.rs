@@ -439,10 +439,13 @@ impl Uncommitted {
                 self.picks = Picks::default();
             }
             let goes = |shown: Option<&ChangesResult>| Some(shown?.push.as_ref()?.name());
-            let moved = goes(self.shown.as_ref()) != goes(Some(&shown));
-            self.shown = Some(shown);
-            // The host may have asked by a branch the last look had not shown yet.
-            let named = self.owed && self.to().map(|to| &to.branch) == self.confirm.as_ref();
+            // A refusal says nothing of where a push goes.
+            let told = shown.refused.is_none();
+            let moved = told && goes(self.shown.as_ref()) != goes(Some(&shown));
+            let was = self.shown.replace(shown);
+            // The host may have asked by a branch the last look had not shown, or had refused to.
+            let blind = self.owed || was.is_some_and(|was| was.refused.is_some());
+            let named = blind && self.to().map(|to| &to.branch) == self.confirm.as_ref();
             if moved && !named && self.confirm.take().is_some() {
                 self.owed = false;
                 self.fail("A push goes somewhere else now, so nothing was pushed.");
