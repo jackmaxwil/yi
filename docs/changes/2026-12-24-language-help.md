@@ -7,12 +7,12 @@ raise: crate ai +6
 raise: crate acp +174
 raise: crate lsp +147
 raise: crate cli +7
-raise: crate console +2079
+raise: crate console +2086
 raise: crate runtime +1927
 raise: crate tools +21
 raise: crate types +1890
-raise: comments +378
-raise: tests +4663
+raise: comments +380
+raise: tests +4667
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk

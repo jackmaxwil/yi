@@ -320,6 +320,55 @@ fn a_rename_over_two_files_is_seen_line_by_line_first() -> Check {
     Ok(())
 }
 
+/// Dies with a fix over two files made by the Enter that chose it from the list being held.
+#[test]
+fn a_held_enter_in_the_fixes_does_not_make_the_change_it_opens() -> Check {
+    let mut desk = super::warned()?;
+    let file = |path: &str| {
+        format!(
+            r#"{{"path":"{path}","hash":"h","hits":[{{"line":2,"at":0,"text":"let é = 1;","ranges":[{{"at":4,"cut":2,"put":"total"}}]}}]}}"#
+        )
+    };
+    let files = [file("src/a.rs"), file("src/menü.rs")].join(",");
+    let fixes = format!(
+        r#"[{{"text":"Rename é","files":[{files}]}},{{"text":"Rename ü","files":[{files}]}}]"#
+    );
+    desk.host.find("codeActions", &fixes);
+    desk.press_line(u32::try_from(LINE)?)?;
+    desk.runs(lsp::QUICK_FIX)?;
+    desk.pass(200)?;
+    assert!(desk.says("Rename é"), "{:?}", desk.host.code_asks);
+    let down = |desk: &mut Desk, pressed: bool, repeat: bool| {
+        let mods = Mods::default();
+        let physical = PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::Enter,
+            mods,
+            pressed,
+            repeat,
+            text: None,
+            consumed_mods: Mods::default(),
+        };
+        let key = rune::KeyEvent {
+            key: Key::Enter,
+            mods,
+        };
+        desk.rt.physical_key_input(physical, key, None);
+    };
+    down(&mut desk, true, false);
+    for _ in 0..20 {
+        desk.pass(50)?;
+        down(&mut desk, true, true);
+    }
+    desk.pass(200)?;
+    assert!(desk.says("2 of 2 in 2 files"));
+    assert_eq!(desk.asked("edits"), 0, "{:?}", desk.host.code_asks);
+    down(&mut desk, false, false);
+    down(&mut desk, true, false);
+    desk.pass(200)?;
+    assert_eq!(desk.asked("edits"), 1, "a new press makes it");
+    Ok(())
+}
+
 /// Dies with an outline whose keys do not go to the row, or that says no more of a cut list.
 #[test]
 fn the_outline_goes_to_a_row_with_the_keys() -> Check {

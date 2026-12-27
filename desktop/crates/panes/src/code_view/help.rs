@@ -555,7 +555,10 @@ pub(super) fn list_keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut 
             return true;
         }
         Key::Enter if change.is_some() => {
-            tell(win, pane, LangAct::Make { back: false }, tx);
+            // The Enter that chose the fix may still be down as the files it reaches are shown.
+            if !tx.key_repeat() {
+                tell(win, pane, LangAct::Make { back: false }, tx);
+            }
             return true;
         }
         Key::Text(typed) if typed == " " && change.is_some() => {
@@ -587,6 +590,8 @@ pub(super) fn take(win: &mut Win, pane: PaneId, row: usize, tx: &mut Tx) {
         Some((true, _)) => {
             tell(win, pane, LangAct::Pick(row), tx);
             focus(tx, &key_of(pane));
+            // The files it reaches are a list of their own, which takes the keyboard.
+            with(win, pane, |shows| shows.listed = false);
         }
         Some((false, place)) => {
             close(win, pane, tx);

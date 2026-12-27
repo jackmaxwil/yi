@@ -626,7 +626,7 @@ fn changes(
         Some(said) => said.text.clone(),
         None => cut.unwrap_or_else(|| {
             format!(
-                "{} of {} in {} file{s} · {} · ↵ changes them",
+                "{} of {} in {} file{s} · {} · y changes them",
                 chosen.matches,
                 found.matches,
                 chosen.files,

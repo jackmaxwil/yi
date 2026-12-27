@@ -455,8 +455,11 @@ impl App {
     fn code_change_key(&mut self, outbound: &Outbound, key: &KeyEvent, asked: &Asked) -> bool {
         let id = asked.editor;
         match key.code {
-            KeyCode::Enter if !asked.seen.get() => {}
-            KeyCode::Enter => self.code_make(outbound, id, false),
+            // Incident: an Enter still held from the list of fixes made the change it had only
+            // just opened, since a terminal cannot tell a repeat from a press.
+            KeyCode::Enter => {}
+            KeyCode::Char('y') if !asked.seen.get() => {}
+            KeyCode::Char('y') => self.code_make(outbound, id, false),
             KeyCode::Char('u') => self.code_make(outbound, id, true),
             KeyCode::Char(' ') => {
                 let editor = self.draft_editor(id);
@@ -689,9 +692,10 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a change over several files made by an Enter typed before its list was drawn.
+    /// Dies with a change over several files made by a `y` typed before its list was drawn, or by
+    /// the Enter that chose it being held.
     #[test]
-    fn a_change_over_files_takes_enter_only_once_it_was_on_screen() -> TestResult {
+    fn a_change_over_files_takes_y_only_once_it_was_on_screen() -> TestResult {
         let mut app = open("é")?;
         app.state.link = crate::model::Link::Connected;
         let there = json!({"path": "a.rs", "text": "Rename é", "files": [
@@ -702,8 +706,9 @@ mod tests {
         assert!(editor(&mut app)?.code_fix(&serde_json::from_value(there)?, 10, now));
         app.code_box(id, What::Change, String::new());
         let (outbound, _sent) = Outbound::capture();
-        let enter = KeyEvent::from(KeyCode::Enter);
+        let (enter, yes) = (KeyCode::Enter.into(), KeyCode::Char('y').into());
         app.code_box_key(&outbound, &enter);
+        app.code_box_key(&outbound, &yes);
         assert_eq!(app.pending.len(), 0, "made unseen");
         let theme = app.theme;
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
@@ -712,6 +717,8 @@ mod tests {
             crate::render::render(&mut app, frame, &mut view, &theme);
         })?;
         app.code_box_key(&outbound, &enter);
+        assert_eq!(app.pending.len(), 0, "made by a held key");
+        app.code_box_key(&outbound, &yes);
         assert_eq!(app.pending.len(), 1);
         Ok(())
     }
