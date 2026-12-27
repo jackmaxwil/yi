@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::acp_host::holding;
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
 use crate::serve_daemon::{DaemonClient, new_session};
@@ -203,23 +204,6 @@ fn a_list_changed_by_one_client_is_not_put_back_by_another() -> TestResult {
     Ok(())
 }
 
-/// Every file under `dir` that holds `bytes`.
-fn holding(dir: &Path, bytes: &[u8]) -> Result<Vec<std::path::PathBuf>, Box<dyn Error>> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            found.extend(holding(&path, bytes)?);
-        } else if path.is_file() {
-            let held = std::fs::read(&path)?;
-            if held.windows(bytes.len()).any(|part| part == bytes) {
-                found.push(path);
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// Dies with a secret given at an app kept anywhere but the keychain, said back, or lost with no
 /// reason given when the keychain refuses it; or with the server held while the keychain asks.
 #[test]
@@ -254,7 +238,7 @@ fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
     assert_eq!(why, "secret broker refused: the keychain is locked");
     let answers = format!("{kept}{refused}{locked}");
     assert!(!answers.contains("0123456789"), "{answers}");
-    assert_eq!(holding(&dir, VALUE.as_bytes())?, [home.join("kept")]);
+    assert_eq!(holding(&dir, VALUE)?, [home.join("kept")]);
     Ok(())
 }
 

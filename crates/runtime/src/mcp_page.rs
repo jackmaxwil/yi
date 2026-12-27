@@ -19,22 +19,21 @@ const CALL_CAP: usize = 16 << 20;
 pub fn call(args: &[&str], stop: Option<&CancelFlag>) -> Result<String, String> {
     let mut command = yi_tools::command(own_exe()?);
     command.arg("mcp").args(args);
-    ended(command, &args.join(" "), stop, CALL_TIMEOUT)
+    let capture = run_captured_until(command, None, stop, CALL_TIMEOUT, CALL_CAP)?;
+    answer(capture, &args.join(" "), stop)
 }
 
-fn ended(
-    command: std::process::Command,
+fn answer(
+    capture: CommandCapture,
     what: &str,
     stop: Option<&CancelFlag>,
-    within: Duration,
 ) -> Result<String, String> {
-    let capture = run_captured_until(command, None, stop, within, CALL_CAP)?;
     if capture.cancelled {
         return Err(match stop.is_some_and(|stop| stop()) {
             true => format!("yi mcp {what} was stopped, and its server with it"),
             false => format!(
                 "yi mcp {what} gave no answer in {} s (CALL_TIMEOUT), so it and its server were ended",
-                within.as_secs()
+                CALL_TIMEOUT.as_secs()
             ),
         });
     }
@@ -249,10 +248,13 @@ mod tests {
         let mut command = yi_tools::command("sh");
         command.args(["-c", "sleep 600 & echo $! >&2; wait"]);
         let begun = std::time::Instant::now();
-        let ran = ended(command, "connect slow", None, Duration::from_millis(300));
-        let why = ran.err().ok_or("it answered")?;
+        let soon = Duration::from_millis(300);
+        let ran = run_captured_until(command, None, None, soon, CALL_CAP)?;
+        let why = answer(ran, "connect slow", None)
+            .err()
+            .ok_or("it answered")?;
         assert!(begun.elapsed() < Duration::from_secs(30), "waited on");
-        assert!(why.starts_with("yi mcp connect slow gave no answer in 0 s (CALL_TIMEOUT)"));
+        assert!(why.starts_with("yi mcp connect slow gave no answer in 90 s (CALL_TIMEOUT)"));
         Ok(())
     }
 
