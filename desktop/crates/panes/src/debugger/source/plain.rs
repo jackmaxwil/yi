@@ -1,6 +1,6 @@
 //! The source area with no stop to show: how the run stands, and the line that starts one.
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune::{El, Tx, col, row, text};
 use yd_core::path::base_name;
 use yd_core::reduce::debug::{DebugState, DebugStatus, DebugView};
 use yd_core::tokens::Tokens;
@@ -71,26 +71,6 @@ pub fn plain(tokens: &Tokens, key: &str, heading: &str, line: &str) -> El {
         .children(line)
 }
 
-/// Fills the line to run with what ran last, or the file being read, unless one is typed there.
-fn begun(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let words = fields::suggested(pane.hub, pane.pane)?;
-    let key = format!("{key}.begun.{words}");
-    let id = pane.pane;
-    // Incident: this runs at every move of a scroll, and put the suggestion over a typed line.
-    let fill = move |win: &mut Win, _, tx: &mut Tx| {
-        let last = fields::with(win, id, |typing| typing.begun.clone()).flatten();
-        let edit = fields::field(win, id, START);
-        let own = edit.text.is_empty() || last.as_ref() == Some(&edit.text);
-        if !own || edit.focused || edit.text == words {
-            return tx.live_only();
-        }
-        *edit = TextEdit::new(&words);
-        fields::with(win, id, |typing| typing.begun = Some(words.clone()));
-        tx.wake_after(std::time::Duration::ZERO);
-    };
-    Some(el().key(key).size(0.0, 0.0).on_layout_tx(fill))
-}
-
 pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let state = &view.state;
@@ -132,5 +112,4 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
         .child(typed)
         .children(said)
         .child(how.color(colour(tokens.faint)).wrap())
-        .children(begun(pane, key))
 }

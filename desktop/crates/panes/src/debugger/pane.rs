@@ -325,6 +325,7 @@ pub fn carry(
         (Some(Does::Type(field, words)), Some(_)) => {
             show(win, tx, PaneKind::Debugger);
             let pane = here(win).or(pane).unwrap_or(blank);
+            fields::turn(win, pane);
             // The keyboard comes before the line is drawn, and a line typed in is never filled.
             let blank = field == START && fields::field(win, pane, field).text.is_empty();
             let begun = || fields::suggested(&*win.hub.try_borrow().ok()?, pane);
@@ -440,7 +441,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let frame = frame
         .children(bars)
         .children(refusal(pane, &key))
-        .children(look);
+        .children(look)
+        .child(fields::filled(pane.hub, pane.pane, &key, &thread.id));
     if wide {
         let left = col()
             .key(format!("{key}.left"))

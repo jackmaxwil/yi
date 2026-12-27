@@ -256,9 +256,16 @@ fn runs(pid: u64) -> bool {
 /// Invariant: a small Linux image has no `ps`, and its clock being set moves what `ps` says.
 #[cfg(target_os = "linux")]
 fn born(pid: u64) -> Option<(String, u64)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    stat_born(&stat, &std::fs::read_to_string("/proc/uptime").ok()?)
+}
+
+/// The start and the age that `/proc/<pid>/stat` and `/proc/uptime` tell of.
+/// Invariant: Linux cuts a program's name at 15 bytes, which can be inside a letter.
+#[cfg(any(test, target_os = "linux"))]
+fn stat_born(stat: &[u8], up: &str) -> Option<(String, u64)> {
+    let stat = String::from_utf8_lossy(stat);
     let began = stat.rsplit_once(") ")?.1.split(' ').nth(19)?;
-    let up = std::fs::read_to_string("/proc/uptime").ok()?;
     // Both are in hundredths of a second since the system started.
     let up: u64 = up.split(' ').next()?.replace('.', "").parse().ok()?;
     let age = up.saturating_sub(began.parse().ok()?) / 100;
@@ -452,6 +459,22 @@ mod tests {
         assert_eq!(super::born(pid).ok_or("no longer known")?.0, began);
         assert_eq!(super::born(u64::from(u32::MAX)), None);
         Ok(())
+    }
+
+    /// Dies with a program Linux cut the name of inside a letter, at its 15th byte, or one with a
+    /// name like the fields after it, that nothing is known of and so is left running.
+    #[test]
+    fn a_start_is_read_past_any_name() {
+        let after = "S 1 77 77 0 -1 4194560 9 0 0 0 3 1 0 0 20 0 1 0 4200 9 9 1";
+        for name in [
+            b"python3".as_slice(),
+            b"a) S 1 (b) R (\xc3\xa9",
+            b"\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5ab\xe6",
+        ] {
+            let stat = [b"77 (".as_slice(), name, b") ", after.as_bytes()].concat();
+            let born = super::stat_born(&stat, "142.07 9.31\n");
+            assert_eq!(born, Some(("4200".to_owned(), 100)), "{name:?}");
+        }
     }
 
     /// Dies with a program that runs for days taken for a new one.
