@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Bench, Found, Mark, RunState, Test, TestRun, TestState, TestsAsk, TestsOf};
+use super::{Bench, Found, Mark, RunState, Test, TestRun, TestState, TestsAsk, TestsOf, UNBUILT};
 
 impl Bench {
     /// Whether a run of the test `name` of `path` was asked for here and the host has not said yet
@@ -44,7 +44,7 @@ impl Bench {
     }
 
     /// Each test `found` in the text of `path` on screen with the state the list has for it, that
-    /// of an earlier text where this one is `unsaved`. One the last run came to nothing for failed.
+    /// of an earlier text where this one is `unsaved`. One the last run did not build failed.
     #[must_use]
     pub fn marks(&self, path: &str, found: Vec<Found>, unsaved: bool) -> Vec<Mark> {
         let file = (self.files).binary_search_by(|file| file.path.as_str().cmp(path));
@@ -52,16 +52,18 @@ impl Bench {
         let held: BTreeMap<&str, &Test> = (file.iter().flat_map(|file| &file.tests))
             .map(|test| (test.name.as_str(), test))
             .collect();
+        let why = self.run.as_ref().and_then(|run| run.why.as_deref());
+        let unbuilt = |test: &&Test| why == Some(UNBUILT) && self.missed(path, test);
         (found.into_iter())
             .map(|found| {
-                let test = held.get(found.name.as_str());
-                let missed = test.is_some_and(|test| self.missed(path, test));
+                let test = held.get(found.name.as_str()).copied();
+                let failed = test.is_some_and(|test| unbuilt(&test));
                 let state = match test {
                     _ if self.sent(path, &found.name) => TestState::Queued,
-                    _ if missed => TestState::Failed,
+                    _ if failed => TestState::Failed,
                     test => test.map(|test| test.state.clone()).unwrap_or_default(),
                 };
-                let old = test.is_some_and(|test| test.old && !missed) || unsaved;
+                let old = test.is_some_and(|test| test.old && !failed) || unsaved;
                 let old = old && state.finished();
                 Mark { found, state, old }
             })

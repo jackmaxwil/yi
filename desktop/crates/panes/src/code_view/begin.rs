@@ -60,6 +60,12 @@ fn answered(win: &Win, pane: PaneId) -> bool {
     hub.is_some_and(|hub| draft_of(&hub, pane).is_some_and(said))
 }
 
+/// Whether the window is one for fingers, where a press may be a scroll.
+fn by_finger(win: &Win) -> bool {
+    let hub = win.hub.try_borrow();
+    hub.is_ok_and(|hub| touch(&hub.model.tokens))
+}
+
 /// The pane a letter with no field to go to is for: where the person's last press or step was. The
 /// keyboard gone elsewhere is such a step too, so a window's `poll` asks each frame.
 pub(super) fn went(win: &mut Win, tx: &mut Tx) -> Option<PaneId> {
@@ -81,7 +87,7 @@ pub(super) fn went(win: &mut Win, tx: &mut Tx) -> Option<PaneId> {
     if holds.is_some() && !menu::open(win) {
         if moved {
             view::goes(win, here);
-        } else if here.is_some() && view::went(win) != here {
+        } else if here.is_some() && view::went(win) != here && !by_finger(win) {
             // Incident: a press in the chat took no keyboard, so letters went on into the file.
             tx.blur();
             return None;

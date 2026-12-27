@@ -1,8 +1,8 @@
 ---
 issue: Closes #3220
-growth: +281 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +4, crate console +223, crate types +58
-raise: tests +326
+growth: +286 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
+raise: comments +4, crate console +223, crate types +63
+raise: tests +327
 shares: #3247 it adds tools to the console and changes files of it this branch changes too; whichever lands second keeps both sides
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
@@ -38,8 +38,9 @@ middle of the screen with its state's dot before it.
 The first sign of the row opens the files list with the file found and in view, and back returns to
 the file at the lines the reader left, with the words that were not saved. Back from a file opened
 over another one, by the list or from its text, is the file before it at its lines, and then the
-place that one was opened from. A page is such a step too, however it was opened: the debugger from
-a file, from the page of tests or from the command list goes back to it. A file is one step however often it was opened, and picking another
+place that one was opened from. A page is such a step too: the debugger opened from a file, from the
+page of tests or by a command over either goes back to it. A page a command opens over the list of
+chats has no such step, nor the page in front when a wide iPad's window turns narrow. A file is one step however often it was opened, and picking another
 chat leaves the steps behind. The answer a file or a trace was opened from is such a place too: back
 from it is the chat at the lines that were read. A pane shows each of the last 32 files at the lines it was read at, on
 the Mac too, one whose text has to be read again included.
@@ -69,7 +70,8 @@ has the keyboard keeps a letter for itself: a press on a file's row in Files lea
 the list, so the arrows go on there, until the text or its tab is pressed.
 A letter goes into a file only when the file is what was pressed or stepped to last: a press on
 anything else, or the keyboard going anywhere else, ends that until the file is pressed again. A
-file that was being typed into gives the keyboard up at that press.
+file that was being typed into gives the keyboard up at that press on the Mac, though not when the
+line between two panes is dragged. On an iPad it keeps it, since a finger there may only scroll.
 
 The terminal's menu of a file calls the rows it shares with the apps by the same words: Find,
 History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has no Attach
@@ -84,5 +86,6 @@ file that only the chat's own edits list, as once it is committed.
 
 The arrow beside a test is queued as soon as it is pressed. When the tests did not build, the test
 pressed has the sign of one that failed, and a line over the file says "The tests did not build" with
-a way to the page of tests. Both stay until the next run, on the Mac and the iPad too, and the
+a way to the page of tests. After a run that built and ran no test the line says that, and the sign
+stays as it was. Both stay until the next run, on the Mac and the iPad too, and the
 terminal has the same sign and says why under the file as it did.

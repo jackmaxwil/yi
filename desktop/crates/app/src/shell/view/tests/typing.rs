@@ -508,6 +508,23 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
     read.press(&finds)?;
     assert!(holds(&mut read, &finds), "its find bar");
 
+    // The line beside it, dragged to make it wider.
+    let mut read = typing()?;
+    let shown = read.runtime.elements();
+    let line = |key: &&str| key.starts_with("grid.line.right-");
+    let lines = shown.iter().filter_map(|e| e.key.as_deref()).filter(line);
+    let lines: Vec<_> = lines.map(str::to_owned).collect();
+    assert!(!lines.is_empty(), "no line between two panes");
+    for line in lines {
+        let (x, y) = centre(&read.runtime, &line)?;
+        read.runtime.pointer_move(x, y);
+        read.runtime.pointer_down(x, y);
+        read.runtime.pointer_move(x + 9.0, y);
+        read.runtime.pointer_up(x + 9.0, y);
+        settle(&mut read.runtime);
+        assert!(holds(&mut read, &text), "{line}");
+    }
+
     let mut read = typing()?;
     let boxed = "chat-8.composer.input";
     read.press(boxed)?;
@@ -556,6 +573,43 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
         host.answer(&mut read.runtime.state.hub.try_borrow_mut()?.model, asks);
     }
     assert!(host.disk.contains('a'), "⌘S from the chat");
+    Ok(())
+}
+
+/// Dies with the words after a scroll of the chat lost: on an iPad the finger that scrolls it took
+/// the keyboard from the file beside it.
+#[test]
+fn a_finger_that_scrolls_the_chat_leaves_the_keyboard_in_the_file() -> Check {
+    let mut read = Read::mac()?;
+    read.runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
+        }
+    });
+    settle(&mut read.runtime);
+    read.answered()?;
+    let line = read.part("L2");
+    read.press(&line)?;
+    read.typed("a");
+    read.waits();
+    let was = read.said()?;
+    assert_ne!(was, SAID);
+    let (x, y) = centre(&read.runtime, "chat-8.timeline")?;
+    let at = read.runtime.clock();
+    read.runtime.touch(1, TouchPhase::Started, x, y, at);
+    read.runtime.frame(1.0 / 60.0);
+    for step in 1..=6_u8 {
+        let (down, at) = (f32::from(step) * 12.0, at + f64::from(step) * 0.02);
+        read.runtime.touch(1, TouchPhase::Moved, x, y + down, at);
+        read.runtime.frame(1.0 / 60.0);
+    }
+    read.runtime
+        .touch(1, TouchPhase::Ended, x, y + 72.0, at + 0.2);
+    settle(&mut read.runtime);
+    read.typed("ñ");
+    read.waits();
+    assert_eq!(read.said()?.replacen('ñ', "", 1), was);
+    assert!(read.said()?.contains('ñ'), "the letter is lost");
     Ok(())
 }
 

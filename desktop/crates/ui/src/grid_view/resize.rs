@@ -11,6 +11,8 @@ use crate::win::Win;
 
 /// Handles paint over the panes, so a press within reach of a line takes the line.
 pub const OVER_PANES: i16 = 2;
+/// What the key of every handle begins with.
+pub const LINE: &str = "grid.line.";
 
 /// One handle along an edge of `rect`: the right edge for columns, the bottom for rows.
 fn handle(
@@ -61,7 +63,7 @@ fn handle(
     };
     Some(
         strip
-            .key(format!("grid.line.{part}-{}", pane.0))
+            .key(format!("{LINE}{part}-{}", pane.0))
             .paint_order(OVER_PANES)
             .cursor(cursor)
             .on_drag(move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {

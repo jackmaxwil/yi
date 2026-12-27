@@ -15,6 +15,9 @@ pub const TESTS_METHOD: &str = "_yi/tests";
 /// The session update sent when a list, a run or a result of its tests moved.
 pub const TESTS_CHANGED: &str = "_yi/tests_changed";
 
+/// Why a run has no result whose tests did not build. A run gives other reasons too.
+pub const UNBUILT: &str = "The tests did not build";
+
 /// Bytes of the end of a run's own output that its row carries.
 pub const TEST_LOG: usize = 8_000;
 /// Bytes of the end of one failure's output that its row carries.

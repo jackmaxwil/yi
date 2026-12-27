@@ -407,6 +407,7 @@ fn a_run_that_comes_to_nothing_is_told_at_the_tests_it_was_of() {
     for was in [Idle, Passed] {
         for (state, why, wanted) in [
             (RunState::Done, Some(BUILD), Failed),
+            (RunState::Done, Some("No test ran"), was.clone()),
             (RunState::Stopped, None, was.clone()),
         ] {
             let mut bench = opened();

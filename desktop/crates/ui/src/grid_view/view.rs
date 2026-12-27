@@ -170,19 +170,21 @@ pub fn goes(win: &mut Win, pane: Option<PaneId>) {
 /// Whether what a person sees on top of `over` is in the element `key`. What lies over the whole
 /// window is looked through: its boxes take no input, and a menu's ground only closes the menu.
 pub fn on_top(over: &[Picked], key: &str) -> bool {
-    let within = |over: &&Picked, key: &str| over.path().split('/').any(|part| part == key);
-    let whole = [LAYER_BOXES, context::SCRIM];
-    let top = over
-        .iter()
-        .find(|over| !whole.iter().any(|key| within(over, key)));
-    top.is_some_and(|top| within(&top, key))
+    top_part(over, |part| part == key)
+}
+
+/// Whether `is` holds of a part of the path of what [`on_top`] looks at.
+fn top_part(over: &[Picked], is: impl Fn(&str) -> bool) -> bool {
+    let whole = |part: &str| [LAYER_BOXES, context::SCRIM].contains(&part);
+    let top = (over.iter()).find(|over| !over.path().split('/').any(whole));
+    top.is_some_and(|top| top.path().split('/').any(is))
 }
 
 /// A press anywhere in the window. Most of what is pressed takes no keyboard, so nothing else
-/// tells which pane it was in; a menu is of what it was opened from.
+/// tells which pane it was in; a menu is of what it was opened from, and a line is of no pane.
 fn pressed(_: &mut Win, _: PointerButton, at: PointerEvent, tx: &mut Tx) {
     let goes = |win: &mut Win, over: Vec<Picked>, _: &mut Tx| {
-        if on_top(&over, context::KEY) {
+        if on_top(&over, context::KEY) || top_part(&over, |part| part.starts_with(resize::LINE)) {
             return;
         }
         let pane = win.hub.try_borrow().ok().and_then(|hub| {
