@@ -1,4 +1,5 @@
 ---
+version: 0.1612.0
 issue: Closes #3249
 growth: +617 nested instruction walk, clear-rule refuse, discovered gate bind, and stop until that gate exits 0; weighed keeping load-only prompt text and leaving nested files and skips to the model, which the before drive showed misses nested rules, lands a forbidden write, and accepts done with the repo check unrun
 raise: tests +290, crate runtime +617
