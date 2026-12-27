@@ -186,11 +186,11 @@ pub fn walled(deny: &[PathBuf], path: &Path) -> bool {
 
 /// What a walk left out: entries a wall covers, and whether it stopped at [`WALK_CAP`].
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Walked {
+pub struct Walked {
     pub(crate) walled: usize,
-    pub(crate) stopped: bool,
+    pub stopped: bool,
     /// The root is guarded, so nothing under it was walked.
-    pub(crate) refused: bool,
+    pub refused: bool,
 }
 
 impl Walked {

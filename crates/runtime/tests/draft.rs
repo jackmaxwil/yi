@@ -245,6 +245,7 @@ fn line_endings_and_mode_are_what_they_were_after_a_save() -> TestResult {
     for (name, before, shown) in [
         ("crlf", "a\r\nb\r\n", "a\nb\n"),
         ("mixed", "a\r\nb\n", "a\r\nb\n"),
+        ("a doubled return", "a\r\r\nb\r\n", "a\r\r\nb\r\n"),
         ("no last newline", "a\nb", "a\nb"),
     ] {
         let desk = Desk::new(before.as_bytes())?;
@@ -494,6 +495,47 @@ fn an_edit_whose_answers_never_come_is_made_once() -> TestResult {
     Ok(())
 }
 
+/// Dies with a file that opens only once another app's replace of a whole folder is done, or with
+/// a save seen half way shown as a clash.
+#[test]
+fn a_file_opens_beside_a_long_change_and_never_sees_half_a_save() -> TestResult {
+    let desk = Desk::new(TEXT.as_bytes())?;
+    let lock = drafts_dir(&desk.home).with_extension("lock");
+    let asked = |ask: DraftAsk| {
+        let (home, root) = (desk.home.clone(), desk.root.clone());
+        let (seen, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _gone = seen.send(answer(&home, &root, FILE, ask));
+        });
+        answered
+    };
+    let long = std::time::Duration::from_secs(10);
+    let held = yi_session::lock_file(&lock)?;
+    for ask in [DraftAsk::Open, DraftAsk::Peek] {
+        let seen = asked(ask).recv_timeout(long);
+        let seen = seen.map_err(|_| "a look waited for the lock")??;
+        assert_eq!(seen.text.as_deref(), Some(TEXT));
+    }
+    drop(held);
+    let mut app = App::open(&desk);
+    app.type_over("limit", "mine");
+    app.settle(&desk);
+    // The save has the lock, has written the file and has not dropped the draft.
+    let held = yi_session::lock_file(&lock)?;
+    desk.put(&app.now)?;
+    let looked = asked(DraftAsk::Open);
+    let early = looked.recv_timeout(std::time::Duration::from_millis(300));
+    assert!(
+        early.is_err(),
+        "answered in the middle of a save: {early:?}"
+    );
+    std::fs::remove_dir_all(drafts_dir(&desk.home))?;
+    drop(held);
+    let seen = looked.recv_timeout(long)??;
+    assert!(!seen.dirty && seen.text.as_deref() == Some(app.now.as_str()));
+    Ok(())
+}
+
 /// The file was written and the draft not yet removed when the host died.
 #[test]
 fn a_save_that_landed_is_no_clash_with_itself() -> TestResult {
@@ -594,8 +636,32 @@ fn the_folders_git_files_are_not_edited() -> TestResult {
     std::fs::create_dir_all(&git)?;
     std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n")?;
     std::fs::write(git.join("config"), "[core]\n")?;
-    let refused = answer(&desk.home, &desk.root, ".git/config", DraftAsk::Open);
-    assert!(refused.is_err_and(|why| why.contains("protected path")));
+    // A repository inside the folder keeps its own, however its folder is spelled.
+    for folder in ["inner/.git", "other/.GIT"] {
+        std::fs::create_dir_all(desk.root.join(folder))?;
+        std::fs::write(desk.root.join(folder).join("config"), "[core]\n")?;
+    }
+    std::fs::write(desk.root.join(".gitignore"), "target\n")?;
+    let over = hash(b"[core]\n");
+    for path in [".git/config", "inner/.git/config", "other/.GIT/config"] {
+        let edit = DraftAsk::Edit {
+            at: 0,
+            cut: 0,
+            put: "x".to_owned(),
+            over: over.clone(),
+            hash: hash(b"x[core]\n"),
+            was: None,
+            base: None,
+        };
+        let save = DraftAsk::Save { hash: over.clone() };
+        for ask in [DraftAsk::Open, edit, save] {
+            let refused = answer(&desk.home, &desk.root, path, ask);
+            let why = refused.err().ok_or(format!("{path} was taken"))?;
+            assert!(why.contains("protected path"), "{path}: {why}");
+        }
+    }
+    let open = answer(&desk.home, &desk.root, ".gitignore", DraftAsk::Open)?;
+    assert_eq!(open.read_only, None, "only git's own folder is");
     Ok(())
 }
 

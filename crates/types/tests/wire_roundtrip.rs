@@ -298,6 +298,34 @@ fn a_checkpoint_with_a_leaf_anchor_round_trips_and_an_older_reader_still_accepts
     Ok(())
 }
 
+/// Dies with a file's past unreadable after an update: the folder a tree is of, a turn whose steps
+/// are not told apart and a person's save, each as the session holds it.
+#[test]
+fn the_records_a_timeline_reads_round_trip_byte_identical() -> Result<(), Box<dyn std::error::Error>>
+{
+    use yi_types::checkpoint::{CheckpointData, FileSaved, TreeSnapshot};
+    let stored = fs::read_to_string(fixtures()?.join("timeline/records-v1.jsonl"))?;
+    let [step, turn, saved] = stored.lines().collect::<Vec<_>>()[..] else {
+        return Err("three records".into());
+    };
+    let read: TreeSnapshot = serde_json::from_str(step)?;
+    assert_eq!(read.root.as_deref(), Some("/repo"));
+    assert_eq!(serde_json::to_string(&read)?, step);
+    let read: CheckpointData = serde_json::from_str(turn)?;
+    assert_eq!(read.steps_off, Some(1_200));
+    assert_eq!(serde_json::to_string(&read)?, turn);
+    let read: FileSaved = serde_json::from_str(saved)?;
+    assert_eq!(
+        (read.at, serde_json::to_string(&read)?.as_str()),
+        (None, saved)
+    );
+    let timed = fs::read_to_string(fixtures()?.join("timeline/saved-at-v1.json"))?;
+    let read: FileSaved = serde_json::from_str(&timed)?;
+    assert_eq!(read.at, Some(1_798_099_200_123));
+    assert_eq!(serde_json::to_string(&read)?, timed.trim_end());
+    Ok(())
+}
+
 /// Dies with a session a newer build or Pi wrote refused whole: an unknown mutation kind, fact
 /// and entry type each decode to `Other`, re-emit as written, and keep their seq and parent.
 #[test]

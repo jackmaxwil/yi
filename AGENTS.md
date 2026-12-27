@@ -3,6 +3,8 @@
 
 <!-- Source: .ruler/000-identity.md -->
 
+Primitives, governing principles, and naming rules are contract `methodology` (`~/50-Ops/contracts/methodology.json`). Load that contract by id. Do not restate its principles here.
+
 Yi is a personal native-Rust coding agent: one `yi` binary, a persistent Jupyter-kernel
 runtime (subagents, mailbox, plans, heartbeats), hashline editing, worktree lanes, and an
 advisor. Its sessions are stored in Pi's v4 session JSONL format.

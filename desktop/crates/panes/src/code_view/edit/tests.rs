@@ -5,13 +5,14 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, col};
-use yd_core::command::run::{PREVIEW, previewed, shown_path};
+use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::Target;
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{Millis, WindowId};
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::stand_in::Host;
+use yd_core::reduce::past::stand_in;
 use yd_core::reduce::state::Link;
 use yd_core::row::Rows;
 use yd_ui::grid_view::view::alone;
@@ -22,9 +23,11 @@ use yd_ui::win::{Hub, Win};
 use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
 use super::scenes::{opened, shown_file};
-use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
+use super::{Editor, FIND, SAVE, carry, follow, text_of, undo, why};
 use crate::dice::Dice;
 use crate::test_support::{press, tap};
+
+mod past;
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -43,6 +46,8 @@ struct Desk {
     host: Host,
     asks: Rc<RefCell<Vec<Effect>>>,
     now: u64,
+    /// What was asked of the server, in order.
+    did: Vec<String>,
 }
 
 impl Desk {
@@ -72,6 +77,7 @@ impl Desk {
             host,
             asks,
             now: 10_000,
+            did: Vec::new(),
         };
         desk.pass(300)?;
         Ok(desk)
@@ -85,9 +91,18 @@ impl Desk {
             self.rt.update(move |win, tx| _ = follow(win, tx, now));
             self.rt.frame(0.016);
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
+            for ask in &asked {
+                if let Effect::Wire(request) = ask {
+                    let did = request.line.split_once(r#""do":""#);
+                    let did = did.and_then(|(_, did)| did.split_once('"'));
+                    self.did.extend(did.map(|(did, _)| did.to_owned()));
+                }
+            }
             if !asked.is_empty() {
                 let hub = self.rt.state.hub.clone();
-                self.host.answer(&mut hub.try_borrow_mut()?.model, asked);
+                let model = &mut hub.try_borrow_mut()?.model;
+                let asked = stand_in::answers(model, asked);
+                self.host.answer(model, asked);
             }
         }
         Ok(())
@@ -154,8 +169,15 @@ impl Desk {
 fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     let mut desk = Desk::open(|_, _| {})?;
     let disk = desk.host.disk.clone();
+    let off = |desk: &Desk, command| -> Result<_, Box<dyn Error>> {
+        let win = &desk.rt.state;
+        Ok(why(&*win.hub.try_borrow()?, win.window, command))
+    };
+    assert_eq!(off(&desk, FIND)?, None);
+    assert_eq!(off(&desk, SAVE)?, Some("Nothing here is unsaved"));
     desk.press_line(3)?;
     desk.typed(" // 日本");
+    assert_eq!(off(&desk, SAVE)?, None);
     let typed = disk.replacen("u32 = 20;", "u32 = 20; // 日本", 1);
     assert_eq!(desk.text(), typed);
     desk.pass(500)?;
@@ -819,6 +841,35 @@ fn a_find_in_a_file_that_only_shows_reads_it() -> Check {
     desk.typed("limit");
     desk.pass(100)?;
     assert!(desk.says("1 of "));
+    Ok(())
+}
+
+/// Dies with a file only looked at taking the place of an open one in what the server watches, or
+/// with a preview typed into, or kept, whose changes are not heard of.
+#[test]
+fn a_preview_is_looked_at_and_watched_once_a_person_stays() -> Check {
+    let preview = |hub: &mut Hub, mark: &str| {
+        let row = hub.model.tables.get(OPEN_FILES).and_then(opened_last);
+        if let Some(row) = row.cloned() {
+            let row = FeedEvent::Upsert(row.text(PREVIEW, mark));
+            hub.model.tables.apply(OPEN_FILES, row);
+        }
+    };
+    for typed in [true, false] {
+        let mut desk = Desk::open(|hub, _| {
+            hub.model.wire.drafts = Default::default();
+            preview(hub, "1");
+        })?;
+        assert_eq!(desk.did, ["peek"]);
+        if typed {
+            desk.press_line(3)?;
+        } else {
+            let hub = desk.rt.state.hub.clone();
+            preview(&mut *hub.try_borrow_mut()?, "");
+            desk.pass(100)?;
+        }
+        assert_eq!(desk.did, ["peek", "open"], "typed into: {typed}");
+    }
     Ok(())
 }
 
