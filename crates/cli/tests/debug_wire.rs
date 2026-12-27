@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yi_types::debug::{AcpDebugChanged, DEBUG_CHANGED, DebugStatus, DebugView};
 
+use crate::acp_check::alive;
 use crate::daemon::spawn_daemon;
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
@@ -176,17 +177,6 @@ fn two_apps_hold_one_paused_program_in_step() -> TestResult {
     Ok(())
 }
 
-fn gone(pid: &str) -> bool {
-    let ps = yi_tools::command("ps")
-        .args(["-o", "stat=", "-p", pid])
-        .output();
-    // A zombie has ended: only its parent has yet to read how.
-    ps.is_ok_and(|out| {
-        let stat = String::from_utf8_lossy(&out.stdout).into_owned();
-        stat.trim().is_empty() || stat.trim().starts_with('Z')
-    })
-}
-
 fn wait(what: &str, done: impl Fn() -> bool) -> TestResult {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !done() {
@@ -230,7 +220,7 @@ fn a_killed_server_leaves_no_debugger_and_no_program() -> TestResult {
         let [program, debugger, yi] = pids.split_whitespace().collect::<Vec<_>>()[..] else {
             return Err(format!("not three processes: {pids}").into());
         };
-        assert!(!gone(program) && !gone(debugger) && !gone(yi));
+        assert!(alive(program)? && alive(debugger)? && alive(yi)?);
         if worker {
             assert_ne!(
                 yi,
@@ -245,7 +235,11 @@ fn a_killed_server_leaves_no_debugger_and_no_program() -> TestResult {
             daemon.0.kill()?;
             daemon.0.wait()?;
         }
-        wait("both gone", || gone(program) && gone(debugger))?;
+        wait("both gone", || {
+            [program, debugger]
+                .iter()
+                .all(|pid| matches!(alive(pid), Ok(false)))
+        })?;
     }
     Ok(())
 }
