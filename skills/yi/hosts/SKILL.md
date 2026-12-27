@@ -5,6 +5,18 @@ description: >
   when a person wants Yi to run on a server, a cloud box or a second computer they reach by
   ssh, or asks why a placed daemon stopped. Do NOT use for boxes inside a session (that is
   `isolation`).
+match_phrases: |
+  ask: daemon on server | put yi on server | install yi on server
+  ask: run yi on cloud box | yi daemon send | daemon send
+  ask: send daemon over ssh | deploy yi to host | set up yi on another machine
+  ask: upgrade remote daemon | upgrade daemon on host
+  ask: remove daemon from host | daemon stopped on host | placed daemon died
+  ask: list daemon hosts | add host | yi on vps
+near_miss: |
+  Who is hosting the meetup?
+  Send the file to the client.
+  Edit /etc/hosts to block this site.
+  Which web host is cheapest?
 ---
 
 # Hosts

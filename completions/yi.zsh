@@ -30,7 +30,7 @@ _yi() {
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
         'attach:carry stdin and stdout to the daemon on this machine, for ssh'
-        'host:pair with a host by its code, forget it, or connect to it'
+        'host:pair with a host by its code, forget it, connect to it, or write its yi-host file'
         'relay:join paired hosts and laptops by rendezvous id; holds no keys'
         'worker:swap a running worker for a fresh binary'
         'bind:bind this checkout to the machine its sessions live on'
@@ -102,6 +102,7 @@ _yi() {
         '--since[after stats: fold the sessions of this window]:span:'
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'
+        '--for[with host file: the target triple of the new machine]:target:'
         '--tls-host[print the negotiated TLS group a host presents]:host:'
         '--show[with bind: print the workspace id and home of this checkout]'
         '--role[after models recommend: only this role]:role:'
@@ -112,7 +113,7 @@ _yi() {
         rest)
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
-                host) _values 'subcommand' pair forget connect ;;
+                host) _values 'subcommand' pair forget connect file ;;
                 worker) _values 'subcommand' replace ;;
                 daemon) _values 'subcommand' pair unpair send status upgrade remove checkout ;;
             esac

@@ -6,9 +6,18 @@ description: >
   acceptance criteria, triage a backlog, or register follow-ups. Do NOT
   use while the design still has open forks (that is ideate), or for work
   this session will do now (the todo list or the plan skill).
-trigger: file an issue, open an issue, create issues, into tickets, into issues, write tickets, triage the issues, triage the backlog
 match_phrases: |
-  action.ticket: open a ticket | turn this into issues | log this as an issue | triage these issues
+  ask: file an issue | open an issue | create issues | write tickets
+  ask: triage the issues | triage the backlog | open a ticket
+  ask: turn this into issues | log this as an issue | triage these issues
+  ask: make a ticket | break into tickets | break into issues
+  ask: acceptance criteria | register follow ups | file follow ups
+  ask: register this as an issue
+near_miss: |
+  Buy two tickets to the concert.
+  What is the issue here?
+  Fix the issue in the parser.
+  Break this function into two.
 ---
 
 # tickets

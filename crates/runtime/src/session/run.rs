@@ -202,29 +202,33 @@ impl super::AgentSession {
 
 /// Once the turn is answered, a host note is dropped unread and anything that survives opens
 /// the next turn; typed input also gives a held draft's plain-text stop a fresh judgment.
-fn after_answer(shared: &Shared, taken: Vec<Queued>) -> Vec<Queued> {
+fn after_answer(shared: &Arc<Shared>, mut taken: Vec<Queued>) -> Vec<Queued> {
     use super::answer::Answering;
     let mut state = super::answer::state(shared);
-    match &*state {
+    match &mut *state {
         Answering::Answered => {
-            let kept: Vec<Queued> = (taken.into_iter())
-                .filter(Queued::survives_answer)
-                .collect();
-            if !kept.is_empty() {
-                *state = Answering::Open;
+            taken.retain(Queued::survives_answer);
+            if taken.is_empty() {
+                return taken;
             }
-            kept
         }
-        Answering::Held { draft, .. } if taken.iter().any(Queued::typed) => {
-            let draft = draft.clone();
-            *state = Answering::Held {
-                draft,
-                noted: false,
-            };
-            taken
+        Answering::Held { draft, .. } if draft.delivered() => {
+            let reopens = |queued: &Queued| super::projection::reopens(&queued.message);
+            if !taken.iter().any(reopens) {
+                return taken;
+            }
         }
-        _ => taken,
+        Answering::Held { noted, .. } => {
+            *noted &= !taken.iter().any(Queued::typed);
+            return taken;
+        }
+        _ => return taken,
     }
+    drop(state);
+    let opening: Vec<&AgentMessage> = taken.iter().map(|queued| &queued.message).collect();
+    let note = super::answer::open(shared, &opening);
+    taken.extend(note.map(|note| Queued::new(note, false, None)));
+    taken
 }
 
 /// Invariant: an envelope is queued once; a sender's newer progress replaces its queued one.
@@ -247,7 +251,7 @@ pub(super) fn take_mail(queue: &mut VecDeque<Queued>) -> Vec<AgentMessage> {
     mail.into_iter().map(|queued| queued.message).collect()
 }
 
-pub(super) fn drain(shared: &Shared) -> Vec<AgentMessage> {
+pub(super) fn drain(shared: &Arc<Shared>) -> Vec<AgentMessage> {
     // Incident: the run Esc interrupted read the steer at its last boundary, so the message
     // Esc was to send sat unanswered; an interrupt-to-send leaves it for the run's end.
     if shared.resume.load(SeqCst) {
@@ -918,7 +922,9 @@ fn wire_queues_and_coupling(config: &mut LoopConfig, shared: &Arc<Shared>, promp
     let steer = Arc::clone(shared);
     let follow = Arc::clone(shared);
     // The loop reads steering once before its first request: the prompt's pointers ride that read.
-    let opening = std::sync::Mutex::new(pointers_for(shared, prompt));
+    let mut opening = pointers_for(shared, prompt);
+    opening.extend(super::answer::open(shared, &[prompt]));
+    let opening = std::sync::Mutex::new(opening);
     config.get_steering_messages = Some(Box::new(move || {
         let mut taken = opening
             .lock()

@@ -68,8 +68,8 @@
     "text": "Mark an earlier tool result (pin, discard) or record a finding that compaction keeps. Guide: read(\"yi://tools/annotate\").\n{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"pin\",\"discard\",\"finding\"]},\"call\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"}},\"required\":[\"kind\"]}"
   },
   "tool:answer": {
-    "hash": "659f4125639529dc8ab1ebbb7700a9107dc1c1f6048498df9ebebf5e67951266",
-    "text": "End the turn, called alone and last: `summary` heads the reply, `text` the rest. Checked before it is shown; a refusal holds the draft for `edit`. Guide: read(\"yi://tools/answer\").\n{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"text\":{\"type\":\"string\",\"description\":\"markdown; omit to submit the held draft\"},\"todo\":{\"type\":\"string\",\"description\":\"the item this answer names: `t2 done` closes it\"}},\"required\":[\"summary\"]}"
+    "hash": "c651ea172d7fa356c1664c3b78ce2d885e6f8e86979a64dd8ec71ce0bce38bde",
+    "text": "End the turn, called alone and last: `summary` heads the reply, `text` the rest. Checked before it is shown; a refusal holds the draft for `patch`. Guide: read(\"yi://tools/answer\").\n{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"text\":{\"type\":\"string\",\"description\":\"markdown; omit to submit the held draft\"},\"patch\":{\"type\":\"string\",\"description\":\"line edits to the held draft, as `edit` takes them\"},\"todo\":{\"type\":\"string\",\"description\":\"the item this answer names: `t2 done` closes it\"}},\"required\":[\"summary\"]}"
   },
   "tool:ask_user": {
     "hash": "61efbb0018fb34188821c8a4623eed907b176f102d558d80eddbcda84c5f0290",

@@ -3150,8 +3150,8 @@ fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> T
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().contains("mail-"))
             .map(|entry| entry.path())
-            .filter(|path| !path.to_string_lossy().contains("/mail-"))
             .collect();
         names.sort();
         names
@@ -3981,7 +3981,8 @@ fn settled_at(
             ("view", Some(plan), json!({"full": true})),
         )?;
         text = view["text"].as_str().unwrap_or_default().to_owned();
-        if !text.contains("- running") && started(dir, plan)? >= count {
+        let moving = ["- running", "- failed"].iter().any(|at| text.contains(at));
+        if !moving && started(dir, plan)? >= count {
             break;
         }
         std::thread::sleep(Duration::from_millis(500));

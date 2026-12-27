@@ -573,6 +573,11 @@ to the repository's skill, then Yi's own, then another bundle's. A message the r
 matched, `$name` included, on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
 is missing, or whose file the session's wall covers, is never pointed at by a phrase.
 
+Every skill in this repository carries 12 to 24 phrases, three at most of one word and no two that
+match the same words, and in `near_miss:` four or more sentences that share a word with them and
+want something else, none of which may fire a phrase of its own skill (`request_budget`). Yi itself never reads `near_miss:`. The `har*`
+copies are exempt because their source is another repository.
+
 A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
 with the rest named, once a session per skill. `skills.routing` defaults to `pointers`; `preview`
 loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked
@@ -887,9 +892,9 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
 
 - Every child enters through `SubagentHost::admit`; `rlm.run` answers
   `{rlm_child_id, next, name, session_dir, model}` at admission and the run proceeds detached.
-- kwargs are a whitelist: `name, model, thinking, fork, isolation, deny_write, deny_read,
-  deny_url, context, check, deadline_s, tokens, parent_close, role, partition, tools, turns,
-  schema`;
+- kwargs are a whitelist: `name, description, model, thinking, fork, isolation, deny_write,
+  deny_read, deny_url, context, check, deadline_s, tokens, parent_close, role, partition, tools,
+  turns, schema`; `description` is its row, and its name when it was given none;
   `fork=all` refuses a model and seeds the child from the parent's view: its cut results rendered
   as the placeholders the parent's own requests carry, never the bytes behind them. `fork=N`
   counts typed turns only, never host notices; both keep what fits from the first cut point
@@ -919,6 +924,13 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   schema=…)` runs one, reads its result and reaps it. A reader's `schema` is named in its
   question and sent as structured output only by a reader with `tools=[]` or `turns=1` (the turn cap's last word still carries the tools, so a reader that keeps its tools gets the schema in its question and `result`'s check only), strictly only where it closes every object (D309); its
   partition is its own first message, marked `shared_through` when a sibling sent it within 300 s.
+- A full child takes `schema` too. Its brief ends with the shape, a schema nothing could be judged
+  by is refused before the work, and a last reply that misses it gets one repair turn, asked in
+  place under its own tools. It is refused beside `check`, whose answer has its own shape, and
+  beside `host`: an answer is checked on this machine.
+- The parent's `spawned` line keeps the child's `contract`: the kwargs it was admitted with, less
+  the context values its first message carries, the model and thinking they resolved to, and the
+  parent's working directory. A service respawns from it, and so can any child after a restart.
 - A worker (`role="worker"`, D334) is the same brief with writes: `prompts/worker.md`, the
   project's instruction files and the language packs are its whole system prompt (not the
   permission mode; its wall and broker still bind it), `tools` a subset of `read`, `grep`, `edit`, `write`, `bash` and `get_context` (the first
