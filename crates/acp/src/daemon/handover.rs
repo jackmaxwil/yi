@@ -14,9 +14,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use yi_types::acp::{AcpHello, Behind, DaemonHandover, DaemonHandoverRoot, REVISIONS};
 use yi_types::acp_method::{AcpServerReplaceResult, AcpUpgradeWaiting};
+use yi_types::search::BUSY;
 
 use super::{ClientId, Input, SessionEntry, Supervisor, error_frame, result_frame};
-use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
+use crate::swap::{PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 
 /// Boot, the restore and the ready line, or the retirement of workers that lost unread input; past
 /// this the successor is killed and the old server resumes.
@@ -552,6 +553,9 @@ async fn retire(
         }
     }
     replies(sup, rx, closing, PREPARE_TIMEOUT, stop).await;
+    for root in roots {
+        sup.answer_open(root);
+    }
     for mut child in children {
         let _killed = child.start_kill();
     }

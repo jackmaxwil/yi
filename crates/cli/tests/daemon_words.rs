@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::daemon::spawn_daemon_with;
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
-use crate::serve_daemon::DaemonClient;
+use crate::serve_daemon::{DaemonClient, wait_until};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Bodies = std::sync::Arc<std::sync::Mutex<Vec<Value>>>;
@@ -806,9 +806,19 @@ fn every_word_on(rig: &Rig, host: &mut dyn Host, tag: &str) -> TestResult {
     let ran = run(host, &id, "once more")?;
     assert_eq!(rig.asked(), before, "{tag} tokens: {ran}");
     let id = opened(host, json!({"deadlineS": 1}))?;
-    std::thread::sleep(std::time::Duration::from_millis(1_200));
-    let ran = run(host, &id, "late")?;
-    let ended = rig.journal(&id)?.contains(r#""stopReason":"aborted""#);
+    // Incident: a 1.2 s sleep raced worker attach; under load the clock had not started, "late"
+    // ran, and the journal never wrote aborted.
+    let mut ran = String::new();
+    wait_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        || {
+            ran = run(host, &id, "late")?;
+            Ok(rig.journal(&id)?.contains(r#""stopReason":"aborted""#)
+                || ran.contains(r#""stopReason":"aborted""#))
+        },
+    )?;
+    let ended = rig.journal(&id)?.contains(r#""stopReason":"aborted""#)
+        || ran.contains(r#""stopReason":"aborted""#);
     assert!(ended, "{tag} deadlineS: {ran}");
     let mark = format!("MARK-{tag}");
     let id = opened(host, json!({"system": mark}))?;

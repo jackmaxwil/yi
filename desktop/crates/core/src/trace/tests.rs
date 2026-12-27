@@ -81,7 +81,7 @@ fn a_step_not_yet_answered_runs_to_now() -> Result<(), Box<dyn Error>> {
         .find(|row| row.id.as_str().starts_with("wait-"))
         .ok_or("no wait")?;
     assert_eq!(wait.words("took"), Some("0:03…"));
-    assert!(matches!(wait.get("actions"), Some(Cell::Tags(t)) if t.len() == 4));
+    assert!(matches!(wait.get("actions"), Some(Cell::Tags(t)) if t.len() == 3));
     let header = Header::of(&table(rows)).ok_or("no header")?;
     assert!(header.summary.contains("so far"), "{}", header.summary);
     Ok(())

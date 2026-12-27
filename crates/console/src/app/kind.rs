@@ -1,3 +1,5 @@
+use yi_types::settle::BringAsk;
+
 use crate::layout::PaneId;
 use crate::model::SessionId;
 
@@ -32,7 +34,25 @@ pub enum RequestKind {
     Rewrite(SessionId, u64),
     SetRewriteLength(SessionId),
     Suggest(SessionId, u64),
-    Recap(SessionId),
+    Recap(SessionId, Option<u64>),
     Watch(PaneId),
     Handoff,
+    Draft(DraftKind),
+    /// The editor whose timeline it is, by its draft's id.
+    History(u64),
+    /// The editor, and the line on its screen.
+    WhoWrote(u64, usize),
+    /// A search pane by its id, and the number its answer is read by.
+    Search(u64, u64),
+    Edits(u64),
+    /// The file of a search pane's picked line.
+    SearchFile(u64, String),
+}
+
+/// An ask about an unsaved text; an editor goes by its draft's id, as its tab may move meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftKind {
+    Text(u64),
+    Clashes(u64),
+    Bring(SessionId, BringAsk),
 }

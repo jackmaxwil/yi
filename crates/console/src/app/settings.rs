@@ -233,6 +233,18 @@ impl App {
                     json!({}),
                 );
             }
+            Intent::Paste { id, key } => {
+                if let Some(settings) = self.settings_pane(pane) {
+                    settings.busy = Some(format!("login {id}"));
+                    settings.edit = None;
+                }
+                self.send_request(
+                    outbound,
+                    RequestKind::Manage(pane),
+                    "_yi/login",
+                    json!({"id": id, "key": key}),
+                );
+            }
             Intent::Manage(ask) => {
                 let params = json!({
                     "kind": ask.kind,

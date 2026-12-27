@@ -11,7 +11,7 @@ use yd_core::address::{thing::Thing, uri::Address};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::command::{by_kind, run::shown_path, tools::lsp};
 use yd_core::feed::{FILES, FeedEvent, FeedStatus, LSP, Table};
-use yd_core::ids::{CommandId, PaneId, RowId};
+use yd_core::ids::{CommandId, PaneId, RowId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -173,9 +173,12 @@ fn surface(pane: PaneId) -> String {
 }
 
 fn code_pane(win: &Win) -> Option<PaneId> {
-    let hub = win.hub.try_borrow().ok()?;
+    docked(&*win.hub.try_borrow().ok()?, win.window)
+}
+
+fn docked(hub: &Hub, window: WindowId) -> Option<PaneId> {
     let grid = &hub.model.grid;
-    let mut docked = grid.window(win.window)?.layout.docked();
+    let mut docked = grid.window(window)?.layout.docked();
     docked.find_map(|(pane, _)| (grid.kind(pane) == Some(PaneKind::Code)).then_some(pane))
 }
 
@@ -265,19 +268,28 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     if !matches!(command, by_kind::REFERENCES | lsp::REFERENCES) || address.kind() != Kind::Lines {
         return false;
     }
-    let part = address.part_text().unwrap_or("L1");
-    let number = part
-        .split(['-', ':'])
-        .next()
-        .and_then(|n| n.strip_prefix('L'));
-    let line = number.and_then(|n| LineNo::try_from(n.parse::<u32>().ok()?).ok());
-    let Some((line, pane)) = line.zip(code_pane(win)) else {
+    let Some((line, pane)) = line_of(address).zip(code_pane(win)) else {
         return false;
     };
     let pressed = with(win, |hub| hub.panes.get::<Refs>(Some(pane))?.pressed);
     let cols = pressed.filter(|(at, _)| *at == line).map(|(_, cols)| cols);
     cols.inspect(|cols| ask(win, tx, pane, line, *cols))
         .is_some()
+}
+
+/// The line of `address` the menu is about, its first when it names a range.
+fn line_of(address: &Address) -> Option<LineNo> {
+    let part = address.part_text().unwrap_or("L1");
+    let number = part.split(['-', ':']).next()?.strip_prefix('L')?;
+    LineNo::try_from(number.parse::<u32>().ok()?).ok()
+}
+
+/// Why no name of the line `address` names can be looked for: none was under the pointer.
+pub fn why(hub: &Hub, window: WindowId, address: &Address) -> Option<&'static str> {
+    let pressed = |pane| hub.panes.get::<Refs>(Some(pane))?.pressed;
+    let pressed = docked(hub, window).and_then(pressed);
+    let on = pressed.filter(|(at, _)| Some(*at) == line_of(address));
+    on.is_none().then_some("No name was pressed")
 }
 
 fn thing_of(found: &Reference) -> Option<Thing> {

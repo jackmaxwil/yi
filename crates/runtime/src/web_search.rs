@@ -1,11 +1,148 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use yi_ai::search::{
-    ResultCount, SearchDomain, SearchError, SearchMode, SearchProvider, SearchQuery, SearchRequest,
+    ResultCount, SearchDomain, SearchEngine, SearchError, SearchMode, SearchProvider, SearchQuery,
+    SearchRequest, SideSearch,
 };
 use yi_tools::{Tool, ToolContext, ToolKind, ToolOutput, cut_row, error_output_kind, text_output};
 use yi_types::event::ToolErrorKind;
+use yi_types::model::Model;
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn resolve_spec(spec: &str) -> Result<Model, String> {
+    let Some((provider, id)) = spec.split_once('/') else {
+        return Err(format!("unknown model {spec} (use provider/id)"));
+    };
+    if provider == "faux" {
+        let mut model = yi_ai::faux::faux_model();
+        model.id = id.to_owned();
+        return Ok(model);
+    }
+    crate::select_model(provider, id)
+}
+
+type SidePick = (Model, bool, Option<String>, Option<Value>);
+
+fn side_model(home: &Path) -> Result<Option<SidePick>, String> {
+    let config = crate::settings::user_config(home).unwrap_or_default();
+    let roles = config.models.clone().unwrap_or_default();
+    let engine = config
+        .web_search
+        .as_ref()
+        .and_then(|search| search.engine.clone());
+    let routing = config.routing.clone();
+    let (spec, named) = match roles.web_search {
+        Some(spec) => (spec, true),
+        None => match roles.primary.or(config.model) {
+            Some(spec) => (spec, false),
+            None => return Ok(None),
+        },
+    };
+    let model = resolve_spec(&spec).map_err(|error| {
+        format!("web search model {spec}: {error}; choose a searching model or remove the setting")
+    })?;
+    if !yi_ai::search::supports(&model.provider) {
+        let reason = format!(
+            "{} has no web search: name a searching model in models.webSearch (openrouter/, anthropic/ or openai/)",
+            model.provider
+        );
+        return if named {
+            Err(format!("models.webSearch names {spec} and {reason}"))
+        } else {
+            eprintln!("warning: web search stays off, {reason}");
+            Ok(None)
+        };
+    }
+    Ok(Some((model, named, engine, routing)))
+}
+
+fn side_search(
+    home: &Path,
+    proxy: Option<yi_ai::request::ProxyConfig>,
+) -> Result<Option<SideSearch>, String> {
+    let Some((model, _, engine, routing)) = side_model(home)? else {
+        return Ok(None);
+    };
+    let engine = engine
+        .map_or_else(|| Ok(SearchEngine::default()), SearchEngine::new)
+        .map_err(|error| format!("{error}; choose a non-empty engine or remove the setting"))?;
+    SideSearch::new(model, None, engine, proxy, routing)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+pub struct LiveSearch {
+    home: PathBuf,
+    proxy: Option<yi_ai::request::ProxyConfig>,
+}
+
+impl LiveSearch {
+    pub fn new(home: PathBuf, proxy: Option<yi_ai::request::ProxyConfig>) -> Self {
+        Self { home, proxy }
+    }
+}
+
+impl SearchProvider for LiveSearch {
+    fn search(
+        &self,
+        request: &SearchRequest,
+    ) -> Result<yi_ai::search::SearchResponse, SearchError> {
+        if yi_ai::auth::resolve_with_proxy("exa", self.proxy.as_ref()).is_some() {
+            return yi_ai::exa::ExaSearch::live(self.proxy.clone()).search(request);
+        }
+        match side_search(&self.home, self.proxy.clone()) {
+            Ok(Some(side)) => side.search(request),
+            Ok(None) => Err(SearchError::MissingCredential),
+            Err(why) => Err(SearchError::Other(why)),
+        }
+    }
+}
+
+pub fn pick(
+    home: &Path,
+    proxy: Option<yi_ai::request::ProxyConfig>,
+) -> Result<Option<Arc<dyn SearchProvider>>, String> {
+    if yi_ai::auth::resolve_with_proxy("exa", proxy.as_ref()).is_some() {
+        return Ok(Some(Arc::new(LiveSearch::new(home.to_path_buf(), proxy))));
+    }
+    let Some((model, _, _, _)) = side_model(home)? else {
+        return Ok(None);
+    };
+    if yi_ai::auth::resolve_with_proxy(model.provider.as_str(), proxy.as_ref()).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(LiveSearch::new(home.to_path_buf(), proxy))))
+}
+
+pub fn rebind(session: &crate::session::AgentSession) {
+    if session
+        .tools()
+        .iter()
+        .any(|tool| tool.name() == "web_search")
+    {
+        return;
+    }
+    let home = home_dir();
+    let proxy = crate::proxy_from_env().ok().flatten();
+    let Some(provider) = pick(&home, proxy).ok().flatten() else {
+        return;
+    };
+    session.provider().set_web_search(Some(provider.clone()));
+    let mut tools = session.tools();
+    let extra = session.adapters(
+        vec![Arc::new(WebSearchTool::new(provider, session.screeners()))],
+        None,
+    );
+    tools.extend(extra);
+    session.set_tools(tools);
+}
 
 pub(crate) fn wire_search(
     wiring: &crate::wiring::RuntimeWiring,

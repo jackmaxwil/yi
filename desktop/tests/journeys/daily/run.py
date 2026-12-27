@@ -5,9 +5,9 @@ Usage: run.py [NAME ...] (default: every tests/journeys/daily/fixtures/*.json). 
 target/journey/daily-<name>/ with its own HOME, socket and git project, on the offline
 faux/faux-1 model. A journey is `seed` (threads made over the wire before the app starts),
 `worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
-run a command), and `runs`: one app launch each, with Rune `--script` `steps` and an `expect`
+run a command), and `runs`: one app launch each, after the files it `writes`, with Rune `--script` `steps` and an `expect`
 of `keys`, `texts` (whole element texts) and `contains` (a piece of some element's text) the
-final tree must hold, and `files` the project must hold. Every prompt after the seed is typed
+final tree must hold, `files` the project must hold, and `holds`, a file's whole text. Every prompt after the seed is typed
 into the app's own composer. Exit 0 when every journey passed.
 """
 
@@ -26,6 +26,7 @@ import journey as harness  # noqa: E402
 
 WORKER = HERE / "faux-worker.sh"
 TURN = 60.0
+PRESS_WAIT = 30.0
 
 
 class Wire:
@@ -151,6 +152,11 @@ def serve(work, home, sock, flags):
     return server
 
 
+def works_in(folder):
+    """A thread with a checkout of its own keeps its files there."""
+    return next((folder.parent / "home/.yi/lanes").glob("*/[0-9]/"), folder)
+
+
 def check(expect, tree, folder):
     problems = harness.check({"expect": expect}, tree)
     texts = [e.get("text") or "" for e in tree.get("elements", [])]
@@ -158,18 +164,27 @@ def check(expect, tree, folder):
                  if not any(c in t for t in texts)]
     problems += [f"the project has no {f}" for f in expect.get("files", [])
                  if not (folder / f).exists()]
+    own = works_in(folder)
+    problems += [f"{f} holds {(own / f).read_text()!r}" for f, held in expect.get("holds", {}).items()
+                 if (own / f).read_text() != held]
     problems += [f"the project has {f}" for f in expect.get("absent", []) if (folder / f).exists()]
     return problems
 
 
-def launch(work, home, sock, run, n):
+def launch(work, home, sock, run, n, chat=False):
     out = work / f"out/run{n}"
     out.mkdir(parents=True)
     steps = work / f"steps{n}.json"
     # A headless realtime snap keeps the last drawn pixels, and a wake alone draws none.
     end = max(step["t"] for step in run["steps"])
     nudge = {"t": max(end - 0.3, 0.0), "type": "move", "x": 5, "y": 745}
-    steps.write_text(json.dumps(sorted(run["steps"] + [nudge], key=lambda step: step["t"])))
+    # A press waits for what it presses: on a busy Mac the server's answer comes late.
+    asked = list(run["steps"])
+    if chat:
+        # What is opened before the window shows its chat is New chat's, and goes when the chat comes.
+        asked.insert(0, {"t": asked[0]["t"], "type": "move", "key": "shell.status.mode"})
+    waits = [{"wait_s": PRESS_WAIT, **step} if "key" in step else step for step in asked]
+    steps.write_text(json.dumps(sorted(waits + [nudge], key=lambda step: step["t"])))
     log = open(work / f"app{n}.log", "w")
     app = subprocess.Popen(
         [str(harness.BIN), "--realtime", "--script", str(steps), "--snap", str(out / "end.png"),
@@ -209,7 +224,10 @@ def run(name):
         if journey.get("empty"):
             wire.request("session/new", {"cwd": str(folder), "mcpServers": []})
         for n, step in enumerate(journey["runs"]):
-            tree, failed = launch(work, home, sock, step, n)
+            for f, text in step.get("writes", {}).items():
+                (works_in(folder) / f).write_text(text)
+            chat = bool(journey.get("seed") or journey.get("empty"))
+            tree, failed = launch(work, home, sock, step, n, chat)
             problems += failed or [f"run {n}: {p}" for p in check(step["expect"], tree, folder)]
         wire.close()
     finally:
@@ -221,7 +239,7 @@ def run(name):
 
 def main():
     names = sys.argv[1:] or sorted(p.stem for p in (HERE / "fixtures").glob("*.json"))
-    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop"], cwd=ROOT,
+    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"], cwd=ROOT,
                            capture_output=True, text=True)
     if built.returncode != 0:
         print(f"daily: build failed: {built.stderr.strip().splitlines()[-5:]}")

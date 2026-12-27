@@ -21,8 +21,8 @@ pub const EDIT_CONDITION: CommandId = CommandId("debugger.edit-condition");
 pub const TURN_ON: CommandId = CommandId("debugger.turn-on");
 pub const TURN_OFF: CommandId = CommandId("debugger.turn-off");
 
-/// An opened row's button, declared so the row draws it; the pane carries Watch, and the rest
-/// say they are not available yet until the debugger takes them.
+/// An opened row's button, declared so the row draws it; the pane carries Watch, and the
+/// rest say on a Mac that they cannot run on this now, until #3208 rebuilds the panel.
 pub const fn row_command(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {
     Command {
         id,

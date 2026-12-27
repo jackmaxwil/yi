@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ORPHAN_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
-const SNAPSHOTS_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+pub(crate) const SNAPSHOTS_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 const DONE: &str = "done";
 const STAMP: &str = ".yi/retention.stamp";
@@ -27,7 +27,7 @@ struct Row {
     trim: fn(&Path) -> bool,
 }
 
-const ROWS: [Row; 3] = [
+const ROWS: [Row; 4] = [
     Row {
         store: "checkpoints",
         root: crate::checkpoint::checkpoint_root,
@@ -44,6 +44,15 @@ const ROWS: [Row; 3] = [
         store: "browser profiles",
         root: yi_browser::profile_root,
         judge: profile_fate,
+        trim: |_| false,
+    },
+    Row {
+        store: "drafts",
+        root: crate::draft::drafts_dir,
+        judge: |_, idle| match idle > SNAPSHOTS_KEPT {
+            true => Fate::Remove,
+            false => Fate::Keep,
+        },
         trim: |_| false,
     },
 ];

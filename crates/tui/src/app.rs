@@ -64,6 +64,7 @@ pub struct App {
     pub(crate) keymap: Keymap,
     pub(crate) scheduler: FrameScheduler,
     pub(crate) composer: Composer,
+    pub(crate) recap: crate::recap::Recap,
     /// The completion rows the last paint drew: each rectangle and its row in the offer.
     pub(crate) assist_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub(crate) bottom: Option<Bottom>,
@@ -259,6 +260,7 @@ impl App {
             keymap,
             scheduler: FrameScheduler::default(),
             composer: Composer::default(),
+            recap: crate::recap::Recap::default(),
             assist_hits: Vec::new(),
             bottom: None,
             tree: None,
@@ -585,6 +587,7 @@ impl App {
                 self.release_thought();
                 if matches!(reason, Some(yi_types::event::RunEnd::Stop)) {
                     self.composer.suggest.arm(self.clock.now());
+                    self.recap.arm(self.clock.now());
                 }
                 self.running = false;
                 self.gauge.invalidate();
@@ -796,6 +799,7 @@ impl App {
     }
     fn start_turn(&mut self) {
         self.composer.suggest.cancel();
+        self.recap.cancel();
         self.answer.start_run();
         self.running = true;
         self.seen_turn = true;
@@ -908,6 +912,7 @@ pub fn run_tui(
                 app.reveal_wake()
                     .min(app.assist_wake())
                     .min(app.suggest_wake())
+                    .min(app.recap_wake())
                     .min(app.expiry_wake()),
             )
             .min(

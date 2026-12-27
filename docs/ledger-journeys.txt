@@ -691,6 +691,9 @@ host-written memory (one file per fact, hook index) | `history::tests::eight_thr
 pure loop + event enum | `loop_events::a_read_re_drive_quotes_nothing_while_an_unread_one_quotes_its_tail`
 goals + autonomous | `goal_e2e::three_idle_continuations_reach_the_next_request_as_one_newest_copy`
 extension system + yard + native voice/method | `ext_e2e::one_instruction_file_attaches_for_two_ruler_renders`
+extension system + yard + native voice/method | `harness::nested_instruction`
+extension system + yard + native voice/method | `harness::clear_skip`
+extension system + yard + native voice/method | `harness::repo_gate_stop`
 GitHub-to-forge intake | `scripts/intake/journey.py` (T2)
 model recommender | `cli_surfaces::models_recommend_prints_three_tagged_picks_from_the_offline_snapshot` (T0)
 model recommender | `recommend::popularity_cannot_flip_a_clearly_better_ratio` (T0)
@@ -712,6 +715,7 @@ web_search (OpenRouter server search) | `web_search_offline_citations_and_cost` 
 web_search (OpenRouter server search) | `invalid_web_search_config_is_refused_with_an_actionable_reason` (T2)
 `yi tool import just` | `tool_import::a_space_and_a_quote_survive_as_one_argv_element`
 console settings pane | `drive::a_press_on_a_settings_row_saves_the_control_it_names`
+console settings pane | `manage_providers::paste_writes_the_login_store_and_logout_removes_it`
 `agent-desktop` plugin | `cli_surfaces::the_gate_says_what_a_desktop_command_would_do`
 `agent-desktop` plugin | `permission_scope::a_yes_for_one_desktop_app_covers_that_app_alone_and_runs_outside`
 `agent-desktop` plugin | `permission_scope::a_desktop_command_with_no_app_is_offered_no_standing_yes_and_keeps_none`
@@ -725,6 +729,7 @@ contained git: a mirror and an outbox | `kernel_sandbox::a_contained_kernels_pus
 a child's fork: a linked worktree per child, cut at HEAD, third-party cargo units carried | `child_forks::a_child_builds_its_own_tree_and_reuses_only_what_names_nothing_in_it`
 a child's fork: a linked worktree per child, cut at HEAD, third-party cargo units carried | `lanes::a_discard_stops_what_still_runs_in_the_tree_and_says_so`
 `Tree`: fork, check, merge and rewind files from the kernel | `tree_verbs::a_merge_folds_what_it_can_names_what_it_cannot_and_commits_nothing`
+`Tree`: fork, check, merge and rewind files from the kernel | `tree_verbs::an_edit_to_an_uncommitted_line_folds_back_into_the_tree_it_was_cut_from`
 Linux containment: Landlock and the git-file seal | `contain::kernel::a_write_outside_the_roots_and_a_read_of_a_store_are_refused`
 Linux containment: Landlock and the git-file seal | `contain::a_planted_config_is_put_back_and_refuses_one_git`
 console run chip | `drive::pressing_a_shell_blocks_run_chip_opens_a_terminal_and_the_label_does_not`
@@ -815,6 +820,7 @@ kernel + ipython + rlm() subagents | `tree_verbs::a_check_with_no_command_runs_t
 kernel + ipython + rlm() subagents | `recipes::fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing` (T2)
 kernel + ipython + rlm() subagents | `recipes::investigate_answers_from_a_quote_the_host_finds_on_its_line` (T2)
 kernel + ipython + rlm() subagents | `recipes::sweep_changes_one_site_first_then_the_rest_and_proves_the_old_form_gone` (T2)
+kernel + ipython + rlm() subagents | `recipes::answer_review_fixes_a_finding_on_an_uncommitted_line` (T2)
 kernel + ipython + rlm() subagents | `memo::a_stored_answer_is_recalled_for_the_same_brief`
 kernel + ipython + rlm() subagents | `memo::a_kernel_cell_asks_twice_and_the_second_answer_is_the_kept_one` (T2)
 kernel + ipython + rlm() subagents | `recipes::do_goes_on_after_its_cell_returns_and_tells_the_host_when_it_ends` (T2)
@@ -870,7 +876,8 @@ place broker | `place::tests::a_real_microvm_runs_a_command_moves_a_file_through
 isolation boxlite | `node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`
 hosts | `place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`
 hosts | `place::hosts::tests::two_sessions_of_one_worker_each_keep_their_own_default_host`
-local skill matching | `skills::matching::tests::rare_anchors_respect_token_boundaries`
+local skill matching | `rules_e2e::a_skill_with_only_match_phrases_is_pointed_at_once_by_default`
+local skill matching | `rules_e2e::a_polished_message_is_matched_on_the_persons_own_words`
 skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
 skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`
 skill routing diagnostics | `cli_surfaces::the_shipped_completions_offer_every_verb_and_flag_help_names`
@@ -999,7 +1006,6 @@ desktop app | `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown` (T
 desktop app | `changes::pane::tests::changes_lead_with_what_the_chat_itself_edited` (T0, `just check` inside `desktop/`)
 desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_phone_opens_browser_from_all_and_the_host_opens_the_page` (T0, `just check` inside `desktop/`)
-desktop app | `start::far::tests::a_phone_shows_the_recorded_machines_screen_in_remote_desktop` (T0, `just check` inside `desktop/`)
 desktop app | `hosts::tests::hosts_lists_the_joined_host_first_with_its_yi_and_its_work` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::shared::tests::a_phone_shows_the_hosts_desktop_language_servers_and_their_cut` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::shared::tests::a_phone_lists_only_the_panels_desktop_on_the_host_has_put` (T0, `just check` inside `desktop/`)
@@ -1044,3 +1050,16 @@ spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_ar
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
 TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+project search and replace | `search_wire::the_terminal_finds_replaces_puts_back_and_adds_to_the_chat` (T2)
+project search and replace | `search_wire::a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_next` (T2)
+desktop app | `search::pane::tests::typed_words_are_found_left_out_replaced_and_put_back` (T0, `just check` inside `desktop/`)
+desktop app | `search::pane::tests::a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger` (T0, `just check` inside `desktop/`)
+console away recap | `recap::a_recap_is_asked_for_at_five_quiet_minutes_and_not_a_second_before`
+console away recap | `recap::an_automatic_recap_needs_new_tool_work_and_the_setting_on`
+pure loop + event enum | `loop_events::a_read_still_runs_after_a_failed_write_and_an_answer_does_not`
+todo tool + loop coupling | `todo_coupling::a_blocked_row_does_not_end_the_turn_over_one_that_can_move`
+final answer (`answer`) | `todo_coupling::a_number_measured_before_continue_is_still_sourced`
+spec (harness-run requirements check) | `spec_rows::a_later_check_prints_only_what_it_found`
+kernel + ipython + rlm() subagents | `child_ending::the_call_a_bad_ending_prints_runs_the_child_again`
+kernel + ipython + rlm() subagents | `child_ending::a_woken_run_that_cannot_save_reports_its_own_cause`
+kernel + ipython + rlm() subagents | `child_ending::a_failed_childs_replies_are_billed_once`

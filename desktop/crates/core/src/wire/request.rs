@@ -75,6 +75,8 @@ pub const PERMISSION: &str = "session/request_permission";
 pub const SHOW: &str = yi_types::acp::SHOW_METHOD;
 pub const SET_OPTION: &str = "session/set_config_option";
 pub const STEER: &str = "_yi/steer";
+/// Takes a steer back before the run reads it.
+pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
@@ -87,6 +89,7 @@ pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";
 pub const EXT_ACT: &str = "_yi/ext_act";
+pub const LOGIN: &str = "_yi/login";
 pub const LOCAL: &str = "_yi/local";
 pub const PAIR_CODE: &str = "_yi/pair_code";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
@@ -104,7 +107,7 @@ pub const BRANCH_DIFF: &str = "_yi/branch_diff";
 /// its project folder or says what that would take.
 pub const REVERT_HUNK: &str = yi_types::lane::REVERT_HUNK_METHOD;
 pub const MERGE: &str = yi_types::lane::MERGE_METHOD;
-pub use yi_types::lane::MergeResult;
+pub use yi_types::lane::{MergePlan, MergeResult};
 /// A browser page on the host for this paired device: open it, send it input, close it.
 pub const PAGE_OPEN: &str = yi_types::acp_page::PAGE_OPEN_METHOD;
 pub const PAGE_INPUT: &str = yi_types::acp_page::PAGE_INPUT_METHOD;
@@ -180,6 +183,11 @@ pub fn of_thread(thread: &ThreadId) -> Value {
     json!({"sessionId": thread})
 }
 
+/// `auto` when nobody typed `/recap`: the server then may decline, and stays quiet.
+pub fn recap(thread: &ThreadId, auto: bool) -> Value {
+    json!({"sessionId": thread, "auto": auto})
+}
+
 /// One child agent of a thread: what `_yi/child_replay` and `_yi/child_abort` take.
 pub fn of_child(thread: &ThreadId, child: &AgentId) -> Value {
     json!({"sessionId": thread, "childId": child.as_str()})
@@ -239,6 +247,10 @@ pub fn ext_act_text(
     target: Option<&str>,
 ) -> String {
     json!({"kind": kind, "id": id, "action": action, "target": target}).to_string()
+}
+
+pub fn login_text(id: &str, key: &str) -> String {
+    json!({"id": id, "key": key}).to_string()
 }
 
 pub fn set_default(setting: &str, value: Value) -> Value {

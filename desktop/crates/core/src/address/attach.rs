@@ -90,6 +90,9 @@ pub fn run(model: &mut Model, run: &Run) -> Vec<Effect> {
     }
 }
 
+/// What the line that names an attached thing in the prompt's text begins with.
+pub const ATTACHED: &str = "Attached: ";
+
 /// What a pane with no words of its own says it sent.
 const NAME_ONLY: &str =
     "Only this pane's name reached this prompt: the app does not send what it shows as text.";
@@ -112,7 +115,7 @@ pub fn blocks(attached: &[Thing]) -> Vec<Value> {
     let mut blocks = Vec::new();
     for thing in attached {
         if let Some(image) = &thing.image {
-            let named = format!("\nAttached: {}\n", thing.label);
+            let named = format!("\n{ATTACHED}{}\n", thing.label);
             blocks.push(json!({"type": "image", "mimeType": image.mime, "data": image.data}));
             blocks.push(json!({"type": "text", "text": named}));
             continue;
@@ -133,7 +136,7 @@ pub fn blocks(attached: &[Thing]) -> Vec<Value> {
         let page = (thing.kind() == Kind::Element).then(|| thing.address.id());
         let whose = page.map(|page| format!(", an element of the page at {page}"));
         let text = format!(
-            "\nAttached: {}{}{said}\n",
+            "\n{ATTACHED}{}{}{said}\n",
             thing.label,
             whose.unwrap_or_default()
         );

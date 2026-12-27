@@ -38,11 +38,12 @@ struct Anim {
 }
 
 mod kind;
+pub(crate) use editor::MAX_EDITOR_LINES;
 pub use kind::RequestKind;
 
 pub(crate) struct Pending {
     kind: RequestKind,
-    deadline: Instant,
+    deadline: Option<Instant>,
     sent_us: u64,
 }
 
@@ -67,7 +68,7 @@ pub struct App {
     pub autostart: bool,
     pub(crate) version: String,
     pub(crate) update_daemon: String,
-    next_disk_check: Instant,
+    drafts: draft::Drafts,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -137,7 +138,7 @@ impl App {
             autostart: false,
             version: String::new(),
             update_daemon: "yi update".to_owned(),
-            next_disk_check: Instant::now(),
+            drafts: draft::Drafts::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -184,7 +185,7 @@ impl App {
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         if outbound.send(&frame(Some(id), method, params)) {
-            let deadline = Instant::now() + rewrite::deadline_of(&kind);
+            let deadline = rewrite::deadline_of(&kind).map(|wait| Instant::now() + wait);
             self.pending.insert(
                 RequestId(id),
                 Pending {
@@ -236,7 +237,7 @@ impl App {
         let expired: Vec<RequestId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -261,7 +262,8 @@ impl App {
         }
         self.close_idle_notebooks(now);
         self.tick_notes(now);
-        self.check_editors(now);
+        self.pump_drafts(outbound, now);
+        self.pump_searches(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -471,7 +473,6 @@ impl App {
             }
             RequestKind::BranchDiff(session) => self.absorb_branch(&session, &result),
             RequestKind::Why(session) => self.absorb_why(&session, &result),
-            RequestKind::Recap(session) => self.absorb_recap(&session, value),
             RequestKind::SetConfig(_)
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
@@ -481,8 +482,15 @@ impl App {
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
+            | RequestKind::Recap(..)
             | RequestKind::Watch(_)
-            | RequestKind::Handoff => {}
+            | RequestKind::Handoff
+            | RequestKind::Draft(_)
+            | RequestKind::History(_)
+            | RequestKind::WhoWrote(..)
+            | RequestKind::Search(..)
+            | RequestKind::Edits(_)
+            | RequestKind::SearchFile(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -621,16 +629,8 @@ impl App {
             json!({"sessionId": session.0}),
         );
         if unseen {
-            self.ask_recap(outbound, session);
+            self.ask_recap(outbound, session, None, true);
         }
-    }
-
-    fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
     }
 
     fn on_notebook(&self) -> bool {
@@ -738,8 +738,7 @@ impl App {
             Action::PageUp => self.scroll_focused(20),
             Action::PageDown => self.scroll_focused(-20),
             Action::SelectSlot(n) => self.select_slot(outbound, n),
-            Action::Quit => self.state.quit = true,
-            Action::StopDaemon => self.stop_daemon_and_quit(outbound),
+            Action::Quit | Action::StopDaemon => self.leave(outbound, action),
             Action::Keys => self.open_settings(outbound, crate::settings::KEYS),
             Action::Settings => self.open_settings(outbound, 0),
             Action::ToggleSidebar => {
@@ -754,7 +753,10 @@ impl App {
             Action::OpenTerminal => self.open_terminal(),
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
+            Action::Search => self.open_search(),
             Action::Find => self.open_navigator("/"),
+            Action::Timeline => self.toggle_timeline(),
+            Action::WhoWrote => self.ask_who_wrote(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -843,20 +845,7 @@ impl App {
                 self.dirty = true;
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
+            CtEvent::Paste(text) => self.paste(text),
             _ => {}
         }
     }
@@ -899,6 +888,9 @@ impl App {
             if self.on_editor() {
                 return self.editor_key(key);
             }
+            if self.on_search() {
+                return self.found_key(outbound, key);
+            }
             return self.chat_event(CtEvent::Key(key));
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -910,8 +902,7 @@ impl App {
                 .quit_at
                 .is_some_and(|at| now.saturating_duration_since(at) < QUIT_WINDOW)
             {
-                self.state.quit = true;
-                return;
+                return self.leave(outbound, Action::Quit);
             }
             self.quit_at = Some(now);
             self.note("ctrl+c again quits and leaves the daemon running");
@@ -947,6 +938,7 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_search() => self.found_key(outbound, key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -972,6 +964,7 @@ pub(crate) mod browser;
 mod chat;
 mod child_pane;
 mod diffs;
+pub(crate) mod draft;
 mod editor;
 mod files;
 mod handoff;
@@ -981,12 +974,14 @@ mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod past;
 pub mod port;
 mod recap;
 mod remote;
 mod review;
 mod rewrite;
 mod rows;
+mod search;
 mod session_open;
 mod settings;
 mod show;

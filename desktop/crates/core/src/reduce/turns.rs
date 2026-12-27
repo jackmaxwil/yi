@@ -1,20 +1,23 @@
 //! Agent events into turns, messages and tool calls.
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 
 use serde_json::Value;
-use yi_types::entry::Entry;
+use yi_types::entry::{CustomRecord, Entry};
 use yi_types::event::{AgentEvent, AssistantMessageEvent, RunEnd, Wait, apply, shown_failed};
 use yi_types::json_salvage::parse_streaming_json;
 pub use yi_types::message::Content;
 use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent, join_text};
+use yi_types::recap::RecapRecord;
 use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
 use crate::ids::{AgentId, EntryId, Millis};
 use crate::reduce::said::ANSWER_TOOL;
+use crate::reduce::step::recap::Recap;
+use crate::reduce::threads::tree::Entries;
 use crate::reduce::usage::Spend;
 use crate::wire::frame::{Kept, MAX_FRAME};
 
@@ -64,6 +67,10 @@ pub struct Transcript {
     /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
     pub wrote: u64,
     stored: BTreeSet<EntryId>,
+    /// The messages [`Transcript::keep_branch`] hides.
+    pub(super) left: Vec<Message>,
+    /// The message before the reply that was being written as its stream was lost.
+    cut: Option<EntryId>,
     projection_sources: BTreeMap<EntryId, EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
@@ -141,6 +148,15 @@ impl Message {
     /// Whether its block `at` of `blocks` is still being reasoned: the newest of an open message.
     pub fn thinks(&self, at: usize, blocks: usize) -> bool {
         self.done.is_none() && at.saturating_add(1) == blocks
+    }
+
+    fn replies(&self) -> bool {
+        matches!(&self.body, Body::Message(body) if matches!(body.as_ref(), AgentMessage::Assistant { .. }))
+    }
+
+    /// Whether it is a reply still being written.
+    fn writes(&self) -> bool {
+        self.done.is_none() && self.replies()
     }
 
     /// The bytes of the words it draws, which a pane's byte budget counts: read without building
@@ -244,6 +260,8 @@ pub(crate) enum Fact {
     Child(Box<ChildTrail>, Millis),
     /// The host told the parent how a child ended: its name, id and exit.
     Told(Box<(String, AgentId, ChildExit)>),
+    /// A stored recap of the work so far.
+    Recap(Box<Recap>),
 }
 
 impl ToolCall {
@@ -352,6 +370,17 @@ impl Message {
     }
 }
 
+/// What a user message says, its blocks as one text; none for another role's.
+pub(crate) fn words_of(message: &AgentMessage) -> Option<Cow<'_, str>> {
+    let AgentMessage::User { content, .. } = message else {
+        return None;
+    };
+    Some(match content {
+        UserContent::Text(said) => said.into(),
+        UserContent::Blocks(blocks) => join_text(blocks, "").into(),
+    })
+}
+
 impl Transcript {
     /// The turns, found from the messages: each prompt the user typed starts one.
     pub fn turns(&self) -> Vec<Turn> {
@@ -421,10 +450,70 @@ impl Transcript {
         self.moved();
     }
 
-    /// Drops the messages seen live that no entry stored: a resume from past zero brings the
-    /// stored form of what streamed before the link fell.
-    pub(crate) fn keep_stored(&mut self) {
-        self.messages.retain(|message| message.entry.is_some());
+    /// Its stream was lost: drops the messages seen live that no entry stored, which the replay
+    /// brings. Only the reply being written stays, as far as it came, until its end does.
+    pub(crate) fn lose_stream(&mut self) {
+        let writes = self.messages.last().is_some_and(Message::writes);
+        let mut stored = self.messages.iter().rev();
+        let before = stored.find_map(|message| message.entry.clone());
+        self.cut = before.filter(|_| writes);
+        let kept = self.cut.is_some();
+        self.messages
+            .retain(|message| message.entry.is_some() || (kept && message.writes()));
+        self.moved();
+    }
+
+    /// Lets the reply cut short go once what is stored after the message before it holds the
+    /// whole of it, or once all is in (`ends`) and that message is not.
+    pub(crate) fn rejoin(&mut self, ends: bool) {
+        let Some(before) = &self.cut else {
+            return;
+        };
+        let mut after = self.messages.iter();
+        let whole = match after.any(|message| message.entry.as_ref() == Some(before)) {
+            true => after.any(|message| message.entry.is_some() && message.replies()),
+            false => ends,
+        };
+        if whole {
+            self.forget_cut();
+        }
+    }
+
+    /// Drops the reply cut short, whose turn is over.
+    pub(crate) fn forget_cut(&mut self) {
+        if self.cut.take().is_some() {
+            self.messages.retain(|message| !message.writes());
+            self.moved();
+        }
+    }
+
+    /// Hides the stored messages off the leaf's branch, and shows those hidden before that are on
+    /// it again. Their calls stay: a file one wrote is still written, and branches may share ids.
+    pub(crate) fn keep_branch(&mut self, entries: &Entries) {
+        let branch = entries.branch();
+        let off = |message: &Message| {
+            let entry = message.entry.as_ref();
+            entry.is_some_and(|entry| branch.as_ref().is_some_and(|b| !b.contains(entry)))
+        };
+        let live = self
+            .messages
+            .extract_if(.., |message| message.entry.is_none());
+        let live: Vec<Message> = live.collect();
+        let mut all = mem::take(&mut self.left);
+        if !all.is_empty() {
+            all.append(&mut self.messages);
+            let order = entries.order();
+            all.sort_by_key(|message| {
+                message
+                    .entry
+                    .as_ref()
+                    .and_then(|entry| order.get(entry).copied())
+            });
+            self.messages = all;
+        }
+        let left = self.messages.extract_if(.., |message| off(message));
+        self.left = left.collect();
+        self.messages.extend(live);
         self.moved();
     }
 
@@ -435,13 +524,7 @@ impl Transcript {
             let Body::Message(body) = &message.body else {
                 return None;
             };
-            let AgentMessage::User { content, .. } = body.as_ref() else {
-                return None;
-            };
-            let said = match content {
-                UserContent::Text(said) => said.starts_with(text),
-                UserContent::Blocks(blocks) => join_text(blocks, "").starts_with(text),
-            };
+            let said = words_of(body)?.starts_with(text);
             message.entry.as_ref().filter(|_| said)
         })
     }
@@ -645,6 +728,8 @@ impl Transcript {
         if matches!(message, AgentMessage::ToolResult { .. }) {
             return;
         }
+        // The host died with the reply cut short: nothing else would end it.
+        self.forget_cut();
         self.streamed = 0;
         self.messages.push(Message {
             entry: None,
@@ -657,6 +742,10 @@ impl Transcript {
     }
 
     fn grow(&mut self, event: &AssistantMessageEvent, at: Millis) {
+        // Words of it were missed, so the next ones would join the wrong place.
+        if self.cut.is_some() {
+            return;
+        }
         let Some(Message {
             done: None,
             body: Body::Message(message),
@@ -752,6 +841,7 @@ impl Transcript {
             self.since.add(&message);
             last.body = Body::Message(Box::new(message));
             last.done = Some(at);
+            self.cut = None;
         }
     }
 
@@ -896,6 +986,9 @@ impl Transcript {
                 .ok()
                 .map(|trail| Fact::Child(Box::new(trail), at));
         }
+        if kind == RecapRecord::TYPE {
+            return Recap::stored(data, at).map(|recap| Fact::Recap(Box::new(recap)));
+        }
         if kind != "permission" {
             return None;
         }
@@ -970,6 +1063,9 @@ impl Transcript {
             .into_iter()
             .filter_map(|entry| self.absorb(entry, false))
             .collect();
+        let writing = old.messages.last().filter(|_| old.cut.is_some());
+        self.messages.extend(writing.cloned());
+        self.cut = old.cut;
         let seen: BTreeMap<&EntryId, &Message> = old
             .messages
             .iter()

@@ -767,6 +767,47 @@ fn a_settings_read_never_waits_on_a_provider() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn daemon_login_paste_writes_store() -> TestResult {
+    let dir = Scratch::new("yi-login-socket")?;
+    let home = dir.home()?;
+    let (daemon, socket) = spawn_daemon_in(&dir, &home)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i1", "initialize", json!({"protocolVersion": 2}))?;
+
+    let key = "exa-socket-paste-key";
+    let answer = client.request("l1", "_yi/login", json!({"id": "exa", "key": key}))?;
+    let rows = answer["result"]["rows"]
+        .as_array()
+        .ok_or("login returned no rows")?;
+    let row = rows
+        .iter()
+        .find(|row| row["kind"] == "provider" && row["id"] == "exa")
+        .ok_or("no exa row")?;
+    assert_eq!(row["source"], "login store");
+    assert!(
+        !answer.to_string().contains(key),
+        "login answer exposed the key"
+    );
+    let path = home.join(".yi/providers/tokens/exa.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(saved["kind"], "key");
+    assert_eq!(saved["access"], key);
+
+    for (id, params, why) in [
+        ("l2", json!({"key": key}), "a login names id"),
+        ("l3", json!({"id": "exa"}), "a login names key"),
+    ] {
+        let refused = client.request(id, "_yi/login", params)?;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        assert_eq!(refused["error"]["message"], why, "{refused}");
+    }
+    let unchanged: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(unchanged["access"], key);
+    Ok(())
+}
+
 /// Saves sent in a burst land in the order they were sent, so the file holds the newest press.
 #[test]
 fn saved_defaults_land_in_the_order_they_were_sent() -> TestResult {
@@ -1315,6 +1356,27 @@ fn the_daemon_delivers_the_workdir_the_worker_named_at_attach() -> TestResult {
             .as_str()
             .is_some_and(|cwd| cwd.contains(".yi/lanes/")),
         "the client is told the lane, not the launch root: {workdir}"
+    );
+    let named = |frames: &[Value]| {
+        let told = frames.iter().map(|frame| &frame["params"]["update"]);
+        let mut told = told.filter(|update| update["sessionUpdate"] == "_yi/workdir");
+        told.next().map(|update| update["cwd"].clone())
+    };
+    let session = frames
+        .iter()
+        .find_map(|frame| frame["params"]["sessionId"].as_str())
+        .ok_or("no session")?;
+    let mut phone = DaemonClient::connect(&socket)?;
+    phone.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let frames = phone.request_with_notifications(
+        "2",
+        "session/resume",
+        json!({"sessionId": session, "cwd": root.display().to_string(), "replayFrom": {"type": "start"}}),
+    )?;
+    assert_eq!(
+        named(&frames),
+        Some(workdir["cwd"].clone()),
+        "a second app is told the same"
     );
     let _ = daemon.kill();
     Ok(())

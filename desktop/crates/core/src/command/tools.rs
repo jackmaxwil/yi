@@ -37,8 +37,6 @@ pub mod debug {
 pub mod changes {
     use crate::ids::CommandId;
 
-    /// Merges the shown Yi checkout's branch into its base, in the project's own folder.
-    pub const MERGE: CommandId = CommandId("changes.merge");
     /// Lists the next page of the folder's commits.
     pub const COMMITS_MORE: CommandId = CommandId("changes.commits-more");
     /// Reads the patch of the commit the run's text names.
@@ -359,5 +357,5 @@ pub mod design {
         }
     }
 }
-/// The `machines` source's own asks, the Remote desktop pane's buttons, and the recorded screen.
+/// The Remote desktop pane's buttons, and the recorded screen its scenes draw.
 pub mod remote;

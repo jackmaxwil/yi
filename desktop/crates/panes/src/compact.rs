@@ -8,7 +8,7 @@ use rune::{
 
 use yd_core::command::table::Run;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, WindowId};
+use yd_core::ids::{PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -17,7 +17,8 @@ use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::{X, icon_of};
-use yd_ui::grid_view::view::narrow::{self, One, Screen};
+use yd_ui::grid_view::picker;
+use yd_ui::grid_view::view::narrow::{self, From, One, Screen};
 use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
 use yd_ui::kit::icons::{DOWN, SEARCH, glyph};
 use yd_ui::kit::status::thread_dot;
@@ -25,10 +26,12 @@ use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
+use yd_ui::states::status::{Status, Words, body};
 use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
 use yd_ui::theme::scale::{LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, soft_edges, zoom};
 use yd_ui::win::{Hub, Win, dispatch};
 
+use crate::copy::empty::{SERVER, said};
 use crate::{has, thread_list};
 
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
@@ -131,6 +134,11 @@ impl Look<'_> {
 /// Shows the panel of `kind`, which fills the window. With no
 /// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    if kind == PaneKind::Chat {
+        returned(win);
+    } else {
+        leaving(win);
+    }
     // New chat is drawn over the narrow view: a panel pressed there leaves it to be seen.
     if kind != PaneKind::Chat {
         shown::leave(win);
@@ -168,7 +176,40 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     }
 }
 
+/// The session whose chat `window` draws, none under All, the list or another panel.
+fn read(hub: &Hub, window: WindowId) -> Option<ThreadId> {
+    narrow::of(hub, window).filter(|one| one.screen == Screen::Pane)?;
+    let front = hub.model.grid.kind(hub.model.grid.fills(window)?);
+    let shown = shown::thread(hub, window).map(|thread| thread.id.clone());
+    shown.filter(|_| front == Some(PaneKind::Chat))
+}
+
+/// Keeps which session's chat goes off the screen, if one does.
+fn leaving(win: &mut Win) {
+    let left = (win.hub.try_borrow().ok()).and_then(|hub| read(&hub, win.window));
+    if left.is_some() {
+        narrow::change(win, |one| one.left = left);
+    }
+}
+
+/// The chat comes back: drawn from nothing it would open on its newest line, so it is put where
+/// its reader left it, unless another session's took its place meanwhile.
+fn returned(win: &mut Win) {
+    let mut left = None;
+    narrow::change(win, |one| left = one.left.take());
+    let Some((hub, left)) = win.hub.try_borrow().ok().zip(left) else {
+        return;
+    };
+    let same = shown::thread(&hub, win.window).is_some_and(|thread| thread.id == left);
+    if same && read(&hub, win.window).is_none() {
+        crate::chat::pane::rewind(&hub);
+    }
+}
+
 fn screen(win: &mut Win, to: Screen) {
+    if to == Screen::All {
+        leaving(win);
+    }
     narrow::change(win, |one| {
         // The list is drawn again from nothing: its first layout puts it where it was.
         if to == Screen::Threads && one.screen != Screen::Threads {
@@ -178,10 +219,10 @@ fn screen(win: &mut Win, to: Screen) {
     });
 }
 
-/// A panel picked from All, which is then its back.
-fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+/// Fills the window with the panel of `kind`, whose back is what it was opened `from`.
+pub(crate) fn open(win: &mut Win, tx: &mut Tx, kind: PaneKind, from: From) {
     go(win, tx, kind);
-    narrow::change(win, |one| one.from_all = true);
+    narrow::change(win, |one| one.from = from);
 }
 
 /// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
@@ -191,8 +232,7 @@ pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
 
 /// A bar tab: a top level, with no back.
 fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    go(win, tx, kind);
-    narrow::change(win, |one| one.from_all = false);
+    open(win, tx, kind, From::Bar);
 }
 
 /// Where a screen's back goes: its fixed parent, as an iPhone's does, never where the reader
@@ -203,7 +243,7 @@ enum Up {
     List,
     /// A panel opened from All.
     All,
-    /// A child agent's conversation: its parent's chat.
+    /// A child agent's conversation: its parent's chat. An answer's trace: the chat it is in.
     Chat,
     /// An open Settings group: its list.
     Group,
@@ -220,8 +260,11 @@ fn parent(hub: &Hub, window: WindowId) -> Option<Up> {
     match grid.kind(pane)? {
         PaneKind::Chat if of_child(hub, pane) => Some(Up::Chat),
         PaneKind::Chat => Some(Up::List),
-        _ if one.from_all => Some(Up::All),
-        _ => None,
+        _ => match one.from {
+            From::Bar => None,
+            From::All => Some(Up::All),
+            From::Chat => Some(Up::Chat),
+        },
     }
 }
 
@@ -541,6 +584,12 @@ fn switcher(look: &Look<'_>) -> Option<El> {
 /// The line of a tile whose panel only the Mac app fills, while it does not.
 pub const MAC_APP: &str = "Open Yi on your Mac";
 
+/// Such a panel opened all the same: its own body would wait for ever for what nothing sends.
+const ELSEWHERE: Words = Words {
+    empty: said(MAC_APP, "The Mac app fills this panel.", None),
+    ..SERVER
+};
+
 /// A panel: its name, one live line, and a dot while it is news.
 fn tile(look: &Look<'_>, kind: PaneKind) -> El {
     let tokens = look.tokens;
@@ -595,7 +644,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
+        .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, kind, From::All))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -623,6 +672,8 @@ fn all(look: &Look<'_>, note: Option<El>) -> El {
     // Panels with something in them first, then the empty ones, then the Mac app's.
     let far = look.hub.model.wire.served.is_some();
     let mut kinds = PaneKind::ALL.to_vec();
+    // A kind no command shows, Remote desktop, is no tile either.
+    kinds.retain(|kind| picker::show(*kind).is_some());
     kinds.sort_by_key(|kind| match has::shows(look.hub, look.window, *kind) {
         true => 0,
         false if has::lacks(look.hub, *kind).is_none() || !far => 1,
@@ -856,8 +907,23 @@ pub fn shell(
             .child(list)
             .child(foot(&look, under, typing));
     }
+    // A page is told its size before one opens, so Web draws itself, with a page or without.
+    let waits = |kind| {
+        kind != PaneKind::Web
+            && has::lacks(hub, kind).is_some()
+            && !has::shows(hub, win.window, kind)
+    };
     // Incident: the note pinned over All clipped the first tiles as the list scrolled under it.
-    let (body, note) = match (look.kept.screen, pane) {
+    let (filled, note) = match (look.kept.screen, pane) {
+        (Screen::Pane, Some((pane, kind))) if waits(kind) => {
+            let pane = PaneCx {
+                hub,
+                pane,
+                focused: true,
+                edits: None,
+            };
+            (body(&pane, kind, &Status::Empty, &ELSEWHERE), note)
+        }
         (Screen::Pane, Some((pane, kind))) => (bare(win, hub, cx, pane, kind), note),
         _ => (all(&look, note), None),
     };
@@ -890,6 +956,6 @@ pub fn shell(
     .child(top(&look).children(host))
     .children(switcher(&look))
     .children(note)
-    .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+    .child(col().w_full().grow(1.0).min_h(0.0).child(filled))
     .child(foot(&look, under, typing))
 }

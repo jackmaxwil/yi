@@ -4,60 +4,10 @@ use std::sync::Arc;
 use yi_types::message::{AgentMessage, Attribution, Content, StopReason};
 use yi_types::subagent::{ChildExit, FailClass};
 
-use super::{INTERRUPTED, Standing, Step, SubagentHost, preview};
+use super::ending::{exit_of, failed};
+use super::{Standing, Step, SubagentHost, preview};
 use crate::family::Cause;
 use crate::session::AgentSession;
-
-/// How a settled run ended, read off its last assistant message.
-pub(super) fn exit_of(session: &AgentSession) -> (ChildExit, Option<String>) {
-    if session
-        .kernel_service()
-        .is_some_and(|kernel| kernel.take_death())
-    {
-        let class = FailClass::KernelDeath;
-        return (
-            ChildExit::Failed { class },
-            Some("its kernel died under a cell".to_owned()),
-        );
-    }
-    let messages = session.messages();
-    let last = messages.iter().rev().find_map(|message| match message {
-        AgentMessage::Assistant {
-            stop_reason,
-            error_message,
-            ..
-        } => Some((stop_reason, error_message)),
-        _ => None,
-    });
-    let out_of_clock = session.deadline().is_some_and(|clock| clock.winding_down());
-    match last {
-        Some((StopReason::Error, message)) => (
-            ChildExit::Failed {
-                class: FailClass::Provider,
-            },
-            Some(
-                message
-                    .clone()
-                    .unwrap_or_else(|| "child run ended with an error".to_owned()),
-            ),
-        ),
-        Some((StopReason::Aborted, _)) => (ChildExit::Interrupted, Some(INTERRUPTED.to_owned())),
-        Some((StopReason::ToolUse, _)) if session.cancelled() => {
-            (ChildExit::Interrupted, Some("cancelled".to_owned()))
-        }
-        Some((StopReason::ToolUse, _)) if out_of_clock => (
-            ChildExit::Failed {
-                class: FailClass::Deadline,
-            },
-            Some("the deadline ended the run before its task did".to_owned()),
-        ),
-        _ => (ChildExit::Completed, None),
-    }
-}
-
-fn failed(class: FailClass, error: impl std::fmt::Display) -> (ChildExit, Option<String>) {
-    (ChildExit::Failed { class }, Some(error.to_string()))
-}
 
 pub(crate) fn schema_answer(messages: &[AgentMessage]) -> Option<&[AgentMessage]> {
     let start = messages.iter().rposition(|message| {
@@ -290,7 +240,6 @@ impl SubagentHost {
         {
             record.concluding = false;
             record.concluded_runs = session.runs().1;
-            let billed = std::mem::replace(&mut record.attributed, messages.len());
             if record.step(Step::Exit(exit, error.clone())) {
                 let service = matches!(record.standing, Standing::Service(_));
                 let (replied, cause) = (record.replied, Cause::ended(exit));
@@ -301,29 +250,20 @@ impl SubagentHost {
                 let journal = !(service && last == ChildExit::Completed);
                 record.rows.end_journaled = journal;
                 let ending = record.ended(child_id, last);
+                let next = record.next_call();
                 let epoch = children.touch(child_id, cause);
-                ended = Some((replied, service, billed, epoch, trail, last, ending));
+                ended = Some((replied, service, epoch, trail, last, ending, next));
             }
         }
-        let Some((replied, service, billed, epoch, trail, last, ending)) = ended else {
+        let Some((replied, service, epoch, trail, last, ending, next)) = ended else {
             return;
         };
+        let (said, cause) = (ending.answer_preview.clone(), ending.error.clone());
         let briefed = ending.report.as_ref();
         let briefed = briefed.map(|report| super::report::render(report, session_name));
         let briefed = briefed.map_or_else(String::new, |lines| format!("{lines}\n"));
         if !(service && last == ChildExit::Completed) {
             self.trail_ended(trail.as_ref(), ending);
-        }
-        if exit == ChildExit::Completed {
-            for message in messages.get(billed..).unwrap_or_default() {
-                if let AgentMessage::Assistant {
-                    stop_reason, usage, ..
-                } = message
-                    && !matches!(stop_reason, StopReason::Error | StopReason::Aborted)
-                {
-                    (self.options.attribute)(usage);
-                }
-            }
         }
         let steered = exit == ChildExit::Completed
             && self.chase_open_requests(session_name, session, &messages);
@@ -345,8 +285,9 @@ impl SubagentHost {
         if taken {
             return;
         }
-        let verb = crate::family::read_exit(Some(exit)).verb;
-        let notice = match exit {
+        // The record's ending, which holds a verdict the child sent before its run stopped.
+        let verb = crate::family::read_exit(Some(last)).verb;
+        let notice = match last {
             // An idle service has not ended: it waits on its inbox and there is nothing to reap.
             ChildExit::Completed if service => return,
             ChildExit::Completed => {
@@ -367,12 +308,17 @@ impl SubagentHost {
                     )
                 )
             }
-            ChildExit::Failed { .. } => format!(
-                "[subagent {session_name} ({child_id}) {verb}]\n{}\n{}",
-                error.unwrap_or_default(),
-                briefed.trim_end()
-            ),
-            _ => format!("[subagent {session_name} ({child_id}) {verb}]"),
+            _ => {
+                let cause = cause.filter(|cause| cause != super::INTERRUPTED);
+                let said = said.map(|said| format!("Last text: {said}"));
+                let head = format!("[subagent {session_name} ({child_id}) {verb}]");
+                let rows = [Some(head), cause, said, Some(briefed), next];
+                let rows: Vec<String> = rows.into_iter().flatten().collect();
+                let rows = rows.iter().map(|row| row.trim_end());
+                rows.filter(|row| !row.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
         };
         let (host, key) = (Arc::downgrade(self), child_id.to_owned());
         let news = Arc::new(move || host.upgrade().is_some_and(|host| host.unseen(&key, epoch)));

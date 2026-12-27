@@ -25,11 +25,15 @@ PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-
 PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
 PRO += ["narrow-work-trail", "narrow-work-trail-thinking"]
 PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
+PRO += ["narrow-again", "narrow-menu", "narrow-spec-missing", "narrow-plan-needs-you", "narrow-plan-groups"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 # An iPad's window a point under the grid's floor, and at its full width.
-# The owner's iPhone 17 Pro, where the composer's row ran out of room.
-SIZES |= {"shell/narrow-composer": "402x874"}
+# The owner's iPhone 17 Pro, where the composer's row ran out of room, and a file changed under words.
+SIZES |= {"shell/narrow-composer": "402x874", "code/changed-under-phone": "402x874"}
+SIZES |= {"code/settle-phone": "402x874", "code/settled-phone": "402x874"}
+SIZES |= {f"code/{name}-phone": "402x874" for name in ["timeline", "timeline-change", "timeline-renamed", "who-wrote"]}
+SIZES |= {f"search/{name}-phone": "402x874" for name in ("chosen", "replaced")}
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 
 

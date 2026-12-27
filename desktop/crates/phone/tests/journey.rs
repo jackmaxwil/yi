@@ -8,19 +8,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rune::credentials::Credentials;
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
-use yd_core::command::table::{Route, Run as Ran};
+use yd_core::address::uri::Address;
+use yd_core::command::by_kind::MESSAGE_FORK;
+use yd_core::command::table::{Route, Run as Ran, Target};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::reduce::drafts::{Draft, DraftId};
+use yd_core::reduce::past::Past;
+use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
-use yd_core::reduce::step::commands::{ALLOW, NEW};
+use yd_core::reduce::step::commands::{ALLOW, NEW, STEER, message_address};
 use yd_core::reduce::threads::Run;
+use yd_core::settings::schema::SettingValue;
 use yd_core::wire::event::Down;
 use yd_panes::thread_list;
+use yd_ui::grid_view::view::open_file;
 use yd_ui::win::{Win, dispatch};
 use yi_phone::hosts::{self, Screen, State};
 use yi_phone::root::{init, poll, view};
@@ -52,10 +59,11 @@ fn yi() -> PathBuf {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "the journey is the shipped yi binary; it is started nowhere else in this crate"
+    reason = "the journey is the shipped yi binary, and git in its project; neither is started \
+              anywhere else in this crate"
 )]
-fn command(home: &Path) -> Command {
-    let mut command = Command::new(yi());
+fn started(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
     command.env("HOME", home);
     // A busy machine refuses a session by its live load; the journey is not about admission.
     command.env(yi_types::HOST_SAMPLE_VAR, "cpus=8 load=200");
@@ -63,6 +71,10 @@ fn command(home: &Path) -> Command {
         command.env_remove(key);
     }
     command
+}
+
+fn command(home: &Path) -> Command {
+    started(&yi(), home)
 }
 
 fn run(home: &Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
@@ -154,7 +166,7 @@ impl Host {
 
     /// A fresh code, as the host shows it. A code works once, so each pairing asks again.
     fn code(&self) -> Result<String, Box<dyn Error>> {
-        let shown = self.daemon(&["pair"])?;
+        let shown = self.daemon(&["pair", "code"])?;
         let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
         Ok(code.to_owned())
     }
@@ -270,6 +282,25 @@ impl Hop {
     }
 }
 
+/// The file of the project a journey types into.
+const FILE: &str = "limit.rs";
+
+fn id(model: &Model) -> Option<DraftId> {
+    let thread = model.wire.threads.values().next()?;
+    Some(DraftId {
+        thread: thread.id.clone(),
+        path: format!("{}/{FILE}", thread.cwd),
+    })
+}
+
+fn draft(model: &Model) -> Option<&Draft> {
+    model.wire.drafts.get(&id(model)?)
+}
+
+fn past(model: &Model) -> Option<&Past> {
+    Some(&model.wire.pasts.get(&id(model)?)?.past)
+}
+
 struct Phone {
     runtime: Runtime<Win>,
 }
@@ -290,7 +321,19 @@ impl Phone {
                 Arc::new(|| {}),
             );
         });
+        // No face can answer here, so the lock is off, as a person may set it.
+        runtime.update(|win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                let mut rows = hub.model.settings.rows.iter_mut();
+                if let Some(lock) = rows.find(|row| row.key.as_str() == "phone.lock") {
+                    lock.value = Some(SettingValue::Flag(false));
+                }
+            }
+        });
         let mut phone = Self { runtime };
+        phone.frame();
+        // The face check the app opens on, passed.
+        phone.runtime.resolve_user_presence(Ok(())).ok();
         phone.frame();
         phone
     }
@@ -298,6 +341,13 @@ impl Phone {
     fn frame(&mut self) {
         self.runtime.update(|_, _| {});
         self.runtime.frame(1.0 / 60.0);
+    }
+
+    /// A second of frames: what a press or an answer set moving has come to rest.
+    fn settled(&mut self) {
+        for _ in 0..60 {
+            self.frame();
+        }
     }
 
     fn hosts(&self) -> Result<&State, &'static str> {
@@ -333,12 +383,21 @@ impl Phone {
     }
 
     fn press(&mut self, end: &str) -> Check {
+        self.settled();
         let [x, y, w, h] = self.rect(end)?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         self.runtime.pointer_down(x, y);
         self.runtime.pointer_up(x, y);
         self.frame();
         Ok(())
+    }
+
+    /// Lets what just appeared move into its place: until then a press lands where it was.
+    fn rests(&mut self) {
+        for _ in 0..60 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn typed(&mut self, field: &str, words: &str) -> Check {
@@ -390,17 +449,98 @@ impl Phone {
         let place = thread_list::thing(Kind::Place, project).ok_or("no place")?;
         let new = Ran::new(NEW).on(place);
         dispatch(&mut self.runtime.state, Msg::Command(Route::Wire, new));
-        self.until("the session is listed", |_, model| {
-            !model.wire.threads.is_empty()
-        })?;
-        self.press(".sidebar-row")?;
+        self.session_opened()?;
         self.sent()?;
         self.ended()
     }
 
+    /// The host's one session, opened from the thread list.
+    fn session_opened(&mut self) -> Check {
+        self.until("the session is listed", |_, model| {
+            !model.wire.threads.is_empty()
+        })?;
+        self.listed()
+    }
+
+    /// Until the session is at rest and the person's stored messages in it are `asked`.
+    fn holds(&mut self, asked: &[&str]) -> Check {
+        self.until(&format!("the session holds {asked:?}"), |_, model| {
+            let rest = |thread: &yd_core::reduce::threads::Thread| {
+                !model.wire.busy(&thread.id) && matches!(thread.state, Run::Idle { .. })
+            };
+            let held = said(model).into_iter().filter(|(user, _)| *user);
+            let held: Vec<String> = held.map(|(_, words)| words).collect();
+            model.wire.threads.values().all(rest) && held == asked
+        })
+    }
+
+    /// The words of the element whose key ends so.
+    fn reads(&self, end: &str) -> Result<String, Box<dyn Error>> {
+        let shown = self.runtime.elements();
+        let mut found = shown.iter().filter(|e| !e.exiting);
+        let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
+        let found = found.ok_or_else(|| format!("nothing keyed …{end}"))?;
+        Ok(found.text.as_deref().unwrap_or_default().to_owned())
+    }
+
+    /// Opens [`FILE`] of the shown session, as a tap on its name does.
+    fn opened(&mut self) -> Check {
+        let file = format!("yi://file/{FILE}").parse()?;
+        self.runtime.update(move |win, tx| open_file(win, tx, file));
+        self.until("the file may be typed into", |_, model| {
+            draft(model).is_some_and(Draft::writable)
+        })
+    }
+
+    /// Opens [`FILE`]'s timeline and, in it, its newest change, which `title` names.
+    fn change(&mut self, title: &str) -> Check {
+        self.press(".timeline")?;
+        self.until("the change is read", |_, model| {
+            past(model).is_some_and(|past| past.patch().is_some_and(|patch| patch.is_ok()))
+        })?;
+        let row = past(&self.runtime.state.hub.try_borrow()?.model)
+            .and_then(|past| past.rows().first().cloned());
+        let row = row.ok_or("no change listed")?;
+        assert_eq!(row.title, title);
+        self.press(&format!(".past.row.{}", row.id))
+    }
+
+    /// Goes back, from a session or New chat, until the thread list's `end` is shown.
+    fn back_to(&mut self, end: &str) -> Check {
+        for _ in 0..240 {
+            if self.rect(end).is_ok() {
+                return Ok(());
+            }
+            for back in ["narrow.back", "phone.back"] {
+                if self.rect(back).is_ok() {
+                    self.press(back)?;
+                }
+            }
+            self.frame();
+        }
+        Err(format!("no way back to …{end}").into())
+    }
+
+    fn listed(&mut self) -> Check {
+        self.back_to(".sidebar-row")?;
+        self.press(".sidebar-row")
+    }
+
     fn sent(&mut self) -> Check {
-        self.typed(".composer.input", PROMPT)?;
+        self.says(PROMPT)
+    }
+
+    fn says(&mut self, words: &str) -> Check {
+        self.typed(".composer.input", words)?;
         self.press(".composer.send")
+    }
+
+    /// What a press on the button whose key ends so puts on the clipboard.
+    fn copies(&mut self, end: &str) -> Result<String, Box<dyn Error>> {
+        let clipboard = rune::clipboard::memory();
+        self.runtime.use_clipboard(&clipboard);
+        self.press(end)?;
+        Ok(clipboard.text().ok_or("an empty clipboard")?.to_string())
     }
 
     fn waits(&mut self) -> Check {
@@ -506,7 +646,7 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
     let me = clients.keys().next().ok_or("nothing is paired")?;
     assert!(me.starts_with("phone-"), "the phone paired as {me}");
     host.daemon(&["unpair", me])?;
-    phone.press("phone.back")?;
+    phone.back_to("phone.hosts.open")?;
     phone.press("phone.hosts.open")?;
     phone.press(&format!("phone.hosts.row.{name}"))?;
     let refused = format!(
@@ -516,7 +656,8 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
         matches!(&model.wire.link, Link::Down { why: Down::Closed(said), .. } if *said == refused)
     })?;
     // The host's words name a laptop's command; under them the phone says what it can do.
-    phone.press("phone.hosts.open")?;
+    phone.press("phone.hosts.back")?;
+    phone.settled();
     phone.rect(&format!("phone.hosts.again.{name}"))?;
     Ok(())
 }
@@ -550,5 +691,575 @@ fn a_cut_while_a_turn_waits_brings_its_ask_back_and_allow_still_ends_it_twenty_t
         phone.allowed()?;
         assert_eq!(host.user_messages()?, round + 1, "after cut {round}");
     }
+    Ok(())
+}
+
+/// Each stored message of the one session: whether the person said it, and its words.
+fn said(model: &Model) -> Vec<(bool, String)> {
+    let threads = model.wire.threads.values().next();
+    let messages = threads.into_iter().flat_map(|t| &t.transcript.messages);
+    let read = messages.map(|message| match message.said() {
+        Some(said) if message.entry.is_some() => {
+            let blocks = said.blocks.into_iter();
+            let words = blocks.filter_map(|block| match block {
+                yd_core::reduce::said::Block::Text(words) => Some(words),
+                _ => None,
+            });
+            (said.user, words.collect::<Vec<_>>().join("\n\n"))
+        }
+        _ => (false, String::new()),
+    });
+    read.collect()
+}
+
+/// Not all ASCII, over two lines, with Markdown the bubble draws and a copy keeps.
+const TYPED: &str = "Fasse `über.rs` zusammen 🙂\nund zwar **kurz**";
+
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_copies_what_was_said_to_a_real_host() -> Check {
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.says(TYPED)?;
+    phone.until("the second prompt is stored", |_, model| {
+        said(model)
+            .iter()
+            .any(|(user, words)| *user && words == TYPED)
+    })?;
+    phone.ended()?;
+    let all = said(&phone.runtime.state.hub.try_borrow()?.model);
+    let at = |of: bool| {
+        all.iter()
+            .rposition(|(user, words)| *user == of && !words.is_empty())
+    };
+    let (prompt, answer) = (at(true).ok_or("no prompt")?, at(false).ok_or("no answer")?);
+    assert_eq!(phone.copies(&format!(".message.{prompt}.copy"))?, TYPED);
+    phone.rect(&format!(".message.{prompt}.copied"))?;
+    let copied = phone.copies(&format!(".message.{answer}.copy"))?;
+    assert_eq!(
+        Some(copied.as_str()),
+        all.get(answer).map(|(_, words)| words.as_str())
+    );
+    Ok(())
+}
+
+/// Two phones on one session: one edits a message while the other goes on with the chat.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn an_edited_message_takes_the_place_of_the_old_one_on_both_phones() -> Check {
+    let host = Host::start()?;
+    let mut one = Phone::first_run(&host.home.with_file_name("phone"));
+    one.pair(&host.relay, &host.code()?)?;
+    one.joined()?;
+    one.prompted_once(&host.project())?;
+    one.says(TYPED)?;
+    one.holds(&[PROMPT, TYPED])?;
+    let mut two = Phone::first_run(&host.home.with_file_name("second"));
+    two.pair(&host.relay, &host.code()?)?;
+    two.joined()?;
+    two.session_opened()?;
+    two.holds(&[PROMPT, TYPED])?;
+
+    let at = |phone: &Phone, words: &str| -> Result<usize, Box<dyn Error>> {
+        let all = said(&phone.runtime.state.hub.try_borrow()?.model);
+        let at = all.iter().position(|(user, of)| *user && of == words);
+        Ok(at.ok_or_else(|| format!("no {words:?} in {all:?}"))?)
+    };
+    let edit = at(&one, TYPED)?;
+    one.press(&format!(".message.{edit}.edit"))?;
+    one.settled();
+    assert_eq!(one.reads(".composer.input")?, TYPED, "as it was written");
+    one.runtime
+        .key(KeyEvent::from(Key::Text(" und länger".into())));
+    one.frame();
+    two.says("weiter")?;
+    two.holds(&[PROMPT, TYPED, "weiter"])?;
+    one.holds(&[PROMPT, TYPED, "weiter"])?;
+
+    let left = {
+        let hub = one.runtime.state.hub.try_borrow()?;
+        let threads = hub.model.wire.threads.values().next();
+        let messages = &threads.ok_or("no session")?.transcript.messages;
+        let left = messages.get(at(&one, "weiter")?);
+        left.and_then(|message| message.entry.clone())
+            .ok_or("not stored")?
+    };
+
+    // The chat went on under the edit: the first Send says so, and the next one means it.
+    one.press(".composer.send")?;
+    one.settled();
+    let told = one.reads(".composer.unattached")?;
+    assert!(told.contains("went on while you edited"), "{told}");
+    let new = format!("{TYPED} und länger");
+    assert_eq!(one.reads(".composer.input")?, new, "the words stay");
+    one.press(".composer.send")?;
+    one.holds(&[PROMPT, &new])?;
+    two.holds(&[PROMPT, &new])?;
+    assert_eq!(one.reads(".composer.input")?, "", "the box is empty again");
+    assert_eq!(host.user_messages()?, 4, "nothing stored was deleted");
+
+    // The branch gone back past is still in the session tree, and a tap goes back to it.
+    one.says("/tree")?;
+    one.settled();
+    one.press(&format!(".tree.row.{left}"))?;
+    one.holds(&[PROMPT, TYPED])?;
+    two.holds(&[PROMPT, TYPED])?;
+    assert_eq!(
+        one.reads(".composer.input")?,
+        "weiter",
+        "what was asked there"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_fork_from_a_message_opens_on_the_phone_with_what_was_said_before_it() -> Check {
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.says(TYPED)?;
+    phone.holds(&[PROMPT, TYPED])?;
+    let to = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
+        let asked = said(&hub.model)
+            .iter()
+            .position(|(_, words)| words == TYPED);
+        let message = asked.and_then(|at| thread.transcript.messages.get(at));
+        let entry = message.and_then(|message| message.entry.as_ref());
+        message_address(&thread.id, entry.ok_or("not stored")?)?
+    };
+    phone.runtime.update(|win: &mut Win, tx| {
+        yd_panes::chat::pane::carry(win, tx, MESSAGE_FORK, &Target::Thing(to.clone()));
+    });
+    phone.until("the fork shows", |win, model| {
+        let of = |thread: &yd_core::reduce::threads::Thread| {
+            let asked = thread.transcript.messages.iter();
+            thread.forked_from.is_some()
+                && win.hub.try_borrow().is_ok_and(|hub| {
+                    yd_ui::shown::thread(&hub, win.window).is_some_and(|now| now.id == thread.id)
+                })
+                && asked.filter(|message| message.opens_turn()).count() == 1
+        };
+        model.wire.threads.values().any(of)
+    })?;
+    phone.settled();
+    assert_eq!(phone.reads(".composer.input")?, TYPED);
+    Ok(())
+}
+
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn words_typed_while_a_real_turn_waits_join_it_unless_they_are_taken_back() -> Check {
+    const BACK: &str = "lieber nicht 🙂";
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    host.hold_turns(1)?;
+    let mut other = Phone::first_run(&host.home.with_file_name("second"));
+    other.pair(&host.relay, &host.code()?)?;
+    other.joined()?;
+    other.session_opened()?;
+    phone.sent()?;
+    phone.waits()?;
+    phone.says(TYPED)?;
+    phone.says(BACK)?;
+    phone.press(".composer.queued.1.edit")?;
+    phone.until("the words are back in the box", |_, model| {
+        let mut waiting = model
+            .wire
+            .threads
+            .keys()
+            .flat_map(|id| model.wire.queued(id));
+        waiting.next() == Some(TYPED) && waiting.next().is_none()
+    })?;
+    phone.settled();
+    assert_eq!(phone.reads(".composer.input")?, BACK);
+    phone.allowed()?;
+    // The turn that was running read the first, and nothing sent the one taken back.
+    phone.holds(&[PROMPT, PROMPT, TYPED])?;
+    other.holds(&[PROMPT, PROMPT, TYPED])?;
+    let held = said(&phone.runtime.state.hub.try_borrow()?.model);
+    let last = held.iter().rposition(|(_, words)| words == PROMPT);
+    let joined = held.iter().skip(last.ok_or("no prompt")?);
+    let before = joined.take_while(|(_, words)| words != TYPED);
+    assert!(
+        before.clone().all(|(_, words)| !words.contains("done")),
+        "{held:?}"
+    );
+    assert_eq!(host.user_messages()?, 3);
+    Ok(())
+}
+
+/// Dies with Return pressed as a turn ends: the host takes the words and holds them unread.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn words_that_reach_a_real_host_just_after_the_turn_are_answered_once() -> Check {
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    // The turn is over on the host as the app, which has not heard, gives it the words.
+    let id = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        let id = hub.model.wire.threads.keys().next();
+        id.ok_or("no session")?.clone()
+    };
+    let to = Address::new(Kind::Thread, id.as_str())?;
+    let run = Ran {
+        text: Some(TYPED.to_owned()),
+        ..Ran::new(STEER).on(Target::Thing(to))
+    };
+    dispatch(&mut phone.runtime.state, Msg::Command(Route::Wire, run));
+    phone.holds(&[PROMPT, TYPED])?;
+    let last = said(&phone.runtime.state.hub.try_borrow()?.model).pop();
+    assert!(last.is_some_and(|(user, _)| !user), "it was answered");
+    assert_eq!(host.user_messages()?, 2);
+    Ok(())
+}
+
+/// Dies with words typed on one phone lost with it, hidden from the next one, or saved over a file
+/// that changed under them.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    std::fs::write(&file, "// 日本\nlet limit = 20;\n")?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    let typed = draft(&phone.runtime.state.hub.try_borrow()?.model)
+        .map(|draft| draft.text.clone())
+        .ok_or("no draft")?;
+    assert!(typed.contains("mine "));
+    drop(phone);
+
+    let mut next = Phone::first_run(&host.home.with_file_name("next"));
+    next.pair(&host.relay, &host.code()?)?;
+    next.joined()?;
+    next.until("the session is listed", |_, model| {
+        !model.wire.threads.is_empty()
+    })?;
+    next.listed()?;
+    next.opened()?;
+    next.until("the words are there", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.text == typed)
+    })?;
+    let theirs = "let limit = 25;\n";
+    std::fs::write(&file, theirs)?;
+    next.until("the changed file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_some())
+    })?;
+    next.press(".save")?;
+    next.rests();
+    assert_eq!(std::fs::read_to_string(&file)?, theirs, "never overwritten");
+    next.press(".keep")?;
+    next.until("the clash is settled", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_none())
+    })?;
+    next.press(".save")?;
+    next.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, typed);
+    Ok(())
+}
+
+/// Dies with a clash a phone cannot settle, the change nobody clashed over lost, or the settled
+/// text not what the host writes.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_clash_is_settled_on_a_phone_and_saved_by_the_host() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let was = "// 日本\n\n\n\nlet limit = 20;\n";
+    std::fs::write(&file, was)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    std::fs::write(&file, was.replace("//", "/// of").replace("20", "25"))?;
+    phone.until("the changed file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_some())
+    })?;
+    phone.rests();
+    phone.press(".compare")?;
+    let left = |model: &Model| {
+        let settling = draft(model)?.settling()?;
+        Some(settling.screen.as_ref()?.left())
+    };
+    phone.until("the clash is shown", |_, model| left(model) == Some(1))?;
+    phone.rests();
+    phone.press(".settle.both")?;
+    phone.until("the clash is settled", |_, model| left(model) == Some(0))?;
+    phone.rests();
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        "mine // 日本\n/// of 日本\n\n\n\nlet limit = 25;\n"
+    );
+    Ok(())
+}
+
+/// Dies with a phone's save missing from the file's timeline, a version that writes the file
+/// before Save does, or a file deleted on the computer that the phone cannot bring back.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_puts_an_older_version_back_and_brings_a_deleted_file_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let first = "// 日本\nlet limit = 20;\n";
+    std::fs::write(&file, first)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    let saved = |phone: &mut Phone| -> Check {
+        phone.press(".save")?;
+        phone.until("the save is told", |_, model| {
+            draft(model).is_some_and(|draft| !draft.dirty())
+        })
+    };
+    saved(&mut phone)?;
+    let mine = std::fs::read_to_string(&file)?;
+    assert!(mine.contains("mine "));
+
+    phone.change("Saved in an editor")?;
+    phone.press(".past.before")?;
+    phone.until("the first text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, mine, "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
+
+    std::fs::remove_file(&file)?;
+    phone.until("the deleted file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.read_only().is_some())
+    })?;
+    phone.change("Saved in an editor")?;
+    phone.press(".past.restore")?;
+    phone.until("its text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert!(!file.exists(), "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
+    Ok(())
+}
+
+/// Dies with a phone's save gone from the file's timeline once commits made on the computer renamed
+/// the file, or with those commits not saying what it was named before.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_file_renamed_on_the_computer_keeps_its_past_on_the_phone() -> Check {
+    let host = Host::start()?;
+    let project = PathBuf::from(host.project());
+    std::fs::write(
+        project.join(FILE),
+        "// 日本\nlet limit = 20;\nuse(limit);\n",
+    )?;
+    let commit = |words: &str| -> Check {
+        // Git's clock has whole seconds, and one second's changes have no order in it.
+        let second = || UNIX_EPOCH.elapsed().map(|now| now.as_secs());
+        let before = second()?;
+        while second()? == before {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"];
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-qm", words],
+        ] {
+            let mut git = started(Path::new("git"), &host.home);
+            let done = git.args(who).args(args).current_dir(&project).output()?;
+            if !done.status.success() {
+                return Err(String::from_utf8_lossy(&done.stderr).into_owned().into());
+            }
+        }
+        Ok(())
+    };
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    // After the session: one made in a repository works in a copy of its own.
+    commit("Start")?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    let other = "旧 cap.rs";
+    std::fs::rename(project.join(FILE), project.join(other))?;
+    commit("Name it")?;
+    std::fs::rename(project.join(other), project.join(FILE))?;
+    commit("Name it back")?;
+
+    phone.change("Name it back")?;
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let rows = past(&hub.model).ok_or("no timeline")?.rows();
+    let told: Vec<_> = rows.iter().map(|row| (&*row.title, row.under())).collect();
+    let back = format!("Ada · renamed from {other}");
+    let away = format!("Ada · renamed from {FILE} · then {other}");
+    let wants = [
+        ("Name it back", &*back),
+        ("Name it", &away),
+        ("Saved in an editor", "You · in run the command"),
+        ("Start", "Ada"),
+    ];
+    let told: Vec<_> = told
+        .iter()
+        .map(|(title, under)| (*title, &**under))
+        .collect();
+    assert_eq!(told, wants);
+    drop(hub);
+    let shown = phone.runtime.elements();
+    let mut said = shown.iter().filter_map(|e| e.text.as_deref());
+    assert!(said.any(|said| said.ends_with(&back)), "on its screen");
+    Ok(())
+}
+
+/// Dies with a phone that cannot find a word in the host's folder, replaces the line it was told
+/// to leave, or cannot put the files back as they were.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_word_found_from_the_phone_is_replaced_but_for_a_line_and_put_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let (before, after) = (
+        "// 日本 limit\nlet limit = 20;\nuse(limit);\n",
+        "// 日本 limit\nlet cap = 20;\nuse(cap);\n",
+    );
+    std::fs::write(&file, before)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.search")?;
+    phone.until("the Search panel is up", |win, _| {
+        win.edits.keys().any(|(_, name)| *name == "find")
+    })?;
+    phone.typed(".find", "limit")?;
+    phone.typed(".replace", "cap")?;
+    phone.until("the lines are found", |_, model| found(model) == (3, 3))?;
+    phone.press(".hit.limit.rs:1.tick")?;
+    phone.until("the first is left out", |_, model| found(model) == (2, 3))?;
+    phone.press(".replace.press")?;
+    phone.until("the replacement is told", |_, model| {
+        finder(model).is_some_and(|finder| finder.can_undo())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, after);
+    phone.frame();
+    phone.press(".undo")?;
+    phone.until("the undo is told", |_, model| {
+        finder(model).is_some_and(|finder| !finder.changing() && !finder.can_undo())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, before);
+    Ok(())
+}
+
+fn finder(model: &Model) -> Option<&Finder> {
+    let thread = model.wire.threads.values().next()?;
+    model.wire.searches.get(&thread.id)
+}
+
+/// How many of the matches found are chosen, and how many were found.
+fn found(model: &Model) -> (usize, usize) {
+    finder(model).map_or((0, 0), |finder| {
+        (finder.chosen().matches, finder.found().matches)
+    })
+}
+
+/// Dies with a tile of All that opens on a spinner nothing ever ends: each panel a phone is
+/// offered, over a real host with no Mac app, comes to rest on what it holds or says it lacks.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn every_tile_of_all_comes_to_rest_over_a_host_with_no_mac_app() -> Check {
+    let host = Host::start()?;
+    let dir = host.home.with_file_name("phone");
+    let mut phone = Phone::first_run(&dir);
+    if let Ok(mut hub) = phone.runtime.state.hub.try_borrow_mut() {
+        // As the app's start does, from a folder no plugin was ever put in.
+        yd_panes::script_pane::pane::open(&mut hub, dir.join("panes"));
+    }
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.all")?;
+    phone.settled();
+    let tiles: Vec<(String, String)> = {
+        let shown = phone.runtime.elements();
+        let tiles = shown.iter().filter(|e| !e.exiting && e.role == "button");
+        let tiles = tiles.filter_map(|e| Some((e.key.clone()?, e.label.clone()?)));
+        let tiles = tiles.filter(|(key, _)| key.starts_with("narrow.all."));
+        tiles.filter(|(key, _)| key != "narrow.all.new").collect()
+    };
+    assert!(tiles.len() > 15, "{tiles:?}");
+    let mut spins = Vec::new();
+    for (key, label) in &tiles {
+        let slug = key.trim_start_matches("narrow.all.");
+        let kind = yd_core::pane::PaneKind::from_slug(slug).ok_or("no kind")?;
+        phone
+            .runtime
+            .update(move |win: &mut Win, tx: &mut rune::Tx| {
+                yd_panes::compact::show(win, tx, kind);
+            });
+        phone.settled();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(12) && phone.rect(".state.late").is_ok() {
+            phone.settled();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if phone.rect(".state.late").is_ok() {
+            spins.push(label);
+        }
+    }
+    assert!(spins.is_empty(), "{spins:?}");
     Ok(())
 }

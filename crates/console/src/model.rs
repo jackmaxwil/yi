@@ -278,6 +278,7 @@ pub enum PaneContent {
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
+    Search(Box<crate::search_view::SearchPane>),
 }
 
 pub use crate::editor_model::{Editor, RowsKey};
@@ -329,6 +330,7 @@ pub struct SessionDiff {
     pub why_due: Option<(String, Vec<u32>)>,
     /// The title a second `l` lands under; any other key clears it.
     pub land_armed: Option<String>,
+    pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
 }
@@ -417,7 +419,8 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Browser(_) => None,
+            | PaneContent::Browser(_)
+            | PaneContent::Search(_) => None,
         }
     }
 

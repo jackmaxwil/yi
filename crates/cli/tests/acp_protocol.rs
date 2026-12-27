@@ -1458,7 +1458,7 @@ fn resume_can_opt_out_of_the_standard_replay_updates() -> TestResult {
     client.finish()
 }
 
-fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
+pub(crate) fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the fixture is a real repository"
@@ -2612,6 +2612,15 @@ fn a_committed_answer_forks_into_a_session_that_ends_at_it() -> TestResult {
         .and_then(|frame| frame["result"]["sessionId"].as_str())
         .ok_or("no fork")?;
     assert_ne!(forked, session_id);
+    let listed = client.request("5b", "session/list", json!({}))?;
+    let listed = listed.last().ok_or("no list")?;
+    let rows = listed["result"]["sessions"].as_array().ok_or("no rows")?;
+    let row = rows.iter().find(|row| row["sessionId"] == forked);
+    assert_eq!(
+        row.map(|row| &row["title"]),
+        Some(&json!("Fork of first turn")),
+        "every client's list tells the fork from its source"
+    );
     let fork = client.request(
         "6",
         "session/resume",
@@ -3810,7 +3819,8 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             }
             let request = request
                 .replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id)
-                .replace("01a22c29-b397-7ab4-b937-15b7181ba409", &session_id);
+                .replace("01a22c29-b397-7ab4-b937-15b7181ba409", &session_id)
+                .replace("01a2a940-0216-7233-b44e-f3b10b22f3f4", &session_id);
             client.send(&serde_json::from_str(&request)?)?;
             let id = recorded["id"].clone();
             let frames =
@@ -3821,7 +3831,7 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             refused = refused.saturating_add(1);
         }
     }
-    assert_eq!(refused, 23, "every recorded refusal");
+    assert_eq!(refused, 25, "every recorded refusal");
     client.finish()
 }
 

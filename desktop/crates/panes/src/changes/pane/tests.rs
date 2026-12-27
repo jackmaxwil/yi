@@ -6,11 +6,15 @@ use rune::{Cx, El, Env, Runtime, col};
 use yd_core::feed::{FILES, SourceCmd};
 use yd_core::ids::WindowId;
 use yd_core::msg::Effect;
+use yd_core::wire::request::{MergePlan, MergeResult};
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::FEED;
 use super::scenes::sample;
+use crate::test_support::{settle, tap};
+
+mod bring;
 
 type Sent = Rc<RefCell<Vec<Effect>>>;
 
@@ -161,9 +165,8 @@ fn a_diff_line_is_found_as_that_line_and_a_header_as_its_file() -> Result<(), Bo
     Ok(())
 }
 
-/// The sample's changes as a Yi checkout's, with the `git` source's `merge` row: what a merge
-/// would take, or `refused` with why.
-fn checkout(rt: &mut Runtime<Win>, merge: yd_core::row::Row) -> Result<(), Box<dyn Error>> {
+/// The sample's changes as a Yi checkout's, in a thread of a server that is there.
+fn checkout(rt: &mut Runtime<Win>) -> Result<(), Box<dyn Error>> {
     use yd_core::feed::FeedEvent;
     use yd_core::msg::{Msg, step};
     let repo = yd_core::row::Row::new("repo")
@@ -172,8 +175,9 @@ fn checkout(rt: &mut Runtime<Win>, merge: yd_core::row::Row) -> Result<(), Box<d
         .text("base", "main");
     {
         let mut hub = rt.state.hub.try_borrow_mut()?;
-        for row in [repo, merge] {
-            step(&mut hub.model, Msg::Feed(FEED, FeedEvent::Upsert(row)));
+        step(&mut hub.model, Msg::Feed(FEED, FeedEvent::Upsert(repo)));
+        if yd_ui::shown::of_pane(&hub, SCENE_PANE).is_none() {
+            crate::code_view::edit::scenes::listed(&mut hub);
         }
     }
     rt.invalidate();
@@ -181,14 +185,50 @@ fn checkout(rt: &mut Runtime<Win>, merge: yd_core::row::Row) -> Result<(), Box<d
     Ok(())
 }
 
-fn merge_row() -> yd_core::row::Row {
-    yd_core::row::Row::new("merge")
-        .text("branch", "yi/0f3e")
-        .text("base", "main")
-        .text("home", "/w/tally")
-        .text("commits", "2")
-        .text("files", "3")
-        .text("done", "0")
+fn plan(branch: &str, home: &str) -> MergeResult {
+    MergeResult {
+        plan: Some(MergePlan {
+            branch: branch.to_owned(),
+            base: "main".to_owned(),
+            home: home.to_owned(),
+            commits: 2,
+            files: 3,
+        }),
+        ..MergeResult::default()
+    }
+}
+
+/// The host's answer to the last ask of the merge.
+fn made(rt: &mut Runtime<Win>, stands: MergeResult) -> Result<(), Box<dyn Error>> {
+    let mut hub = rt.state.hub.try_borrow_mut()?;
+    let merges = &mut hub.model.wire.merges;
+    let merge = merges.values_mut().next().ok_or("the host was not asked")?;
+    let said = stands.said.clone().or_else(|| stands.refused.clone());
+    *merge = yd_core::reduce::drafts::Merge {
+        stands: Some(stands),
+        said,
+        ..Default::default()
+    };
+    drop(hub);
+    rt.invalidate();
+    // The line grows to its new words over some frames.
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    Ok(())
+}
+
+fn said(said: &str) -> MergeResult {
+    MergeResult {
+        said: Some(said.to_owned()),
+        ..MergeResult::default()
+    }
+}
+
+/// Merge pressed, and the host's word that it can be made.
+fn offered(rt: &mut Runtime<Win>, stands: MergeResult) -> Result<(), Box<dyn Error>> {
+    click(rt, "Merge into main")?;
+    made(rt, stands)
 }
 
 /// A press with a frame between each step: a kit button springs, and takes no press otherwise.
@@ -216,36 +256,62 @@ fn line_of(rt: &Runtime<Win>) -> String {
     words.join(" ")
 }
 
+/// Dies with a merge made before it is asked about, one of the app's own guess and not the
+/// host's plan, or one that cannot be stopped as it runs.
 #[test]
 fn merge_into_main_asks_first_naming_what_it_takes_then_merges() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = window()?;
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
+    let asks = |sent: &Sent| {
+        let mut sent = sent.borrow_mut();
+        let asks = sent.drain(..).filter_map(|effect| match effect {
+            Effect::Wire(request) if request.line.contains("_yi/merge") => Some(request.line),
+            _ => None,
+        });
+        asks.collect::<Vec<_>>().join(" ")
+    };
     click(&mut rt, "Merge into main")?;
-    assert!(sent.borrow().is_empty(), "nothing merges before the answer");
+    assert_eq!(line_of(&rt), "Looking…");
+    let ask = asks(&sent);
+    assert!(
+        ask.contains(r#""dry":true"#) && !ask.contains("false"),
+        "{ask}"
+    );
+    made(&mut rt, plan("yi/0f3e", "/w/tally"))?;
     assert_eq!(
         line_of(&rt),
         "Merge yi/0f3e into main in /w/tally? 2 commits, 3 files. A local merge: nothing is pushed. Merge Cancel"
     );
     press_text(&mut rt, "Merge")?;
-    let merge = yd_core::command::table::Run::new(yd_core::command::tools::changes::MERGE);
-    assert_eq!(
-        *sent.borrow(),
-        [Effect::Source(FEED, SourceCmd::Run(merge))]
-    );
-    let said = "Merged yi/0f3e into main in /w/tally: 3 files.";
-    checkout(&mut rt, merge_row().text("done", "1").text("said", said))?;
-    assert_eq!(line_of(&rt), [said, " OK"].concat());
+    let ask = asks(&sent);
+    assert!(ask.contains(r#""dry":false"#), "{ask}");
+    rt.frame(0.016);
+    assert_eq!(line_of(&rt), "Merging… Stop");
+    press_text(&mut rt, "Stop")?;
+    let ask = asks(&sent);
+    assert!(ask.contains(r#""stop":true"#), "{ask}");
+    let done = "Merged yi/0f3e into main in /w/tally: 3 files.";
+    made(&mut rt, said(done))?;
+    assert_eq!(line_of(&rt), [done, " OK"].concat());
     Ok(())
 }
 
+/// Dies with no word of why, or no way to end a merge that an app or a worker now gone began.
 #[test]
 fn a_merge_that_cannot_be_made_says_why_and_offers_none() -> Result<(), Box<dyn Error>> {
-    let (mut rt, sent) = window()?;
+    let (mut rt, _) = window()?;
+    checkout(&mut rt)?;
     let why = "The project folder has 2 uncommitted changes: commit or stash them first.";
-    checkout(&mut rt, merge_row().text("refused", why))?;
-    click(&mut rt, "Merge into main")?;
+    let refused = |why: &str, running| MergeResult {
+        refused: Some(why.to_owned()),
+        running,
+        ..MergeResult::default()
+    };
+    offered(&mut rt, refused(why, false))?;
     assert_eq!(line_of(&rt), [why, " OK"].concat());
-    assert!(sent.borrow().is_empty());
+    let why = "A merge is already running in the project folder.";
+    made(&mut rt, refused(why, true))?;
+    assert_eq!(line_of(&rt), [why, " Stop OK"].concat());
     Ok(())
 }
 
@@ -264,7 +330,7 @@ fn the_merge_button_stays_inside_a_narrow_pane() -> Result<(), Box<dyn Error>> {
         let event = yd_core::feed::FeedEvent::Upsert(repo);
         step(&mut hub.model, Msg::Feed(FEED, event));
     }
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
     rt.frame(0.016);
     let all = rt.elements();
     let button = all
@@ -378,14 +444,12 @@ fn a_narrow_changes_pane_wraps_its_lines_and_cuts_no_control() -> Result<(), Box
         assert!(apart(control, asked), "{words} lies over the question");
     }
     // The dogfood round's names: a session id for a branch and a deep project folder.
-    let long = merge_row()
-        .text("branch", "yi/01a1e3bf-507f-7a00-88ba-665daf1488d2")
-        .text(
-            "home",
-            "/Users/you/Development/dogfood/inst/r2a/projects/tally",
-        );
-    checkout(&mut rt, long)?;
-    click(&mut rt, "Merge into main")?;
+    let long = plan(
+        "yi/01a1e3bf-507f-7a00-88ba-665daf1488d2",
+        "/Users/you/Development/dogfood/inst/r2a/projects/tally",
+    );
+    checkout(&mut rt)?;
+    offered(&mut rt, long)?;
     let all = rt.elements();
     let asked = all.iter().find(|e| {
         !e.exiting
@@ -423,12 +487,10 @@ fn a_merges_result_shows_only_in_its_own_threads_changes() -> Result<(), Box<dyn
         let first = yd_core::ids::ThreadId::new("01a1de97-c166-7d2e-9ca8-5dee496589e1");
         yd_ui::shown::pick(&mut hub, WindowId(0), first);
     }
-    checkout(&mut rt, merge_row())?;
-    click(&mut rt, "Merge into main")?;
-    press_text(&mut rt, "Merge")?;
-    let said = "Merged yi/0f3e into main in /w/tally: 3 files.";
-    checkout(&mut rt, merge_row().text("done", "1").text("said", said))?;
-    assert_eq!(line_of(&rt), [said, " OK"].concat());
+    checkout(&mut rt)?;
+    let done = "Merged yi/0f3e into main in /w/tally: 3 files.";
+    offered(&mut rt, said(done))?;
+    assert_eq!(line_of(&rt), [done, " OK"].concat());
     let other = yd_core::ids::ThreadId::new("01a1de97-c223-744c-8afa-018c5c9ad664");
     {
         let mut hub = rt.state.hub.try_borrow_mut()?;
@@ -458,13 +520,12 @@ fn a_long_project_path_in_the_merge_line_stays_inside_its_box() -> Result<(), Bo
     let (mut rt, _) = window()?;
     rt.set_viewport((NARROW, 3000.0), 1.0);
     let home = "~/Development/yi-desktop-wt/dogfood/inst/r3/projects/invoices";
-    checkout(&mut rt, merge_row().text("home", home))?;
-    click(&mut rt, "Merge into main")?;
-    let said = format!("Merged yi/0f3e into main in {home}: 2 files.");
+    checkout(&mut rt)?;
+    offered(&mut rt, plan("yi/0f3e", home))?;
     for step in 0..2 {
         if step == 1 {
-            press_text(&mut rt, "Merge")?;
-            checkout(&mut rt, merge_row().text("done", "1").text("said", &said))?;
+            let done = format!("Merged yi/0f3e into main in {home}: 2 files.");
+            made(&mut rt, said(&done))?;
         }
         let (words, [_, _, w, h]) = merge_words(&rt)?;
         let options = rune::text::RichLayoutOptions::new().wrap_anywhere();
@@ -533,9 +594,13 @@ fn uncommitted_work_offers_to_ask_the_agent_to_commit() -> Result<(), Box<dyn Er
         yd_ui::shown::pick(&mut hub, WindowId(0), first);
     }
     let why = "The agent's changes are not committed yet. Ask it to commit, then merge.";
-    let row = merge_row().text("refused", why).text("uncommitted", "1");
-    checkout(&mut rt, row)?;
-    click(&mut rt, "Merge into main")?;
+    checkout(&mut rt)?;
+    let uncommitted = MergeResult {
+        refused: Some(why.to_owned()),
+        uncommitted: true,
+        ..MergeResult::default()
+    };
+    offered(&mut rt, uncommitted)?;
     assert_eq!(line_of(&rt), [why, " Ask it to commit OK"].concat());
     sent.borrow_mut().clear();
     click(&mut rt, "Ask it to commit")?;
@@ -613,6 +678,34 @@ fn changes_lead_with_what_the_chat_itself_edited() -> Result<(), Box<dyn Error>>
         !texts.iter().any(|t| t == "Revert"),
         "the chat's edits have no revert"
     );
+    Ok(())
+}
+
+/// Dies with the list of changed files empty after going back with the conversation alone: the
+/// files are as the calls left them, whichever branch made those.
+#[test]
+fn going_back_past_an_edit_keeps_its_file_among_the_changed() -> Result<(), Box<dyn Error>> {
+    let mut model = yd_core::model::Model::default();
+    yd_core::wire::replay::play(&mut model, EDITS)?;
+    let shown = |model: &yd_core::model::Model| -> Result<_, Box<dyn Error>> {
+        let thread = model.wire.threads.values().next().ok_or("no thread")?;
+        let files = super::edits::edits(thread);
+        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+        Ok((thread.transcript.messages.len(), paths))
+    };
+    let written = vec!["notes.txt".to_owned()];
+    assert_eq!(shown(&model)?.1, written);
+    let at = yd_core::ids::Millis(1);
+    let why = yd_core::wire::event::Down::Closed("the phone slept".to_owned());
+    let down = yd_core::wire::event::WireEvent::Down { at, why };
+    yd_core::msg::step(&mut model, yd_core::msg::Msg::Wire(down));
+    // What a returning app is sent once another went back to the prompt: a leaf, nothing new.
+    let line = r#"{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "session/update", "params":
+        {"sessionId": "01a272f4-38ed-71d6-912c-681ee919cc7d", "update": {"sessionUpdate":
+        "_yi/replay", "from": 99, "entries": [], "leafId": "01a272f4-395c-7da9-8065-0ec65123cba1",
+        "stats": {}}}}}"#;
+    yd_core::wire::replay::play_line(&mut model, line)?;
+    assert_eq!(shown(&model)?, (1, written));
     Ok(())
 }
 
@@ -827,6 +920,187 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
     Ok(())
 }
 
+/// A patch of `path` with `lines` new lines.
+fn grown(path: &str, lines: u32) -> String {
+    let words: String = (1..=lines).map(|n| format!("+línea {n}\n")).collect();
+    format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{words}"
+    )
+}
+
+fn uncommitted(path: &str, lines: u32) -> yd_core::row::Row {
+    yd_core::row::Row::new(format!("change:{path}"))
+        .text("status", "M")
+        .text("added", lines.to_string())
+        .text("removed", "0")
+        .text("patch", grown(path, lines))
+}
+
+fn place(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    let found = keys(rt).into_iter().find(|(k, _)| k == key);
+    Ok(found.ok_or(format!("no {key} in sight"))?.1)
+}
+
+/// Presses the chip of the file on `row`, and says how far under the list's top its header is.
+fn show(rt: &mut Runtime<Win>, row: &str) -> Result<f32, Box<dyn Error>> {
+    tap(rt, &format!("changes-0.chip.{row}"), |rt| {
+        settle(rt, 60, 1.0 / 60.0)
+    })?;
+    let header = place(rt, &format!("changes-0.row.{row}"))?;
+    Ok(header[1] - place(rt, "changes-0.rows")?[1])
+}
+
+/// The chips that are lit: the ones filled as the pressed one is.
+fn lit(rt: &Runtime<Win>) -> Vec<String> {
+    let Ok(on) = rt
+        .state
+        .hub
+        .try_borrow()
+        .map(|hub| hub.model.tokens.selected)
+    else {
+        return Vec::new();
+    };
+    let all = rt.elements().into_iter();
+    all.filter(|e| e.fill == super::colour(on))
+        .filter_map(|e| Some(e.key?.strip_prefix("changes-0.chip.")?.to_owned()))
+        .collect()
+}
+
+/// Dies with a press on a file's chip leaving the file before it on screen: each section names
+/// its rows apart, so one path in all three is three rows.
+#[test]
+fn a_press_on_a_files_chip_brings_that_file_to_the_top() -> Result<(), Box<dyn Error>> {
+    let patch = [grown("notes.txt", 80), grown("día.txt", 80)].concat();
+    let (mut rt, _, _) = edited_with(vec![
+        commit_row("2cc2cc2", "Fix the notes", 120).text("patch", patch),
+        commits_row(false),
+        uncommitted("notes.txt", 80),
+        uncommitted("todo.txt", 80),
+        uncommitted("last.txt", 80),
+    ])?;
+    click(&mut rt, "Fix the notes")?;
+    // The commit's own chips push the later ones along: they rest before a press.
+    settle(&mut rt, 60, 1.0 / 60.0);
+    // Down and back up, so every press has to move the list.
+    for row in [
+        "todo.txt",
+        "edit:notes.txt",
+        "commit:2cc2cc2:día.txt",
+        "notes.txt",
+        "commit:2cc2cc2:notes.txt",
+    ] {
+        let under = show(&mut rt, row)?;
+        assert!(under.abs() <= 1.0, "{row} is {under} under the top");
+        assert_eq!(lit(&rt), [row], "one path has three chips, and one is on");
+    }
+    Ok(())
+}
+
+/// Dies with the chips of new files finding nothing: as many files with as many lines as the ones
+/// before them kept the old rows.
+#[test]
+fn chips_find_their_files_after_others_of_the_same_length_took_their_place()
+-> Result<(), Box<dyn Error>> {
+    let (mut rt, _, _) = edited_with(vec![uncommitted("a.rs", 80), uncommitted("b.rs", 80)])?;
+    show(&mut rt, "b.rs")?;
+    let rows = vec![uncommitted("p.rs", 80), uncommitted("q.rs", 80)];
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let reset = yd_core::msg::Msg::Feed(FEED, yd_core::feed::FeedEvent::Reset(rows));
+        yd_core::msg::step(&mut hub.model, reset);
+    }
+    rt.invalidate();
+    settle(&mut rt, 60, 1.0 / 60.0);
+    assert_eq!(lit(&rt), ["edit:notes.txt"], "the pressed file is gone");
+    // Before a press: a menu on a line reads its file from the row.
+    place(&rt, "changes-0.row.q.rs")?;
+    let under = show(&mut rt, "p.rs")?;
+    assert!(under.abs() <= 1.0, "p.rs is {under} under the top");
+    Ok(())
+}
+
+/// Dies with a press on one checkout's copy of a file showing the other's, and with the pressed
+/// one turning into another when an earlier edit is told late, as after a lost connection.
+#[test]
+fn one_path_edited_in_two_checkouts_is_two_chips_and_two_places() -> Result<(), Box<dyn Error>> {
+    use yd_core::reduce::turns::{CallId, Content};
+    let (mut rt, _, _) = edited_with(vec![uncommitted("last.txt", 80)])?;
+    let edit = |rt: &mut Runtime<Win>, slot: u64, order: u64| -> Result<(), Box<dyn Error>> {
+        {
+            let mut hub = rt.state.hub.try_borrow_mut()?;
+            let thread = hub.model.wire.threads.values_mut().next();
+            let tools = &mut thread.ok_or("no thread")?.transcript.tools;
+            let wrote = tools.values().find(|c| c.details.get("patch").is_some());
+            let mut call = wrote.cloned().ok_or("no write")?;
+            call.id = CallId::new(format!("slot-{slot}"));
+            call.order = order;
+            let patch = grown(&format!("/home/ana/.yi/lanes/aa/{slot}/src/lib.rs"), 80);
+            let details = call.details.as_object_mut().ok_or("no details")?;
+            details.insert("patch".to_owned(), patch.into());
+            if let Some(Content::Text { text, .. }) = call.output.first_mut() {
+                *text = "[src/lib.rs#abcd]\n".to_owned();
+            }
+            tools.insert(call.id.clone(), call);
+        }
+        rt.invalidate();
+        settle(rt, 60, 1.0 / 60.0);
+        Ok(())
+    };
+    edit(&mut rt, 27, 1_000)?;
+    edit(&mut rt, 28, 1_001)?;
+    let first = "tree:checkout 27:src/lib.rs";
+    for (row, slot) in [("tree:checkout 28:src/lib.rs", "28"), (first, "27")] {
+        let under = show(&mut rt, row)?;
+        assert!(under.abs() <= 1.0, "{row} is {under} under the top");
+        assert_eq!(lit(&rt), [row]);
+        let top = place(&rt, &format!("changes-0.row.{row}"))?[1];
+        let named = rt.elements().into_iter().any(|e| {
+            e.text.as_deref() == Some(&format!("in checkout {slot}"))
+                && (e.rect[1] - top).abs() < 20.0
+        });
+        assert!(named, "{row} is not checkout {slot}'s");
+    }
+    edit(&mut rt, 26, 0)?;
+    assert_eq!(
+        lit(&rt),
+        [first],
+        "an earlier edit took the pressed one's place"
+    );
+    let hub = rt.state.hub.try_borrow()?;
+    let key = "changes-0.row.tree:checkout 27:src/lib.rs:0:3.L4";
+    let thing = super::thing_at(&hub, SCENE_PANE, key).ok_or("no line")?;
+    assert_eq!(thing.address.id(), "src/lib.rs");
+    Ok(())
+}
+
+/// Dies with a press that shows nothing: a short file at the end cannot come to the top, so its
+/// header is marked, and a chip past the bar's edge is reached by scrolling the bar.
+#[test]
+fn a_short_last_file_is_marked_and_a_chip_past_the_edge_is_reached() -> Result<(), Box<dyn Error>> {
+    let named = |n: usize| format!("src/some_module_{n}.rs");
+    let rows = (0..14).map(|n| uncommitted(&named(n), 5)).collect();
+    let (mut rt, _, _) = edited_with(rows)?;
+    settle(&mut rt, 60, 1.0 / 60.0);
+    let [x, y, w, h] = place(&rt, "changes-0.files")?;
+    rt.wheel_xy(x + w / 2.0, y + h / 2.0, -4000.0, 0.0);
+    settle(&mut rt, 60, 1.0 / 60.0);
+    let [at, _, wide, _] = place(&rt, &format!("changes-0.chip.{}", named(13)))?;
+    assert!(
+        at >= x && at + wide <= x + w + 1.0,
+        "{at} + {wide} past {x} + {w}"
+    );
+    let fill = |rt: &Runtime<Win>, n: usize| {
+        let key = format!("changes-0.row.{}", named(n));
+        let all = rt.elements();
+        all.into_iter()
+            .find(|e| e.key.as_ref() == Some(&key))
+            .map(|e| e.fill)
+    };
+    show(&mut rt, &named(13))?;
+    assert_ne!(fill(&rt, 13), fill(&rt, 12), "the pressed file is marked");
+    Ok(())
+}
+
 /// Dies with every patch parsed again at each redraw, which a chat being written asks for some
 /// sixty times a second: files that did not change are the same ones, not equal ones.
 #[test]
@@ -839,7 +1113,7 @@ fn a_redraw_with_nothing_changed_parses_no_patch_again() -> Result<(), Box<dyn E
     let (first, again) = (of(&rt)?, of(&rt)?);
     assert!(!first.is_empty());
     assert!(Rc::ptr_eq(&first, &again), "parsed again");
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
     assert!(!Rc::ptr_eq(&first, &of(&rt)?), "a new feed is read");
     Ok(())
 }
@@ -872,7 +1146,7 @@ fn a_phones_merge_button_is_whole_inside_its_bar() -> Result<(), Box<dyn Error>>
         hub.model.tokens = yd_ui::theme::scale::phone(mac, 1.0);
     }
     rt.set_viewport((320.0, 700.0), 1.0);
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
     // The bar grows to its new size over some frames.
     for _ in 0..60 {
         rt.frame(0.016);

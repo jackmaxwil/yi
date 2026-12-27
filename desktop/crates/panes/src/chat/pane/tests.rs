@@ -2,20 +2,24 @@
 
 use std::error::Error;
 
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{ElementInfo, Env, Key, Runtime};
 use yd_core::ids::WindowId;
 use yd_core::pane::PaneKind;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
-use crate::test_support::settle;
+use crate::test_support::{press as key, settle};
 
+mod acts;
+mod again;
 mod agents;
 mod ask;
+mod back;
 mod composer;
 mod page;
 mod plan;
+mod queued;
 mod still;
 mod tree;
 mod work;
@@ -71,16 +75,6 @@ fn focus_card(rt: &mut Runtime<Win>, ask: &str) -> Result<(), Box<dyn Error>> {
     rt.pointer_up(x + 4.0, y + 4.0);
     rt.frame(0.016);
     Ok(())
-}
-
-fn key(rt: &mut Runtime<Win>, key: Key, cmd: bool) {
-    let mods = Mods {
-        cmd,
-        logo: cmd,
-        ..Mods::default()
-    };
-    rt.key(KeyEvent { key, mods });
-    rt.frame(0.016);
 }
 
 fn answers(rt: &Runtime<Win>) -> Result<Vec<Option<String>>, Box<dyn Error>> {
@@ -320,8 +314,8 @@ fn a_tap_focuses_the_composer_and_what_is_typed_shows_and_sends() -> Result<(), 
     let lines = sent.borrow();
     let prompt =
         |line: &String| line.contains("session/prompt") && line.contains("run the command");
-    // The scene's thread waits on an ask, so the prompt waits its turn and says so.
-    let queued = has(&rt.elements(), "queued · run the command");
+    // The scene's thread waits on an ask, so the words join its turn, and say so.
+    let queued = has(&rt.elements(), "joins this turn · run the command");
     assert!(lines.iter().any(prompt) || queued, "{lines:?}");
     drop(lines);
     let tree = rt.elements();
@@ -1291,43 +1285,21 @@ fn the_step_in_hand_stays_open_over_its_rows() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_list()
+fn the_todo_line_above_the_composer_says_the_step_in_hand_and_goes_with_the_list()
 -> Result<(), Box<dyn Error>> {
     let rt = draw(scenes::planning, (560.0, 900.0))?;
-    let panel = inside(&rt.elements(), "chat-0.plan-panel")?;
-    assert!(
-        panel.starts_with("Plan 1 of 4 done") && panel.contains("Commit the note"),
-        "it counts the list and names the step in hand: {panel:?}"
-    );
-    assert!(
-        panel.contains("next  Report what landed"),
-        "and what is next, which fits whole here: {panel:?}"
-    );
+    let line = inside(&rt.elements(), "chat-0.rest.todo.line")?;
+    assert_eq!(line, "TODO 1/4 Commit the note");
     let wide = draw(scenes::planning, (1100.0, 900.0))?;
-    let side: Vec<String> = (0..4)
-        .filter_map(|at| {
-            let key = format!("chat-0.environment.todo.{at}");
-            inside(&wide.elements(), &key).ok()
-        })
-        .collect();
     assert_eq!(
-        side.first().zip(side.get(1)),
-        Some((
-            &"✓ Write the note".to_owned(),
-            &"▶ Commit the note".to_owned()
-        )),
-        "the side column lists the items with their marks: {side:?}"
-    );
-    assert_eq!(side.len(), 4, "every item of the list is there: {side:?}");
-    let count = inside(&wide.elements(), "chat-0.environment.plan")?;
-    assert_eq!(
-        count, "Plan 1 of 4 done",
-        "the side column counts as the panel does"
+        inside(&wide.elements(), "chat-0.environment.todo")?,
+        "TODO 1/4",
+        "the side column counts as the line does"
     );
     let none = draw(scenes::mockup, (560.0, 900.0))?;
     assert!(
-        inside(&none.elements(), "chat-0.plan-panel").is_err(),
-        "a thread with no list has no panel"
+        inside(&none.elements(), "chat-0.rest.todo").is_err(),
+        "a thread with no list has no line"
     );
     Ok(())
 }

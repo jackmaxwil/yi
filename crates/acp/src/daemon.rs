@@ -515,7 +515,7 @@ impl Supervisor {
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
-            "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
+            verb if manage::VERBS.contains(&verb) => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             yi_types::workspace::FOLDERS_METHOD => self.folders(client, id, &frame),
@@ -827,18 +827,7 @@ impl Supervisor {
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
-        let dead: Vec<u64> = self
-            .requests
-            .iter()
-            .filter(|(_, request)| request.root == root)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in dead {
-            if let Some(request) = self.requests.remove(&id) {
-                let exited = error_frame(request.original, -32603, "worker exited");
-                self.send_client(request.client, exited);
-            }
-        }
+        self.answer_open(&root);
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
         let sessions = &self.sessions;
@@ -999,7 +988,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
     })
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
     use yi_runtime::post::Waiting;
@@ -1043,7 +1032,7 @@ mod tests {
     }
 
     /// A supervisor with no worker, its pinned and unpinned `/repo` rows mid-turn for client 7.
-    pub(super) fn supervisor_with_rows() -> Supervisor {
+    pub(crate) fn supervisor_with_rows() -> Supervisor {
         let (ledger, _stored) = std::sync::mpsc::channel();
         let (input, _inputs) = mpsc::unbounded_channel();
         let mut supervisor = Supervisor {
@@ -1193,7 +1182,12 @@ mod tests {
         Ok((frame, bare.ok_or("no bare idle")?.to_string()))
     }
 
-    fn ask(supervisor: &mut Supervisor, at: u64, turns: Option<bool>, schema: Option<&str>) {
+    pub(crate) fn ask(
+        supervisor: &mut Supervisor,
+        at: u64,
+        turns: Option<bool>,
+        schema: Option<&str>,
+    ) {
         let request = ClientRequest {
             client: 7,
             original: json!(format!("r{at}")),

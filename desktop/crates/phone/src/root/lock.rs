@@ -8,7 +8,9 @@ use rune::{El, Tx, UserPresenceError, UserPresenceOptions, col, row, text};
 use yd_core::ids::SettingKey;
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
 use yd_ui::theme::look::{BODY, colour};
-use yd_ui::win::{Hub, Win};
+use yd_ui::win::{Hub, Win, hand_over};
+
+use crate::hosts;
 
 /// What the system prompt says under the app's name (Face ID shows its own words instead).
 const REASON: &str = "Unlock Yi";
@@ -97,6 +99,10 @@ pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
 /// `App::on_visibility`: an open app shuts once it was away past [`GRACE`]; one not open
 /// shuts as it goes, so an answer still to come counts for nothing and coming back asks again.
 pub fn away(win: &mut Win, visible: bool, _: &mut Tx) {
+    if !visible {
+        // iOS may end a hidden app without another word: what was typed last goes now.
+        hand_over(win, hosts::GRACE);
+    }
     let Some(gate) = win.local.get_mut::<Gate>(None) else {
         return;
     };

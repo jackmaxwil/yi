@@ -16,15 +16,18 @@ pub mod classifier;
 
 mod client_tool;
 pub mod compaction;
+pub mod draft;
 pub mod egress;
 pub mod environment;
 pub mod ext;
 pub mod family;
 pub mod fetch;
 mod file_cache;
+pub mod find;
 pub mod gate;
 pub mod goal;
 pub mod handoff;
+pub mod harness;
 pub mod history;
 pub mod host;
 pub mod hosts;
@@ -91,6 +94,7 @@ pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
 mod test_archive;
+pub mod timeline;
 pub mod title;
 pub mod todo;
 pub mod tools;

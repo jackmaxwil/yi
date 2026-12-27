@@ -24,12 +24,14 @@ use tabs::{strip, tab_bar};
 pub const KEYS: usize = TABS.len();
 pub const PLUGINS: usize = KEYS + 1;
 pub const MCP: usize = KEYS + 2;
+pub const PROVIDERS: usize = MCP + 1;
 
 pub fn tab_name(tab: usize) -> &'static str {
     match tab {
         KEYS => "Keys",
         PLUGINS => "Plugins",
         MCP => "MCP",
+        PROVIDERS => "Providers",
         n => TABS.get(n).copied().unwrap_or("?"),
     }
 }
@@ -130,6 +132,10 @@ pub enum Intent {
     Note(String),
     LoadManage,
     Manage(ext::Ask),
+    Paste {
+        id: String,
+        key: String,
+    },
     /// An engine verb for `_yi/local`: `status`, `install splash`, `start mlx <model>`, …
     Local(String),
 }
@@ -176,7 +182,7 @@ fn primary_over<'a>(settings: &Settings, id: &'a str) -> &'a str {
 pub(crate) fn count(settings: &Settings) -> usize {
     match settings.tab {
         KEYS => crate::keys::CHORDS.len(),
-        PLUGINS | MCP => ext::len(settings),
+        PLUGINS | MCP | PROVIDERS => ext::len(settings),
         _ => settings.tab_rows().len(),
     }
 }
@@ -184,7 +190,7 @@ pub(crate) fn count(settings: &Settings) -> usize {
 fn waiting(settings: &Settings) -> bool {
     match settings.tab {
         KEYS => false,
-        PLUGINS | MCP => settings.wizard.is_none() && settings.manage.is_none(),
+        PLUGINS | MCP | PROVIDERS => settings.wizard.is_none() && settings.manage.is_none(),
         _ => settings.rows.is_none(),
     }
 }
@@ -317,18 +323,18 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
     }
     match key.code {
         KeyCode::Left | KeyCode::Right => {
-            let tabs = MCP.saturating_add(1);
+            let tabs = PROVIDERS.saturating_add(1);
             settings.tab = if key.code == KeyCode::Right {
                 settings.tab.saturating_add(1) % tabs
             } else {
-                settings.tab.checked_sub(1).unwrap_or(MCP)
+                settings.tab.checked_sub(1).unwrap_or(PROVIDERS)
             };
             settings.cursor = 0;
             ext::entered(settings)
         }
         KeyCode::Char(digit @ '1'..='9') => {
             let tab = usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1');
-            if tab > MCP {
+            if tab > PROVIDERS {
                 return Intent::None;
             }
             settings.tab = tab;
@@ -494,6 +500,9 @@ fn commit(settings: &Settings, options: &[acp::SessionConfigOption], value: Valu
 }
 
 fn commit_typed(settings: &Settings, options: &[acp::SessionConfigOption], text: &str) -> Intent {
+    if settings.tab == PROVIDERS {
+        return ext::commit_paste(settings, text);
+    }
     if let Some(engine) = ext::engine_row(settings) {
         return match text.split_whitespace().collect::<Vec<_>>().as_slice() {
             [model] => Intent::Local(format!("model {engine} {model}")),
@@ -694,7 +703,7 @@ fn shown_rows<'a>(
                 )
             })
             .collect(),
-        PLUGINS | MCP => ext::shown(settings),
+        PLUGINS | MCP | PROVIDERS => ext::shown(settings),
         _ => settings
             .tab_rows()
             .into_iter()
@@ -787,7 +796,7 @@ pub fn view(
         ));
     } else if rows.is_empty() {
         let empty = match settings.tab {
-            PLUGINS | MCP => ext::empty(settings),
+            PLUGINS | MCP | PROVIDERS => ext::empty(settings),
             _ => " nothing here",
         };
         lines.push(Line::styled(empty, theme.dim_style()));
@@ -807,8 +816,11 @@ pub fn view(
         let editing = chosen
             .then_some(settings.edit.as_ref())
             .flatten()
-            .filter(|_| !ext::is_ext(settings.tab));
+            .filter(|_| !ext::is_ext(settings.tab) || settings.tab == PROVIDERS);
         let shown = match editing {
+            Some(Edit::Type(text)) if settings.tab == PROVIDERS => {
+                format!("{}▌", "*".repeat(text.chars().count()))
+            }
             Some(Edit::Type(text)) => format!("{text}▌"),
             Some(Edit::Search { query, .. }) => format!("search: {query}▌"),
             Some(Edit::Pick { options, cursor }) => options
@@ -1048,7 +1060,7 @@ mod tests {
     #[test]
     fn a_wide_strip_shows_every_tab_and_a_narrow_one_keeps_the_current_in_view() {
         let wide = strip(0, 100);
-        for tab in 0..=MCP {
+        for tab in 0..=PROVIDERS {
             assert!(wide.contains(tab_name(tab)), "{wide}");
         }
         assert!(!wide.contains('‹') && !wide.contains('›'), "{wide}");

@@ -17,6 +17,8 @@ pub type Hear = Rc<dyn Fn(&mut Win, CodeEvent, &mut Tx)>;
 pub(super) struct Pointer {
     pub line: LineNo,
     pub token: Option<Token>,
+    /// The source byte of the line it is nearest: the line's end when it is past it.
+    pub col: usize,
     /// Left of the code: over the line's number or its mark column.
     pub gutter: bool,
 }

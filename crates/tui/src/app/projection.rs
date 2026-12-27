@@ -49,6 +49,20 @@ impl App {
     }
 }
 
+/// As [`host_message`], for a stored user message, which a typed prompt may also be.
+pub(crate) fn replay_user(app: &mut App, attribution: &Attribution, text: String, typed: bool) {
+    match attribution {
+        _ if typed => app.open_user_turn(),
+        Attribution::Host(HostSource::Job) => return app.answer.reconcile(),
+        _ => {
+            app.settle_wake();
+            app.answer.seal();
+        }
+    }
+    let cell = crate::port::user_cell(&app.history, text, typed, attribution);
+    app.commit_cell(&cell);
+}
+
 pub(crate) fn host_message(app: &mut App, attribution: &Attribution, text: &str) {
     match attribution {
         Attribution::Host(HostSource::Job) => {

@@ -114,6 +114,7 @@ pub fn group(win: &mut Win, pane: PaneId, name: &str) {
 pub fn tab(win: &mut Win, pane: PaneId, which: TabId) {
     if let Some(tab) = Tab::of(which) {
         clear_search(win, pane);
+        field(win, pane, Part::Add).clear();
         with_state(win, pane, |state| {
             state.tab = tab;
             state.confirm = None;

@@ -118,14 +118,14 @@ fn return_rewrites_the_draft_return_again_sends_it_and_esc_puts_the_words_back()
         marker(&runtime)
     );
     strike(&mut runtime, Key::Enter, Mods::default());
-    // The scene's thread is mid-turn, so the words wait as a queued prompt.
+    // The scene's thread is mid-turn, so the words join its turn.
     let shown: Vec<String> = runtime
         .elements()
         .iter()
         .filter_map(|e| e.text.clone())
         .collect();
     assert!(
-        shown.iter().any(|said| said == "queued · fix it"),
+        shown.iter().any(|said| said == "joins this turn · fix it"),
         "{shown:?}"
     );
     Ok(())

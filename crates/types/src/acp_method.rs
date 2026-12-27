@@ -255,6 +255,12 @@ pub enum AcpWhyAnswer {
     Uncommitted {
         line: u32,
         uncommitted: bool,
+        /// The turn or save that wrote the line, where Yi recorded it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Box<crate::history::HistoryRow>>,
+        /// Why `by` is not known, where the look back stopped at a limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Failed {
         line: u32,
@@ -953,4 +959,28 @@ pub struct AcpReadResult {
     pub next: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// `_yi/login` params: a provider id and the pasted key. The key is write-only and never
+/// rides `_yi/ext_act.target`.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLoginParams {
+    #[serde(default, deserialize_with = "text")]
+    pub id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub key: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl std::fmt::Debug for AcpLoginParams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AcpLoginParams")
+            .field("id", &self.id)
+            .field("key", &"***")
+            .field("extra", &self.extra)
+            .finish()
+    }
 }

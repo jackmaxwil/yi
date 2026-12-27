@@ -34,6 +34,9 @@ pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-li
 const SWAMPED: &str = include_str!("../../../../../fixtures/wire/plan-swamped.jsonl");
 /// A real server's turn whose list holds two groups of its own before the plan's.
 const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
+/// A real server's turn: a TODO of three groups, a spec turned down, then made, then checked with
+/// one request missing, then with all four met.
+pub(crate) const SPEC: &str = include_str!("../../../../../fixtures/wire/spec-todo.jsonl");
 /// A real server's goal, then a turn of three reads that ends on `ask_user`, then the answer.
 pub(crate) const ASK: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// A real server with no thread: it is up and lists none.
@@ -272,7 +275,7 @@ fn offering(hub: &mut Hub, more: &str) {
             ASKED + 3_000,
             ["c3", "edit", NEW],
             "",
-            r#"{"added":48,"removed":0}"#,
+            r#"{"added":48,"removed":0,"patch":"--- /dev/null\n+++ b/src/middleware/rate_limit.rs\n"}"#,
         )
         .tool(
             ASKED + 3_100,
@@ -420,6 +423,44 @@ pub(crate) fn plan_swamped(hub: &mut Hub) {
 /// Two finished groups of the session's own, then the plan's with its second step in hand.
 pub(crate) fn plan_groups(hub: &mut Hub) {
     let _ = play(&mut hub.model, GROUPS);
+}
+
+/// [`SPEC`] up to the end of `call`. A recording keeps no clock, so the calls that slept move it
+/// by how long the server says they took.
+fn spec_until(hub: &mut Hub, call: &str) {
+    let ended = "\"type\": \"tool_execution_end\"";
+    for line in SPEC.lines() {
+        if line.contains(ended) {
+            let took = line.split("\"durationMs\": ").nth(1).unwrap_or_default();
+            let digits: String = took.chars().take_while(char::is_ascii_digit).collect();
+            let ms = digits.parse().unwrap_or(0);
+            hub.model.now.0 = hub.model.now.0.saturating_add(ms);
+        }
+        let _ = yd_core::wire::replay::play_line(&mut hub.model, line);
+        if line.contains(ended) && line.contains(&format!("\"toolCallId\": \"{call}\"")) {
+            return;
+        }
+    }
+}
+
+/// The spec just made, after one turned down; no request is checked yet.
+pub(crate) fn spec_new(hub: &mut Hub) {
+    spec_until(hub, "s2");
+}
+
+/// Three of the four requests are met.
+pub(crate) fn spec_missing(hub: &mut Hub) {
+    spec_until(hub, "s3");
+}
+
+/// The report was written again after the check read it.
+pub(crate) fn spec_stale(hub: &mut Hub) {
+    spec_until(hub, "w3");
+}
+
+/// The turn is over with every request met.
+pub(crate) fn spec_met(hub: &mut Hub) {
+    spec_until(hub, "");
 }
 
 /// A thread of `turns` turns, each a prompt and its answer, as the server streams them.
@@ -759,8 +800,29 @@ pub(crate) fn notices(hub: &mut Hub) {
     )));
 }
 
+/// A person's message saying `words`, and a finished answer saying them.
+#[cfg(test)]
+pub(crate) fn asks(words: &str) -> String {
+    user(&quote(words))
+}
+
+#[cfg(test)]
+pub(crate) fn says(words: &str) -> String {
+    assistant(
+        &format!(r#"{{"type":"text","text":{}}}"#, quote(words)),
+        12,
+        "0.01",
+    )
+}
+
+/// An answer that is one call of the tool `name`.
+#[cfg(test)]
+pub(crate) fn calls(name: &str, args: &str) -> String {
+    assistant(&call("call_0", name, args), 12, "0.01")
+}
+
 /// A thread whose turn holds `messages`, each a message's JSON.
-fn said(hub: &mut Hub, messages: &[String]) {
+pub(crate) fn said(hub: &mut Hub, messages: &[String]) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -1042,6 +1104,21 @@ pub(crate) fn suggested(hub: &mut Hub) {
     }
 }
 
+/// [`mockup`] with its turn over and the recap Yi writes after five quiet minutes.
+pub(crate) fn recapped(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.recap = Some(yd_core::reduce::step::recap::Recap {
+            at: yd_core::ids::Millis(u64::MAX),
+            summary: "The upload client retries a 429 three times, then gives up. The unit tests \
+                pass; it has not been run against the real server."
+                .to_owned(),
+            next: Some("Run the upload tests against staging.".to_owned()),
+        });
+    }
+}
+
 /// [`mockup`] on a thread with a rewriter model, a draft written: the control under the box.
 pub(crate) fn rewrite(hub: &mut Hub) {
     drafted(hub, "add a retry to the upload test");
@@ -1052,7 +1129,7 @@ pub(crate) fn rewrite(hub: &mut Hub) {
 }
 
 /// [`mockup`] with `words` written in the composer.
-fn drafted(hub: &mut Hub, words: &str) {
+pub(crate) fn drafted(hub: &mut Hub, words: &str) {
     mockup(hub);
     if let Some(draft) = hub
         .panes

@@ -33,7 +33,7 @@ mod scenes;
 mod tests;
 mod view;
 
-pub use apart::{APART, apart, cycle};
+pub use apart::{APART, alone, apart, cycle};
 pub use scenes::SCENES;
 
 use apart::{APART_AT, APART_SIZE, least};
@@ -225,6 +225,7 @@ impl Registry {
             .init(move || Win::new(hub, id))
             .on_close(closed)
             .on_focus(front)
+            .on_quit_request(root::may_quit)
             .on_quit(root::quit)
             .on_visibility(visible);
         let handle = app.handle();

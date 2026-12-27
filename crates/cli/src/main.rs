@@ -36,7 +36,6 @@ mod user_config;
 mod watch;
 mod why;
 mod worker;
-
 use mcp_child::{run_yi_mcp, run_yi_mcp_child};
 use std::sync::Arc;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
@@ -330,6 +329,8 @@ fn build_session(
     session.set_selector(selector);
     session.set_rewriter(roles::rewriter(&provider, &work, &home));
     session.set_suggester(roles::suggester(&provider));
+    let recap = config().recap.as_ref().and_then(|recap| recap.auto);
+    session.set_auto_recap(recap.unwrap_or(true));
     session.set_shower(shower);
     (session.trial_slot()).set_source(shells::yi_source());
     let search = roles::web_search_provider(proxy.clone()).map_err(|reason| Refused {
@@ -392,7 +393,8 @@ fn build_session(
     if let Some(check) = &config().check
         && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
     {
-        host.gate_with(gate, check.gate_budget_s);
+        host.gate_with(gate.clone(), check.gate_budget_s);
+        yi_runtime::harness::bind_gate(&work, gate);
     }
     if !faux {
         for why in yi_runtime::classifier::attach(&session, &work, &home, &config()) {
