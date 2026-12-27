@@ -168,6 +168,9 @@ the two good ideas in it.
   when to use it in the description.
 - It fires on everything: the line it adds quotes the phrase that matched.
   Cut that phrase or give it a second word.
+- You cannot tell which: `yi stats --by skills` lists every phrase that
+  pointed at a skill, how often, and how often the skill was then read. One
+  pointed at often and never read is too loose; `--since 7d` narrows it.
 - It is read and ignored: too long, or it argues with the project's own
   instructions. Shorten it, or fix the conflict.
 - It worked once: a command in it moved. Run them all again.
