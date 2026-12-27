@@ -1,4 +1,6 @@
 ---
+version: 0.1611.0
+decisions: D939
 issue: Closes #3205
 growth: +3529 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
 raise: crate acp +208
