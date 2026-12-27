@@ -9,7 +9,7 @@ use crate::args::Args;
 use crate::mailbox::{ParentLink, register_child_messaging};
 use crate::permission::PermissionBroker;
 use crate::rules::RuleEngine;
-use crate::session::AgentSession;
+use crate::session::{AgentSession, TurnCoupling};
 use crate::subagent::{SubagentHost, SubagentHostOptions};
 use crate::wall::Wall;
 
@@ -649,6 +649,34 @@ fn wire_attached_tools(
     crate::wait::wire(session, wiring, tools);
 }
 
+fn wire_harness(
+    session: &AgentSession,
+    wiring: &RuntimeWiring,
+    host: &SubagentHost,
+    engine: &Arc<crate::rules::RuleEngine>,
+) {
+    crate::rules::attach_rules(session, Arc::clone(engine));
+    session.set_rules_engine(Arc::clone(engine));
+    crate::harness::compile(&wiring.cwd, engine);
+    if let Some(coupling) = session.turn_coupling() {
+        session.set_turn_coupling(TurnCoupling {
+            on_prompt: coupling.on_prompt,
+            on_turn: coupling.on_turn,
+            intercept_stop: crate::harness::wrap_stop(wiring.cwd.clone(), coupling.intercept_stop),
+        });
+    } else {
+        session.set_turn_coupling(TurnCoupling {
+            on_prompt: Arc::new(|_| None),
+            on_turn: Arc::new(|_| {}),
+            intercept_stop: crate::harness::wrap_stop(wiring.cwd.clone(), Arc::new(|_| None)),
+        });
+    }
+    if let Some(gate) = crate::harness::discover_gate(&wiring.cwd) {
+        host.gate_with(gate.clone(), None);
+        crate::harness::bind_gate(&wiring.cwd, gate);
+    }
+}
+
 pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> Arc<SubagentHost> {
     if let Some(total) = wiring.deadline {
         session.set_deadline(total);
@@ -772,8 +800,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     if wiring.depth == 0 {
         engine.count_repeats();
     }
-    crate::rules::attach_rules(session, Arc::clone(&engine));
-    session.set_rules_engine(Arc::clone(&engine));
+    wire_harness(session, &wiring, &host, &engine);
     wire_compacted(session, &service, &plans_dir, engine);
     // Owner, overriding D340's per-session spills: "I accept the security hole. It has more
     // value than this esoteric risk"; the board is the family's, so every member reads them.

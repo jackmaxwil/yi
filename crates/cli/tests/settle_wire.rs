@@ -93,17 +93,9 @@ fn a_clash_is_settled_from_two_apps_and_saved_once() -> TestResult {
     Ok(())
 }
 
-fn text(at: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let out = yi_tools::keyless_command("git")
-        .args(args)
-        .current_dir(at)
-        .output()?;
-    Ok(String::from_utf8(out.stdout)?)
-}
-
 /// The copy of the project at `root` that its one session works in.
 pub(crate) fn lane(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
-    let listed = text(root, &["worktree", "list", "--porcelain"])?;
+    let listed = git_in(root, &["worktree", "list", "--porcelain"])?;
     let mut lanes = listed
         .lines()
         .filter_map(|line| line.strip_prefix("worktree "));
@@ -154,7 +146,7 @@ fn a_merge_that_clashes_is_settled_in_the_sessions_copy() -> TestResult {
     let refused = mac.verb("merge", "_yi/merge", json!({"dry": false}))?;
     assert_eq!(refused["result"]["clashes"], json!([FILE]), "{refused}");
     assert_eq!(std::fs::read_to_string(root.join(FILE))?, theirs());
-    assert_eq!(text(&root, &["status", "--porcelain"])?, "");
+    assert_eq!(git_in(&root, &["status", "--porcelain"])?, "");
 
     if let Some(why) = too_old(&root)? {
         for ask in ["look", "start"] {
@@ -258,6 +250,6 @@ fn a_merge_outlives_its_worker_and_is_ended_from_another() -> TestResult {
     assert!(second.running, "{second:?}");
     let said = stopped.said.as_deref();
     assert_eq!(said, Some("Stopped. Nothing was changed."));
-    assert_eq!(text(&root, &["status", "--porcelain"])?, "");
+    assert_eq!(git_in(&root, &["status", "--porcelain"])?, "");
     Ok(())
 }

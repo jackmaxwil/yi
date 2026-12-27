@@ -3,6 +3,18 @@ use std::sync::Arc;
 use super::AgentSession;
 
 impl AgentSession {
+    pub fn set_lsp_tool(&self, tool: Arc<crate::lsp_tool::LspTool>) {
+        super::fill(&self.lsp, tool);
+    }
+
+    pub fn lsp_tool(&self) -> Option<Arc<crate::lsp_tool::LspTool>> {
+        self.lsp.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    pub fn working_folder(&self) -> Option<std::path::PathBuf> {
+        self.tool_cwd.lock().ok().and_then(|slot| slot.clone())
+    }
+
     pub fn use_tools(
         &mut self,
         tools: Vec<Arc<dyn yi_tools::Tool>>,

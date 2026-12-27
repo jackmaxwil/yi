@@ -333,18 +333,6 @@ impl AgentSession {
             .and_then(|slot| slot.as_ref().map(Arc::clone))
     }
 
-    pub fn set_lsp_tool(&self, tool: Arc<crate::lsp_tool::LspTool>) {
-        fill(&self.lsp, tool);
-    }
-
-    pub fn lsp_tool(&self) -> Option<Arc<crate::lsp_tool::LspTool>> {
-        self.lsp.lock().ok().and_then(|slot| slot.clone())
-    }
-
-    pub fn working_folder(&self) -> Option<std::path::PathBuf> {
-        self.tool_cwd.lock().ok().and_then(|slot| slot.clone())
-    }
-
     pub fn store_id_hook(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
         let shared = Arc::clone(&self.shared);
         Arc::new(move || {
@@ -569,6 +557,14 @@ impl AgentSession {
         if let Ok(mut slot) = self.shared.coupling.lock() {
             *slot = Some(coupling);
         }
+    }
+
+    pub fn turn_coupling(&self) -> Option<TurnCoupling> {
+        self.shared
+            .coupling
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     pub fn set_waits(&self, count: Arc<dyn Fn() -> u64 + Send + Sync>) {
