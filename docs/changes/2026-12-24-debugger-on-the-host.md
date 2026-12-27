@@ -3,6 +3,14 @@ issue: Closes #3208
 shares: #3247 it fills gaps in the terminal rows, and this adds a debugger panel and its keys beside them
 shares: #3141 it changes how a call is walled, and this adds a debugger that a session keeps
 shares: #2823 both add a test module to the one list of them
+shares: #3270 each adds its own entry to the same lists of modules, tests, scenes or design rows
+shares: #3268 each adds its own entry to the same lists of modules, tests, scenes or design rows
+shares: #3267 each adds its own entry to the same lists of modules, tests, scenes or design rows
+shares: #3266 each adds its own entry to the same lists of modules, tests, scenes or design rows
+shares: #3265 each adds its own entry to the same lists of modules, tests, scenes or design rows
+shares: #3263 each adds its own entry to the same lists of modules, tests, scenes or design rows
+shares: #3262 it edits the skill's phrases, and this names debug:// in its text
+shares: #3261 it edits the skill's phrases, and this names debug:// in its text
 growth: +7052 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
 raise: crate acp +55
 raise: crate console +1878
