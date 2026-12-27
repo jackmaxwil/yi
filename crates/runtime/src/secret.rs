@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use sha2::Digest;
 use yi_types::secret::{
@@ -458,7 +459,7 @@ fn digest(entries: &BTreeMap<SecretName, RegistryEntry>) -> String {
 
 fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
     let result = (|| -> Result<(u16, String, String), SecretError> {
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut first = String::new();
         reader.read_line(&mut first)?;
@@ -547,7 +548,7 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
         let agent = ureq::AgentBuilder::new()
             .tls_config(Arc::new(config))
             .try_proxy_from_env(false)
-            .timeout(std::time::Duration::from_secs(60))
+            .timeout(Duration::from_secs(60))
             .build();
         let mut request = agent.request(&method, &upstream);
         if let Some(header) = entry.header.as_ref() {
@@ -775,7 +776,7 @@ pub fn remembered(home: &Path) -> Result<Vec<(String, Custody, Option<String>)>,
 }
 
 /// The longest value kept. The tool's command line holds 4,095 bytes, and this one takes two hex
-/// digits a byte and the path of `yi`; past its end the tool prints what it was given.
+/// digits a byte; past its end the tool prints what it was given.
 const VALUE_MAX: usize = 1024;
 
 /// Keeps one value in the OS keychain, the whole command on the tool's stdin, so no process list
@@ -792,9 +793,6 @@ pub fn keychain_keep(name: &str, value: &str) -> Result<(), SecretError> {
             "persistence uses the OS keychain and is available on macOS only".to_owned(),
         ));
     }
-    let exe = std::env::current_exe()?;
-    let exe = exe.display().to_string().replace('\\', r"\\");
-    let exe = exe.replace('"', "\\\"");
     let hex = yi_types::pairing::hex(value.as_bytes());
     let plain = value.bytes().all(|byte| (b' '..=b'~').contains(&byte));
     let given = match plain && !value.starts_with(DIGITS) {
@@ -802,16 +800,25 @@ pub fn keychain_keep(name: &str, value: &str) -> Result<(), SecretError> {
         false => format!("-w {DIGITS}{hex}"),
     };
     let service = keychain_service(name);
-    let line = format!("add-generic-password -a yi -s {service} -T \"{exe}\" {given}\n");
+    // Incident: kept for `yi` alone, by `-T`, macOS asked the person at each agent's read, since it
+    // is the tool that reads. What the tool makes it may read, so any program of the person's may too.
+    let line = format!("add-generic-password -a yi -s {service} {given}\n");
     may_ask_again(name);
-    security(&["-i"], Some(line)).map_err(SecretError::Refused)?;
-    Ok(())
+    let kept = security(&["-i"], Some(line), ANSWER);
+    kept.map(|_| ()).map_err(|why| {
+        SecretError::Refused(match why.contains("already exists") {
+            true => format!(
+                "{name} is kept already, and Yi may ask the keychain for it again now. This value did not take its place: `yi secret rm {name}` removes the kept one, and then another can be given."
+            ),
+            false => why,
+        })
+    })
 }
 
 pub fn keychain_forget(name: &str) -> Result<bool, SecretError> {
     may_ask_again(name);
     let service = keychain_service(name);
-    match security(&["delete-generic-password", "-s", &service], None) {
+    match security(&["delete-generic-password", "-s", &service], None, ANSWER) {
         Ok(_) => Ok(true),
         Err(why) if why.contains(MISSING) => Ok(false),
         Err(why) => Err(SecretError::Refused(why)),
@@ -819,20 +826,27 @@ pub fn keychain_forget(name: &str) -> Result<bool, SecretError> {
 }
 
 /// How long the person has to answer what the keychain asks, a little under the console's wait.
-const ANSWER: std::time::Duration = std::time::Duration::from_secs(100);
-const MISSING: &str = "could not be found";
+const ANSWER: Duration = Duration::from_secs(100);
+/// How a reason opens when nobody answered, which is no refusal.
+const UNANSWERED: &str = "no answer in ";
+/// Of the item: a process with no keychain at all is told that a "default keychain" could not be.
+const MISSING: &str = "item could not be found";
 /// Opens a value kept as its digits: the tool prints one that is not plain ASCII as bare hex,
 /// and a token that is hex itself would read the same.
 const DIGITS: &str = "yi-hex:";
 
+fn unanswered() -> String {
+    format!("{UNANSWERED}{} seconds", ANSWER.as_secs())
+}
+
 /// Runs the keychain's tool, `line` on its stdin; what it printed, or why it refused.
-fn security(args: &[&str], line: Option<String>) -> Result<String, String> {
+fn security(args: &[&str], line: Option<String>, wait: Duration) -> Result<String, String> {
     let mut tool = yi_tools::command(crate::roots::security_tool());
     tool.args(args);
     let line = line.map(String::into_bytes);
-    let ran = yi_tools::run_captured_until(tool, line, None, ANSWER, yi_tools::OUTPUT_CAP)?;
+    let ran = yi_tools::run_captured_until(tool, line, None, wait, yi_tools::OUTPUT_CAP)?;
     if ran.cancelled {
-        return Err(format!("no answer in {} seconds", ANSWER.as_secs()));
+        return Err(unanswered());
     }
     if ran.exit_code == Some(0) {
         return Ok(ran.stdout);
@@ -841,9 +855,9 @@ fn security(args: &[&str], line: Option<String>) -> Result<String, String> {
     Err(why.rsplit(": ").next().unwrap_or(why).to_owned())
 }
 
-fn keychain_read(name: &str) -> Result<SecretValue, String> {
+fn keychain_read(name: &str, wait: Duration) -> Result<SecretValue, String> {
     let service = keychain_service(name);
-    let held = security(&["find-generic-password", "-s", &service, "-w"], None)?;
+    let held = security(&["find-generic-password", "-s", &service, "-w"], None, wait)?;
     let held = held.strip_suffix('\n').unwrap_or(&held);
     let Some(digits) = held.strip_prefix(DIGITS) else {
         return Ok(SecretValue::new(held));
@@ -881,6 +895,21 @@ fn may_ask_again(name: &str) {
     }
 }
 
+/// A message of the person's own lets what they were asked while away be asked again. Agents that
+/// go on alone send none: no question follows another while nobody is there to answer.
+pub(crate) fn heard(message: &yi_types::message::AgentMessage) {
+    if message.attribution() != yi_types::message::Attribution::User {
+        return;
+    }
+    let refused = yi_tools::plugin::home().and_then(|home| std::fs::read_dir(refusals(&home)).ok());
+    let asked = refused.into_iter().flatten();
+    for file in asked.flatten().map(|entry| entry.path()) {
+        if std::fs::read_to_string(&file).is_ok_and(|why| why.starts_with(UNANSWERED)) {
+            let _may_ask_again = std::fs::remove_file(file);
+        }
+    }
+}
+
 /// Has the value of `name` read at its first need. Incident: read at each start, every secret put
 /// a question on the person's screen; now one is asked at a time, and none again once refused.
 fn ready(shared: &Mutex<BrokerState>, name: &SecretName) -> Result<(), SecretError> {
@@ -893,15 +922,24 @@ fn ready(shared: &Mutex<BrokerState>, name: &SecretName) -> Result<(), SecretErr
     if !state()?.unread(name) {
         return Ok(());
     }
-    let refused = refusals(&home);
-    let _one_at_a_time = yi_session::lock_file(&refused.join(".lock"))?;
+    let (label, refused) = (&name.0, refusals(&home));
+    let until = Instant::now() + ANSWER;
+    // The system frees the lock of a reader that dies.
+    let one_at_a_time = loop {
+        match yi_session::try_lock_file(&refused.join(".lock"))? {
+            Ok(held) => break Some(held),
+            Err(_) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
+            Err(_) => break None,
+        }
+    };
     if !state()?.unread(name) {
         return Ok(());
     }
-    let (label, refused) = (&name.0, refused.join(&name.0));
+    let refused = refused.join(label);
     let why = match std::fs::read_to_string(&refused) {
         Ok(why) => why,
-        Err(_) => match keychain_read(label) {
+        Err(_) if one_at_a_time.is_none() => unanswered(),
+        Err(_) => match keychain_read(label, until.saturating_duration_since(Instant::now())) {
             Ok(value) => {
                 state()?.values.insert(name.clone(), value);
                 return Ok(());
@@ -919,8 +957,14 @@ fn ready(shared: &Mutex<BrokerState>, name: &SecretName) -> Result<(), SecretErr
             }
         },
     };
+    let again = match why.starts_with(UNANSWERED) {
+        true => "Yi may ask again once the person sends a message".to_owned(),
+        false => format!(
+            "Yi asks for it again only once the person gives /secret {label} or starts Yi anew; `yi secret rm {label}` removes it"
+        ),
+    };
     Err(SecretError::Refused(format!(
-        "the keychain did not give {label}: {}. Yi asks for it again only once the person has given it with /secret {label}, or has started Yi anew.",
+        "the keychain did not give {label}: {}. {again}.",
         why.trim_end_matches('.')
     )))
 }

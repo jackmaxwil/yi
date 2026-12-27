@@ -352,8 +352,7 @@ mod tests {
         assert!(text.contains("api.github.com"), "{text}");
         assert!(text.contains("Authorization: token {}"), "{text}");
         assert!(text.contains("get it from Yi"), "{text}");
-        assert!(text.contains("macOS may ask you"), "{text}");
-        assert!(text.contains("Always Allow"), "{text}");
+        assert!(text.contains("Any program you run can read it"), "{text}");
         assert!(text.contains("› Keep"), "{text}");
     }
 
@@ -364,7 +363,7 @@ mod tests {
         let text = drawn(&card, &theme);
         assert!(text.contains("box custody"), "{text}");
         assert!(text.contains("never to a model"), "{text}");
-        assert!(text.contains("macOS may ask you"), "{text}");
+        assert!(text.contains("Any program you run can read it"), "{text}");
     }
 
     /// Dies with a key of several lines joined by spaces, which the keychain then keeps broken.

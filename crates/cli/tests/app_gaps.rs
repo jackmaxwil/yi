@@ -219,10 +219,8 @@ fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
     let waited = client.read_until(|frame| frame["id"] == "w")?;
     let waited = waited.last().ok_or("no answer")?;
     let there = waited["result"]["text"].as_str().unwrap_or_default();
-    assert_eq!(
-        there,
-        "secret broker refused: The specified item already exists in the keychain."
-    );
+    assert!(there.contains("aws.key is kept already"), "{there}");
+    assert!(there.contains("`yi secret rm aws.key` removes"), "{there}");
     let refused = client.request("b", "_yi/secret", give("../oops"))?;
     assert_eq!(refused["result"]["ok"], false, "{refused}");
     std::fs::write(home.join("locked"), "")?;

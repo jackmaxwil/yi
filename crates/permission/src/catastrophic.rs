@@ -5,9 +5,11 @@ use std::path::{Component, Path, PathBuf};
 
 mod alias;
 mod home;
+mod keychain;
 use alias::Aliases;
 pub use alias::{Links, command_reads_above_store, command_reads_alias, links};
 pub use home::{cell_destroys_home, command_destroys_home};
+pub use keychain::command_reads_kept;
 
 /// Credential stores, protected recursively: destroying one private key inside
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles

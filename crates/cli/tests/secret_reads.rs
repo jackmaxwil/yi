@@ -137,7 +137,8 @@ fn a_refused_read_is_said_in_words_and_not_asked_again() -> TestResult {
     for broker in [&first, &first, &chat(&home)?] {
         let said = refusal(broker, &home);
         assert!(said.starts_with(why), "{said}");
-        assert!(said.contains("with /secret db.pass"), "no way out: {said}");
+        let way = "gives /secret db.pass or starts Yi anew; `yi secret rm db.pass` removes it";
+        assert!(said.contains(way), "no way out: {said}");
     }
     assert_eq!(calls(&home), ["find-generic-password"]);
     let wire = get(&first.route("github.token"))?;
@@ -148,7 +149,14 @@ fn a_refused_read_is_said_in_words_and_not_asked_again() -> TestResult {
 
     // The person takes it up by hand, so the next need asks, though the keychain had it already.
     std::fs::remove_file(home.join("denied"))?;
-    crate::secret_verbs::add(&home, "db.pass", VALUE)?;
+    let kept = crate::secret_verbs::add(&home, "db.pass", VALUE)?;
+    let said = String::from_utf8_lossy(&kept.stderr).into_owned();
+    let told = "db.pass is kept already, and Yi may ask the keychain for it again now";
+    assert!(said.contains(told), "{said}");
+    assert!(
+        said.contains("`yi secret rm db.pass` removes the"),
+        "{said}"
+    );
     assert_eq!(first.spawn_command(FILL, &home)?.stdout.trim(), "18");
     Ok(())
 }
@@ -219,6 +227,136 @@ fn a_locked_keychain_is_asked_once() -> TestResult {
         assert!(said.contains("the keychain is locked"), "{said}");
     }
     assert_eq!(calls(&home).len(), 1);
+    Ok(())
+}
+
+/// Asks for one value in `count` chats at the same moment, and what each was told.
+fn at_once(home: &Path, count: usize) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let chats: Result<Vec<_>, _> = (0..count).map(|_| chat(home)).collect();
+    let asked: Vec<_> = chats?
+        .into_iter()
+        .map(|chat| {
+            let home = home.to_owned();
+            thread::spawn(move || refusal(&chat, &home))
+        })
+        .collect();
+    let said = asked.into_iter().map(|one| one.join());
+    said.map(|said| said.map_err(|_| "a chat panicked".into()))
+        .collect()
+}
+
+/// Dies with twenty questions on the screen for twenty agents that need one secret: one that is
+/// refused is one question, and those that are given a value never ask two at a time.
+#[test]
+fn twenty_agents_at_once_never_ask_two_at_a_time() -> TestResult {
+    let home = home("api.github.com")?;
+    std::fs::write(home.join("slow"), "")?;
+    std::fs::write(home.join("denied"), "")?;
+    for said in at_once(&home, 20)? {
+        assert!(said.contains("User canceled the operation"), "{said}");
+    }
+    assert_eq!(calls(&home), ["find-generic-password"]);
+    std::fs::remove_file(home.join("denied"))?;
+    std::fs::remove_file(home.join(".yi/secrets.refused/db.pass"))?;
+    for said in at_once(&home, 20)? {
+        assert!(said.contains("stdout: \"      18"), "{said}");
+    }
+    assert_eq!(calls(&home).len(), 21);
+    assert!(!home.join("two").exists(), "two were asked at a time");
+    Ok(())
+}
+
+/// Dies with every chat waiting for good on one that was stopped while the person was asked.
+#[test]
+fn a_reader_that_dies_holds_up_no_other() -> TestResult {
+    let home = home("api.github.com")?;
+    let (first, second) = (chat(&home)?, chat(&home)?);
+    std::fs::write(home.join("asks"), "")?;
+    let route = first.route("github.token");
+    let stopped = thread::spawn(move || get(&route));
+    let begun = std::time::Instant::now();
+    while !home.join("asked").exists() {
+        assert!(begun.elapsed().as_secs() < 20, "the keychain was not asked");
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(first);
+    std::fs::remove_file(home.join("asks"))?;
+    assert_eq!(second.spawn_command(FILL, &home)?.stdout.trim(), "18");
+    assert!(begun.elapsed().as_secs() < 20, "it waited for the dead one");
+    let _gone = stopped.join();
+    Ok(())
+}
+
+/// Dies with a question nobody answered lost for good in every chat, or asked again and again
+/// by agents while nobody is there, or with the person's own no taken back by their next words.
+#[test]
+fn an_unanswered_question_is_asked_again_once_the_person_writes() -> TestResult {
+    let dir = scratch("secret-unanswered")?;
+    let home = dir.join("home");
+    remember(&home, "db.pass", None, None)?;
+    std::fs::write(home.join("kept"), VALUE)?;
+    // Another Yi runs all along, so none of these starts is a first one.
+    let _runs = yi_runtime::secret::running(&home).ok_or("no lock")?;
+    let refused = home.join(".yi/secrets.refused");
+    std::fs::create_dir_all(&refused)?;
+    std::fs::write(refused.join("db.pass"), "no answer in 100 seconds")?;
+    std::fs::write(refused.join("aws.key"), "User canceled the operation")?;
+    let broker = chat(&home)?;
+    for _ in 0..2 {
+        let said = refusal(&broker, &home);
+        let when =
+            "db.pass: no answer in 100 seconds. Yi may ask again once the person sends a message";
+        assert!(said.contains(when), "{said}");
+    }
+    assert_eq!(calls(&home), Vec::<String>::new());
+    let ask = serde_json::json!({"command": "printf %s {{secret:db.pass}}"});
+    let faux = Worker::cassette(&dir, &[reply(Some(("bash", ask))), reply(None)])?;
+    let mut command = crate::yi_bin::yi_command(&home);
+    command.env("YI_SECURITY_CLI", FAKE_SECURITY);
+    let model = ["--model", "faux/faux-1", "--faux", &faux, "--yolo"];
+    let mut worker = Worker::spawn_from(command, &dir, &model)?;
+    let session = session_id(&worker.new_session(&dir, serde_json::json!([]))?)?;
+    worker.prompt(&session)?;
+    let read = tool_result(&worker.settle()?)?;
+    assert_eq!(read, ("{{secret:db.pass}}".to_owned(), false));
+    assert!(refused.join("aws.key").exists(), "a no was taken back");
+    Ok(())
+}
+
+/// Dies with an agent that waits longer than the limit for its turn to ask. The limit is Yi's own,
+/// so this takes its hundred seconds.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn waiting_to_ask_counts_within_the_limit() -> TestResult {
+    let home = home("api.github.com")?;
+    let waits = chat(&home)?;
+    std::fs::create_dir_all(home.join(".yi/secrets.refused"))?;
+    let other = std::fs::File::create(home.join(".yi/secrets.refused/.lock"))?;
+    other.lock()?;
+    let freed = thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_secs(125));
+        drop(other);
+    });
+    let begun = std::time::Instant::now();
+    let said = refusal(&waits, &home);
+    let took = begun.elapsed().as_secs();
+    assert!(said.contains("no answer in 100 seconds"), "{said}");
+    assert!((95..115).contains(&took), "{took} s");
+    assert_eq!(calls(&home), Vec::<String>::new());
+    freed.join().map_err(|_| "panicked".into())
+}
+
+/// Dies with a name dropped because this process has no keychain to look in.
+#[test]
+fn a_missing_keychain_drops_no_name() -> TestResult {
+    let home = home("api.github.com")?;
+    std::fs::write(home.join("no-keychain"), "")?;
+    let said = refusal(&chat(&home)?, &home);
+    assert!(
+        said.contains("A default keychain could not be found"),
+        "{said}"
+    );
+    assert_eq!(chat(&home)?.names()?.len(), 3);
     Ok(())
 }
 

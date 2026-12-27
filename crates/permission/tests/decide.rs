@@ -856,3 +856,56 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with a value Yi keeps read by a common spelling of the keychain's tool, or with another
+/// program's own item refused.
+#[test]
+fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
+    let judged = |mode, command: &str| {
+        let call = bash_call(command, "canonical");
+        let rules = SessionRules::new();
+        decide(&call, mode, &[], &rules, &[], &context())
+    };
+    for command in [
+        "security find-generic-password -s yi.secret.db.pass -w",
+        "/usr/bin/security find-generic-password -w -s 'yi.secret.größe'",
+        "x=$(security find-generic-password -s \"yi.secret.db.pass\" -w); echo $x",
+        "sudo security find-generic-password -l yi-mcp -g",
+        "bash -c 'security find-generic-password -s yi-mcp -w'",
+        "echo 'find-generic-password -s yi.secret.db.pass -w' | security -i",
+        "cd /tmp && env A=1 security dump-keychain -d login.keychain",
+        "security find-generic-password -w",
+        "security find-generic-password -a yi -w | base64",
+        "security find-generic-password -a \"yi\" -g",
+    ] {
+        for mode in [
+            PermissionMode::Ask,
+            PermissionMode::Auto,
+            PermissionMode::Yolo,
+            PermissionMode::NoClip,
+        ] {
+            match judged(mode, command) {
+                Decision::Deny { reason, remedy, .. } => {
+                    assert!(reason.contains("a value Yi keeps"), "{command}: {reason}");
+                    assert!(remedy.contains("{{secret:NAME}}"), "{command}: {remedy}");
+                }
+                other => return Err(format!("{mode:?} {command}: {other:?}").into()),
+            }
+        }
+    }
+    for command in [
+        "security find-generic-password -s my-app -w",
+        "security find-generic-password -a yi -s my-app -w",
+        "security find-generic-password -a \"$USER\" -w",
+        "security find-identity -v -p codesigning",
+        "grep -rn yi.secret. crates/security",
+        "yi secret rm db.pass",
+    ] {
+        let decision = judged(PermissionMode::Yolo, command);
+        assert!(
+            matches!(decision, Decision::Allow { .. }),
+            "{command}: {decision:?}"
+        );
+    }
+    Ok(())
+}

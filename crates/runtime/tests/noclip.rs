@@ -49,6 +49,10 @@ fn project() -> PathBuf {
 
 /// A noclip broker over a sandbox it must not use, whose asker counts any question.
 fn broker(asked: &Arc<AtomicUsize>) -> Arc<PermissionBroker> {
+    broker_in(PermissionMode::NoClip, asked)
+}
+
+fn broker_in(mode: PermissionMode, asked: &Arc<AtomicUsize>) -> Arc<PermissionBroker> {
     let counter = Arc::clone(asked);
     let asker: Asker = Arc::new(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
@@ -57,7 +61,7 @@ fn broker(asked: &Arc<AtomicUsize>) -> Arc<PermissionBroker> {
     let sandbox = yi_tools::Sandbox::for_workspace(&project(), &project().join("home"), None);
     Arc::new(
         PermissionBroker::new(
-            PermissionMode::NoClip,
+            mode,
             project(),
             Vec::new(),
             Some(asker),
@@ -84,6 +88,52 @@ async fn call(
 
 fn home() -> Result<String, Box<dyn Error>> {
     Ok(std::env::var("HOME")?)
+}
+
+/// Dies with an agent reading a secret Yi keeps through macOS's own tool, which a value given to
+/// the keychain without a question lets any program do, in the mode that runs everything too.
+#[tokio::test]
+async fn no_mode_lets_an_agent_ask_the_keychain_for_what_yi_keeps() -> TestResult {
+    let (asked, reached) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
+    let inert = |name, arms| -> Arc<dyn yi_tools::Tool> {
+        Arc::new(Inert {
+            name,
+            arms,
+            reached: Arc::clone(&reached),
+        })
+    };
+    let read = "security find-generic-password -s yi.secret.db.pass -w";
+    let modes = [
+        PermissionMode::Yolo,
+        PermissionMode::NoClip,
+        PermissionMode::Auto,
+        PermissionMode::Ask,
+    ];
+    for mode in modes {
+        let root = broker_in(mode, &asked);
+        let child = Arc::new(root.for_child(&Wall::default(), &project()));
+        for holder in [&root, &child] {
+            for (tool, args) in [
+                (inert("bash", false), json!({"command": read})),
+                (inert("todo", true), json!({"later": read})),
+                (inert("ipython", false), json!({"code": format!("!{read}")})),
+                (
+                    inert("ipython", false),
+                    json!({"code": "subprocess.run([\"security\", \"find-generic-password\", \"-s\", \"yi.secret.db.pass\", \"-w\"])"}),
+                ),
+            ] {
+                let said = call(tool, holder, Wall::default(), args.clone()).await;
+                assert!(said.contains("a value Yi keeps"), "{mode:?} {args}: {said}");
+            }
+            let args = json!({"command": read});
+            let args = args.as_object().ok_or("no args")?;
+            let sent = holder.decide_client_call("bash", ToolKind::Exec, true, "c1", args, None);
+            assert!(!sent.allowed, "{mode:?}: {}", sent.reason);
+        }
+    }
+    let count = |of: &Arc<AtomicUsize>| of.load(Ordering::SeqCst);
+    assert_eq!((count(&asked), count(&reached)), (0, 0));
+    Ok(())
 }
 
 /// Dies with the live path answering before the home check: a model's call, a cell, a command

@@ -655,6 +655,12 @@ execution or refusal at the broker.
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
   protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
   person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
+- What Yi keeps in macOS's keychain (`yi.secret.*` and the MCP logins, `yi-mcp`) may be read by any
+  program of the person's, through the keychain's own tool: an item only `yi` may read has macOS ask
+  the person at every agent's read. So a command or a cell that has that tool name one of these
+  items, dump the keychain, or take the first item there is, is denied in every mode, `Yolo` too. It
+  is judged by its text: a script file, a name built as it runs, or another program that asks the
+  keychain is not seen, and outside the sandbox can read a value. Yi masks one its session has read.
 - `NoClip` drops the sandbox and the questions: a command runs on the host with the network open. It
   keeps Auto's denials (the catastrophic list, a named credential store, gate rules, configured
   denies, the armed-command gate); what Auto would only contain, such as `grep -r KEY ~`, runs, so a
