@@ -459,7 +459,7 @@ fn cut_off(cause: &str) -> AgentMessage {
 }
 
 /// Dies with a dropped connection throwing away a child's work until its parent notices, and with
-/// a child that is never let go: the second drop within the window ends it.
+/// a child that is never let go: a drop with no tool call since the last one ends it.
 #[tokio::test]
 async fn a_child_whose_connection_drops_after_it_worked_carries_on_once() -> Fallible<()> {
     let rig = Rig::new("yi-continue-dropped")?;
@@ -481,17 +481,42 @@ async fn a_child_whose_connection_drops_after_it_worked_carries_on_once() -> Fal
     let told = family.notices.lock().map_err(|_| "poisoned")?.clone();
     assert!(!told.iter().any(|line| line.contains("failed")), "{told:?}");
 
-    let asked = json!({"name": "twice", "role": "root"});
-    family.queue(vec![
-        call("true"),
-        cut_off("HTTP 503: overloaded"),
-        cut_off(reset),
-        done("no"),
-    ])?;
-    family
-        .host
-        .spawn("port the panes".to_owned(), object(asked))?;
-    assert!(family.reaches("twice", "failed").await);
+    // Each look at this clock is a read deadline after the last, as it is for a silent provider.
+    let late = std::sync::atomic::AtomicU64::new(yi_session::now_ms());
+    let step = std::sync::atomic::Ordering::Relaxed;
+    let clock = Arc::new(move || late.fetch_add(900_000, step));
+    family.host.set_lease_clock(Some(clock), None);
+    let silent = "timed out reading response after 900 s (the model's readTimeoutSecs, default 900); raise readTimeoutSecs on the model in the catalog entry; 1 attempt ran, not retried";
+    let socket = "WebSocket read: Resource temporarily unavailable (os error 35)";
+    let mut ended = Vec::new();
+    for (name, script) in [
+        ("reset", vec![cut_off(reset), done("no")]),
+        ("silent", vec![cut_off(silent), done("no")]),
+        ("socket", vec![cut_off(socket), done("no")]),
+        (
+            "working",
+            vec![call("true"), cut_off(reset), done("ported")],
+        ),
+    ] {
+        let dropped = vec![call("true"), cut_off("HTTP 503: overloaded")];
+        family.queue([dropped, script].concat())?;
+        let asked = object(json!({"name": name, "role": "root"}));
+        family.host.spawn("port the panes".to_owned(), asked)?;
+        let over = || {
+            matches!(
+                family.state_of(name).as_deref(),
+                Some("failed" | "finished")
+            )
+        };
+        assert!(support::wait_until(12_000, over).await, "{name}");
+        ended.push((name, family.state_of(name).unwrap_or_default()));
+    }
+    let ended: Vec<_> = ended
+        .iter()
+        .map(|(name, at)| (*name, at.as_str()))
+        .collect();
+    let still = ["reset", "silent", "socket"].map(|name| (name, "failed"));
+    assert_eq!(ended, [&still[..], &[("working", "finished")]].concat());
     Ok(())
 }
 
@@ -546,12 +571,6 @@ async fn only_a_dropped_connection_after_work_is_carried_on_from() -> Fallible<(
         ("quota", worked("HTTP 429 quota exhausted: buy more")),
         ("unkeyed", worked("HTTP 401: bad key")),
         ("refused", worked("HTTP 400: prompt is too long")),
-        (
-            "silent",
-            worked(
-                "timed out reading response after 900 s (the model's readTimeoutSecs, default 900); raise readTimeoutSecs on the model in the catalog entry; 1 attempt ran, not retried",
-            ),
-        ),
     ] {
         family.queue(script)?;
         let asked = json!({"name": name, "role": "root"});

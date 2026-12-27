@@ -253,7 +253,7 @@ impl SubagentHost {
     }
 
     /// The line the parent reads when a run goes on by itself: only a dropped or timed-out
-    /// connection or a provider's 5xx, after a tool call, and once in the restart window.
+    /// connection or a provider's 5xx, and only after a tool call since the last time.
     fn carries_on(
         &self,
         key: &str,
@@ -268,15 +268,16 @@ impl SubagentHost {
         let mut children = self.children.lock().ok()?;
         let now = self.lease_now();
         let record = children.get_mut(key)?;
-        let worked = record.tool_use_count > 0 && !record.exhausted(now);
+        // Else a provider silent for each whole read deadline is carried on from for ever.
+        let worked = record.tool_use_count > record.carried_on_at && !record.exhausted(now);
         let gone = session.cancelled() || !record.runs(session);
         if !worked || gone || matches!(record.standing, Standing::Service(_)) {
             return None;
         }
-        super::service::spend_restart(&mut record.carried_on, 1, now).ok()?;
+        record.carried_on_at = record.tool_use_count;
         let (name, calls) = (&record.session_name, record.tool_use_count);
         Some(format!(
-            "[subagent {name} carried on by itself: its connection dropped after it had worked ({cause}); tool calls made: {calls}. Nothing to do; a second drop within 10 minutes ends it.]"
+            "[subagent {name} carried on by itself: its connection dropped after it had worked ({cause}); tool calls made: {calls}. Nothing to do; a drop before its next tool call ends it.]"
         ))
     }
 

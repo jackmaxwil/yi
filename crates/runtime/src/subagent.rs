@@ -89,8 +89,8 @@ pub(crate) struct ChildRecord {
     /// Invariant: one reader concludes a run, [`SubagentHost::run_child`] or a resume reader.
     pub(crate) concluding: bool,
     pub(crate) concluded_runs: u64,
-    /// When a run went on by itself after its connection dropped.
-    carried_on: Vec<u64>,
+    /// The tool calls it had made when a run last went on by itself: none since, and it ends.
+    carried_on_at: u64,
     pub(crate) session: Arc<AgentSession>,
 }
 

@@ -94,9 +94,7 @@ fn fact(exit: ChildExit, error: &str) -> Option<&'static str> {
 /// limit on it: asking again is then the whole remedy.
 pub(super) fn dropped(error: &str) -> bool {
     let class = ErrorClass::from_provider_text(error);
-    // Longer than the restart window, so a run carried on from one would end in the next for ever.
-    let silent = error.contains(yi_types::telemetry::READ_DEADLINE_SPENT);
-    !silent && class.is_transport() && !matches!(class, ErrorClass::TransportHttp(409 | 429))
+    class.is_transport() && !matches!(class, ErrorClass::TransportHttp(409 | 429))
 }
 
 /// Whether the same transcript would only be refused again.
