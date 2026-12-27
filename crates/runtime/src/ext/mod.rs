@@ -322,6 +322,7 @@ impl Host {
             return;
         }
         self.started = true;
+        store.into_iter().for_each(crate::health::stamp);
         self.state.seal_build();
         let mut restored = BTreeSet::new();
         if let Some(snapshot) = store.and_then(last_snapshot) {

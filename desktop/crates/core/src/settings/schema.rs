@@ -48,6 +48,10 @@ pub enum Control {
     Number,
     /// A model picker.
     Model,
+    /// Texts in an order, added and taken away one at a time.
+    List,
+    /// A table or a list of tables, typed as its JSON.
+    Json,
     /// A control this app does not draw; the row shows its value as text.
     Other(Words),
 }

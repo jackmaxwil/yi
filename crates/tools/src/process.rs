@@ -600,8 +600,7 @@ pub fn run_captured(
 /// How long what a program printed is still read once the program is over.
 const DRAIN: Duration = Duration::from_millis(500);
 
-/// Runs `command`, its words going to `live`: its exit code, and whether `cancelled`, asked with the
-/// number of its process and group, stopped it.
+/// Runs `command`, its words to `live`: its exit code, and if `cancelled`, given its process id, ended it.
 /// Incident: a hook's `server &` kept the pipes open, and a commit already made waited on it.
 pub fn run_told(
     command: Command,

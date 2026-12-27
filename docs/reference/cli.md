@@ -18,7 +18,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi models` | suggest models per role from OpenRouter benchmarks |
 | `yi doctor` | check session invariants, --fix repairs |
 | `yi gc` | preview the retention sweep, --fix runs it |
-| `yi debug` | info, paths, config, profile, trace, select |
+| `yi debug` | info, paths, config, profile, trace, select, report |
 | `yi why` | trace a line or a todo back to its goal |
 | `yi plan` | plan ops as the owner |
 | `yi todo` | print the newest todo list |
@@ -106,7 +106,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--match <text>` | with debug skills: explain local skill selection |
 | `--replay <file>` | with debug skills: replay distinct messages without loading bodies |
 | `--since <span>` | after stats: fold the sessions of this window |
-| `--by <axis>` | after stats: group by model, upstream, day, prices, plan or skills |
+| `--by <axis>` | after stats: group by model, upstream, day, prices, plan, skills or failures |
 | `--top <n>` | after stats: list the n costliest sessions |
 | `--show` | with bind: print the workspace id and home of this checkout |
 | `--role <role>` | after models recommend: only this role |

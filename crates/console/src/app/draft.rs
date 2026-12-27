@@ -11,6 +11,7 @@ use yi_types::edits::FileEdits;
 
 use super::kind::DraftKind;
 use super::{App, Outbound, RequestKind};
+use crate::draft::RETRY;
 use crate::keys::Action;
 use crate::model::{Editor, PaneContent, SessionId};
 use crate::render::short_path;
@@ -180,6 +181,10 @@ impl App {
         let Some(editor) = self.draft_editor(id) else {
             return;
         };
+        // A project that restarts ends its worker with the ask still out: it is made again.
+        if error.is_some_and(yi_types::acp_update::left_open) {
+            return editor.draft.lost(Instant::now() + RETRY);
+        }
         let said = editor.answered(result, Instant::now());
         let refused = editor.draft.stopped.is_some();
         if !refused && !editor.refused() {

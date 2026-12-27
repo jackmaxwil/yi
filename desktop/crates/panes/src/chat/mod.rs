@@ -11,6 +11,7 @@ pub mod pane;
 mod pictures;
 pub(crate) mod plan;
 pub mod question;
+pub(crate) mod read;
 pub(crate) mod recap;
 pub mod states;
 pub mod tools;

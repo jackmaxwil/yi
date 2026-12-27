@@ -151,13 +151,13 @@ impl Editor {
                 settling.drew();
                 return None;
             }
-            KeyCode::Char('0') if armed => {
+            KeyCode::Char('y') if armed => {
                 settling.clashes.start_over();
                 return None;
             }
             KeyCode::Char('0') => {
                 settling.armed = true;
-                let said = "0 again starts over and drops every answer for this file";
+                let said = "y starts over and drops every answer for this file";
                 return Some(Asked::Said(said.to_owned()));
             }
             KeyCode::Char('a') => return screen.question().map(Asked::Yi),

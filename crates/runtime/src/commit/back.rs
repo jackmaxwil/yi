@@ -9,9 +9,8 @@ use super::{AS_NAMED, Look, Repo, git, os, write};
 use crate::draft::Saved;
 use crate::lane::hostgit::writes::{self, By};
 
-/// Puts one piece back to what the last commit holds, in the working tree: a hunk by its
-/// id, or a file's whole change by the file's; with what the file became, for its timeline. A removal
-/// or a new name goes back in the staging area too.
+/// Puts back a hunk by its id, or a file's whole change by the file's, and tells what the file
+/// became, for its timeline. A removal or a new name goes back in the staging area too.
 pub fn put_back(
     home: &Path,
     root: &Path,

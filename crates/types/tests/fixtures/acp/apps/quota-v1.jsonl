@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":"r1","method":"_yi/quota","params":{"sessionId":"01a2b20c-1154-7cd1-9a70-60de2e37f22b"}}
+{"jsonrpc":"2.0","id":"r1","error":{"code":-32602,"message":"faux has no subscription quota; `all` shows every login that has one (anthropic, antigravity, kimi)"}}
+{"jsonrpc":"2.0","id":"r2","method":"_yi/quota","params":{"sessionId":"01a2b20c-1154-7cd1-9a70-60de2e37f22b","provider":"kimi"}}
+{"jsonrpc":"2.0","id":"r2","result":{"sections":[{"provider":"kimi","groups":[{"name":"Kimi","windows":[{"label":"monthly code","used":0.92,"percent":"92%"},{"label":"5-hour","used":0.3,"percent":"30%","resets":"in 259d 6h · 2027-09-11 18:00 UTC"},{"label":"7-day","used":0.2,"percent":"20%","resets":"in 264d 12h · 2027-09-17 00:00 UTC"},{"label":"monthly total","used":0.004,"percent":"<1%","resets":"in 278d 12h · 2027-10-01 00:00 UTC"}]}]}]}}
+{"jsonrpc":"2.0","id":"r3","method":"_yi/quota","params":{"sessionId":"01a2b20c-1154-7cd1-9a70-60de2e37f22b","provider":"anthropic"}}
+{"jsonrpc":"2.0","id":"r3","result":{"sections":[{"provider":"anthropic","error":"no credential for provider anthropic (run: yi login anthropic or export ANTHROPIC_API_KEY)"}]}}
+{"jsonrpc":"2.0","id":"r4","method":"_yi/quota","params":{"sessionId":"01a2b20c-1154-7cd1-9a70-60de2e37f22b","provider":"all"}}
+{"jsonrpc":"2.0","id":"r4","result":{"sections":[{"provider":"kimi","groups":[{"name":"Kimi","windows":[{"label":"monthly code","used":0.92,"percent":"92%"},{"label":"5-hour","used":0.3,"percent":"30%","resets":"in 259d 6h · 2027-09-11 18:00 UTC"},{"label":"7-day","used":0.2,"percent":"20%","resets":"in 264d 12h · 2027-09-17 00:00 UTC"},{"label":"monthly total","used":0.004,"percent":"<1%","resets":"in 278d 12h · 2027-10-01 00:00 UTC"}]}]}]}}

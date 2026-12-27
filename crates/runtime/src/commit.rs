@@ -545,31 +545,23 @@ impl Raw {
         })
     }
 
-    /// A change of mode is no line of a patch, so it is said.
-    fn mode_words(&self) -> Option<String> {
-        let words = match (self.modes[0].as_str(), self.modes[1].as_str()) {
-            ("100644", "100755") => "It can now be run as a program.",
-            ("100755", "100644") => "It can no longer be run as a program.",
-            _ => return None,
-        };
-        Some(words.to_owned())
-    }
-
-    fn state(&self) -> FileState {
-        match self.letter {
-            'A' => FileState::New,
-            'D' => FileState::Deleted,
-            'R' => FileState::Renamed,
-            _ => FileState::Modified,
-        }
-    }
-
     fn file(&self) -> ChangedFile {
+        // A change of mode is no line of a patch, so it is said.
+        let mode = match (self.modes[0].as_str(), self.modes[1].as_str()) {
+            ("100644", "100755") => Some("It can now be run as a program."),
+            ("100755", "100644") => Some("It can no longer be run as a program."),
+            _ => None,
+        };
         ChangedFile {
             path: lossy(&self.to),
             from: (self.from != self.to).then(|| lossy(&self.from)),
-            state: self.state(),
-            note: self.mode_words(),
+            state: match self.letter {
+                'A' => FileState::New,
+                'D' => FileState::Deleted,
+                'R' => FileState::Renamed,
+                _ => FileState::Modified,
+            },
+            note: mode.map(str::to_owned),
             fixed: self.modes.iter().any(|mode| mode == SUBMODULE),
             ..ChangedFile::default()
         }

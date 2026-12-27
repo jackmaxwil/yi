@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod approvals;
 pub mod cells;
+mod chime;
 pub mod commits;
 pub mod debug;
 pub mod drafts;

@@ -52,6 +52,7 @@ mod gate_battery;
 mod git_lane;
 mod goal_e2e;
 mod harness;
+mod health_fold;
 mod host_facts;
 mod hosts;
 mod image_update;

@@ -87,8 +87,12 @@ impl App {
         false
     }
 
-    pub(super) fn expired(&mut self, kind: &RequestKind) {
+    pub(super) fn expired(&mut self, outbound: &Outbound, kind: &RequestKind) {
         let gone = || "the daemon did not answer".to_owned();
+        if let RequestKind::Sidebar(ask) = kind {
+            let none = json!({"error": {"message": gone()}});
+            return self.absorb_sidebar(outbound, *ask, &none);
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             return self.answer_rewrite(session, *ask, Err(gone()));
         }
@@ -117,7 +121,7 @@ impl App {
             return;
         }
         if let RequestKind::Commit(session, ask) = kind {
-            return self.commit_lost(session, ask);
+            return self.commit_lost(session, ask, &gone());
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {
@@ -154,11 +158,15 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::sync::mpsc::Receiver;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
     use yi_tui::colors::{ColorTier, Theme};
     use yi_tui::{Reply, UiEvent};
 
-    use super::super::App;
+    use super::super::{App, RequestKind};
+    use crate::client::Outbound;
     use crate::model::{PaneContent, SessionId};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -234,6 +242,81 @@ mod tests {
         let told = std::iter::from_fn(|| chat.events.1.try_recv().ok())
             .any(|event| matches!(event, UiEvent::Reply(Reply::Suggester)));
         assert!(told, "a chat built after the announcement was never told");
+        Ok(())
+    }
+
+    /// Asks as `ask` does, then lets `seconds` go by; the frames sent are read from the other end.
+    fn waited(
+        app: &mut App,
+        seconds: u64,
+        ask: impl FnOnce(&mut App, &Outbound),
+    ) -> Result<(Outbound, Receiver<String>, u64), Box<dyn std::error::Error>> {
+        let (outbound, sent) = Outbound::capture();
+        app.state.link = crate::model::Link::Connected;
+        ask(app, &outbound);
+        let line = sent.try_iter().next().ok_or("nothing was asked")?;
+        let id = serde_json::from_str::<Value>(&line)?["id"].as_u64();
+        for pending in app.pending.values_mut() {
+            let past = Duration::from_secs(seconds);
+            let left = pending.deadline.and_then(|at| at.checked_sub(past));
+            pending.deadline = Some(left.ok_or("no earlier time")?);
+        }
+        app.tick(&outbound);
+        Ok((outbound, sent, id.ok_or("no id")?))
+    }
+
+    /// Dies with an MCP prompt given after 13 s, or a value kept after the keychain was opened,
+    /// told as not answered and its words dropped.
+    #[test]
+    fn a_command_is_waited_for_as_long_as_the_daemon_may_take() -> TestResult {
+        let (mut app, session) = app_with_chat()?;
+        for kind in [
+            RequestKind::Slash(session.clone()),
+            RequestKind::Secret(session.clone()),
+        ] {
+            let (outbound, _sent, id) = waited(&mut app, 91, |app, outbound| {
+                app.send_request(outbound, kind, "_yi/slash", json!({}));
+            })?;
+            let result = json!({"ok": true, "text": "Größe geprüft"});
+            app.reduce_response(&outbound, &json!({"id": id, "result": result}));
+            let pane = app.state.focused_pane_id().ok_or("a pane")?;
+            let slot = app.state.panes.get_mut(&pane).map(|slot| &mut slot.content);
+            let Some(PaneContent::Session {
+                chat: Some(chat), ..
+            }) = slot
+            else {
+                return Err("no chat".into());
+            };
+            let mut said = std::iter::from_fn(|| chat.events.1.try_recv().ok());
+            let told = said.any(|event| match event {
+                UiEvent::Reply(Reply::Notice(text)) => text == "Größe geprüft",
+                UiEvent::Reply(Reply::SecretOutcome { ok, .. }) => ok,
+                _ => false,
+            });
+            assert!(told, "the answer was dropped");
+        }
+        Ok(())
+    }
+
+    /// Dies with a move the daemon never answered taken as saved, so that every later one is
+    /// refused as changed elsewhere.
+    #[test]
+    fn an_order_no_answer_came_for_is_read_again() -> TestResult {
+        let (mut app, _) = app_with_chat()?;
+        app.state.side.saved = vec!["/größe".to_owned()];
+        let (outbound, sent, _) = waited(&mut app, 11, App::save_order)?;
+        let asks: Vec<Value> = sent
+            .try_iter()
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect();
+        let read = asks.iter().find(|ask| ask["method"] == "_yi/settings");
+        let read = read.ok_or("the order was not read again")?;
+        let row = json!({"id": "console.projectOrder", "value": ["/größe"]});
+        let reply = json!({"id": read["id"], "result": {"rows": [row]}});
+        app.reduce_response(&outbound, &reply);
+        app.save_order(&outbound);
+        let next: Value = serde_json::from_str(&sent.try_iter().next().ok_or("no save")?)?;
+        assert_eq!(next["params"]["was"], json!(["/größe"]));
         Ok(())
     }
 }

@@ -15,6 +15,8 @@ use crate::app::App;
 use crate::client::{ClientEvent, Outbound};
 use crate::model::{PaneContent, ReviewScope, SessionId};
 
+mod press;
+
 const RECORDED: &str = include_str!("../../../../types/tests/fixtures/acp/methods/commit-v1.jsonl");
 const TOLD: &str = include_str!("../../../../types/tests/fixtures/acp/commit-changed-v1.jsonl");
 
@@ -38,6 +40,7 @@ impl Desk {
         let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
         let mut app = App::new("/r".to_owned(), theme);
         app.state.zone = crate::model::Zone::Panes;
+        app.state.link = crate::model::Link::Connected;
         let (outbound, _) = Outbound::capture();
         let session = SessionId("s-a".to_owned());
         if let Some(pane) = app.state.focused_pane_mut() {
@@ -71,6 +74,7 @@ impl Desk {
             let code = match key {
                 '↓' => KeyCode::Down,
                 '→' => KeyCode::Right,
+                '←' => KeyCode::Left,
                 '⎋' => KeyCode::Esc,
                 '⏎' => KeyCode::Enter,
                 key => KeyCode::Char(key),
@@ -124,6 +128,39 @@ impl Desk {
     fn has(&mut self, row: &str) -> bool {
         self.rows().iter().any(|shown| shown == row)
     }
+
+    /// The recorded answer under another id, changed as `change` says.
+    fn look(&mut self, id: &str, change: impl FnOnce(&mut Value)) -> Result<(), Box<dyn Error>> {
+        let mut answer = recorded("changes")?;
+        answer["result"]["id"] = json!(id);
+        change(&mut answer["result"]);
+        self.answer(Ask::Changes, &answer);
+        Ok(())
+    }
+
+    /// The same review of a folder on the branch the project's work lands on.
+    fn on_main() -> Result<Self, Box<dyn Error>> {
+        let mut desk = Self::told()?;
+        desk.look("main", |answer| {
+            answer["push"] = json!({"remote": "origin", "branch": "main", "main": true});
+        })?;
+        Ok(desk)
+    }
+
+    fn shows(&mut self, words: &str) -> bool {
+        self.rows().iter().any(|row| row.contains(words))
+    }
+
+    fn drop_link(&mut self) {
+        let gone = ClientEvent::Disconnected {
+            reason: "gone".to_owned(),
+        };
+        self.app.reduce_client(&self.outbound, gone);
+    }
+
+    fn methods(&mut self) -> Vec<&'static str> {
+        self.sent().into_iter().map(|(method, _)| method).collect()
+    }
 }
 
 /// Dies when a commit takes a piece left out of it or an earlier one, or the message without its
@@ -171,11 +208,7 @@ fn a_commit_is_sent_with_the_ticked_piece_and_the_typed_message() -> Result<(), 
     assert_eq!(params["pieces"], recorded["params"]["pieces"]);
     assert_eq!(params["message"], "Add c\n\nIt is 日本.");
     desk.answer(Ask::Commit(None), &self::recorded("commit")?);
-    let rows = desk.rows();
-    assert!(
-        rows.iter().any(|row| row.starts_with("Committed ")),
-        "{rows:#?}"
-    );
+    assert!(desk.shows("Committed "), "{:#?}", desk.rows());
     let left_out = desk.has("1 of 2 pieces · 1 file · +1");
     assert!(left_out, "the commit ticked the piece left out of it");
     desk.answer(
@@ -245,37 +278,22 @@ fn a_running_hook_is_shown_with_its_stop_and_a_refusal_keeps_the_message()
     }
     desk.answer(Ask::Commit(None), &recorded("stopped")?);
     assert!(desk.has("Stopped. Nothing was committed."));
-    assert!(
-        desk.rows().iter().any(|row| row.contains("│Mine")),
-        "{:#?}",
-        desk.rows()
-    );
+    assert!(desk.shows("│Mine"), "{:#?}", desk.rows());
     Ok(())
 }
 
-/// Dies when one press sends the main branch away, or puts back a piece the cursor has left or that
-/// changed under it.
+/// Dies when the main branch goes away unasked, or a piece is put back that the cursor has left or
+/// that changed under it.
 #[test]
-fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<dyn Error>> {
-    let mut desk = Desk::told()?;
-    let mut answer = recorded("changes")?;
-    answer["result"]["id"] = json!("with main");
-    answer["result"]["push"] =
-        json!({"remote": "origin", "branch": "main", "main": true, "ahead": 0});
-    desk.answer(Ask::Changes, &answer);
+fn the_main_branch_and_a_put_back_each_take_a_yes() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::on_main()?;
     desk.press("eAll⎋p");
     assert_eq!(desk.sent(), []);
-    let asks = "Push to origin/main? The project's work lands there. p again pushes · any other key cancels";
+    let asks =
+        "Push to origin/main? The project's work lands there. y pushes · any other key cancels";
     assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
-    desk.press("↓p");
-    assert_eq!(desk.sent(), [], "a press between the two still counted");
-    desk.press("p");
-    let sent = desk.sent();
-    assert_eq!(
-        sent.first().map(|(method, _)| *method),
-        Some(COMMIT_METHOD),
-        "{sent:?}"
-    );
+    desk.press("y");
+    assert_eq!(desk.methods(), [COMMIT_METHOD]);
     let committed = Ask::Commit(Some(Some("main".to_owned())));
     desk.answer(committed, &recorded("commit")?);
     let branch = recorded("changes")?["result"]["branch"].clone();
@@ -284,17 +302,17 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     let mut desk = Desk::told()?;
     desk.press("↓u↓u");
     assert_eq!(desk.sent(), []);
-    desk.press("u");
+    desk.press("y");
     let hunk = &recorded("changes")?["result"]["files"][0]["hunks"][1];
     let back = json!({"path": "src/limit 日本.rs", "id": hunk});
     assert_eq!(desk.sent(), [(yi_types::lane::REVERT_HUNK_METHOD, back)]);
     desk.press("u");
-    let mut answer = recorded("changes")?;
-    answer["result"]["id"] = json!("moved");
-    answer["result"]["files"][0]["hunks"][1] = json!("another piece");
-    desk.answer(Ask::Changes, &answer);
-    desk.press("u");
-    assert_eq!(desk.sent(), [], "the piece moved between the two presses");
+    desk.look("moved", |answer| {
+        answer["files"][0]["hunks"][1] = json!("another piece");
+    })?;
+    desk.press("y");
+    assert_eq!(desk.sent(), [], "the piece moved before the yes");
+    assert!(desk.has("That piece changed, so nothing was put back."));
     Ok(())
 }
 
@@ -303,17 +321,17 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
 #[test]
 fn a_made_commit_is_pushed_past_what_was_left_out() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::told()?;
-    let mut answer = recorded("changes")?;
-    answer["result"]["id"] = json!("ahead");
-    answer["result"]["push"] = json!({"remote": "origin", "branch": "work", "ahead": 1});
-    desk.answer(Ask::Changes, &answer);
+    desk.look("ahead", |answer| {
+        answer["push"] = json!({"remote": "origin", "branch": "work", "ahead": 1});
+    })?;
     desk.press("p");
     assert_eq!(desk.sent(), [], "a ticked piece was left behind");
     desk.answer(
         Ask::Push,
         &json!({"result": {"confirm": "work", "output": ""}}),
     );
-    let asks = "Push to origin/work? The project's work may land there. p again pushes · any other key cancels";
+    let asks =
+        "Push to origin/work? The project's work may land there. p pushes · any other key cancels";
     assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
     desk.press("p");
     let branch = recorded("changes")?["result"]["branch"].clone();
@@ -388,10 +406,7 @@ fn an_edited_file_waits_a_draft_is_marked_and_a_long_piece_says_its_rest()
             files.push(long.clone());
         }
         desk.answer(Ask::Changes, &next);
-        let whole = desk
-            .rows()
-            .iter()
-            .any(|row| row.ends_with(&format!("日本 {rows}")));
+        let whole = desk.shows(&format!("日本 {rows}"));
         assert_eq!(whole, shown, "{:#?}", desk.rows());
     }
     assert!(
@@ -400,17 +415,9 @@ fn an_edited_file_waits_a_draft_is_marked_and_a_long_piece_says_its_rest()
         desk.rows()
     );
     desk.press("↓→");
-    assert!(
-        desk.rows().iter().any(|row| row.ends_with("日本 10")),
-        "{:#?}",
-        desk.rows()
-    );
+    assert!(desk.shows("日本 10"), "{:#?}", desk.rows());
     let yis = "[ ] src/limit 日本.rs  Yi is still editing";
-    assert!(
-        desk.rows().iter().any(|row| row.starts_with(yis)),
-        "{:#?}",
-        desk.rows()
-    );
+    assert!(desk.shows(yis), "{:#?}", desk.rows());
     desk.press("d");
     let sent = desk.sent();
     let [(COMMIT_MESSAGE_METHOD, params)] = &sent[..] else {
@@ -420,20 +427,12 @@ fn an_edited_file_waits_a_draft_is_marked_and_a_long_piece_says_its_rest()
     assert_eq!(pieces.len(), 1, "{params}");
     assert_eq!(pieces[0]["path"], "long");
     desk.answer(Ask::Draft, &json!({"result": {"text": "Add 日本\n\nWhy."}}));
-    let marked = |desk: &mut Desk| {
-        desk.rows()
-            .iter()
-            .any(|row| row.contains(" drafted by Yi "))
-    };
-    assert!(marked(&mut desk), "{:#?}", desk.rows());
-    desk.press("e!");
-    assert!(!marked(&mut desk), "{:#?}", desk.rows());
+    assert!(desk.shows(" drafted by Yi "), "{:#?}", desk.rows());
     // A draft asked for again never goes over words typed while it was made.
-    desk.press("⎋de?");
+    desk.press("de!");
+    assert!(!desk.shows(" drafted by Yi "), "{:#?}", desk.rows());
     desk.answer(Ask::Draft, &json!({"result": {"text": "Another"}}));
-    let kept = desk.rows();
-    let shows = |words: &str| kept.iter().any(|row| row.contains(words));
-    assert!(shows("Why.!?") && !shows("Another"), "{kept:#?}");
+    assert!(desk.shows("Why.!") && !desk.shows("Another"));
     Ok(())
 }
 
@@ -443,8 +442,8 @@ fn said(rows: &[String], words: &str) -> bool {
     flat(&rows.concat()).contains(&flat(words))
 }
 
-/// Dies when the end of a refusal, a note or a hook's reason is past the pane's edge, or a wide
-/// character is counted as one cell.
+/// Dies when the end of a refusal, a note or what a stopped commit waits for is past the pane's
+/// edge, or a wide character is counted as one cell.
 #[test]
 fn every_word_of_a_refusal_and_a_note_is_in_the_pane() -> Result<(), Box<dyn Error>> {
     const WIDE: u16 = 44;
@@ -467,7 +466,14 @@ fn every_word_of_a_refusal_and_a_note_is_in_the_pane() -> Result<(), Box<dyn Err
     for words in [why, "not this folder", "長く続きます, last]", notice] {
         assert!(said(&rows, words), "{words}\n{rows:#?}");
     }
-    let over = (rows.iter().skip(1))
+    let waits = "日本\nStopping: a hook may still put files back, so it has up to 15 s to end.";
+    let run = json!({"doing": "commit", "running": true, "output": waits});
+    let session = desk.session.clone();
+    desk.app
+        .commit_changed(&session, serde_json::from_value(run)?);
+    let running = desk.rows_in(WIDE, 80);
+    assert!(said(&running, waits), "{running:#?}");
+    let over = (rows.iter().skip(1).chain(running.iter().skip(1)))
         .find(|row| ratatui::text::Line::raw(row.as_str()).width() > usize::from(WIDE));
     assert_eq!(over, None);
     Ok(())
@@ -546,20 +552,14 @@ fn a_key_draws_no_piece_again() -> Result<(), Box<dyn Error>> {
 #[test]
 fn the_shown_branch_goes_along_and_a_draft_stops() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::told()?;
-    let mut answer = recorded("changes")?;
-    answer["result"]["id"] = json!("on work");
-    answer["result"]["branch"] = json!("wörk");
-    answer["result"]["push"] = json!({"remote": "origin", "branch": "wörk", "ahead": 0});
-    desk.answer(Ask::Changes, &answer);
+    desk.look("on work", |answer| {
+        answer["branch"] = json!("wörk");
+        answer["push"] = json!({"remote": "origin", "branch": "wörk"});
+    })?;
     desk.press("d");
-    assert!(
-        desk.rows()
-            .iter()
-            .any(|row| row.contains("x stop drafting"))
-    );
+    assert!(desk.shows("x stop drafting"));
     desk.press("x");
-    let methods: Vec<&str> = desk.sent().iter().map(|(method, _)| *method).collect();
-    assert_eq!(methods, [COMMIT_MESSAGE_METHOD, COMMIT_STOP_METHOD]);
+    assert_eq!(desk.methods(), [COMMIT_MESSAGE_METHOD, COMMIT_STOP_METHOD]);
     desk.answer(Ask::Draft, &json!({"result": {"reason": "Stopped."}}));
     desk.press("eAll⎋p");
     let sent = desk.sent();
@@ -657,16 +657,6 @@ fn a_commit_that_ended_has_an_open_timeline_read_again() -> Result<(), Box<dyn E
     assert_eq!(lists(&mut desk), 0, "nothing is made yet");
     desk.app.commit_changed(&desk.session.clone(), run(false));
     assert_eq!(lists(&mut desk), 1);
-    Ok(())
-}
-
-/// Dies with a sum of nothing drawn as a dot with no words after it.
-#[test]
-fn nothing_ticked_is_said_with_no_sum() -> Result<(), Box<dyn Error>> {
-    let mut desk = Desk::told()?;
-    desk.press("↓ ↓ ");
-    let rows = desk.rows();
-    assert!(desk.has("0 of 2 pieces · 0 files"), "{rows:#?}");
     Ok(())
 }
 

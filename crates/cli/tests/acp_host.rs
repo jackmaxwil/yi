@@ -1162,21 +1162,31 @@ fn a_host_revoke_repossesses_a_running_child() -> TestResult {
     client.finish()
 }
 
-/// Every file under `dir` whose text holds `needle`, read as it stands now.
-fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+/// Every file under `dir` whose bytes hold `needle`, read as it stands now. A file that went
+/// meanwhile holds nothing; one that cannot be read is an error, never a no.
+pub(crate) fn holding(dir: &Path, needle: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut walk = vec![dir.to_path_buf()];
     while let Some(next) = walk.pop() {
-        for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk.push(path);
-            } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle)) {
-                found.push(path);
+        if next.is_dir() {
+            for entry in std::fs::read_dir(&next)? {
+                walk.push(entry?.path());
+            }
+        } else if next.is_file() {
+            match std::fs::read(&next) {
+                Ok(held)
+                    if held
+                        .windows(needle.len())
+                        .any(|part| part == needle.as_bytes()) =>
+                {
+                    found.push(next);
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                Ok(_) | Err(_) => {}
             }
         }
     }
-    found
+    Ok(found)
 }
 
 /// Dies with a running service a client started outliving the session's close: the close must
@@ -1202,17 +1212,17 @@ fn a_client_started_service_ends_when_its_session_closes() -> TestResult {
     client.request("close", "session/close", json!({"sessionId": session}))?;
     let sessions = dir.join("sessions");
     let deadline = Instant::now() + Duration::from_secs(180);
-    while holding(&sessions, "repossessed").is_empty() && Instant::now() < deadline {
+    while holding(&sessions, "repossessed")?.is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let closed = holding(&sessions, "the parent closed");
+    let closed = holding(&sessions, "the parent closed")?;
     assert!(
         !closed.is_empty(),
         "no revoke naming the close under {}",
         sessions.display()
     );
     assert!(
-        !holding(&sessions, "repossessed").is_empty(),
+        !holding(&sessions, "repossessed")?.is_empty(),
         "the service was never repossessed"
     );
     assert!(
@@ -3964,7 +3974,8 @@ fn unparsed_readers(id: &str, plan: &str, prefix: &str, count: usize) -> Value {
     append
 }
 
-/// Waits until `plan` has started `count` children and none is running; the view text then.
+/// Waits until `plan` has started `count` children, none is running and the engine has put each
+/// that failed back to pending, as it does after the end is told; the view text then.
 fn settled_at(
     client: &mut AcpClient,
     session: &str,

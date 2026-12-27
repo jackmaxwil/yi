@@ -481,9 +481,8 @@ fn fill(look: &Look, pieces: &[CommitPiece]) -> Result<(), String> {
     }
 }
 
-/// What git runs between the hooks and the commit: it says which process git is, locks the
-/// folder's index, and stops on a branch that moved, where a commit made meanwhile would be undone,
-/// or on another branch than `on`.
+/// What git runs between the hooks and the commit: it says which process git is, locks the folder's
+/// index, and stops on a branch that moved, whose new commit would be undone, or on another than `on`.
 fn gate(repo: &Repo, scratch: &Scratch, head: Option<&str>, on: Option<&str>) -> String {
     let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
     let (ours, lock) = (quoted(&scratch.at("lock")), quoted(&lock_of(repo)));

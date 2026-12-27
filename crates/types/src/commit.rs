@@ -65,7 +65,7 @@ pub struct ChangesResult {
 }
 
 /// Where `_yi/push` sends the branch: `new` when the remote has no such branch yet, `main` when it
-/// is the branch the project lands on, or may be, which asks a second time.
+/// is the branch the project lands on, or may be, which asks first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushTo {
@@ -85,7 +85,7 @@ pub struct PushTo {
 /// What a press of push does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushStep {
-    /// Asks a second time, by [`PushTo::question`].
+    /// Asks first, by [`PushTo::question`].
     Ask,
     Push,
     /// Commits what is ticked first.
@@ -220,32 +220,27 @@ impl ChangedFile {
         starts.iter().zip(ends).filter_map(hunk).collect()
     }
 
-    /// The first changed line of each hunk, by the file as it is now.
+    /// The first changed line of each hunk, by the file as it is now: `-20,3 +21,4 @@` starts at 21.
     pub fn lines(&self) -> Vec<u64> {
-        let mut lines = Vec::new();
-        let (mut at, mut found) = (0_u64, true);
-        for line in self.patch.lines() {
-            if let Some(start) = line.strip_prefix("@@ ").and_then(new_start) {
-                if !found {
-                    lines.push(at);
-                }
-                (at, found) = (start, false);
-            } else if !found && line.starts_with(['+', '-']) {
-                lines.push(at);
-                found = true;
-            } else if !found {
-                at = at.saturating_add(1);
-            }
-        }
-        lines
+        let first = |hunk: &str| {
+            let new = hunk.split_once('+').map_or("", |(_, new)| new);
+            let start = new.split([',', ' ']).next().and_then(|at| at.parse().ok());
+            let kept = hunk.lines().skip(1);
+            let kept = kept.take_while(|line| !line.starts_with(['+', '-']));
+            start.unwrap_or(0_u64).saturating_add(kept.count() as u64)
+        };
+        self.hunk_patches().into_iter().map(first).collect()
     }
-}
 
-/// `-20,3 +21,4 @@` starts at 21 in the file as it is now.
-fn new_start(header: &str) -> Option<u64> {
-    let new = header.split_once('+')?.1;
-    let end = new.find([',', ' '])?;
-    new.get(..end)?.parse().ok()
+    /// The lines each hunk adds and removes.
+    pub fn hunk_sums(&self) -> Vec<(u64, u64)> {
+        let sum = |hunk: &str, sign: char| {
+            let lines = hunk.lines().skip(1);
+            lines.filter(|line| line.starts_with(sign)).count() as u64
+        };
+        let hunks = self.hunk_patches().into_iter();
+        hunks.map(|hunk| (sum(hunk, '+'), sum(hunk, '-'))).collect()
+    }
 }
 
 /// `_yi/commit` params.
@@ -491,24 +486,5 @@ impl Picks {
             tally.removed = tally.removed.saturating_add(removed);
         }
         tally
-    }
-}
-
-impl ChangedFile {
-    /// The lines each hunk adds and removes.
-    pub fn hunk_sums(&self) -> Vec<(u64, u64)> {
-        let mut sums: Vec<(u64, u64)> = Vec::new();
-        for line in self.patch.lines() {
-            if line.starts_with("@@ ") {
-                sums.push((0, 0));
-            } else if let Some((added, removed)) = sums.last_mut() {
-                match line.chars().next() {
-                    Some('+') => *added = added.saturating_add(1),
-                    Some('-') => *removed = removed.saturating_add(1),
-                    _ => {}
-                }
-            }
-        }
-        sums
     }
 }

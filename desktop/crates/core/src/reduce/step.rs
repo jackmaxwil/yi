@@ -15,12 +15,15 @@ use crate::command::table::Run as Command;
 use crate::feed::{CHANGES, SourceCmd};
 use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
-use crate::msg::Effect;
+use crate::msg::{Effect, Notice};
 use crate::reduce::agents;
 use crate::reduce::drafts::UNKNOWN;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
-use crate::reduce::state::{Asked, Back, Failure, Held, Later, Link, MAX_FAILURES, Pending, Wire};
+use crate::reduce::state::{
+    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Read, Skills, Watching,
+    Wire,
+};
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::turns::words_of;
 use crate::reduce::usage::Tokens;
@@ -87,6 +90,7 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
         model.touched = model.now;
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
+    effects.extend(finished(&mut model.wire));
     effects.extend(watch::arrive(model));
     if std::mem::take(&mut model.wire.changed) {
         effects.push(Effect::Source(CHANGES, SourceCmd::Refresh));
@@ -98,6 +102,20 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
         effects.extend(pointed::handoff::answer(model, &id, &params));
     }
     effects
+}
+
+/// A notice for each thread that just answered words sent from here.
+fn finished(wire: &mut Wire) -> Vec<Effect> {
+    let ended = std::mem::take(&mut wire.finished);
+    let notice = |id: ThreadId| {
+        let title = wire.threads.get(&id).map(|thread| wire.name(thread));
+        Effect::Finished(Notice {
+            title: title.unwrap_or_default(),
+            body: "Finished".to_owned(),
+            thread: Some(id),
+        })
+    };
+    ended.into_iter().map(notice).collect()
 }
 
 /// Carries out a command routed to the server: the requests it makes.
@@ -147,6 +165,11 @@ fn text(result: &Value, at: &str) -> Option<String> {
 impl Wire {
     fn frame(&mut self, frame: Frame, at: Millis, out: &mut Vec<Request>) {
         match frame {
+            // `/update` for no thread tells its lines to none.
+            Frame::Update {
+                thread,
+                update: Update::Notice(line),
+            } if thread.as_str().is_empty() => self.updating(line, false),
             Frame::Update { thread, update } => self.update(thread, update, at, out),
             Frame::Ask { id, params } => self.ask(id, *params, at, out),
             Frame::Reply { id, result } => self.settle(&id, result, at, out),
@@ -182,6 +205,7 @@ impl Wire {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
                     if child.is_none() {
+                        self.rung(&id, event);
                         self.yi_wrote(&id, event);
                     }
                     if let (AgentEvent::MessageStart { message }, None) = (event, &child)
@@ -370,6 +394,24 @@ impl Wire {
         };
         let result = match result {
             Ok(result) => result,
+            Err(Refusal::Server { code: UNKNOWN, .. })
+                if let Asked::Limits(thread, of) = &pending.asked =>
+            {
+                // An older Yi has the limits as text alone.
+                self.limits = None;
+                let line = format!("quota {of}");
+                let params = request::slash(thread, line.trim());
+                self.call(request::SLASH, params, at, out);
+                return;
+            }
+            Err(Refusal::Server { code: UNKNOWN, .. })
+                if let Asked::Watch(thread) = &pending.asked =>
+            {
+                // An older Yi has the watchers as text alone.
+                self.watching = None;
+                self.call(request::SLASH, request::slash(thread, "watch"), at, out);
+                return;
+            }
             Err(why) => return self.fail(id, pending, why, at, out),
         };
         let asked = pending.asked;
@@ -388,7 +430,9 @@ impl Wire {
                 let read = serde_json::from_value(result).map_err(|error| error.to_string());
                 (self.square, self.square_asked) = (Some(read), Some(id.clone()));
             }
-            Asked::Settings => {
+            // Invariant: rows read before a write still on its way would undo it on screen.
+            Asked::Settings | Asked::Setting { .. } if self.saving() => {}
+            Asked::Settings | Asked::Setting { .. } => {
                 if let Some(Value::Array(rows)) = result.get("rows") {
                     self.settings = rows.iter().cloned().map(Kept::read).collect();
                 }
@@ -514,6 +558,18 @@ impl Wire {
                     self.thread(&told).answer(at, said);
                 }
             }
+            Asked::Update => self.updating(text(&result, "/text").unwrap_or_default(), true),
+            Asked::Secret(thread, name) => {
+                let said = text(&result, "/text").unwrap_or_default();
+                let said = match result.pointer("/ok") {
+                    Some(Value::Bool(true)) => Ok(said),
+                    _ => Err(Given::Refused(said)),
+                };
+                self.secret_told(id, &thread, &name, said, at);
+            }
+            Asked::Skills(cwd) => self.skilled(Skills::of(cwd, result)),
+            Asked::Limits(thread, of) => self.limited(&thread, &of, Read::of(result)),
+            Asked::Watch(thread) => self.watched(&thread, result, at, out),
             Asked::Plan(read) => {
                 self.thread(&read).ledger = Some(match serde_json::from_value(result) {
                     Ok(ledger) => Ledger::Read(Box::new(ledger)),
@@ -557,6 +613,63 @@ impl Wire {
         if let Some(agent) = crate::reduce::agents::agent(agents, child, at) {
             agent.gone = gone;
         }
+    }
+
+    /// The skills of the folder still written in; those of one left since are let go.
+    fn skilled(&mut self, read: Skills) {
+        if self.skills.as_ref().is_some_and(|now| now.cwd == read.cwd) {
+            self.skills = Some(read);
+        }
+    }
+
+    /// An answer to the limits still shown; one closed, or asked of another provider since, is let go.
+    fn limited(&mut self, thread: &ThreadId, of: &str, read: Read) {
+        let shown = self.limits.as_mut();
+        if let Some(shown) = shown.filter(|shown| shown.thread == *thread && shown.of == of) {
+            shown.read = read;
+        }
+    }
+
+    /// The watchers of the thread that shows them. A check or a stop answers for one alone, and
+    /// what it changed is read again.
+    fn watched(&mut self, thread: &ThreadId, result: Value, at: Millis, out: &mut Vec<Request>) {
+        let shown = self.watching.as_mut();
+        let Some(shown) = shown.filter(|shown| shown.thread == *thread) else {
+            return;
+        };
+        if result.get("watchers").is_none() {
+            self.call(request::HOST, request::watch(thread, "list", None), at, out);
+            return;
+        }
+        match Watching::read(result) {
+            Ok(jobs) => shown.jobs = Some(jobs),
+            Err(why) => shown.said = Some(why),
+        }
+    }
+
+    /// What became of the value in request `id`: kept, its card goes and the thread says so; else
+    /// the card says why, or the thread does once that card was closed.
+    fn secret_told(
+        &mut self,
+        id: &RequestId,
+        thread: &ThreadId,
+        name: &str,
+        said: Result<String, Given>,
+        at: Millis,
+    ) {
+        let sent = Given::Sent(id.clone());
+        let open = self.secret.as_mut().filter(|open| open.state == sent);
+        let said = match (open, said) {
+            (Some(open), Err(state)) => return open.state = state,
+            (None, Err(state)) => format!("{name} · {}", state.said().unwrap_or_default()),
+            (open, Ok(said)) => {
+                if open.is_some() {
+                    self.secret = None;
+                }
+                said
+            }
+        };
+        self.thread(thread).answer(at, said);
     }
 
     /// Keeps a request that got no result, and puts back what it would have changed.
@@ -650,6 +763,46 @@ impl Wire {
             (Asked::Slash(told), Refusal::Server { message, .. }) => {
                 self.thread(told).answer(at, message.clone());
             }
+            // A restart onto the new release takes the line with it: no failure of the update.
+            (Asked::Update, Refusal::Lost) => {
+                let went = "Yi went away before it said more, as it does to start on a new release. Its version is above once it is back.";
+                self.updating(went.to_owned(), true);
+            }
+            (Asked::Update, why) => self.updating(why.to_string(), true),
+            (Asked::Secret(thread, name), why) => {
+                let state = match why {
+                    why if why.unknown() => Given::Unsure,
+                    Refusal::Server { code: UNKNOWN, .. } => {
+                        Given::Refused("this Yi is too old to take a secret from an app".to_owned())
+                    }
+                    Refusal::Server { message, .. } => Given::Refused(message.clone()),
+                    why => Given::Refused(why.to_string()),
+                };
+                self.secret_told(id, thread, name, Err(state), at);
+            }
+            (Asked::Skills(cwd), Refusal::Server { code: UNKNOWN, .. }) => {
+                let old = "this Yi is too old to list its skills".to_owned();
+                self.skilled(Skills::none(cwd, old));
+            }
+            (Asked::Skills(cwd), Refusal::Server { message, .. }) => {
+                self.skilled(Skills::none(cwd, message.clone()));
+            }
+            (Asked::Skills(cwd), other) => self.skilled(Skills::none(cwd, other.to_string())),
+            (Asked::Limits(thread, of), Refusal::Server { message, .. }) => {
+                self.limited(thread, of, Read::Refused(message.clone()));
+            }
+            (Asked::Limits(thread, of), other) => {
+                self.limited(thread, of, Read::Refused(other.to_string()));
+            }
+            (Asked::Watch(thread), why) => {
+                let shown = self.watching.as_mut();
+                if let Some(shown) = shown.filter(|shown| shown.thread == *thread) {
+                    shown.said = Some(match why {
+                        Refusal::Server { message, .. } => message.clone(),
+                        other => other.to_string(),
+                    });
+                }
+            }
             (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
             (Asked::Plan(read), Refusal::Server { message, .. }) => {
                 self.thread(read).ledger = Some(Ledger::Refused(message.clone()));
@@ -681,6 +834,25 @@ impl Wire {
                 self.square = Some(Err(message.clone()));
             }
             (Asked::Square, other) => self.square = Some(Err(other.to_string())),
+            // The list goes back to what it was, then to what Yi says it holds now.
+            (Asked::Setting { id, was }, why) => {
+                if let Some(was) = was {
+                    self.exchange(id, was.clone());
+                }
+                // With no answer the rows tell whether it was saved; a new link reads them itself.
+                let silent = *why == Refusal::TimedOut;
+                if why.elsewhere() || silent {
+                    self.call(request::SETTINGS, json!({}), at, out);
+                }
+                let said = match why {
+                    Refusal::Server { message, .. } => message.clone(),
+                    other => other.to_string(),
+                };
+                self.settings_refused = (!silent).then_some(said);
+            }
+            (Asked::Settings | Asked::Manage, Refusal::Server { message, .. }) => {
+                self.settings_refused = Some(message.clone());
+            }
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (

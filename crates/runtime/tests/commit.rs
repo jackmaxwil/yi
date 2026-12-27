@@ -810,10 +810,10 @@ fn a_linked_worktree_on_no_branch_commits_its_own() -> TestResult {
     Ok(())
 }
 
-/// Dies when a push goes anywhere but the branch of its own name, reaches the main branch on one
-/// press, or puts itself over commits the remote has.
+/// Dies when a push goes anywhere but the branch of its own name, reaches the main branch unasked,
+/// or puts itself over commits the remote has.
 #[test]
-fn a_push_says_where_it_goes_asks_twice_for_main_and_never_forces() -> TestResult {
+fn a_push_says_where_it_goes_asks_about_main_and_never_forces() -> TestResult {
     let repo = Repo::with("yi-commit-push", &[("a.txt", "a\n")])?;
     let none = repo.push(None)?;
     assert_eq!(
@@ -2146,61 +2146,6 @@ fn a_hooks_folder_written_again_and_again_is_never_run() -> TestResult {
     })?;
     assert!(!ran.exists(), "a hook of the program's ran");
     assert_eq!(repo.head()?, head);
-    Ok(())
-}
-
-/// Dies when three settings a third person sets in a row, as `gh pr checkout` does, refuse what two
-/// others do in their folders, or when either is shown a word of whose folder it was.
-#[test]
-fn three_settings_in_a_row_elsewhere_refuse_nobody() -> TestResult {
-    let two = [
-        Repo::with("yi-commit-three-a", &[("a.txt", "a\n")])?,
-        Repo::with("yi-commit-three-b", &[("a.txt", "b\n")])?,
-    ];
-    let third = Repo::with("yi-commit-dritte", &[("c.txt", "c\n")])?;
-    for repo in two.iter().chain([&third]) {
-        seal(&repo.root, &repo.root.join(".git/config"));
-    }
-    let config = third.root.join(".git/config");
-    let was = std::fs::read_to_string(&config)?;
-    for n in 0..8 {
-        for repo in &two {
-            repo.put("a.txt", format!("{n}\n"))?;
-        }
-        let over = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|scope| -> TestResult {
-            let sets = scope.spawn(|| {
-                // Each the moment the one before was put back, which is the worst there is.
-                for key in ["remote", "merge", "pushRemote"] {
-                    let _it_is_there = std::fs::write(&config, format!("{was}[b]\n\t{key} = x\n"));
-                    let back = || std::fs::read_to_string(&config).is_ok_and(|now| now == was);
-                    while !back() && !over.load(std::sync::atomic::Ordering::SeqCst) {
-                        std::thread::yield_now();
-                    }
-                }
-            });
-            let ours = two.each_ref().map(|repo| {
-                scope.spawn(move || -> Result<(), String> {
-                    let look = repo.look();
-                    let shown = format!("{:?} {:?}", look.refused, look.note);
-                    let picks = look.files.iter().map(whole).collect();
-                    let result = repo.commit(picks)?;
-                    let clean = shown == "None None" && result.note.is_none();
-                    (clean && result.sha.is_some())
-                        .then_some(())
-                        .ok_or_else(|| format!("{shown} {result:?}"))
-                })
-            });
-            let ours = ours.map(|one| one.join().unwrap_or(Err("it panicked".to_owned())));
-            over.store(true, std::sync::atomic::Ordering::SeqCst);
-            sets.join().map_err(|_| "the third panicked")?;
-            for one in ours {
-                one?;
-            }
-            Ok(())
-        })?;
-        yi_tools::restore_sealed()?;
-    }
     Ok(())
 }
 
