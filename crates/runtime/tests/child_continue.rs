@@ -546,6 +546,12 @@ async fn only_a_dropped_connection_after_work_is_carried_on_from() -> Fallible<(
         ("quota", worked("HTTP 429 quota exhausted: buy more")),
         ("unkeyed", worked("HTTP 401: bad key")),
         ("refused", worked("HTTP 400: prompt is too long")),
+        (
+            "silent",
+            worked(
+                "timed out reading response after 900 s (the model's readTimeoutSecs, default 900); raise readTimeoutSecs on the model in the catalog entry; 1 attempt ran, not retried",
+            ),
+        ),
     ] {
         family.queue(script)?;
         let asked = json!({"name": name, "role": "root"});

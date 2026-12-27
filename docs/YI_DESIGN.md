@@ -1024,8 +1024,9 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   or of a session that worked in another directory. Nothing runs again unasked after a restart.
 - A child goes on by itself in one case: its connection dropped or timed out, or the provider's
   server failed, after it had made a tool call. That happens once in 10 minutes, on what is left of
-  its lease, and queues one line to its parent without waking it; a supervisor's own children run
-  on through it. A quota, a key, a refused request and a stop are never carried on from.
+  its tokens and time, and queues one line to its parent without waking it; a supervisor's own
+  children run on through it. A quota, a key, a refused request, a spent read deadline and a stop
+  are never carried on from.
 - A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
   reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail
