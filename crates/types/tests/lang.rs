@@ -658,6 +658,46 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     Ok(())
 }
 
+/// Dies with a format, a rename, an answer about the folder or a restart that was pressed without
+/// a connection carried out minutes later, when it is back, or let go without a word.
+#[test]
+fn what_is_asked_without_a_connection_is_never_sent_later() -> Result<(), Box<dyn Error>> {
+    const LOST: &str = "The connection was lost. Ask again.";
+    let format = || Ask::Format(None);
+    let rename = || Ask::Rename("né".to_owned());
+    for ask in [format(), rename(), Ask::Trust(true), Ask::Restart] {
+        for sent in [false, true] {
+            let mut help = open("one\n")?;
+            help.renames(0);
+            help.ask(ask.clone(), 0, 0);
+            if sent {
+                help.next("s", 0);
+            }
+            help.dropped();
+            assert_eq!(
+                (help.note(), help.waiting()),
+                (Some(LOST), false),
+                "{ask:?}"
+            );
+            help.renames(0);
+            help.ask(ask.clone(), 0, 10);
+            assert_eq!(help.note(), Some("Not connected, so nothing was changed."));
+            help.again(60_000);
+            let later = help.next("s", 60_000);
+            let later: Vec<_> = later.iter().map(|(_, one)| &*one.operation).collect();
+            assert_eq!(later, ["diagnostics"], "{ask:?}");
+        }
+    }
+    let mut help = open("one\n")?;
+    help.dropped();
+    help.ask(Ask::References, 0, 0);
+    assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
+    help.again(0);
+    help.ask(Ask::References, 0, 0);
+    assert!(asked(&help.next("s", 0), "references").is_ok());
+    Ok(())
+}
+
 /// Dies with the marks of a server that crashed left on the lines as if they still held.
 #[test]
 fn the_problems_of_a_server_that_is_gone_go_with_it() -> Result<(), Box<dyn Error>> {

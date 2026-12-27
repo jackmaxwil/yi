@@ -215,6 +215,9 @@ impl Wire {
         }
         let file = self.langs.open(&id);
         file.help.shut(shut);
+        if !matches!(self.link, Link::Up { .. }) {
+            file.help.dropped();
+        }
         if let LangAct::Look(text) | LangAct::Typed(text, _) = &act
             && file.help.text() != text
         {
@@ -249,8 +252,7 @@ impl Wire {
                 }
             }
             LangAct::Tick(row) => help.tick(row),
-            // Invariant: a change is sent now or not at all; none waits for a connection.
-            LangAct::Make { back } if matches!(self.link, Link::Up { .. }) => {
+            LangAct::Make { back } => {
                 let change = help
                     .make(id.thread.as_str(), back)
                     .map(serde_json::to_value);
@@ -264,7 +266,6 @@ impl Wire {
                     }
                 }
             }
-            LangAct::Make { .. } => {}
             LangAct::Close => _ = help.close(),
         }
     }
@@ -402,6 +403,13 @@ impl Wire {
 
     /// A question about the shown folder's servers.
     fn lang_folder(&mut self, does: &str, of: Option<&str>, at: Millis, out: &mut Vec<Request>) {
+        if !matches!(self.link, Link::Up { .. }) {
+            for file in self.langs.files.values_mut() {
+                file.help.dropped();
+                file.help.ask(Ask::Restart, 0, at.0);
+            }
+            return;
+        }
         let Some((thread, _)) = &self.langs.root else {
             return;
         };
@@ -541,6 +549,14 @@ impl Wire {
             }
         }
         self.send_langs(at, out);
+    }
+
+    /// The connection is gone, and with it what a person waited for.
+    pub(crate) fn drop_langs(&mut self) {
+        for (id, file) in &mut self.langs.files {
+            file.help.dropped();
+            self.langs.stale.insert(id.clone());
+        }
     }
 
     /// A connection or a worker started over.

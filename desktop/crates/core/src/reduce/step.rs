@@ -122,9 +122,9 @@ fn finished(wire: &mut Wire) -> Vec<Effect> {
 pub fn request(model: &mut Model, run: &Command) -> Vec<Effect> {
     let mut out = Vec::new();
     // Invariant: offline nothing is asked, so nothing waits to be sent late. A view still
-    // opens and closes a thread: that asks only once the link is up.
+    // opens and closes a thread: that asks only once the link is up. Language help says so itself.
     let view = matches!(run.command, commands::OPEN | commands::CLOSE);
-    if model.wire.offline() && !view {
+    if model.wire.offline() && !view && !run.command.0.starts_with("lsp.") {
         return Vec::new();
     }
     let at = model.wire.clock(model.now);
@@ -337,6 +337,7 @@ impl Wire {
     /// The connection is gone, and with it every watch and every answer still owed.
     fn down(&mut self, why: Down, at: Millis) {
         self.link = Link::Down { why, since: at };
+        self.drop_langs();
         for thread in self.threads.values_mut() {
             thread.sync = Sync::Apart;
         }

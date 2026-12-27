@@ -163,6 +163,9 @@ impl App {
         let now = Instant::now();
         for editor in self.editors() {
             editor.draft.lost(now);
+            if let Some(help) = &mut editor.code.help {
+                help.dropped();
+            }
             if let Some(pane) = &mut editor.past {
                 pane.past.lost();
             }

@@ -425,9 +425,6 @@ impl App {
 
     /// Sends the change in the box, or with `back` what puts it back.
     fn code_make(&mut self, outbound: &Outbound, id: u64, back: bool) {
-        if !self.connected() {
-            return self.note("not connected, so nothing was changed");
-        }
         let change = self.draft_editor(id).and_then(|editor| {
             let session = editor.draft.session.clone()?;
             editor.code.help.as_mut()?.make(&session.0, back)
@@ -733,6 +730,28 @@ mod tests {
             "kind": "error"}]);
         answer(&mut app, "diagnostics", &wrong)?;
         assert!(matches!(app.state.mode, Mode::Code(_)), "the list opens");
+        Ok(())
+    }
+
+    /// Dies with a format pressed without a connection made once it is back, or with no word on it.
+    #[test]
+    fn a_format_pressed_without_a_connection_is_not_made_later() -> TestResult {
+        let mut app = open("é")?;
+        let (outbound, _sent) = Outbound::capture();
+        app.reduce_client(
+            &outbound,
+            crate::client::ClientEvent::Disconnected {
+                reason: "gone".to_owned(),
+            },
+        );
+        app.code_ask(Code::Format, Instant::now());
+        let file = editor(&mut app)?;
+        let note = file.code.help.as_ref().and_then(Help::note);
+        assert_eq!(note, Some("Not connected, so nothing was changed."));
+        app.look_drafts();
+        let sent = editor(&mut app)?.code_due(60_000).ok_or("nothing due")?;
+        let sent: Vec<_> = sent.1.into_iter().map(|(_, one)| one.operation).collect();
+        assert_eq!(sent, ["diagnostics"]);
         Ok(())
     }
 

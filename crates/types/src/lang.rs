@@ -139,6 +139,8 @@ pub struct Help {
     behind: u64,
     /// The host predates language help: nothing more is asked of it.
     older: bool,
+    /// Invariant: what a person asks for is sent now or not at all; none waits for a connection.
+    offline: bool,
     /// The name a new one is being typed for, and where it is, none once it was typed through.
     renaming: Option<(Option<usize>, String)>,
     shut: Option<String>,
@@ -178,6 +180,7 @@ impl Help {
             serial: 0,
             behind: CATCH_UP,
             older: false,
+            offline: false,
             renaming: None,
             shut: None,
         }
@@ -365,8 +368,17 @@ impl Help {
         self.want(Ask::Problems, 0, now);
     }
 
+    /// The connection is gone, until [`Help::again`]. Incident: a format asked for meanwhile went
+    /// out minutes later and changed a text nobody was formatting any more.
+    pub fn dropped(&mut self) {
+        self.offline = true;
+        self.lose_asked();
+    }
+
     /// The connection or the worker started over: what was out is lost.
     pub fn again(&mut self, now: u64) {
+        self.offline = false;
+        self.lose_asked();
         self.out.clear();
         self.starting = None;
         self.lose_change();
@@ -447,6 +459,10 @@ impl Help {
         self.refusal.take_if(|_| ask.by_hand());
         if ask == Ask::Problems {
             return self.list_problems();
+        }
+        if self.offline && ask.by_hand() {
+            self.refusal = Some(ask.unsent().to_owned());
+            return self.renamed(&ask);
         }
         if self.refuses(&ask) {
             return;
