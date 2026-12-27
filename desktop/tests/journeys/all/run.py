@@ -89,7 +89,6 @@ class Rig:
     def start(self):
         if self.sock.exists():
             self.sock.unlink()
-        self.sock.with_suffix(".stopped").unlink(missing_ok=True)
         log = open(self.work / "serve.log", "a")
         yi = shutil.which("yi")
         self.server = self.started.popen(
@@ -98,6 +97,8 @@ class Rig:
         until("the socket", lambda: self.sock.exists() or self.server.poll() is not None)
         if self.server.poll() is not None:
             raise RuntimeError(f"yi serve gave no socket; see {self.work / 'serve.log'}")
+        # Last: the marker gone and no socket yet, a waiting app starts a server of its own.
+        self.sock.with_suffix(".stopped").unlink(missing_ok=True)
 
     def stop(self):
         """Stops it on purpose: the marker the app's client reads, so it does not start another."""
@@ -268,7 +269,10 @@ def run(name):
         if rig.server and rig.server.poll() is None:
             harness.stop_server(rig.server)
         left = started.reap()
-    return problems + ([f"left running, killed by pid: {left}"] if left else [])
+    # A server the app started leads a group of its own, so only its path names it.
+    stray = harness.left_running(work)
+    return (problems + ([f"left running, killed by pid: {left}"] if left else [])
+            + ([f"left running: {stray}"] if stray else []))
 
 
 def main():
