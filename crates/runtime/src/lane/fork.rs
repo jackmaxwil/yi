@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use yi_types::lane::SlotState;
 use yi_types::plan::op::Choice;
 
-use super::hostgit::{candidate_of, git, git_capped};
+use super::hostgit::{adds, candidate_of, git, git_capped};
 use super::settle::{Candidate, Quiescence};
 use super::{BranchName, LIST_BUDGET, LaneError, PLUMBING_CAP, Pool, Sha, io_error};
 
@@ -264,6 +264,7 @@ impl ChildTree {
         ];
         let mut args: Vec<&str> = add.to_vec();
         args.extend([branch.as_str(), &text, base.as_str()]);
+        adds(pool.home(), pool.repo(), &path);
         git(pool.repo(), &args)?;
         let mut tree = Self {
             path,
@@ -407,7 +408,7 @@ impl ChildTree {
         self.retire();
         if unchanged {
             let branch = candidate.branch.as_str();
-            let _gone_already_is_fine = git(pool.repo(), &["branch", "-q", "-D", branch]);
+            let _gone_already_is_fine = pool.drop_branch("-D", branch, None);
         }
         Ok(SettledTree { candidate, pool })
     }
@@ -578,10 +579,8 @@ impl SettledTree {
     /// The `Discarded` path: the branch goes too.
     pub fn discard(self) -> Result<Candidate, LaneError> {
         if self.pool.branch_exists(&self.candidate.branch)? {
-            git(
-                self.pool.repo(),
-                &["branch", "-q", "-D", self.candidate.branch.as_str()],
-            )?;
+            let name = self.candidate.branch.as_str();
+            self.pool.drop_branch("-D", name, None)?;
         }
         let branch = self.candidate.branch.as_str();
         let id = branch.strip_prefix("yi/").unwrap_or(branch);

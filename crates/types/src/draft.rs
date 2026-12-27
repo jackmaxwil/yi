@@ -331,22 +331,27 @@ fn unpinned<T: AsRef<str> + PartialEq>(old: &[T], new: &[T]) -> Vec<usize> {
         }
     }
     let mut kept = vec![false; new.len()];
-    let mut keep = |b: usize| match kept.get_mut(b) {
-        Some(kept) => !std::mem::replace(kept, true),
-        None => false,
+    let mut found = vec![false; old.len()];
+    // Incident: a line put in beside one like it was joined to the same old line, and not marked.
+    let mut keep = |a: usize, b: usize| match (found.get_mut(a), kept.get_mut(b)) {
+        (Some(found @ false), Some(kept @ false)) => {
+            (*found, *kept) = (true, true);
+            true
+        }
+        _ => false,
     };
     let mut next = piles.last().copied();
     while let Some(pin) = next {
         next = under.get(pin).copied().flatten();
         let Some(&(b, a)) = pins.get(pin) else { break };
-        keep(b);
+        keep(a, b);
         // Invariant: a line already kept ends a walk, whose own walk went on past it; without that
         // every pin walks the whole text.
         (1..)
-            .take_while(|n| a >= *n && b >= *n && same(a - n, b - n) && keep(b - n))
+            .take_while(|n| a >= *n && b >= *n && same(a - n, b - n) && keep(a - n, b - n))
             .for_each(drop);
         (1..)
-            .take_while(|n| same(a + n, b + n) && keep(b + n))
+            .take_while(|n| same(a + n, b + n) && keep(a + n, b + n))
             .for_each(drop);
     }
     let kept = kept.iter().enumerate().filter(|(_, kept)| !**kept);

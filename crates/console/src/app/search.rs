@@ -60,21 +60,25 @@ impl App {
             .is_some_and(|pane| matches!(pane.content, PaneContent::Search(_)))
     }
 
-    /// The session whose folder a search from the focused pane covers.
-    fn searched_session(&self) -> Option<SessionId> {
-        let here = match &self.state.focused_pane()?.content {
+    /// The focused pane's own session, or the one whose folder holds its file.
+    pub(super) fn session_here(&self) -> Option<SessionId> {
+        match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } | PaneContent::Child { session, .. } => {
                 Some(session.clone())
             }
             PaneContent::Editor(tabs) => self.draft_session(&tabs.path, &[]),
             _ => self.state.focused_session(),
-        };
+        }
+    }
+
+    /// The session whose folder a search from the focused pane covers.
+    fn searched_session(&self) -> Option<SessionId> {
         let beside = || {
             let panes = self.state.tab()?.layout.pane_ids();
             let mut panes = panes.iter().filter_map(|id| self.state.panes.get(id));
             panes.find_map(|pane| pane.session().cloned())
         };
-        here.or_else(beside)
+        self.session_here().or_else(beside)
     }
 
     /// The tab's search pane takes the keys, one opening beside the focused pane if there is none.

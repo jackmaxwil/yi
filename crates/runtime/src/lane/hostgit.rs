@@ -1,15 +1,19 @@
 //! Every git the host runs on a tree a contained process wrote: the one runner, the commit that
 //! turns a child's work into a candidate, and which branch is trunk.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
+use yi_tools::Object;
 use yi_types::plan::acceptance::Quiescence;
 
 use super::{BranchName, GIT_TIMEOUT_MS, Head, LaneError, Sha};
 
+pub(crate) mod settings;
 pub(crate) mod writes;
 
 /// Plumbing a caller parses is read whole: past this the runner errors rather than cut its middle.
@@ -45,6 +49,9 @@ pub(crate) fn capture_named(
     cap: usize,
     sandbox: Option<&yi_tools::Sandbox>,
 ) -> Result<yi_tools::CommandCapture, String> {
+    if program == "git" {
+        settings::allowed(args)?;
+    }
     let capture =
         run(cwd, program, args, &[], deadline, cap).map_err(|error| format!("{label}: {error}"))?;
     if program == "git" && yi_tools::writes_sealed(args) {
@@ -52,6 +59,10 @@ pub(crate) fn capture_named(
     }
     if capture.exit_code == Some(0) {
         return Ok(capture);
+    }
+    if capture.cancelled {
+        let said = format!("{}{}", capture.stdout, capture.stderr);
+        return Err(format!("{label} failed: no answer in {deadline:?}\n{said}"));
     }
     let output = format!("{}{}", capture.stdout, capture.stderr);
     let denied = sandbox
@@ -77,19 +88,37 @@ pub(super) fn run(
     cap: usize,
 ) -> Result<yi_tools::CommandCapture, String> {
     let _span = yi_types::trace::span("lane.capture").arg("program", program);
-    let mut command = yi_tools::host_command(program, cwd).map_err(|error| error.to_string())?;
+    let mut command = crate::commit::let_run(cwd, || yi_tools::host_command(program, cwd))?;
     // Incident: `cargo` resolved to the `rustup` file it links to and ran as `rustup build`.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, program);
-    command
-        .current_dir(cwd)
-        .args(args)
-        .envs(envs.iter().copied());
+    match program {
+        "git" => settings::give(&mut command, args),
+        _ => drop(command.args(args)),
+    }
+    command.current_dir(cwd).envs(envs.iter().copied());
     let deadline = std::time::Instant::now()
         .checked_add(deadline)
         .unwrap_or_else(std::time::Instant::now);
     let cancelled: yi_tools::CancelFlag = Arc::new(move || std::time::Instant::now() >= deadline);
     yi_tools::run_captured(command, None, &cancelled, cap)
+}
+
+/// A git of the host's in `cwd`, under the rule of [`crate::commit::let_run`].
+pub(crate) fn host_git(cwd: &Path) -> Result<Command, String> {
+    let mut command = crate::commit::let_run(cwd, || yi_tools::host_command("git", cwd))?;
+    command.current_dir(cwd);
+    Ok(command)
+}
+
+/// Many of git's objects by name, read by one git.
+pub(crate) fn objects(
+    cwd: &Path,
+    names: &[String],
+    whole: bool,
+) -> Result<HashMap<String, Object>, String> {
+    let found = yi_tools::repo_objects(host_git(cwd)?, names, whole);
+    found.map_err(|error| error.to_string())
 }
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
@@ -109,9 +138,9 @@ pub(crate) fn git_fed(
         exit_code,
         output,
     };
-    let mut command =
-        yi_tools::host_command("git", cwd).map_err(|e| failed(None, e.to_string()))?;
-    command.current_dir(cwd).args(args);
+    let command = settings::allowed(args).and_then(|()| host_git(cwd));
+    let mut command = command.map_err(|output| failed(None, output))?;
+    settings::give(&mut command, args);
     let until = Instant::now().checked_add(Duration::from_millis(GIT_TIMEOUT_MS));
     let until = until.unwrap_or_else(Instant::now);
     let until = deadline.map_or(until, |at| until.min(at));
@@ -144,7 +173,35 @@ pub(super) fn whole(
     }
 }
 
+/// Tells this home's other Yis of the tree a `git worktree add` in `repo` is about to make.
+pub(super) fn adds(home: &Path, repo: &Path, tree: &Path) {
+    if let Some(common) = yi_permission::git_dirs(repo).last() {
+        let _another_yi_puts_it_aside_then = yi_tools::host_adds(home, common, tree);
+    }
+}
+
 pub(crate) fn git_capture(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    deadline: Option<Instant>,
+    cap: usize,
+) -> Result<yi_tools::CommandCapture, LaneError> {
+    settings::allowed(args).map_err(|output| LaneError::Git {
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        exit_code: None,
+        output,
+    })?;
+    captured(cwd, args, envs, deadline, cap)
+}
+
+/// A git as a person types it, which a test's repository is made by.
+#[cfg(test)]
+pub(crate) fn by_hand(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
+    captured(cwd, args, &[], None, PLUMBING_CAP).map(|ran| ran.stdout)
+}
+
+fn captured(
     cwd: &Path,
     args: &[&str],
     envs: &[(&str, &str)],
@@ -177,7 +234,12 @@ pub(crate) fn git_capture(
         return Ok(capture);
     }
     // A clash's rows and a comparison's come with exit 1, and are parsed: cut ones are not.
-    let (exit_code, stderr) = (capture.exit_code, capture.stderr.clone());
+    let late = if capture.cancelled {
+        "no answer in time\n"
+    } else {
+        ""
+    };
+    let (exit_code, stderr) = (capture.exit_code, format!("{late}{}", capture.stderr));
     let stdout = whole(capture, args, cap)?;
     Err(LaneError::Git {
         args: owned,
@@ -353,5 +415,17 @@ mod tests {
     fn output_past_the_cap_is_an_error_naming_it() {
         let cut = super::git_capped(Path::new("."), &["--version"], None, 8);
         assert!(matches!(cut, Err(LaneError::Cut { cap: 8, .. })), "{cut:?}");
+    }
+
+    /// Dies when a program ended at its deadline is told as failed with no reason after it.
+    #[test]
+    fn no_answer_in_time_is_said() {
+        let short = Duration::from_millis(50);
+        let here = Path::new(".");
+        let late = capture_named(here, "sleep 30", "sleep", &["30"], short, 8, None).err();
+        assert_eq!(
+            late.as_deref(),
+            Some("sleep 30 failed: no answer in 50ms\n")
+        );
     }
 }

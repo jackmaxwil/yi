@@ -196,9 +196,16 @@ instead of denied. And the network stays open. Tests are in `crates/tools/tests/
 Repudiation has no instance beyond the refused git's own error, and spoofing none: the wrapper is the
 running binary's own path. Residual, stated: no network wall, since Landlock's port rules would break
 the loopback servers a test starts, so a client that ignores the proxy variables reaches anything. A
-contained process in a main checkout can change a sealed file between a host writer's verify and its
-reseal, a window of one command, and it is blessed. A person's own `git config` in that checkout is
-put back too, until the host's next writer. A lane on a branch outside `yi/` cannot move it, nor
+contained process in a main checkout can add the name of an admin dir between a host's `git worktree`
+and its reseal, a window of one command, and it is blessed; no file has such a window, as only those
+names are sealed anew. Two ways to a program stay
+open. On Linux a process still running as a person commits can write a hook into `.git/hooks` after the
+last check and before git comes to it, and that one runs; it is found and named afterwards, and macOS
+refuses the write (#3279). And a config that says `include.path` to a file inside the tree hands over all that
+config can name, `core.hooksPath` and git 2.54's `hook.<name>.command` too, which Yi's own gits run as
+well (#3278). Hooks kept inside the tree are the person's to read: the list shows a changed one, and says so where
+git ignores their folder. A person's own `git config` in that checkout, on Linux, is put back too and its
+text kept beside it. A lane on a branch outside `yi/` cannot move it, nor
 stash, since neither leaf has a parent the rules may name.
 
 ## Trust boundaries of the plan journal (D193)

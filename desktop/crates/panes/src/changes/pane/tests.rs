@@ -681,6 +681,42 @@ fn changes_lead_with_what_the_chat_itself_edited() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// Dies with one path edited in two checkouts drawn as two rows of one name under This turn: a
+/// press on either went to the first.
+#[test]
+fn one_path_edited_in_two_folders_is_two_rows_of_the_turn() -> Result<(), Box<dyn Error>> {
+    let in_lane = |line: &str| line.replace("$PROJECT/notes.txt", "$LANE/notes.txt");
+    let lines = EDITS.split_inclusive('\n').map(|line| match line {
+        line if line.contains("@@ -1,2 +1,2 @@") => in_lane(line),
+        line => line.to_owned(),
+    });
+    let shared = Hub::new(&[], Vec::new());
+    {
+        let mut hub = shared.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, &lines.collect::<String>())?;
+        let id = hub.model.wire.threads.keys().next().cloned();
+        let id = id.ok_or("no thread")?;
+        yd_ui::shown::pick(&mut hub, WindowId(0), id.clone());
+        yd_core::reduce::commits::stand_in::mockup(&mut hub.model, &id);
+        let state = hub.panes.get_mut::<super::State>(Some(SCENE_PANE));
+        state.ok_or("no state")?.scope = Some((id, super::Scope::Turn));
+    }
+    let win = Win::new(shared, WindowId(1));
+    let mut rt = Runtime::new(win, alone, (660.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let heads: Vec<String> = keys(&rt)
+        .into_iter()
+        .filter_map(|(key, _)| key.strip_prefix("changes-0.row.").map(str::to_owned))
+        .filter(|key| key.ends_with("notes.txt"))
+        .collect();
+    assert_eq!(
+        heads,
+        ["edit:notes.txt", "tree:$LANE:notes.txt"],
+        "{heads:?}"
+    );
+    Ok(())
+}
+
 /// Dies with the list of changed files empty after going back with the conversation alone: the
 /// files are as the calls left them, whichever branch made those.
 #[test]
@@ -756,11 +792,12 @@ fn commit_row(sha: &str, subject: &str, at: i64) -> yd_core::row::Row {
         .cell("ahead", yd_core::row::Value::Flag(at > 0))
 }
 
-/// The words of the commits' heading, as drawn.
-fn heading(rt: &Runtime<Win>) -> Option<String> {
+/// The words of the `nth` section's heading, as drawn.
+fn heading(rt: &Runtime<Win>, nth: u8) -> Option<String> {
+    let key = format!("changes-0.section.{nth}");
     rt.elements()
         .into_iter()
-        .filter(|e| e.path.contains("changes-0.section.1"))
+        .filter(|e| e.path.contains(&key))
         .find_map(|e| e.text)
 }
 
@@ -786,17 +823,53 @@ fn a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such() -> Result<
         })
         .collect();
     rows.push(commits_row(true));
-    let (rt, _, _) = edited_with(rows)?;
-    let said = heading(&rt).ok_or("no commits heading")?;
-    assert!(
-        said.starts_with("Recent commits in "),
-        "the heading says: {said}"
+    let (mut rt, _, _) = edited_with(rows)?;
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let thread = hub.model.wire.threads.values_mut().next();
+        // Seen in the app: the whole path of a deep checkout ran past the pane's edge.
+        thread.ok_or("no thread")?.cwd = "/work/yi/.yi/trees/019fb48d/atlas é".to_owned();
+    }
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        heading(&rt, 1).as_deref(),
+        Some("Recent commits in atlas é")
     );
     let shown = sections(&rt);
     assert!(
         shown.iter().any(|key| key == "commit.e12f00404"),
         "{shown:?}"
     );
+    Ok(())
+}
+
+/// Dies with a checkout's committed files headed as uncommitted: its feed reads it against where
+/// it left its base.
+#[test]
+fn what_a_checkout_changed_since_its_base_is_not_called_uncommitted() -> Result<(), Box<dyn Error>>
+{
+    let checkout = yd_core::row::Row::new("repo")
+        .text("branch", "yi/1")
+        .text("base", "main")
+        .text("commit", "1bb1bb1");
+    let words = [
+        (checkout.clone(), "All changes since main"),
+        (
+            checkout.text("branch", "main"),
+            "Uncommitted in the working folder",
+        ),
+    ];
+    for (repo, words) in words {
+        let change = yd_core::row::Row::new("change:todo é.txt")
+            .text("status", "M")
+            .text(
+                "patch",
+                "diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -1 +1,2 @@\n one\n+two\n",
+            );
+        let (rt, _, _) = edited_with(vec![repo, change])?;
+        assert_eq!(heading(&rt, 2).as_deref(), Some(words));
+    }
     Ok(())
 }
 

@@ -857,6 +857,45 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
     Ok(())
 }
 
+/// Dies with a tool of the model's let near what a Yi notes of its own writes to git's settings:
+/// a line put there would have every other Yi take a planted config for Yi's own. It holds for a file
+/// tool and a command that names the place; a program in Yolo or NoClip has no box and writes there.
+#[test]
+fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
+    let (context, session) = (context(), SessionRules::new());
+    let targets = [PathBuf::from("/home/user/.yi/seals/0f3e")];
+    let write = ToolCall {
+        tool_name: "write",
+        reads_only: false,
+        canonical: "write-canonical",
+        display: "write file",
+        ..read_call(&targets)
+    };
+    let remove = bash_call("rm -r ~/.yi/seals", "c1");
+    let modes = [
+        PermissionMode::Ask,
+        PermissionMode::Auto,
+        PermissionMode::NoClip,
+    ];
+    for (mode, call) in modes
+        .iter()
+        .flat_map(|mode| [(mode, &write), (mode, &remove)])
+    {
+        let decision = decide(call, *mode, &[], &session, &[], &context);
+        assert!(
+            matches!(decision, Decision::Deny { .. }),
+            "{mode:?} {}: {decision:?}",
+            call.display
+        );
+    }
+    for command in ["cat ~/.yi/seals/0f3e", "echo x > ~/.yi/seals/0f3e"] {
+        assert!(
+            command_reads_credentials(command, &context).is_some(),
+            "{command}"
+        );
+    }
+}
+
 /// Dies with a value Yi keeps read by a common spelling of the keychain's tool, or with another
 /// program's own item refused.
 #[test]

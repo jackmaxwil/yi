@@ -27,7 +27,7 @@ struct Row {
     trim: fn(&Path) -> bool,
 }
 
-const ROWS: [Row; 4] = [
+const ROWS: [Row; 5] = [
     Row {
         store: "checkpoints",
         root: crate::checkpoint::checkpoint_root,
@@ -49,13 +49,23 @@ const ROWS: [Row; 4] = [
     Row {
         store: "drafts",
         root: crate::draft::drafts_dir,
-        judge: |_, idle| match idle > SNAPSHOTS_KEPT {
-            true => Fate::Remove,
-            false => Fate::Keep,
-        },
+        judge: a_month,
+        trim: |_| false,
+    },
+    Row {
+        store: "git notes",
+        root: |home| home.join(yi_tools::HOST_NOTES),
+        judge: a_month,
         trim: |_| false,
     },
 ];
+
+fn a_month(_: &Path, idle: Duration) -> Fate {
+    match idle > SNAPSHOTS_KEPT {
+        true => Fate::Remove,
+        false => Fate::Keep,
+    }
+}
 
 /// A profile whose process is gone and that sat an hour: a shared home can be read through
 /// another pid namespace, where a live browser's pid looks dead.

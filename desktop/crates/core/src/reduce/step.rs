@@ -10,7 +10,6 @@ pub(crate) mod tests;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use yi_types::search::BUSY;
-use yi_types::settle::BringAsk;
 
 use crate::command::table::Run as Command;
 use crate::feed::{CHANGES, SourceCmd};
@@ -18,7 +17,7 @@ use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::{Effect, Notice};
 use crate::reduce::agents;
-use crate::reduce::drafts::{MergeAsk, UNKNOWN};
+use crate::reduce::drafts::UNKNOWN;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{
@@ -237,6 +236,7 @@ impl Wire {
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
             Update::Debugged(changed) => self.debug_told(&id, *changed),
+            Update::Commit(run) => self.commit_told(&id, *run, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.lose_merges(&id, at, out);
@@ -322,6 +322,7 @@ impl Wire {
         out.extend(self.answers());
         self.look_drafts(None, at, out);
         self.look_debug(None, out);
+        self.commits.again();
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -348,22 +349,10 @@ impl Wire {
 
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
-        let silent = self.pending.iter().filter(|(_, pending)| {
-            // The keychain asks its person and a slash line may run a server's prompt; what writes a
-            // folder or starts a program ends when it is done, and only its answer says what it did.
-            let waits = matches!(
-                pending.asked,
-                Asked::Prompt { .. }
-                    | Asked::Slash(_)
-                    | Asked::Update
-                    | Asked::Secret(..)
-                    | Asked::Debug { .. }
-                    | Asked::Edits(_)
-                    | Asked::Merge(_, MergeAsk::Go)
-                    | Asked::Bring(_, BringAsk::Finish)
-            );
-            late(pending.at) && !waits
-        });
+        let silent = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| late(pending.at) && !pending.asked.unhurried());
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
             self.settle(&id, Err(Refusal::TimedOut), at, out);
@@ -609,6 +598,7 @@ impl Wire {
             Asked::Wrote(file) => self.who_told(&file, Ok(result)),
             Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
             Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
+            Asked::Commit(thread, ask) => self.commit_answered(&thread, ask, Ok(result), at, out),
             Asked::Prompt { .. }
             | Asked::Steer { .. }
             | Asked::Seen(_)
@@ -708,6 +698,9 @@ impl Wire {
                 return self.searched(thread, *ask, Err(&why), at, out);
             }
             (Asked::Edits(thread), _) => return self.edited(thread, Err(&why), at, out),
+            (Asked::Commit(thread, ask), _) => {
+                return self.commit_answered(thread, *ask, Err(&why), at, out);
+            }
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -930,6 +923,7 @@ impl Thread {
             | Update::Replaced
             | Update::Drafted(_)
             | Update::Debugged(_)
+            | Update::Commit(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

@@ -8,7 +8,6 @@ use yi_tui::{AskChoice, UiEvent};
 use yi_types::status_mark::StatusMark;
 
 use crate::app::port::RemotePort;
-pub use crate::app::review::ReviewScope;
 use crate::layout::{PaneId, PaneIds, TileLayout};
 pub use crate::primes::Primes;
 
@@ -284,6 +283,7 @@ pub enum PaneContent {
     Records(Box<crate::records::Records>),
 }
 
+pub use crate::commit::ReviewScope;
 pub use crate::editor_model::{Editor, RowsKey};
 
 pub struct FileDiff {
@@ -302,11 +302,10 @@ pub struct SessionDiff {
     pub reads: BTreeMap<String, u32>,
     pub branch: Option<yi_types::lane::BranchDiff>,
     pub branch_due: bool,
+    pub commit: crate::commit::Uncommitted,
     pub selected: usize,
     pub why: BTreeMap<String, Vec<String>>,
     pub why_due: Option<(String, Vec<u32>)>,
-    /// The title a second `l` lands under; any other key clears it.
-    pub land_armed: Option<String>,
     pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,

@@ -23,7 +23,7 @@ WHOLE = {"shell/everything": "1"}
 PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
 # The iPhone 17 Pro the owner read real sessions on.
 PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
-PRO += ["narrow-work-trail", "narrow-work-trail-thinking"]
+PRO += ["narrow-changes", "narrow-commit", "narrow-bring", "narrow-work-trail", "narrow-work-trail-thinking"]
 PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
 PRO += ["narrow-again", "narrow-menu", "narrow-list-setting", "narrow-servers", "narrow-settings", "narrow-secret", "narrow-limits", "narrow-skills", "narrow-asked", "narrow-projects", "narrow-update", "narrow-watching"]
 PRO += ["narrow-spec-missing", "narrow-plan-needs-you", "narrow-plan-groups"]

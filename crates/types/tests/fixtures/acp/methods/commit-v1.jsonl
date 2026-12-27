@@ -1,0 +1,22 @@
+{"jsonrpc":"2.0","id":"changes","method":"_yi/changes","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1"}}
+{"jsonrpc":"2.0","id":"changes","result":{"id":"dc19bbc9e0449de9","files":[{"path":"src/limit 日本.rs","state":"modified","id":"f6d9efa68c3d5c15","added":2,"removed":1,"patch":"diff --git a/src/limit 日本.rs b/src/limit 日本.rs\nindex ac9837cd58bc91b0837922be433d758edb362434..90805d119b0f3876d62354d887ccdbf61536cd49 100644\n--- a/src/limit 日本.rs\t\n+++ b/src/limit 日本.rs\t\n@@ -1,6 +1,6 @@\n line 1\n line 2\n-line 3\n+line three\n line 4\n line 5\n line 6\n@@ -25,6 +25,7 @@ line 24\n line 25\n line 26\n line 27\n+new 日本\n line 28\n line 29\n line 30\n","hunks":["fb14c148647b55f8","232b345a4cfa6039"]}],"branch":"yi/01a2a942-7125-7540-8f3c-15745d07b2e1","head":"9c79f634"}}
+{"jsonrpc":"2.0","id":"same","method":"_yi/changes","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1","seen":"dc19bbc9e0449de9"}}
+{"jsonrpc":"2.0","id":"same","result":{"id":"dc19bbc9e0449de9","same":true,"files":[]}}
+{"jsonrpc":"2.0","id":"draft","method":"_yi/commit_message","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1","pieces":[{"path":"src/limit 日本.rs","id":"f6d9efa68c3d5c15","hunks":["232b345a4cfa6039"]}]}}
+{"jsonrpc":"2.0","id":"draft","result":{"text":"faux:"}}
+{"jsonrpc":"2.0","id":"joined","method":"_yi/changes","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1"}}
+{"jsonrpc":"2.0","id":"joined","result":{"id":"dc19bbc9e0449de9","files":[{"path":"src/limit 日本.rs","state":"modified","id":"f6d9efa68c3d5c15","added":2,"removed":1,"patch":"diff --git a/src/limit 日本.rs b/src/limit 日本.rs\nindex ac9837cd58bc91b0837922be433d758edb362434..90805d119b0f3876d62354d887ccdbf61536cd49 100644\n--- a/src/limit 日本.rs\t\n+++ b/src/limit 日本.rs\t\n@@ -1,6 +1,6 @@\n line 1\n line 2\n-line 3\n+line three\n line 4\n line 5\n line 6\n@@ -25,6 +25,7 @@ line 24\n line 25\n line 26\n line 27\n+new 日本\n line 28\n line 29\n line 30\n","hunks":["fb14c148647b55f8","232b345a4cfa6039"]}],"branch":"yi/01a2a942-7125-7540-8f3c-15745d07b2e1","head":"9c79f634","running":{"doing":"commit","running":true,"output":"checking 日本\n"}}}
+{"jsonrpc":"2.0","id":"second","method":"_yi/commit","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1","message":"Add a line\n\nIt is 日本.","pieces":[{"path":"src/limit 日本.rs","id":"f6d9efa68c3d5c15","hunks":["232b345a4cfa6039"]}]}}
+{"jsonrpc":"2.0","id":"second","result":{"refused":"A commit is already running in this folder."}}
+{"jsonrpc":"2.0","id":"stop","method":"_yi/commit_stop","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1"}}
+{"jsonrpc":"2.0","id":"stop","result":{}}
+{"jsonrpc":"2.0","id":"stopped","method":"_yi/commit","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1","message":"Add a line\n\nIt is 日本.","pieces":[{"path":"src/limit 日本.rs","id":"f6d9efa68c3d5c15","hunks":["232b345a4cfa6039"]}]}}
+{"jsonrpc":"2.0","id":"stopped","result":{"refused":"Stopped. Nothing was committed.","output":"checking 日本\n"}}
+{"jsonrpc":"2.0","id":"commit","method":"_yi/commit","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1","message":"Add a line\n\nIt is 日本.","pieces":[{"path":"src/limit 日本.rs","id":"f6d9efa68c3d5c15","hunks":["232b345a4cfa6039"]}]}}
+{"jsonrpc":"2.0","id":"commit","result":{"sha":"b534cf93537fc1b9f3f2563e1850cd841c717b55","output":"checking 日本\n"}}
+{"jsonrpc":"2.0","id":"back","method":"_yi/revert_hunk","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1","path":"src/limit 日本.rs","id":"fb14c148647b55f8"}}
+{"jsonrpc":"2.0","id":"back","result":{}}
+{"jsonrpc":"2.0","id":"where","method":"_yi/changes","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1"}}
+{"jsonrpc":"2.0","id":"where","result":{"id":"e75c5cdf67bff308","files":[],"branch":"yi/01a2a942-7125-7540-8f3c-15745d07b2e1","head":"b534cf93","push":{"remote":"origin","branch":"yi/01a2a942-7125-7540-8f3c-15745d07b2e1","new":true,"ahead":2}}}
+{"jsonrpc":"2.0","id":"push","method":"_yi/push","params":{"sessionId":"01a2a942-7125-7540-8f3c-15745d07b2e1"}}
+{"jsonrpc":"2.0","id":"push","result":{"pushed":"origin/yi/01a2a942-7125-7540-8f3c-15745d07b2e1","output":"To /private/tmp/yq-commit/yt.tg5XNo/yi-commit-wire-33602-0/far.git\n * [new branch]      yi/01a2a942-7125-7540-8f3c-15745d07b2e1 -> yi/01a2a942-7125-7540-8f3c-15745d07b2e1\nbranch 'yi/01a2a942-7125-7540-8f3c-15745d07b2e1' set up to track 'origin/yi/01a2a942-7125-7540-8f3c-15745d07b2e1'.\n"}}

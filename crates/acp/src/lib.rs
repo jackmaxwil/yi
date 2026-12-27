@@ -6,6 +6,7 @@ mod attach;
 pub mod cells;
 mod check;
 pub mod client_tools;
+mod commit;
 pub mod daemon;
 mod debug;
 mod draft;
@@ -648,9 +649,14 @@ impl AcpState {
             "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
             yi_types::lane::REVERT_HUNK_METHOD => {
                 let asked: yi_types::lane::RevertHunkParams = method::parse(params);
-                let root = crate::review::root(&found?.0, &self.cwd);
-                yi_runtime::environment::revert_hunk(&root, &asked.path, &asked.hunk)
-                    .map_err(|why| (INVALID_PARAMS, why))?;
+                let session = found?.0;
+                let (home, root) = (&self.home, crate::review::root(&session, &self.cwd));
+                let failed = |why| (INVALID_PARAMS, why);
+                let back =
+                    yi_runtime::environment::revert_hunk(home, &root, &asked.path, &asked.hunk);
+                if let Some((store, back)) = session.store().zip(back.map_err(failed)?) {
+                    back.record(home, &store).map_err(failed)?;
+                }
                 Ok(method::empty())
             }
             "_yi/slash" => {
@@ -861,11 +867,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 }
             };
             let frame = serde_json::from_str::<Value>(&line).ok();
-            let Some(method) = frame
-                .as_ref()
-                .and_then(|frame| frame.get("method")?.as_str())
-                .map(str::to_owned)
-            else {
+            let taken = |key: &str| frame.as_ref()?.get(key).cloned();
+            let Some(Value::String(method)) = taken("method") else {
                 respond(
                     &sink,
                     Value::Null,
@@ -873,15 +876,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 );
                 continue;
             };
-            let params = frame
-                .as_ref()
-                .and_then(|frame| frame.get("params").cloned())
-                .unwrap_or(Value::Null);
-            let id = frame
-                .as_ref()
-                .and_then(|frame| frame.get("id").cloned())
-                .filter(|id| !id.is_null());
-            match id {
+            let params = taken("params").unwrap_or(Value::Null);
+            match taken("id").filter(|id| !id.is_null()) {
                 Some(id) => {
                     if let Some(refused) = launch::refused_request(&method, &line, &params) {
                         respond(&sink, id, Err((INVALID_PARAMS, refused)));
@@ -921,6 +917,16 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         yi_types::lane::MERGE_METHOD => state.merge(id.clone(), &params),
                         yi_types::history::HISTORY_METHOD => state.history(id.clone(), &params),
                         "_yi/why" => state.why(id.clone(), &params),
+                        yi_types::commit::CHANGES_METHOD
+                        | yi_types::commit::COMMIT_METHOD
+                        | yi_types::commit::COMMIT_MESSAGE_METHOD
+                        | yi_types::commit::COMMIT_STOP_METHOD
+                        | yi_types::commit::PUSH_METHOD => {
+                            state.commit_verb(id.clone(), &method, &params)
+                        }
+                        yi_types::lane::REVERT_HUNK_METHOD if params.get("id").is_some() => {
+                            state.commit_verb(id.clone(), &method, &params)
+                        }
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/secret" | "_yi/quota" => state.aside(id.clone(), &method, &params),
                         "_yi/host" => state.host(id.clone(), &params),
@@ -935,17 +941,21 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None if method == "session/cancel" => {
                     let _ = state.handle("session/cancel", &params);
                 }
-                None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => {
-                    state.withdraw(&params);
-                }
+                None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => state.withdraw(&params),
                 None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
                     state.host_requests.release(&params, &sink);
                 }
                 None => state.page_told(&method, &params),
             }
         }
+        // A commit is ended here, not cut with the runtime: it still has the folder's lock.
+        let commits = tokio::task::spawn_blocking(yi_runtime::commit::wind_down);
+        let settled = async {
+            let _it_is_over = commits.await;
+            state.settle_all().await;
+        };
         tokio::select! {
-            () = state.settle_all() => 0,
+            () = settled => 0,
             forced = stop.next() => forced,
         }
     });

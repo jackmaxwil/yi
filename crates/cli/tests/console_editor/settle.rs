@@ -174,26 +174,70 @@ fn the_timeline_shows_over_the_clashes_and_changes_none() -> TestResult {
     Ok(())
 }
 
-/// Dies with answers thrown away by one key, or by none, or by a second `0` that a paste or a
+/// Dies with answers thrown away by one key, or by none, or by a `y` that a paste or a
 /// click came before.
 #[test]
 fn starting_over_takes_two_presses() -> TestResult {
     let mut desk = clashing()?;
     desk.play("type 10")?;
     desk.rest()?;
-    assert!(desk.says().starts_with("0 again"), "{}", desk.says());
+    let asks = "y starts over and drops every answer for this file · any other key cancels";
+    row(&desk.rows()?, asks)?;
     for other in ["key down", "paste é", "mouse down 100 20\nmouse up 100 20"] {
         desk.play(other)?;
-        desk.play("type 0")?;
+        desk.play("type y0")?;
         desk.rest()?;
         assert!(
             row(&desk.rows()?, "1 left before you can save").is_ok(),
             "after {other}"
         );
     }
-    desk.play("type 0")?;
+    desk.play("type 000")?;
+    desk.rest()?;
+    let held = desk.rows()?;
+    assert!(
+        row(&held, "1 left before you can save").is_ok(),
+        "it was held"
+    );
+    desk.play("type y")?;
     desk.rest()?;
     row(&desk.rows()?, "2 left before you can save")?;
+    Ok(())
+}
+
+/// Dies with answers thrown away by a `y` that came in with the `0`, or in a pane too short to ask
+/// or made so since.
+#[test]
+fn starting_over_is_asked_on_screen_before_a_y_counts() -> TestResult {
+    let mut desk = clashing()?;
+    desk.play("type 1")?;
+    desk.rest()?;
+    desk.play("type 0y")?;
+    let unseen = "the question was not on screen yet, so nothing was done";
+    assert_eq!(desk.says(), unseen);
+    row(&review(&mut desk)?, "1 left before you can save")?;
+    let mut asked = Vec::new();
+    let sizes = (7..=12).flat_map(|high| [(40, high), (120, high)]);
+    for (size, shrunk) in sizes.flat_map(|size| [(size, false), (size, true)]) {
+        desk.play("type 0")?;
+        if shrunk {
+            row(&drawn(&mut desk, (120, 30))?, "any other key cancels")?;
+        }
+        let rows = drawn(&mut desk, size)?;
+        let asks = rows.iter().any(|row| row.ends_with("key cancels"));
+        let short = rows.iter().any(|row| row.starts_with("too short to ask"));
+        assert_ne!(asks, short, "{size:?}: {rows:#?}");
+        desk.play("type y")?;
+        desk.rest()?;
+        let left = if asks { "2 left" } else { "1 left" };
+        row(&review(&mut desk)?, left)?;
+        if asks {
+            desk.play("type 1")?;
+            desk.rest()?;
+        }
+        asked.push(asks);
+    }
+    assert!(asked.contains(&true) && asked.contains(&false), "{asked:?}");
     Ok(())
 }
 
@@ -449,9 +493,14 @@ fn focus(desk: &mut Desk, pane: yi_console::layout::PaneId) -> TestResult {
 
 /// The rows of the review, which has the focus.
 fn review(desk: &mut Desk) -> Result<Vec<String>, Box<dyn Error>> {
+    drawn(desk, (220, 44))
+}
+
+/// The focused pane's rows on a screen of this size.
+fn drawn(desk: &mut Desk, size: (u16, u16)) -> Result<Vec<String>, Box<dyn Error>> {
     let theme = desk.app.theme;
     let mut area = yi_console::render::Hits::default().area;
-    (area.width, area.height) = (220, 44);
+    (area.width, area.height) = size;
     let view = yi_console::render::compute_view(&mut desk.app, area, &theme);
     let pane = view.panes.into_iter().find(|pane| pane.focused);
     let lines = pane.ok_or("no focused pane")?.lines;
@@ -481,7 +530,7 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     let rows = review(&mut desk)?;
     row(&rows, "main clashes in 1 file · b settle the next · B stop")?;
     row(&rows, "  ● limit.rs · 1 to settle")?;
-    // A press of another program's shortcut is not an answer, and any key, paste or click forgets the first `B`.
+    // A press of another program's shortcut is not an answer, and any key, paste or click forgets the `B`.
     let before = desk.says();
     let who = "open a file to ask who wrote a line";
     for (held, said) in [("ctrl-s", &*before), ("ctrl-l", &before), ("alt-l", who)] {
@@ -495,19 +544,18 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     }
     desk.play("type B")?;
     desk.rest()?;
-    assert!(desk.says().starts_with("B again"), "{}", desk.says());
-    desk.play("key down\ntype B")?;
+    row(&review(&mut desk)?, "Stop settling? Answers are dropped")?;
+    desk.play("key down\ntype yBB")?;
     desk.rest()?;
     assert!(stands(&desk)?.active, "one press stops nothing");
-    let asks = "B again: Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written.";
-    assert_eq!(desk.says(), asks);
+    row(&review(&mut desk)?, "y stops · any other key cancels")?;
     let review_pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
     for other in ["paste é", "mouse down 100 20\nmouse up 100 20"] {
         desk.play(other)?;
         focus(&mut desk, review_pane)?;
-        desk.play("type B")?;
+        desk.play("type yB")?;
         desk.rest()?;
-        assert!(stands(&desk)?.active, "{other} left the first B standing");
+        assert!(stands(&desk)?.active, "{other} left the B standing");
     }
     desk.play("type b")?;
     desk.rest()?;
@@ -559,7 +607,9 @@ fn the_review_says_when_it_lists_only_some_of_the_files_that_clash() -> TestResu
         let said = rows.iter().find(|row| row.contains("files listed"));
         assert_eq!(said.is_some(), cut.is_some(), "{rows:#?}");
         assert!(cut.is_none_or(|cut| said.is_some_and(|row| row.starts_with(cut))));
-        desk.play("type BB")?;
+        desk.play("type B")?;
+        review(&mut desk)?;
+        desk.play("type y")?;
         desk.rest()?;
         let home = desk.dir.join("home");
         let stands = yi_runtime::draft::bring(&home, &desk.root(), BringAsk::Look)?;

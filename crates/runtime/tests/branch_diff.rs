@@ -384,7 +384,8 @@ fn an_untracked_link_to_a_file_outside_the_checkout_is_not_read() -> TestResult 
 #[test]
 fn a_revert_puts_back_the_one_hunk_its_lines_name() -> TestResult {
     let dir = Scratch::new("yi-branch-diff-revert")?;
-    let root = dir.to_path_buf();
+    let (home, root) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(&root)?;
     let git = |args: &[&str]| git(&root, args);
     let twelve: Vec<String> = (1..=12).map(|n| n.to_string()).collect();
     git(&["init", "-q", "-b", "main"])?;
@@ -396,12 +397,12 @@ fn a_revert_puts_back_the_one_hunk_its_lines_name() -> TestResult {
     edited[11] = "doce".to_owned();
     std::fs::write(root.join("a.rs"), edited.join("\n") + "\n")?;
     let stale = "-1\n+one\n 2\n 3\n 4";
-    let refused = yi_runtime::environment::revert_hunk(&root, "a.rs", stale);
+    let refused = yi_runtime::environment::revert_hunk(&home, &root, "a.rs", stale);
     assert!(
         refused.is_err_and(|why| why.contains("changed since")),
         "a stale hunk refused"
     );
-    yi_runtime::environment::revert_hunk(&root, "a.rs", "-1\n+uno\n 2\n 3\n 4")?;
+    yi_runtime::environment::revert_hunk(&home, &root, "a.rs", "-1\n+uno\n 2\n 3\n 4")?;
     let now = std::fs::read_to_string(root.join("a.rs"))?;
     assert!(
         now.starts_with("1\n2\n") && now.ends_with("11\ndoce\n"),

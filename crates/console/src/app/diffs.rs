@@ -421,24 +421,29 @@ impl App {
         if on_side {
             return self.apply_action(outbound, Action::ClosePane);
         }
-        let session = self.state.focused_session();
-        if kind != SideKind::Notebook && session.is_none() {
-            return self.note("no session in this pane");
-        }
-        self.open_side(home, session, kind);
-        let matches_kind = |pane: &crate::model::Pane| match kind {
-            SideKind::Notebook => matches!(pane.content, PaneContent::Notebook { .. }),
-            SideKind::Diff => matches!(pane.content, PaneContent::SessionDiff { .. }),
+        let session = match kind {
+            SideKind::Notebook => self.state.focused_session(),
+            SideKind::Diff => self.session_here(),
         };
-        let side = self
-            .state
-            .tab()
-            .map(|tab| tab.layout.pane_ids())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|id| *id != home && self.state.panes.get(id).is_some_and(matches_kind));
-        if let (Some(side), Some(tab)) = (side, self.state.tab_mut()) {
-            tab.layout.focus_pane(side);
+        if kind == SideKind::Diff {
+            // A review can commit: it is never another chat's because this pane has none.
+            let Some(session) = &session else {
+                return self.note(match self.on_editor() {
+                    true => "no chat works in this file's folder",
+                    false => "no session in this pane",
+                });
+            };
+            let panes = self.state.tab().map(|tab| tab.layout.pane_ids());
+            let open = panes.into_iter().flatten().find(|id| {
+                let content = self.state.panes.get(id).map(|pane| &pane.content);
+                matches!(content, Some(PaneContent::SessionDiff { session: of, .. }) if of == session)
+            });
+            if let Some(open) = open {
+                return self.focus_pane(open);
+            }
+        }
+        if let Some(side) = self.open_side(home, session, kind) {
+            self.focus_pane(side);
         }
     }
 }
@@ -738,5 +743,125 @@ mod tests {
         );
         outbound.shutdown();
         assert_eq!(app.state.panes.len(), 1, "reopened behind the user's back");
+    }
+
+    /// Dies with the review of another chat of the tab in front, whose work a commit from there
+    /// would take, with a second one opened, with a file nobody's chat works on given to one, or
+    /// with a lane's file given to the chat of the repository around it, or one of the chat on
+    /// screen to an old chat that is only listed.
+    #[test]
+    fn the_review_key_opens_the_review_of_the_pane_it_is_pressed_in() {
+        let (mut app, alpha) = app_with_session();
+        let (outbound, _) = Outbound::capture();
+        let a = app.state.focused_pane_id().expect("a pane");
+        let beta = SessionId("s-beta".to_owned());
+        let old = SessionId("s-old".to_owned());
+        let open = |app: &mut App, content| {
+            app.state.split_focused(Direction::Horizontal);
+            app.state.focused_pane_mut().expect("a pane").content = content;
+            app.state.focused_pane_id().expect("a pane")
+        };
+        let chat = PaneContent::Session {
+            session: Some(beta.clone()),
+            chat: None,
+        };
+        let b = open(&mut app, chat);
+        for (id, root) in [
+            (&alpha, "/repo é"),
+            (&beta, "/repo é/lanes/b"),
+            (&old, "/repo é/docs"),
+        ] {
+            app.state.upsert_row(crate::model::SessionRow {
+                id: id.clone(),
+                root: root.to_owned(),
+                status: crate::model::SessionStatus::Idle,
+                attached: true,
+                name: None,
+                created_ms: 0,
+                last_ms: 0,
+                pinned: None,
+            });
+        }
+        let file = |app: &mut App, path: &str| {
+            let editor = crate::model::Editor::new(path, "x\n", "/repo é".to_owned());
+            let tabs = crate::editor_view::Tabs::new(editor);
+            open(app, PaneContent::Editor(Box::new(tabs)))
+        };
+        let mine = file(&mut app, "/repo é/lanes/b/é.rs");
+        let docs = file(&mut app, "/repo é/docs/é.rs");
+        let nobodys = file(&mut app, "/else/é.rs");
+        let press = |app: &mut App, pane| {
+            app.focus_pane(pane);
+            app.toggle_side(&outbound, SideKind::Diff);
+            let shown = app.state.focused_pane().map(|pane| &pane.content);
+            let of = match shown {
+                Some(PaneContent::SessionDiff { session, .. }) => Some(session.clone()),
+                _ => None,
+            };
+            (of, app.state.panes.len())
+        };
+        assert_eq!(press(&mut app, nobodys), (None, 5));
+        let said = app.state.banner.clone();
+        assert_eq!(said.as_deref(), Some("no chat works in this file's folder"));
+        for (pane, of, panes) in [
+            (a, &alpha, 6),
+            (b, &beta, 7),
+            (docs, &alpha, 7),
+            (mine, &beta, 7),
+        ] {
+            assert_eq!(press(&mut app, pane), (Some(of.clone()), panes));
+        }
+        let inside = app.state.focused_pane_id().expect("the review");
+        assert_eq!(
+            press(&mut app, inside).1,
+            6,
+            "the key closes it from inside"
+        );
+    }
+
+    /// Dies with a save held up by the old chats of a folder below, which the host all refuses,
+    /// while the chat of the repository around it is only listed too.
+    #[test]
+    fn a_refused_chat_gives_way_to_one_of_another_folder() {
+        let (mut app, _) = app_with_session();
+        for (id, root) in [
+            ("s-old1", "/repo é/docs"),
+            ("s-old2", "/repo é/docs"),
+            ("s-old3", "/repo é/docs"),
+            ("s-good", "/repo é"),
+        ] {
+            app.state.upsert_row(crate::model::SessionRow {
+                id: SessionId(id.to_owned()),
+                root: root.to_owned(),
+                status: crate::model::SessionStatus::Idle,
+                attached: true,
+                name: None,
+                created_ms: 0,
+                last_ms: 0,
+                pinned: None,
+            });
+        }
+        let asks_of = |app: &App, tried: &[SessionId]| {
+            let asked = app.draft_session("/repo é/docs/é.rs", tried);
+            asked.expect("a chat")
+        };
+        let first = asks_of(&app, &[]);
+        assert!(first.0.starts_with("s-old"), "{first:?}");
+        let next = asks_of(&app, std::slice::from_ref(&first));
+        assert_eq!(next.0, "s-good");
+        let last = asks_of(&app, &[first.clone(), next]);
+        assert!(last.0.starts_with("s-old") && last != first, "{last:?}");
+
+        // Two chats of one folder on screen: a refusal by one goes to the other, not to an old one.
+        for id in [&first, &last] {
+            app.state.split_focused(Direction::Horizontal);
+            app.state.focused_pane_mut().expect("a pane").content = PaneContent::Session {
+                session: Some(id.clone()),
+                chat: None,
+            };
+        }
+        let shown = asks_of(&app, &[]);
+        assert_eq!(shown, last, "the focused one");
+        assert_eq!(asks_of(&app, &[shown]), first);
     }
 }

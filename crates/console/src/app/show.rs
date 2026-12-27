@@ -11,6 +11,7 @@ use yi_types::acp::{
 
 use super::diffs::SideKind;
 use super::{App, Outbound};
+use crate::commit::Armed;
 use crate::model::{PaneContent, SessionId};
 
 /// The owner's rule for `front`: "Front only if you are idle there"; this long without input.
@@ -105,27 +106,31 @@ impl App {
         if press {
             self.news.away = false;
         }
-        // Invariant: only a second `l` lands, a second `B` gives a merge up and a second `0` drops a
-        // file's answers, so whatever else is pressed or pasted, anywhere, takes the first one back.
+        // Invariant: a terminal sends a held key as presses, so what `l`, `B`, `0`, `p` and `u` ask
+        // is answered by `y` alone; whatever else is pressed or pasted, anywhere, takes it back.
         let typed = match event {
             Event::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(key.code),
             _ => None,
         };
+        let yes = typed == Some(KeyCode::Char('y'));
         let click =
             matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
         if press || click || matches!(event, Event::Paste(_)) {
             for diff in self.state.diffs.values_mut() {
-                diff.bring.armed &= typed == Some(KeyCode::Char('B'));
-                if typed != Some(KeyCode::Char('l')) && diff.land_armed.take().is_some() {
-                    diff.rev = diff.rev.saturating_add(1);
-                    self.dirty = true;
-                }
+                let commit = &mut diff.commit;
+                // The one question no key asked: it may come while its review is out of sight.
+                let stays = match commit.armed {
+                    Some(Armed::Owed(_)) => !commit.seen || typed == Some(KeyCode::Char('p')),
+                    _ => yes,
+                };
+                self.dirty |= !stays && commit.armed.take().is_some();
             }
             for pane in self.state.panes.values_mut() {
                 if let PaneContent::Editor(editor) = &mut pane.content
                     && let Some(settling) = &mut editor.draft.settling
                 {
-                    settling.armed &= typed == Some(KeyCode::Char('0'));
+                    self.dirty |= settling.armed && !yes;
+                    settling.armed &= yes;
                 }
             }
         }

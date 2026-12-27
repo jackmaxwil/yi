@@ -40,10 +40,21 @@ pub fn record_save(
     saved: &Saved,
 ) -> Result<(), String> {
     let (_, path) = crate::draft::placed(root, path)?;
+    record_at(home, root, store, &path, saved)
+}
+
+/// [`record_save`] of the file `path` names under `root`, itself where it is a link.
+pub(crate) fn record_at(
+    home: &Path,
+    root: &Path,
+    store: &yi_session::SharedSession,
+    path: &str,
+    saved: &Saved,
+) -> Result<(), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let kept = Checkpoints::open(&crate::checkpoint::checkpoint_root(home), &root)
         .map_err(|error| error.to_string())?;
-    let path = kept.spelled(&path);
+    let path = kept.spelled(path);
     let keep = |bytes: &[u8]| match kept.keep(&path, bytes) {
         Ok(id) => Ok(id.as_str().to_owned()),
         Err(error) => Err(error.to_string()),
@@ -493,7 +504,9 @@ impl Timeline {
                 .map_err(|error| error.to_string())?;
             // A repository that cannot be asked leaves its merges to the turns they were made in.
             let theirs = asked(&events, &trails, moves, true);
-            held.extend(yi_tools::repo_objects(&self.top, &theirs, false).unwrap_or_default());
+            held.extend(
+                crate::lane::hostgit::objects(&self.top, &theirs, false).unwrap_or_default(),
+            );
             let mut more = false;
             for (folder, trail) in &mut trails {
                 if trail.done || trail.names.len() > most {

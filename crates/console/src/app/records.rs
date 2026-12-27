@@ -354,6 +354,7 @@ mod tests {
         use crate::debugger::Press;
         use crate::hit::Hit;
         use crate::model::{FileDiff, ReviewScope};
+        use crate::panes::ReviewPick;
         let mut app = listing(80, 10)?;
         let (outbound, _sent) = Outbound::capture();
         listed(&mut app)?.show(List::Trace);
@@ -372,13 +373,34 @@ mod tests {
             };
             diff.insert(path.to_owned(), file);
         }
-        app.split_share(Direction::Horizontal, 0.5);
-        app.state.focused_pane_mut().ok_or("a pane")?.content = PaneContent::SessionDiff {
+        let recorded = include_str!("../../../types/tests/fixtures/acp/methods/commit-v1.jsonl");
+        let frames = recorded.lines().map(serde_json::from_str::<Value>);
+        let looked = frames
+            .filter_map(Result::ok)
+            .find(|frame| frame["id"] == "changes" && frame.get("result").is_some());
+        app.commit_answered(
+            &session,
+            &crate::commit::Ask::Changes,
+            &looked.ok_or("no look")?,
+        );
+        let review = |scope| PaneContent::SessionDiff {
             session: session.clone(),
-            scope: ReviewScope::Session,
+            scope,
             drawn: None,
             ui: Box::default(),
         };
+        let lists = app.state.focused_pane_id().ok_or("a pane")?;
+        app.split_share(Direction::Horizontal, 0.5);
+        app.state.focused_pane_mut().ok_or("a pane")?.content = review(ReviewScope::Session);
+        app.focus_pane(lists);
+        app.split_share(Direction::Vertical, 0.5);
+        app.state.focused_pane_mut().ok_or("a pane")?.content = review(ReviewScope::Uncommitted);
+        let on_right = app.state.panes.iter().find(|(_, pane)| {
+            matches!(&pane.content, PaneContent::SessionDiff { scope, .. }
+                if *scope == ReviewScope::Session)
+        });
+        let on_right = *on_right.ok_or("a review")?.0;
+        app.focus_pane(on_right);
         app.split_share(Direction::Vertical, 0.5);
         let debugger = crate::debugger::Debugger::new(session.clone());
         app.state.focused_pane_mut().ok_or("a pane")?.content =
@@ -401,20 +423,29 @@ mod tests {
             let buffer = terminal.backend().buffer();
             let hits = app.hits.as_ref().ok_or("nothing was drawn")?;
             for (at, hit) in &hits.controls {
-                let (own, words) = match hit {
+                let (own, kind, words) = match hit {
                     Hit::Record(own, crate::records::Pick::Row(nth)) => {
                         let pane = app.state.panes.get(own).map(|pane| &pane.content);
                         let Some(PaneContent::Records(records)) = pane else {
                             return Err("no lists".into());
                         };
-                        (own, records.rows[*nth].text.chars().take(12).collect())
+                        let words = records.rows[*nth].text.chars().take(12).collect();
+                        (own, "row", words)
                     }
-                    Hit::Review(own, crate::panes::ReviewPick::Line(_, line)) => {
-                        (own, format!("{line} │"))
+                    Hit::Review(own, ReviewPick::Line(_, line)) => {
+                        (own, "line", format!("{line} │"))
                     }
-                    Hit::Debug(own, Press::Key('x')) => (own, "stop".to_owned()),
+                    Hit::Review(own, ReviewPick::Tick(at)) => {
+                        let stop = app.state.diffs[&session].commit.stops().swap_remove(*at);
+                        let words = match stop.hunk {
+                            Some(hunk) => format!("[x] piece {}", hunk + 1),
+                            None => "[x] src/limit".to_owned(),
+                        };
+                        (own, "box", words)
+                    }
+                    Hit::Debug(own, Press::Key('x')) => (own, "control", "stop".to_owned()),
                     Hit::Record(own, _) | Hit::Review(own, _) | Hit::Debug(own, _) => {
-                        (own, String::new())
+                        (own, "", String::new())
                     }
                     _ => continue,
                 };
@@ -426,16 +457,12 @@ mod tests {
                     .filter_map(|x| buffer.cell((x, at.y)).map(|cell| cell.symbol()))
                     .collect();
                 assert!(row.contains(&words), "{hit:?} in {tall} rows: {row}");
-                if !words.is_empty() {
-                    seen.insert(std::mem::discriminant(hit));
-                }
+                seen.insert(kind);
             }
         }
-        assert_eq!(
-            seen.len(),
-            3,
-            "a row, a line and a control were each looked for"
-        );
+        for kind in ["row", "line", "box", "control"] {
+            assert!(seen.contains(kind), "no {kind} was looked for");
+        }
         Ok(())
     }
 }

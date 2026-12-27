@@ -155,9 +155,9 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
         (PUT_BACK, Kind::Lines) => {
             let hub = win.hub.try_borrow().ok();
             let hunk = hub.and_then(|hub| changes::pane::hunk_at(&hub, win.window, address).ok());
-            hunk.map(|(path, hunk)| {
+            hunk.map(|back| {
                 show(win, tx, PaneKind::Changes);
-                changes::pane::offer(win, tx, path, hunk);
+                changes::pane::offer(win, tx, back);
             })
             .is_some()
         }

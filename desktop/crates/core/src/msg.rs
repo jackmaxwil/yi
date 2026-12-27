@@ -11,6 +11,7 @@ use crate::grid::windows::WindowOp;
 use crate::ids::{FeedId, Millis, ThreadId};
 use crate::model::Model;
 use crate::reduce;
+use crate::reduce::commits::CommitAct;
 use crate::reduce::debug::DebugAsk;
 use crate::reduce::drafts::{DraftId, DraftMsg};
 use crate::reduce::past::PastAct;
@@ -41,6 +42,8 @@ pub enum Msg {
     /// What a person does to a file's timeline.
     Past(DraftId, PastAct),
     Search(SearchMsg),
+    /// A thread's uncommitted work looked at, ticked, committed or put back.
+    Commit(ThreadId, CommitAct),
     Settings(SettingsMsg),
     /// The theme in use changed: these are the tokens every window now draws with.
     Theme(Box<Tokens>),
@@ -121,6 +124,12 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let mut out = Vec::new();
             model.acted |= matches!(change, SearchMsg::Act(..));
             model.wire.search(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Commit(thread, act) => {
+            let mut out = Vec::new();
+            model.acted |= !matches!(act, CommitAct::Look(_));
+            model.wire.commit(&thread, act, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Settings(change) => store::step(model, change),

@@ -341,12 +341,8 @@ fn give_checkout(dest: &str, name: &str, top: &Path) -> Result<i32, String> {
         "Send the checkout",
         &format!("{branch} and origin/main to {name}:{path}"),
     );
-    if git(
-        top,
-        &["remote", "add", name, &format!("{dest}:yi-work/{base}")],
-    )
-    .is_ok()
-    {
+    let far = format!("{dest}:yi-work/{base}");
+    if yi_runtime::workspace::add_remote(top, name, &far).is_ok() {
         row("Fetch work back", &format!("git fetch {name} <branch>"));
     }
     let changed = git(top, &["status", "--porcelain"])?;
@@ -393,6 +389,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     reason = "the checkout is the user's own git repository, read and bundled with their git"
 )]
 fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    yi_runtime::workspace::allowed(args)?;
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)

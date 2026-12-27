@@ -279,6 +279,13 @@ impl App {
             }
         }
         if let Some(session) = self.on_review() {
+            // The uncommitted view draws its pieces to tick, and no comments.
+            if let Some(PaneContent::SessionDiff { scope, .. }) =
+                self.state.focused_pane_mut().map(|pane| &mut pane.content)
+                && *scope == ReviewScope::Uncommitted
+            {
+                *scope = ReviewScope::default();
+            }
             self.start_comment(&session);
         }
     }
@@ -335,7 +342,7 @@ impl App {
         if let Some(pane) = self.state.focused_pane_mut()
             && let PaneContent::SessionDiff { ui, .. } = &mut pane.content
         {
-            ui.follow = true;
+            (ui.follow, ui.touched) = (true, true);
         }
         self.dirty = true;
     }
@@ -344,6 +351,9 @@ impl App {
     /// is not its own puts the cursor away and does what it does in the review.
     pub(super) fn comment_key(&mut self, session: &SessionId, key: KeyEvent) -> bool {
         let scope = self.scope_here();
+        if scope == ReviewScope::Uncommitted {
+            return false;
+        }
         let typed = !key.modifiers.contains(KeyModifiers::CONTROL);
         let comments = &mut self.diff_mut(session).comments;
         let taken = match (&mut comments.draft, key.code) {

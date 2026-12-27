@@ -341,6 +341,69 @@ fn a_change_is_credited_once_to_whoever_made_it() -> TestResult {
     Ok(())
 }
 
+/// Dies with a commit made in Yi listed twice, or as the work of the turn it was made in, or with a
+/// piece the person put back credited to that turn.
+#[test]
+fn a_commit_and_a_put_back_in_yi_are_the_persons() -> TestResult {
+    let desk = Desk::new(true)?;
+    let other = "src/other é.rs";
+    let both = |text: &str| {
+        desk.put(text)
+            .and_then(|()| std::fs::write(desk.root.join(other), text))
+    };
+    git(&desk.root, &["config", "user.name", "Ada"])?;
+    git(&desk.root, &["config", "user.email", "ada@example.com"])?;
+    both("1\n")?;
+    desk.commit("Start the file")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("Make it two lines")?;
+    both("1\n2\n")?;
+    chat.step("c1", "edit", json!({"path": FILE}))?;
+    let shown = yi_runtime::commit::changes(&desk.home, &desk.root, &[], None).files;
+    let pieces = shown.iter().map(|file| yi_types::commit::CommitPiece {
+        path: file.path.clone(),
+        id: file.id.clone(),
+        hunks: Vec::new(),
+    });
+    let asked = yi_types::commit::CommitParams {
+        message: "Two lines, by hand".to_owned(),
+        pieces: pieces.collect(),
+        ..Default::default()
+    };
+    let doing = yi_types::commit::Doing::Commit;
+    let held = yi_runtime::commit::begin(&desk.home, &desk.root, doing, drop)?;
+    let made = yi_runtime::commit::commit(&desk.root, &asked, &held.run);
+    assert!(made.sha.is_some(), "{made:?}");
+    drop(held);
+    let edit = format!("edit {FILE}");
+    // The step names one of the two files, so the other is the turn's.
+    let step = (HistoryKind::Step, &*edit);
+    let turn = (HistoryKind::Turn, "Make it two lines");
+    for (path, wrote) in [(FILE, step), (other, turn)] {
+        let list = desk.list(path)?;
+        let commits = [(HistoryKind::Commit, "Two lines, by hand"), wrote];
+        assert_eq!(told(&list)[..2], commits, "{path}");
+        assert_eq!(list.rows.len(), 3, "{path}");
+        assert_eq!(list.rows[0].by.as_deref(), Some("Ada"));
+    }
+
+    // Git stamps to the second: put back within the commit's own, this text would be listed before it.
+    std::thread::sleep(Duration::from_secs(1));
+    desk.put("1\n2\n3\n")?;
+    chat.step("c2", "edit", json!({"path": FILE}))?;
+    let shown = yi_runtime::commit::changes(&desk.home, &desk.root, &[], None).files;
+    let file = shown.first().ok_or("nothing changed")?;
+    let back = yi_runtime::commit::put_back(&desk.home, &desk.root, FILE, &file.id)?;
+    let back = back.ok_or("nothing to record")?;
+    back.record(&desk.home, &chat.store)?;
+    chat.ends()?;
+    let list = desk.list(FILE)?;
+    let last: Vec<_> = list.rows.iter().take(2).map(HistoryRow::who).collect();
+    assert_eq!(last, ["You", "Yi"], "{:?}", told(&list));
+    assert_eq!(list.rows.len(), 5, "{:?}", told(&list));
+    Ok(())
+}
+
 /// Dies with a renamed file starting its life at the rename, in git or before any commit.
 #[test]
 fn a_rename_is_followed_in_git_and_in_snapshots() -> TestResult {
@@ -1767,5 +1830,278 @@ fn a_file_renamed_and_one_made_in_its_place_are_two() -> TestResult {
         desk.commit("New at the old name")?;
         assert_eq!(pairs(&desk.rows(A)?).get(1..), Some(&new[..]));
     }
+    Ok(())
+}
+
+/// Puts the piece `id` of `path` back from a chat in `folder` and lists it there, as the host does.
+fn back(desk: &Desk, chat: &Chat, folder: &Path, path: &str, id: &str) -> Result<(), String> {
+    let back = yi_runtime::commit::put_back(&desk.home, folder, path, id)?;
+    let back = back.ok_or("nothing to record")?;
+    back.record(&desk.home, &chat.store)
+}
+
+fn changed(desk: &Desk, path: &str) -> Result<yi_types::commit::ChangedFile, Box<dyn Error>> {
+    let shown = yi_runtime::commit::changes(&desk.home, &desk.root, &[], None).files;
+    let file = shown.into_iter().find(|file| file.path == path);
+    Ok(file.ok_or_else(|| format!("{path} is not listed"))?)
+}
+
+/// What the newest save in a file's timeline says was there before it. A commit's time is in
+/// whole seconds, so one made just before a save can be listed over it.
+fn before(desk: &Desk, path: &str) -> Result<String, Box<dyn Error>> {
+    let rows = desk.list(path)?.rows;
+    let row = rows.iter().find(|row| row.kind == HistoryKind::Save);
+    let row = row.ok_or("no save in its timeline")?;
+    let version = row.was.clone().ok_or("nothing was there")?;
+    let text = desk.ask(path, HistoryAsk::Text { version })?.text;
+    Ok(text.ok_or("no text")?)
+}
+
+fn thirty() -> String {
+    (1..=30).map(|n| format!("Zeile {n}\n")).collect()
+}
+
+/// Dies when a file put back from a chat in a subfolder, whose list covers the whole repository,
+/// is put back with no copy of what it held.
+#[test]
+fn a_file_put_back_from_a_subfolders_chat_is_in_its_timeline() -> TestResult {
+    let desk = Desk::new(true)?;
+    let folder = desk.root.join("docs é");
+    std::fs::create_dir_all(&folder)?;
+    desk.put("eins\n")?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &folder)?;
+    desk.put("größer\n")?;
+    let file = changed(&desk, FILE)?;
+    back(&desk, &chat, &folder, FILE, &file.id)?;
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, "eins\n");
+    assert_eq!(before(&desk, FILE)?, "größer\n");
+    // From the subfolder itself, a file in it has the same past.
+    std::fs::write(folder.join("in é.txt"), "eins\n")?;
+    desk.commit("One in the folder")?;
+    std::fs::write(folder.join("in é.txt"), "größer\n")?;
+    let file = changed(&desk, "docs é/in é.txt")?;
+    back(&desk, &chat, &folder, "docs é/in é.txt", &file.id)?;
+    let past = Timeline::new(&desk.home, &desk.sessions(), &folder, "in é.txt")?;
+    let rows = past.answer(HistoryAsk::List { after: None })?.rows;
+    assert!(rows.iter().any(|row| row.kind == HistoryKind::Save));
+    Ok(())
+}
+
+/// Dies when what a renamed file held under its new name, which goes, is in no timeline.
+#[test]
+fn what_a_renamed_file_held_is_read_from_its_old_names_timeline() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put(&thirty())?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    git(&desk.root, &["mv", FILE, "neu 日本.rs"])?;
+    let text = thirty().replace("Zeile 9\n", "größer\n");
+    std::fs::write(desk.root.join("neu 日本.rs"), &text)?;
+    let file = changed(&desk, "neu 日本.rs")?;
+    back(&desk, &chat, &desk.root, "neu 日本.rs", &file.id)?;
+    assert!(!desk.root.join("neu 日本.rs").exists());
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, thirty());
+    assert_eq!(before(&desk, FILE)?, text);
+    Ok(())
+}
+
+/// Dies when a piece is put back though what the file held could not be kept, or a refused one
+/// moves the file, its new name or what is staged.
+#[test]
+fn nothing_is_put_back_whose_text_cannot_be_kept() -> TestResult {
+    let desk = Desk::new(true)?;
+    let other = desk.root.join("alt é.txt");
+    desk.put(&thirty())?;
+    std::fs::write(&other, thirty())?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let text = thirty().replace("Zeile 2\n", "zwei\n");
+    desk.put(&text.replace("Zeile 29\n", "größer\n"))?;
+    git(&desk.root, &["mv", "alt é.txt", "neu é.txt"])?;
+    std::fs::write(desk.root.join("neu é.txt"), &text)?;
+    let stands = || -> Result<_, Box<dyn Error>> {
+        let status = yi_tools::command("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&desk.root)
+            .output()?;
+        let texts = [FILE, "neu é.txt"].map(|name| std::fs::read(desk.root.join(name)).ok());
+        Ok((String::from_utf8(status.stdout)?, texts, other.exists()))
+    };
+    let was = stands()?;
+    let store = desk.home.join(".yi/checkpoints");
+    std::fs::rename(&store, desk.home.join("away"))?;
+    std::fs::write(&store, "in the way")?;
+    let (file, renamed) = (changed(&desk, FILE)?, changed(&desk, "neu é.txt")?);
+    assert_eq!(file.hunks.len(), 2);
+    for (path, id) in [
+        (FILE, &file.hunks[0]),
+        (FILE, &file.id),
+        ("neu é.txt", &renamed.id),
+    ] {
+        let refused = back(&desk, &chat, &desk.root, path, id);
+        let why = refused.err().ok_or("it was put back")?;
+        assert_eq!(stands()?, was, "{path}: {why}");
+        let said = "What it holds could not be kept, so nothing was put back: ";
+        assert!(why.starts_with(said), "{why}");
+    }
+    Ok(())
+}
+
+/// Dies when a changed file too big for a patch cannot be put back, or leaves no copy.
+#[test]
+fn a_changed_file_past_the_limit_of_a_patch_goes_back_whole() -> TestResult {
+    let desk = Desk::new(true)?;
+    let big = "é\n".repeat(usize::try_from(yi_runtime::commit::FILE_CAP / 3)?);
+    desk.put(&big)?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let more = format!("{big}und mehr\n");
+    desk.put(&more)?;
+    let file = changed(&desk, FILE)?;
+    assert_eq!((file.hunks.len(), file.patch.as_str()), (0, ""));
+    back(&desk, &chat, &desk.root, FILE, &file.id)?;
+    assert!(std::fs::read_to_string(desk.root.join(FILE))? == big);
+    assert!(before(&desk, FILE)? == more);
+    Ok(())
+}
+
+/// Dies when one piece goes back with no copy of the file as it stood, or takes its neighbour.
+#[test]
+fn a_piece_put_back_leaves_a_copy_of_the_file_as_it_stood() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put(&thirty())?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let one = thirty().replace("Zeile 2\n", "zwei\n");
+    let both = one.replace("Zeile 29\n", "größer\n");
+    desk.put(&both)?;
+    let file = changed(&desk, FILE)?;
+    back(&desk, &chat, &desk.root, FILE, &file.hunks[1])?;
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, one);
+    assert_eq!(before(&desk, FILE)?, both);
+    Ok(())
+}
+
+/// Dies when text that is only staged goes with a removed file put back, or with a new name: no
+/// disk has it.
+#[test]
+fn text_that_is_only_staged_stays_or_stops_the_put_back() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put(&thirty())?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let staged = thirty().replace("Zeile 9\n", "nur vorgemerkt é\n");
+    desk.put(&staged)?;
+    git(&desk.root, &["add", "-A"])?;
+    std::fs::remove_file(desk.root.join(FILE))?;
+    back(&desk, &chat, &desk.root, FILE, &changed(&desk, FILE)?.id)?;
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, thirty());
+    let index = yi_tools::command("git")
+        .args(["show", &format!(":0:{FILE}")])
+        .current_dir(&desk.root)
+        .output()?;
+    assert_eq!(String::from_utf8(index.stdout)?, staged);
+    desk.put(&thirty())?;
+    git(&desk.root, &["add", "-A"])?;
+
+    git(&desk.root, &["mv", FILE, "neu.rs"])?;
+    std::fs::write(desk.root.join("neu.rs"), &staged)?;
+    git(&desk.root, &["add", "-A"])?;
+    let disk = staged.replace("Zeile 20\n", "auf der Platte\n");
+    std::fs::write(desk.root.join("neu.rs"), &disk)?;
+    let id = changed(&desk, "neu.rs")?.id;
+    let refused = back(&desk, &chat, &desk.root, "neu.rs", &id);
+    let why = "neu.rs has other text staged than on disk, and only one of the two would be kept. Nothing was put back; `git add` or `git reset` it first.";
+    assert_eq!(refused, Err(why.to_owned()));
+    assert_eq!(std::fs::read_to_string(desk.root.join("neu.rs"))?, disk);
+    let stays = git(&desk.root, &["diff", "--cached", "--quiet", "--", FILE]);
+    assert!(stays.is_err(), "the new name is staged no more");
+    // What only grew on disk since it was staged is all kept with it.
+    std::fs::write(desk.root.join("neu.rs"), format!("{staged}mehr\n"))?;
+    let id = changed(&desk, "neu.rs")?.id;
+    back(&desk, &chat, &desk.root, "neu.rs", &id)?;
+    assert_eq!(before(&desk, FILE)?, format!("{staged}mehr\n"));
+    Ok(())
+}
+
+/// Dies when a put back whose record cannot be written says nothing, or names an address of the
+/// old text that the read tool cannot open.
+#[test]
+fn a_put_back_no_timeline_lists_says_where_the_old_text_is() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("eins\n")?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    desk.put("größer\n")?;
+    let id = changed(&desk, FILE)?.id;
+    let file = lock_session(&chat.store)
+        .file_path()
+        .ok_or("no file")?
+        .clone();
+    std::fs::rename(&file, desk.home.join("away"))?;
+    std::fs::create_dir(&file)?;
+    let said = back(&desk, &chat, &desk.root, FILE, &id);
+    let said = said.err().ok_or("it was listed nowhere")?;
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, "eins\n");
+    let (why, at) = said.split_once(" What it held is at ").ok_or(&*said)?;
+    let lost = "It was put back, but the timeline does not list it: ";
+    assert!(why.starts_with(lost), "{why}");
+    let at = at.strip_suffix('.').ok_or("no end")?;
+    let read = desk.read(Vec::new(), at)?;
+    assert!(read.contains("größer"), "{at}: {read}");
+    Ok(())
+}
+
+/// Dies when a changed link cannot be put back for where it points, or the file it points to is
+/// kept as what it held.
+#[test]
+fn a_link_put_back_is_kept_as_a_link() -> TestResult {
+    let desk = Desk::new(true)?;
+    let link = desk.root.join("Verweis é");
+    std::os::unix::fs::symlink("src", &link)?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    for to in ["/etc/shells", "src/", "nirgends é"] {
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(to, &link)?;
+        let file = changed(&desk, "Verweis é")?;
+        back(&desk, &chat, &desk.root, "Verweis é", &file.id)
+            .map_err(|why| format!("{to}: {why}"))?;
+        assert_eq!(std::fs::read_link(&link)?, Path::new("src"));
+        let kept = serde_json::to_value(lock_session(&chat.store).entries().last())?;
+        assert_eq!(kept["data"]["path"], "Verweis é", "{kept}");
+        let was = kept["data"]["was"].as_str().ok_or("nothing kept")?;
+        let read = chat.shots.show(&yi_tools::TreeId::new(was), "Verweis é")?;
+        assert_eq!(read, to);
+    }
+    Ok(())
+}
+
+/// Dies when the older put back, of a branch's piece as the phone asks for it, leaves no copy, or
+/// goes on where none can be made.
+#[test]
+fn a_piece_of_a_branch_put_back_leaves_a_copy_too() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("eins\n")?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    desk.put("größer\n")?;
+    let (store, away) = (desk.home.join(".yi/checkpoints"), desk.home.join("away"));
+    std::fs::rename(&store, &away)?;
+    std::fs::write(&store, "in the way")?;
+    let press = || {
+        let shown = "-eins\n+größer";
+        yi_runtime::environment::revert_hunk(&desk.home, &desk.root, FILE, shown)
+    };
+    let refused = press().err().ok_or("it was put back")?;
+    assert!(refused.contains("could not be kept"), "{refused}");
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, "größer\n");
+    std::fs::remove_file(&store)?;
+    std::fs::rename(&away, &store)?;
+    let back = press()?.ok_or("nothing to record")?;
+    back.record(&desk.home, &chat.store)?;
+    assert_eq!(std::fs::read_to_string(desk.root.join(FILE))?, "eins\n");
+    assert_eq!(before(&desk, FILE)?, "größer\n");
     Ok(())
 }

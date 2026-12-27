@@ -54,6 +54,7 @@ CREDENTIAL_SUBPATHS = [
     ".yi/providers/tokens",
     ".yi/oauth",
     ".yi/kernel-connections",
+    ".yi/seals",
     ".config/gh",
     ".config/fgj",
     ".config/gcloud",

@@ -21,6 +21,12 @@ pub fn review_files(
 ) -> Vec<(String, String)> {
     use crate::model::ReviewScope;
     match (scope, &diff.branch) {
+        (ReviewScope::Uncommitted, _) => {
+            let files = diff.commit.files().iter();
+            files
+                .map(|file| (file.path.clone(), file.patch.clone()))
+                .collect()
+        }
         (ReviewScope::Branch, Some(branch)) => {
             let mut patches: Vec<(String, String)> = Vec::new();
             for section in branch.patch.split("diff --git ").skip(1) {
@@ -86,6 +92,8 @@ pub fn hunk_lines(patch: &str) -> Vec<u32> {
 pub enum ReviewPick {
     Scope(crate::model::ReviewScope),
     File(usize),
+    /// The box of an uncommitted row.
+    Tick(usize),
     /// A line's number: the file it is in and the number.
     Line(usize, u64),
 }
@@ -95,6 +103,8 @@ pub enum ReviewPick {
 #[derive(Default)]
 pub struct ReviewUi {
     pub(crate) jump: Option<usize>,
+    /// A person chose here, so the scope on show stays theirs.
+    pub(crate) touched: bool,
     /// The next draw brings the comment cursor's line into view.
     pub(crate) follow: bool,
     pub(crate) hits: Vec<(ratatui::layout::Rect, ReviewPick)>,
@@ -120,7 +130,7 @@ pub struct Review {
 const FILE_ROWS: usize = 8;
 const BAR: usize = 5;
 
-fn scope_count(
+pub(crate) fn scope_count(
     diff: Option<&crate::model::SessionDiff>,
     scope: crate::model::ReviewScope,
 ) -> usize {
@@ -134,6 +144,7 @@ fn scope_count(
             .filter(|(_, file)| file.turn == diff.turn)
             .count(),
         ReviewScope::Session => diff.files.len(),
+        ReviewScope::Uncommitted => diff.commit.files().len(),
     }
 }
 
@@ -257,60 +268,13 @@ pub fn review_parts(
         (true, _) => format!("no branch diff from git, so this session's edits{untracked}"),
         (false, ReviewScope::Branch) => untracked,
         (false, ReviewScope::Turn) => format!("the last turn's edits{untracked}"),
-        (false, ReviewScope::Session) => format!("this session's edits{untracked}"),
+        (false, ReviewScope::Session | ReviewScope::Uncommitted) => {
+            format!("this session's edits{untracked}")
+        }
     };
-    // The chips: each scope and how many files it holds, the live one lit.
-    let mut chips: Vec<Span<'static>> = Vec::new();
-    let mut scopes = Vec::new();
-    let mut at = 0_u16;
-    for chip in [ReviewScope::Branch, ReviewScope::Turn, ReviewScope::Session] {
-        let label = format!(" {} {} ", chip.label(), scope_count(diff, chip));
-        let span = u16::try_from(label.chars().count()).unwrap_or(0);
-        let style = if chip == scope {
-            Style::default()
-                .fg(theme.text)
-                .bg(theme.selection_bg())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            theme.muted_style()
-        };
-        chips.push(Span::styled(label, style));
-        chips.push(Span::raw(" "));
-        scopes.push((at, span, chip));
-        at = at.saturating_add(span).saturating_add(1);
-    }
-    let sums = format!("+{added} −{removed} ");
-    let pad = width
-        .saturating_sub(usize::from(at))
-        .saturating_sub(sums.chars().count());
-    chips.push(Span::raw(" ".repeat(pad)));
-    chips.push(Span::styled(
-        format!("+{added} "),
-        Style::default().fg(theme.success),
-    ));
-    chips.push(Span::styled(
-        format!("−{removed} "),
-        Style::default().fg(theme.error),
-    ));
-    let mut head: Vec<Line<'static>> =
-        vec![Line::from(chips), Line::styled(base, theme.dim_style())];
-    if let Some(title) = diff.and_then(|diff| diff.land_armed.as_deref()) {
-        head.push(Line::styled(
-            format!("l again to /land {title} · any other key cancels"),
-            Style::default().fg(theme.warning),
-        ));
-    }
-    let bringing = diff.map_or_else(Vec::new, |diff| {
-        crate::app::draft::settle::bring_rows(&diff.bring)
-    });
-    for (at, row) in bringing.into_iter().enumerate() {
-        let style = match at {
-            0 => Style::default().fg(theme.warning),
-            _ => Style::default().fg(theme.text),
-        };
-        let row = Line::styled(row, style);
-        head.extend(yi_tui::wrap::wrap_line(&row, width, ""));
-    }
+    let (chips, scopes) = crate::commit::chips(diff, scope, (added, removed), width, theme);
+    let mut head: Vec<Line<'static>> = vec![chips, Line::styled(base, theme.dim_style())];
+    head.extend(crate::commit::bringing(diff, width, theme));
     let selected = diff.map_or(0, |diff| diff.selected.min(patches.len().saturating_sub(1)));
     let shown = room.clamp(1, FILE_ROWS).min(patches.len().max(1));
     let first = selected
@@ -384,6 +348,12 @@ pub fn review_parts(
             &cap,
             "git diff lists them",
             theme,
+        ));
+    }
+    if diff.is_some_and(|diff| diff.commit.older) {
+        head.push(Line::styled(
+            "this computer's Yi is older: update it to pick and commit from here",
+            theme.muted_style(),
         ));
     }
     let comments = diff.map(|diff| &diff.comments);
@@ -579,7 +549,7 @@ fn looks_markdown(text: &str) -> bool {
     (fence || table || bold) && marks.into_iter().filter(|mark| *mark).count() >= 2
 }
 
-fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
+pub(crate) fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
     Line::styled(
         format!("  {CUT} {what} · {cap} · {next}"),
         theme.muted_style(),

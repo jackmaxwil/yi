@@ -6,7 +6,7 @@ use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{Millis, ThreadId};
+use yd_core::ids::{Millis, PaneId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -254,6 +254,24 @@ pub const SCENES: &[Scene] = &[
         name: "shell/narrow-kernel",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_kernel,
+    },
+    Scene {
+        name: "shell/narrow-changes",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_changes,
+    },
+    Scene {
+        name: "shell/narrow-bring",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| {
+            phone_changes(hub);
+            yd_panes::changes::pane::scenes::brings(hub, 3);
+        },
+    },
+    Scene {
+        name: "shell/narrow-commit",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_commit,
     },
     Scene {
         name: "shell/narrow-switch",
@@ -579,23 +597,33 @@ pub(crate) fn kernel_read() -> String {
     one.map(|line| format!("{line}\n")).collect()
 }
 
+/// The mockup's uncommitted work on a phone.
+fn phone_changes(hub: &mut Hub) {
+    phone(hub);
+    on(hub, PaneKind::Changes);
+    yd_panes::changes::pane::scenes::uncommitted(hub);
+}
+
+/// [`phone_changes`] with its commit sheet up.
+fn phone_commit(hub: &mut Hub) {
+    phone(hub);
+    if let Some(pane) = on(hub, PaneKind::Changes) {
+        yd_panes::changes::pane::scenes::committing(hub, pane);
+    }
+}
+
 /// The IPython panel on a phone, over [`kernel_read`]'s cells.
 fn phone_kernel(hub: &mut Hub) {
     recorded_on_phone(hub, &kernel_read());
-    on_book(hub);
+    on(hub, PaneKind::IPython);
 }
 
 /// [`phone_kernel`] with a second session beside it, the top row's switcher open.
 fn phone_switch(hub: &mut Hub) {
     recorded_on_phone(hub, KERNEL);
     let _ = play(&mut hub.model, TOOLS);
-    on_book(hub);
+    on(hub, PaneKind::IPython);
     narrow::edit(hub, MAIN, |one| one.switching = true);
-}
-
-/// The IPython panel fills the phone's window.
-fn on_book(hub: &mut Hub) {
-    fill(hub, PaneKind::IPython);
 }
 
 /// The scene `of` of a panel, as a phone draws it: the panel fills the window.
@@ -608,15 +636,16 @@ fn panel_on_phone(hub: &mut Hub, kind: PaneKind, of: &'static str) {
     }
     let thread = hub.model.wire.threads.keys().next().cloned();
     narrowed(hub, thread);
-    if let Some(pane) = fill(hub, kind) {
+    if let Some(pane) = on(hub, kind) {
         hub.panes.adopt(SCENE_PANE, pane);
     }
 }
 
-/// `kind` fills the phone's window.
-fn fill(hub: &mut Hub, kind: PaneKind) -> Option<yd_core::ids::PaneId> {
+/// The panel of `kind` fills the phone's window.
+fn on(hub: &mut Hub, kind: PaneKind) -> Option<PaneId> {
     used(hub, &[kind]);
-    let book = hub.model.grid.panes.iter().find(|pane| pane.kind == kind);
+    let panes = &hub.model.grid.panes;
+    let book = panes.iter().find(|pane| pane.kind == kind);
     let book = book.map(|pane| pane.id);
     if let Some(grips) = hub.panes.get_mut::<yd_ui::grid_view::view::Grips>(None) {
         let mut grip = grips.of(MAIN);

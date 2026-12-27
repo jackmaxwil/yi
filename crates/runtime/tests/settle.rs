@@ -501,6 +501,8 @@ impl Repo {
         };
         let at = repo.project.clone();
         git(&at, &["init", "-q", "-b", "main"])?;
+        git(&at, &["config", "user.name", "t"])?;
+        git(&at, &["config", "user.email", "t@example.invalid"])?;
         base(&at)?;
         repo.commit(&at, "base")?;
         let lane = repo.lane.to_str().ok_or("a path that is not text")?;
@@ -565,6 +567,11 @@ impl Repo {
             self.settle(path, pick(&id, side.clone(), None))?;
         }
         Ok(())
+    }
+
+    /// The commit the session's copy is on.
+    pub(crate) fn seen_head(&self) -> Result<String, Box<dyn Error>> {
+        git(&self.lane, &["rev-parse", "HEAD"])
     }
 
     /// Everything git and a person can see of a folder: where it stands, what differs, its files.
@@ -915,6 +922,19 @@ fn what_cannot_be_brought_in_is_said() -> TestResult {
             .refused
             .is_some_and(|why| why.contains("already has everything in main"))
     );
+    // Merged into main, which has a commit more then, and the same files; until it has others.
+    let branch = again.into;
+    git(
+        &repo.project,
+        &["merge", "-q", "--no-ff", "-m", "Merge é", &branch],
+    )?;
+    let merged = repo.bring(BringAsk::Look)?;
+    assert!(merged.refused.is_some(), "offered though nothing differs");
+    std::fs::write(repo.project.join("new é.txt"), "new\n")?;
+    git(&repo.project, &["add", "."])?;
+    git(&repo.project, &["commit", "-qm", "Add a file"])?;
+    let moved = repo.bring(BringAsk::Look)?;
+    assert_eq!(moved.refused, None);
     Ok(())
 }
 

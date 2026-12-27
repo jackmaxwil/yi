@@ -3,7 +3,7 @@
 
 use rune_kit::diff::parse;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{ToolCall, ToolState};
+use yd_core::reduce::turns::{CallId, ToolCall, ToolState};
 
 use super::{File, Files, parsed};
 
@@ -13,7 +13,23 @@ pub const EDITED: &str = "E";
 /// The files `thread`'s writing tool calls changed, first edit first: by their path under the
 /// chat's folder, or under the folder they landed in, which [`File::folder`] names.
 pub fn edits(thread: &Thread) -> Files {
-    let mut calls: Vec<&ToolCall> = thread.transcript.tools.values().collect();
+    of(thread, thread.transcript.tools.values().collect())
+}
+
+/// [`edits`] of the last turn alone.
+pub fn turn(thread: &Thread) -> Files {
+    let transcript = &thread.transcript;
+    let turns = transcript.turns();
+    let last = turns
+        .last()
+        .map_or(0..0, |turn| turn.first..turn.first.saturating_add(turn.len));
+    let messages = transcript.messages.get(last).unwrap_or_default();
+    let calls = messages.iter().flat_map(|message| message.calls());
+    let calls = calls.filter_map(|id| transcript.tools.get(&CallId::new(id)));
+    of(thread, calls.collect())
+}
+
+fn of(thread: &Thread, mut calls: Vec<&ToolCall>) -> Files {
     calls
         .retain(|call| call.state == ToolState::Done && yd_core::writes(&call.name, &call.details));
     calls.sort_by_key(|call| call.order);

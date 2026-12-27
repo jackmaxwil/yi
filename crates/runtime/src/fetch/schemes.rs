@@ -595,10 +595,10 @@ impl Resolver {
         }
         // Invariant: only a commit's paths are the ones a wall judged, not a folder's by its own id.
         let name = [format!("{commit}^{{commit}}:{path}")];
-        let found = yi_tools::repo_objects(&self.workspace, &name, true);
-        let mut found = found.map_err(|error| FetchError::Backend {
+        let found = crate::lane::hostgit::objects(&self.workspace, &name, true);
+        let mut found = found.map_err(|message| FetchError::Backend {
             url: url.to_string(),
-            message: error.to_string(),
+            message,
         })?;
         let [name] = &name;
         let Some(object) = found.remove(name).filter(|object| !object.folder) else {

@@ -73,7 +73,7 @@ impl Lane {
         let branch = self.branch.as_str().to_owned();
         self.pool
             .detach(self.slot, None, super::reap::Handback::Deleted)?;
-        let _kept_only_by_its_own_name = git(&self.pool.repo, &["branch", "-q", "-D", &branch]);
+        let _kept_only_by_its_own_name = self.pool.drop_branch("-D", &branch, None);
         self.pool.clear_session(self.slot)
     }
 
@@ -86,7 +86,7 @@ impl Lane {
         std::fs::remove_dir_all(&self.path).map_err(super::io_error(&self.path))?;
         let _the_next_add_prunes_too = git(repo, &["worktree", "prune", "--expire=now"]);
         let branch = self.branch.as_str();
-        let _kept_only_by_its_own_name = git(repo, &["branch", "-q", "-D", branch]);
+        let _kept_only_by_its_own_name = self.pool.drop_branch("-D", branch, None);
         self.pool
             .write_state(self.slot, &yi_types::lane::SlotState::default())
     }
@@ -143,7 +143,7 @@ pub fn snapshot(tree: &Path, deadline: Option<Instant>) -> Result<Sha, LaneError
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
     )?;
     let (index, copy) = (PathBuf::from(index.trim()), temp_index(tree));
-    let copied = std::fs::copy(&index, &copy);
+    let copied = yi_tools::copy_index(&index, &copy);
     let at = copy.to_string_lossy().into_owned();
     let run = |args: &[&str]| {
         let capture = super::hostgit::git_capture(

@@ -89,6 +89,20 @@ pub fn host_command(program: &str, cwd: &Path) -> Result<Command, HostRefused> {
     Ok(process)
 }
 
+/// The host's git for a commit or push a person pressed for: their hooks run and their key signs,
+/// as when they type it. With no terminal to ask at, a prompt fails and says what it wanted.
+pub fn person_git(cwd: &Path) -> Result<Command, HostRefused> {
+    let mut process = host_command("git", cwd)?;
+    // Invariant: the entries past this count (hooks, signing) are the ones left out.
+    process.env("GIT_CONFIG_COUNT", PERSON_GIT_CONFIG.to_string());
+    process.env("GIT_TERMINAL_PROMPT", "0");
+    if std::env::var_os("SSH_ASKPASS").is_none() {
+        process.env("SSH_ASKPASS", "false");
+    }
+    process.env("SSH_ASKPASS_REQUIRE", "force");
+    Ok(process)
+}
+
 /// The first executable `program` on PATH outside a tree a contained process writes. Temp roots
 /// stay searched: nothing puts one on PATH in the field, and every git shim in the suite lives there.
 fn host_program(program: &str, cwd: &Path) -> Option<PathBuf> {
@@ -133,16 +147,24 @@ fn host_program_on(
         .find(|real| outside(real))
 }
 
-/// Config the host's git never takes from a repository: each of these runs code, and a contained
-/// process can reach a tree's hooks path and its config. Env, so a git's own argv reads the same.
-const HOST_GIT_CONFIG: [(&str, &str); 5] = [
+/// Config the host's git takes from nobody: most of these run code, and a contained process can
+/// reach a tree's hooks path and its config. Env, so a git's own argv reads the same.
+const HOST_GIT_CONFIG: [(&str, &str); 8] = [
     ("core.fsmonitor", "false"),
-    // A planted gitlink's `.git` would send `status` into a git with that repository's config.
+    // Either would send git into a planted gitlink, where that repository's config names programs.
     ("diff.ignoreSubmodules", "dirty"),
+    ("submodule.recurse", "false"),
     ("core.hooksPath", "/dev/null"),
     ("commit.gpgsign", "false"),
     ("tag.gpgsign", "false"),
+    // By a person's own choice of these, git writes the shared config as it makes a worktree or a
+    // branch, and another Yi puts that back.
+    ("worktree.useRelativePaths", "false"),
+    ("branch.autoSetupMerge", "true"),
 ];
+
+/// How many of [`HOST_GIT_CONFIG`] hold for [`person_git`] too.
+const PERSON_GIT_CONFIG: usize = 3;
 
 /// A caller's repository context never redirects the host's git; identity and transport stay.
 fn host_git_config(process: &mut Command) {
@@ -289,7 +311,7 @@ fn stopped(child: &mut Child, pids: &[u32]) -> bool {
 /// Whether the group or any walked pid still runs. Incident: a container's pid 1 never reaps, so
 /// a dead process stays a zombie that still takes `kill -0`; a zombie is gone.
 #[cfg(target_os = "linux")]
-fn alive(pgid: u32, pids: &[u32]) -> bool {
+pub fn alive(pgid: u32, pids: &[u32]) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -317,7 +339,7 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
 
 /// Whether the group or any walked pid still takes a signal.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn alive(pgid: u32, pids: &[u32]) -> bool {
+pub fn alive(pgid: u32, pids: &[u32]) -> bool {
     command("/bin/sh")
         .arg("-c")
         .arg(r#"g="-$1"; shift; for p in "$g" "$@"; do kill -0 "$p" 2>/dev/null && exit 0; done; exit 1"#)
@@ -573,6 +595,66 @@ pub fn run_captured(
     cap: usize,
 ) -> Result<CommandCapture, String> {
     run_captured_live(command, stdin, cancelled, cap, None, None)
+}
+
+/// How long what a program printed is still read once the program is over.
+const DRAIN: Duration = Duration::from_millis(500);
+
+/// Runs `command`, its words to `live`: its exit code, and if `cancelled`, given its process id, ended it.
+/// Incident: a hook's `server &` kept the pipes open, and a commit already made waited on it.
+pub fn run_told(
+    command: Command,
+    cancelled: &dyn Fn(u32) -> bool,
+    live: &Arc<LiveOutput>,
+) -> Result<(Option<i32>, bool), String> {
+    let (mut child, _) = spawn_captured(command, Stdio::null())?;
+    let (reading, drained) = std::sync::mpsc::channel::<()>();
+    let out = child.stdout.take().map(|pipe| Box::new(pipe) as Box<_>);
+    let err = child.stderr.take().map(|pipe| Box::new(pipe) as Box<_>);
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [out, err];
+    for mut pipe in pipes.into_iter().flatten() {
+        let (live, reading) = (Arc::clone(live), reading.clone());
+        // It reads on for as long as anyone writes, so what was left behind never meets a dead pipe.
+        std::thread::spawn(move || {
+            let _reading = reading;
+            let mut chunk = [0_u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                live.push(chunk.get(..n).unwrap_or_default());
+            }
+        });
+    }
+    drop(reading);
+    let mut stopped = false;
+    let code = loop {
+        let over = child.try_wait();
+        if let Some(status) = over.map_err(|error| format!("wait failed: {error}"))? {
+            break status.code();
+        }
+        if !stopped && cancelled(child.id()) {
+            stopped = true;
+            let _the_next_wait_tells = kill_tree(&mut child);
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let _both_ended_or_someone_else_writes = drained.recv_timeout(DRAIN);
+    Ok((code, stopped))
+}
+
+/// A shell function that says a process's number and when it began, so that one which got the
+/// number of another, as after a restart, is told from it.
+pub const STARTED: &str = r#"yi_started() { s=$(LC_ALL=C sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC /bin/ps -p "$1" -o lstart= 2>/dev/null); echo $1 $s; }"#;
+
+/// Whether the process [`STARTED`] said this of still runs: a zombie nobody reaps does not.
+pub fn still_runs(said: &str) -> bool {
+    let Some(pid) = said.split(' ').next().and_then(|pid| pid.parse().ok()) else {
+        return false;
+    };
+    let mut now = command("/bin/sh");
+    now.args(["-c", &format!("{STARTED}; yi_started {pid}")]);
+    let same = (now.output()).is_ok_and(|now| String::from_utf8_lossy(&now.stdout).trim() == said);
+    // No process group has this number, so only `pid` is asked for.
+    same && alive(i32::MAX.unsigned_abs(), &[pid])
 }
 
 pub fn run_captured_until(

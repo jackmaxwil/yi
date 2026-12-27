@@ -1943,3 +1943,15 @@ fn the_browser_box_holds_credentials_writes_sockets_and_all_but_the_web_session_
     std::fs::remove_file(&socket)?;
     Ok(())
 }
+
+/// Dies with a contained process, at work in the home itself, that writes what every Yi takes for
+/// Yi's own word on git's settings, there already or not yet, or reads it.
+#[test]
+fn no_boxed_command_reaches_what_yi_notes_of_its_own_writes() -> TestResult {
+    seatbelt()?;
+    let (_root, _project, home) = workspace("notes")?;
+    std::fs::create_dir_all(home.join(".yi/lanes"))?;
+    crate::contain::notes_out_of_reach(&home, |sandbox, script| {
+        Ok(run(script, &home, Some(sandbox))?.0 == 0)
+    })
+}

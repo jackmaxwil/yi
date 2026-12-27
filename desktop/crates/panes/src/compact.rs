@@ -32,7 +32,7 @@ use yd_ui::theme::scale::{LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, 
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::copy::empty::{SERVER, said};
-use crate::{has, thread_list};
+use crate::{changes, has, thread_list};
 
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
 static ALL: Icon = line_icon!(
@@ -879,6 +879,7 @@ pub fn shell(
     let [over, _, under, _] = safe.map(|inset| inset / k);
     let typing = keyboard > 0.0;
     let under = under.max(keyboard / k);
+    let room = cx.window_height() - over - under;
     let grid = &hub.model.grid;
     let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
     let pane = pane.and_then(|pane| Some((pane, grid.kind(pane)?)));
@@ -927,6 +928,12 @@ pub fn shell(
         (Screen::Pane, Some((pane, kind))) => (bare(win, hub, cx, pane, kind), note),
         _ => (all(&look, note), None),
     };
+    let commit = match (look.kept.screen, pane) {
+        (Screen::Pane, Some((pane, PaneKind::Changes))) => {
+            changes::pane::foot::sheet(win, hub, pane, (under, room))
+        }
+        _ => Vec::new(),
+    };
     let order = order();
     let at = match look.kept.screen {
         Screen::All => order.len().checked_sub(1),
@@ -958,4 +965,5 @@ pub fn shell(
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(filled))
     .child(foot(&look, under, typing))
+    .children(commit)
 }

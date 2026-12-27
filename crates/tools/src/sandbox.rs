@@ -3,14 +3,19 @@ mod caches;
 mod contain;
 mod git;
 mod hint;
+mod notes;
 mod scope;
 mod seal;
 pub use contain::set_wrapper;
 pub use git::Sealed;
 use git::{HOST_RUN_BY_GIT, lane_writes, sealed};
 pub use hint::{denial_hint, kernel_cell_note, read_walk_row, refusal_rows, walk_row};
+pub use notes::{HOST_NOTES, host_adds};
 pub use scope::Scope;
-pub use seal::{SealBroken, reseal, verify as verify_seal, writes_sealed};
+pub use seal::{
+    CHANGED_KEPT, PutBack, SealBroken, host_writes, listed as put_back_words, reseal,
+    restore as restore_sealed, restored_since, verify as verify_seal, writes_sealed,
+};
 
 use std::path::{Path, PathBuf};
 

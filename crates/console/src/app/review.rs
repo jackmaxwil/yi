@@ -4,37 +4,13 @@ use serde_json::Value;
 use yi_tui::port::SessionPort;
 use yi_types::history::HistoryRow;
 
+use crate::commit::{Armed, UNSEEN};
 use crate::layout::PaneId;
-use crate::model::{PaneContent, SessionId};
+use crate::model::{PaneContent, ReviewScope, SessionId};
 use crate::panes::ReviewPick;
 
 use super::App;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReviewScope {
-    #[default]
-    Branch,
-    Turn,
-    Session,
-}
-
-impl ReviewScope {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Branch => Self::Turn,
-            Self::Turn => Self::Session,
-            Self::Session => Self::Branch,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Branch => "branch",
-            Self::Turn => "turn",
-            Self::Session => "session",
-        }
-    }
-}
+use super::commit::OFFLINE;
 
 impl App {
     pub(super) fn on_review(&self) -> Option<SessionId> {
@@ -66,7 +42,12 @@ impl App {
             return;
         };
         let session = session.clone();
+        ui.touched = true;
         match pick {
+            ReviewPick::Tick(at) => self.commit_press(&session, at, true),
+            ReviewPick::File(at) if *scope == ReviewScope::Uncommitted => {
+                self.commit_press(&session, at, false);
+            }
             ReviewPick::Scope(next) => {
                 *scope = next;
                 ui.jump = Some(0);
@@ -82,27 +63,55 @@ impl App {
         self.dirty = true;
     }
 
+    fn land(&mut self, session: &SessionId, title: &str) {
+        let chat = self.state.chats_mut(session).into_iter().next();
+        let sent = chat.map(|chat| {
+            let land = super::port::PortRequest::Slash(format!("land {title}"));
+            chat.port.queue.push(land);
+        });
+        self.note(if sent.is_some() {
+            "landing: the gate's jobs show in the status row as they run"
+        } else {
+            "no chat holds this session, so nothing was sent to land"
+        });
+    }
+
     pub(super) fn review_key(&mut self, key: KeyEvent) {
         let Some(session) = self.on_review() else {
             return;
         };
-        if key.code != KeyCode::Char('B') {
-            self.diff_mut(&session).bring.armed = false;
+        let connected = self.connected();
+        let live = self.on_commit().is_some();
+        let diff = self.diff_mut(&session);
+        let told = diff.commit.shown.is_some();
+        let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+        let answers = plain && matches!(key.code, KeyCode::Char('y' | 'p'));
+        if answers && diff.commit.question(live).is_some() && !diff.commit.seen {
+            return self.note(UNSEEN);
         }
-        let armed = self.diff_mut(&session).land_armed.take();
-        if self.comment_key(&session, key) {
+        if plain && key.code == KeyCode::Char('y') {
+            let every = |armed: &mut Armed| matches!(armed, Armed::Stop | Armed::Land(_));
+            match diff.commit.armed.take_if(every) {
+                Some(Armed::Land(title)) => return self.land(&session, &title),
+                Some(_) if connected => return diff.bring.stop(),
+                Some(_) => return self.note(OFFLINE),
+                None => {}
+            }
+        }
+        if self.commit_key(key) || self.comment_key(&session, key) {
             return;
         }
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
             return;
         }
-        let Some(PaneContent::SessionDiff { scope, .. }) =
+        let Some(PaneContent::SessionDiff { scope, ui, .. }) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
         else {
             return;
         };
+        ui.touched = true;
         if key.code == KeyCode::Char('s') {
-            *scope = scope.next();
+            *scope = scope.next(told);
         }
         let scope = *scope;
         let diff = self.diff_mut(&session);
@@ -132,32 +141,13 @@ impl App {
             KeyCode::Char('b' | 'B') => {
                 self.bring_key(&session, key.code == KeyCode::Char('B'));
             }
-            KeyCode::Char('l') => match armed {
-                Some(title) => {
-                    let chat = self.state.chats_mut(&session).into_iter().next();
-                    let sent = chat.map(|chat| {
-                        chat.port
-                            .queue
-                            .push(super::port::PortRequest::Slash(format!("land {title}")));
-                    });
-                    self.note(if sent.is_some() {
-                        "landing: the gate's jobs show in the status row as they run"
-                    } else {
-                        "no chat holds this session, so nothing was sent to land"
-                    });
-                }
-                None => match self
-                    .state
-                    .sessions
-                    .get(&session)
-                    .and_then(|row| row.name.clone())
-                {
-                    Some(title) => {
-                        self.diff_mut(&session).land_armed = Some(title);
-                    }
+            KeyCode::Char('l') => {
+                let row = self.state.sessions.get(&session);
+                match row.and_then(|row| row.name.clone()) {
+                    Some(title) => self.diff_mut(&session).commit.arm(Armed::Land(title)),
                     None => self.note("this session has no title yet: /land <title> in its chat"),
-                },
-            },
+                }
+            }
             _ => {}
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Char('s')) {
@@ -186,7 +176,9 @@ impl App {
     }
 
     pub(super) fn refresh_branch(&mut self, session: &SessionId) {
-        self.diff_mut(session).branch_due = true;
+        let diff = self.diff_mut(session);
+        diff.branch_due = true;
+        diff.commit.ask(crate::commit::Ask::Changes);
         self.look_bring(session);
     }
 
@@ -297,7 +289,7 @@ impl App {
                 if reviewing {
                     self.refresh_branch(session);
                 }
-                self.past_turn_ended(session);
+                self.past_reread(session);
             }
             acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate {
                 title: agent_client_protocol_schema::MaybeUndefined::Value(title),

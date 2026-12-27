@@ -251,8 +251,8 @@ impl Wire {
         }
     }
 
-    /// A turn of `thread` ended, or its worker or the link started over: its timelines, or every
-    /// one, are read again.
+    /// A turn or a commit of `thread` ended, or its worker or the link started over: its timelines,
+    /// or every one, are read again.
     pub(crate) fn look_pasts(
         &mut self,
         thread: Option<&crate::ids::ThreadId>,

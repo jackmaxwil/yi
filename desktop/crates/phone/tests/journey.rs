@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,10 +16,12 @@ use rune::{Env, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::MESSAGE_FORK;
 use yd_core::command::table::{Route, Run as Ran, Target};
+use yd_core::feed::CHANGES;
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::commits::Uncommitted;
 use yd_core::reduce::debug::{DebugState, DebugStatus};
 use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::reduce::past::Past;
@@ -26,6 +29,7 @@ use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW, STEER, message_address};
 use yd_core::reduce::threads::Run;
+use yd_core::row::Rows;
 use yd_core::settings::schema::SettingValue;
 use yd_core::wire::event::Down;
 use yd_panes::{compact, thread_list};
@@ -96,6 +100,22 @@ fn run(home: &Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
         return Err(format!("yi {}: {said}", words.join(" ")).into());
     }
     Ok(said)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the journey sets up and reads a repository of its own with git"
+)]
+fn git(dir: &Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(["-c", "user.name=t"]);
+    command.args(["-c", "user.email=t@example.invalid"]);
+    let out = command.args(words).output()?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        return Err(format!("git {}: {said}", words.join(" ")).into());
+    }
+    Ok(String::from_utf8(out.stdout)?)
 }
 
 /// A relay and a daemon that waits at it, each a real `yi` process with its own home.
@@ -1402,6 +1422,123 @@ fn finder(model: &Model) -> Option<&Finder> {
 fn found(model: &Model) -> (usize, usize) {
     finder(model).map_or((0, 0), |finder| {
         (finder.chosen().matches, finder.found().matches)
+    })
+}
+
+/// What the shown session has uncommitted, once its host has said.
+fn uncommitted(model: &Model) -> Option<&Uncommitted> {
+    let id = model.wire.threads.keys().next()?;
+    model.wire.commits.get(id)
+}
+
+/// Dies with an unticked piece in the commit, the repository's hook not run, a refusal the phone
+/// does not show, or the sheet left up over a finished commit.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_commits_one_piece_of_two_past_a_hook_that_first_refuses() -> Check {
+    let host = Host::start()?;
+    let project = PathBuf::from(host.project());
+    let lines = |from: &str, to: &str| -> String {
+        let line = |n: u32| match n {
+            2 => format!("{from}\n"),
+            28 => format!("{to}\n"),
+            _ => format!("line {n}\n"),
+        };
+        (1..=30).map(line).collect()
+    };
+    std::fs::write(project.join(FILE), lines("line 2", "line 28"))?;
+    let hooks = project.join(".git/hooks");
+    let hooked = hooks.display().to_string();
+    git(&project, &["init", "-q", "-b", "main"])?;
+    git(&project, &["config", "core.hooksPath", &hooked])?;
+    git(&project, &["config", "commit.gpgsign", "false"])?;
+    git(&project, &["config", "user.name", "t"])?;
+    git(&project, &["config", "user.email", "t@example.invalid"])?;
+    git(&project, &["add", "."])?;
+    git(&project, &["commit", "-qm", "Seed"])?;
+    std::fs::create_dir_all(&hooks)?;
+    let once =
+        "#!/bin/sh\n[ -e \"$0.ran\" ] && exit 0\ntouch \"$0.ran\"\necho 'not yet 日本'\nexit 1\n";
+    let hook = hooks.join("pre-commit");
+    std::fs::write(&hook, once)?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.changes")?;
+    phone.until("the host says what is uncommitted", |_, model| {
+        uncommitted(model).is_some_and(|commit| commit.shown.is_some())
+    })?;
+    let branch = uncommitted(&phone.runtime.state.hub.try_borrow()?.model)
+        .and_then(|commit| commit.shown.as_ref()?.branch.clone())
+        .ok_or("no branch")?;
+    let trees = git(&project, &["worktree", "list", "--porcelain"])?;
+    let on = format!("branch refs/heads/{branch}");
+    let tree = trees
+        .split("\n\n")
+        .find(|tree| tree.lines().any(|line| line == on))
+        .and_then(|tree| tree.lines().find_map(|line| line.strip_prefix("worktree ")))
+        .ok_or("no folder is on the branch")?;
+    let tree = PathBuf::from(tree);
+    std::fs::write(tree.join(FILE), lines("wanted 日本", "unwanted"))?;
+    phone.until("both pieces are there", |_, model| {
+        uncommitted(model).is_some_and(|commit| commit.tally().pieces == 2)
+    })?;
+    phone.press(&format!(".tick.{FILE}:1"))?;
+    phone.until("one piece is ticked", |_, model| {
+        uncommitted(model).is_some_and(|commit| commit.tally().picked == 1)
+    })?;
+    phone.press(".foot.open")?;
+    phone.typed(".foot.message", "Keep the wanted line")?;
+    phone.until("the message is kept", |_, model| {
+        uncommitted(model).is_some_and(|commit| commit.message == "Keep the wanted line")
+    })?;
+    phone.press(".foot.commit")?;
+    phone.until("the hook's refusal arrives", |_, model| {
+        uncommitted(model).is_some_and(|commit| commit.said.as_ref().is_some_and(|(well, _)| !well))
+    })?;
+    phone.rect(".foot.output")?;
+    let printed = uncommitted(&phone.runtime.state.hub.try_borrow()?.model)
+        .map(|commit| commit.output.clone());
+    assert!(
+        printed
+            .as_ref()
+            .is_some_and(|said| said.contains("not yet 日本")),
+        "{printed:?}"
+    );
+    assert_eq!(git(&tree, &["log", "-1", "--format=%s"])?, "Seed\n");
+
+    // The sheet grew by what the hook printed: its button is pressed where it comes to rest.
+    for _ in 0..60 {
+        phone.frame();
+    }
+    phone.press(".foot.commit")?;
+    phone.until("the commit is made", |_, model| {
+        uncommitted(model).is_some_and(|commit| commit.said.as_ref().is_some_and(|(well, _)| *well))
+    })?;
+    let subject = git(&tree, &["log", "-1", "--format=%s"])?;
+    assert_eq!(subject, "Keep the wanted line\n");
+    let took = git(&tree, &["show", &format!("HEAD:{FILE}")])?;
+    assert_eq!(took, lines("wanted 日本", "line 28"));
+    let left = std::fs::read_to_string(tree.join(FILE))?;
+    assert_eq!(left, lines("wanted 日本", "unwanted"));
+    for _ in 0..60 {
+        phone.frame();
+    }
+    assert!(phone.rect(".foot.sheet").is_err(), "the sheet stays up");
+    phone.until("only the left piece is uncommitted", |_, model| {
+        uncommitted(model).is_some_and(|commit| {
+            let tally = commit.tally();
+            (tally.pieces, tally.picked) == (1, 0)
+        })
+    })?;
+    phone.until("the branch lists the commit", |_, model| {
+        model.tables.get(CHANGES).is_some_and(|table| {
+            let mut rows = (0..table.len()).filter_map(|n| table.get(n));
+            rows.any(|row| row.words("subject") == Some("Keep the wanted line"))
+        })
     })
 }
 

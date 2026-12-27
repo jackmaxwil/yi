@@ -193,7 +193,7 @@ fn fresh(text: &str) -> TextEdit {
 }
 
 /// Makes `edit` hold `text`, as one step of its undo history, the caret where it was in words.
-pub(super) fn put(edit: &mut TextEdit, text: &str) {
+pub(crate) fn put(edit: &mut TextEdit, text: &str) {
     if edit.text == text {
         return;
     }

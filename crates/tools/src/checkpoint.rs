@@ -8,6 +8,15 @@ use yi_types::canonical_or_original as real;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeId(String);
 
+/// Copies git's index with its time. Incident: git takes a file changed in the second the index was
+/// written for unchanged under a later time, and a copy on Linux had the time it was made.
+pub fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    let time = std::fs::metadata(from)?.modified()?;
+    std::fs::copy(from, to)?;
+    let copy = std::fs::File::options().write(true).open(to)?;
+    copy.set_modified(time)
+}
+
 impl TreeId {
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
@@ -264,7 +273,7 @@ impl Checkpoints {
         self.stage()?;
         self.scratch(|own, copy| {
             let shared = (self.index.clone()).unwrap_or_else(|| self.git_dir.join("index"));
-            std::fs::copy(&shared, copy).map_err(|error| CheckpointError::Git {
+            copy_index(&shared, copy).map_err(|error| CheckpointError::Git {
                 command: "add".to_owned(),
                 message: format!("{}: {error}", shared.display()),
             })?;
@@ -459,7 +468,7 @@ impl Checkpoints {
         };
         let listed = self.scratch(|_, copy| {
             let index = asked(None, &["rev-parse", "--git-path", "index"])?;
-            std::fs::copy(self.work_tree.join(index.trim_end()), copy)
+            copy_index(&self.work_tree.join(index.trim_end()), copy)
                 .map_err(|error| CheckpointError::GitMissing(error.to_string()))?;
             asked(
                 Some(copy),

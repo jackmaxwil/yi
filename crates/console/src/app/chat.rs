@@ -341,6 +341,7 @@ impl App {
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
             Decoded::Debug(changed) => self.debug_changed(id, *changed),
+            Decoded::Commit(run) => self.commit_changed(id, run),
             Decoded::Replaced => {
                 self.look_debug(Some(id));
                 self.look_session(id);
@@ -636,6 +637,7 @@ impl App {
 
     pub(super) fn pump_chats(&mut self, outbound: &Outbound) {
         self.ask_branches(outbound);
+        self.ask_commits(outbound);
         let clock = self.clock;
         let ids: Vec<PaneId> = self.state.panes.keys().copied().collect();
         for pane_id in ids {
@@ -955,6 +957,7 @@ impl App {
 
     pub(super) fn park_prompts(&mut self) {
         self.lose_debug();
+        self.lose_commits();
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
         self.lose_drafts();
     }

@@ -703,6 +703,50 @@ fn undo_takes_back_only_what_was_typed_in_this_app() -> TestResult {
     Ok(())
 }
 
+/// Dies with words git put back since they were taken out put in once more by undo, or with undo
+/// said to skip an edit when nothing of it was lost.
+#[test]
+fn undo_puts_in_nothing_a_piece_put_back_brought_already() -> TestResult {
+    let old = "a\nx é\nx é\n{\n  日本\n}\nend\n";
+    let block = "key down\nkey down\nkey down\nkey shift-down\nkey shift-down\nkey shift-down";
+    let last = "key down\nkey down\nkey shift-down";
+    let first = "key down\nkey shift-down";
+    let two = "key down\nkey shift-down\nkey backspace\nkey shift-down";
+    let letters = "key down\nkey end\nkey backspace\nkey backspace";
+    for take in ["key down\nkey end", first, last, block, two, letters] {
+        let mut desk = Desk::new(old)?;
+        let (home, root) = (desk.dir.join("home"), desk.root());
+        let git = |args: &[&str]| -> TestResult {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            let mut git = yi_tools::keyless_command("git");
+            let done = git.current_dir(&root).args(who).args(args).status()?;
+            done.success().then_some(()).ok_or("git failed".into())
+        };
+        git(&["init", "-q"])?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "one"])?;
+        desk.show(FILE)?;
+        desk.rest()?;
+        desk.play(&format!("{take}\nkey backspace"))?;
+        desk.rest()?;
+        desk.play("cmd-s")?;
+        desk.rest()?;
+        assert!(desk.file()?.len() < old.len(), "{take}");
+        let looked = yi_runtime::commit::changes(&home, &root, &[], None);
+        let id = &looked.files.first().ok_or("nothing to put back")?.id;
+        yi_runtime::commit::put_back(&home, &root, FILE, id)?;
+        desk.stir()?;
+        assert_eq!(desk.text()?, old, "{take}");
+        assert!(desk.says().contains("undo skips"), "{}", desk.says());
+        desk.play("cmd-u")?;
+        desk.rest()?;
+        let seen = (desk.text()?, desk.file()?, desk.says());
+        let nothing = "nothing to undo".to_owned();
+        assert_eq!(seen, (old.to_owned(), old.to_owned(), nothing), "{take}");
+    }
+    Ok(())
+}
+
 /// Dies with the file's text taken, or a block pasted over a selection, moving another app's line
 /// when undone, or taking more than one press.
 #[test]

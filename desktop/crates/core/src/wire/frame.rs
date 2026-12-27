@@ -194,6 +194,8 @@ pub enum Update {
     Drafted(Box<yi_types::draft::AcpDraftChanged>),
     /// The thread's debugger, its breakpoints or its output moved on the server.
     Debugged(Box<yi_types::debug::AcpDebugChanged>),
+    /// How the commit or push in the session's folder stands.
+    Commit(Box<yi_types::commit::CommitRun>),
     /// The thread's worker was swapped: its stream starts over.
     Replaced,
     /// The standard projection of what the agent events already carry; never folded.
@@ -391,6 +393,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         }
         yi_types::debug::DEBUG_CHANGED => {
             Update::Debugged(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
+        yi_types::commit::COMMIT_CHANGED => {
+            Update::Commit(Box::new(Deserialize::deserialize(&*fields).ok()?))
         }
         "_yi/notice" => Update::Notice(text(fields, "text")?),
         "agent_message_chunk"

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::hostgit::settings::NO_HEAD;
 use super::hostgit::{git, git_capture, trunk};
 use super::{BranchName, Head, LaneError, Pool, Sha, head};
 use crate::permission::{AskOutcome, PermissionAsk, PermissionBroker};
@@ -251,14 +252,18 @@ impl GitLane {
         }
         let repo = self.pool.repo();
         let mut rows = Vec::new();
-        if let Err(error) = git(repo, &["fetch", "-q", "--prune", "origin"]) {
+        let fetch = ["-c", NO_HEAD, "fetch", "-q", "--prune", "origin"];
+        if let Err(error) = git(repo, &fetch) {
             let text = fenced(&error.to_string());
             rows.push(format!(
                 "[git: origin not refreshed, so this read what the last fetch saw: {text}]"
             ));
+        } else if let Err(error) = self.pool.ask_head() {
+            rows.push(format!(
+                "[git: origin's main branch not refreshed, so the last one known stays: {}]",
+                fenced(&error.to_string())
+            ));
         }
-        let _a_failed_set_head_keeps_the_old_trunk =
-            git(repo, &["remote", "set-head", "origin", "--auto"]);
         if let Err(error) = self.sync_mirror() {
             rows.push(format!(
                 "[git: mirror not refreshed: {}]",
@@ -424,10 +429,7 @@ impl GitLane {
         match git_capture(repo, &args, &[], deadline, CAPTURE_CAP) {
             Ok(_) => {
                 if let Wanted::Branch(branch) = wanted {
-                    let upstream = format!("origin/{branch}");
-                    let local = branch.to_string();
-                    let _no_local_branch_has_no_upstream =
-                        git(repo, &["branch", "--set-upstream-to", &upstream, &local]);
+                    let _the_push_is_made = self.pool.pushed(branch);
                 }
                 let _the_next_fetch_syncs_it = self.sync_mirror();
                 Forward::Pushed { old }
@@ -547,7 +549,8 @@ fn runs_git(command: &str, verbs: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{GitLane, git};
+    use super::super::hostgit::by_hand as git;
+    use super::GitLane;
 
     /// Dies with the origin-only key: a fork whose remote is `upstream` gets no transport either,
     /// and the block still permits a local path, which reaches no network.

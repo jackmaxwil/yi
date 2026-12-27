@@ -15,7 +15,7 @@ pub use keychain::command_reads_kept;
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
 /// and MCP OAuth tokens are keys too (#887), and so are the CLI logins egress would carry (#598),
 /// and a kernel's connection file, whose key runs code in that kernel over loopback (#599).
-pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
+pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 20] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -25,6 +25,8 @@ pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
     ".yi/providers/tokens",
     ".yi/oauth",
     ".yi/kernel-connections",
+    // What a Yi notes that it wrote to git's settings, which another Yi believes.
+    ".yi/seals",
     ".config/gh",
     ".config/fgj",
     ".config/gcloud",

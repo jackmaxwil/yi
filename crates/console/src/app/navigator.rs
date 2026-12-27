@@ -31,6 +31,7 @@ impl App {
             }
             Mode::Normal if self.state.zone == Zone::Panes => {
                 let taken = self.settings_paste(&text)
+                    || self.commit_paste(&text)
                     || self.comment_paste(&text)
                     || self.editor_paste(&text)
                     || self.search_paste(&text)

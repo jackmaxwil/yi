@@ -15,6 +15,7 @@ use yi_types::text::plural;
 
 use super::settle::{Texts, begin, remerge, stand};
 use super::{Disk, Found, Slot, disk, drafts_dir, lock, look};
+use crate::commit::{steady, surely};
 use crate::lane::hostgit::writes::{By, Held as Folder, hold, stop};
 use crate::lane::hostgit::{git_capped, identity, trunk};
 use crate::lane::stage::{MergedTree, merge_commits, too_old};
@@ -403,7 +404,9 @@ impl Merge {
         let theirs = run(&self.root, &theirs).map_err(refused)?;
         let range = format!("{ours}..{theirs}");
         let behind = run(&self.root, &["rev-list", "--count", &range]).map_err(refused)?;
-        if behind == "0" {
+        // A merge into the base is a commit there alone, of the same files.
+        let tree = |at: &str| run(&self.root, &["rev-parse", &format!("{at}^{{tree}}")]);
+        if behind == "0" || tree(&ours).is_ok_and(|mine| tree(&theirs) == Ok(mine)) {
             return Err(refused(format!(
                 "This chat already has everything in {from}."
             )));
@@ -585,8 +588,8 @@ impl Merge {
     /// Whether the folder's branch has all that is being brought in.
     fn has(&self, merge: &StoredMerge) -> bool {
         let args = ["merge-base", "--is-ancestor", &merge.theirs, "HEAD"];
-        let on = self.branch().is_ok_and(|on| on == merge.into);
-        on && run(&self.root, &args).is_ok()
+        let on = || self.branch().is_ok_and(|on| on == merge.into);
+        surely(|| on() && run(&self.root, &args).is_ok()).unwrap_or(false)
     }
 }
 
@@ -764,8 +767,10 @@ fn answer(
         BringAsk::Abandon if stopped.is_some() => BringAsk::Stop,
         ask => ask,
     };
-    let Some(mut merge) = at.load()? else {
-        let mut merge = match at.plan() {
+    // Invariant: it only names the branch; a finish is refused as it runs the merge itself where a
+    // setting here changed since the folder was taken.
+    let Some(mut merge) = surely(|| at.load()).flatten()? else {
+        let mut merge = match steady(|| at.plan())? {
             Ok(merge) => merge,
             Err(refused) => return Ok(*refused),
         };
@@ -842,14 +847,20 @@ fn answer(
                 said = Some(why);
             } else {
                 let now = yi_session::now_ms();
-                at.close(&merge)?;
-                *landed = at.landed(&merge, now);
-                return Ok(gone(match merge.files.len() {
+                // It is in: settings that changed as it came in stop nothing from here on.
+                surely(|| at.close(&merge))??;
+                *landed = surely(|| at.landed(&merge, now)).ok().flatten();
+                let put_back = folder.as_ref().and_then(Folder::put_back);
+                let done = match merge.files.len() {
                     0 => format!("{from} is in this chat now."),
                     n => format!(
                         "{from} is in this chat now, {n} {} settled.",
                         plural(n, "file")
                     ),
+                };
+                return Ok(gone(match put_back {
+                    Some(put_back) => format!("{done} {put_back}"),
+                    None => done,
                 }));
             }
         }

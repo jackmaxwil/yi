@@ -41,6 +41,11 @@ impl ChildFeed {
         self.0.status()
     }
 
+    /// The files this child is still editing, as [`crate::commit::editing`] reads them.
+    pub fn editing(&self, root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        crate::commit::editing(&self.0, root)
+    }
+
     pub async fn wait_idle(&self) {
         self.0.wait_idle().await;
     }
