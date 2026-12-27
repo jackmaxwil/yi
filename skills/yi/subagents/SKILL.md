@@ -37,7 +37,9 @@ A child sees its brief and nothing else of this conversation. Four lines make a 
 1. The outcome, as something you could check.
 2. What it may touch, and what it must leave alone.
 3. What you already know: the addresses you read as `partition`, the values you computed as `context_keys`.
-4. The shape of the answer you will use.
+4. The shape of the answer you will use: `schema={…}`, for any child but one on another machine or one with a `check`. Its last reply is checked against it, and one that misses gets a repair turn before you are told it ended.
+
+`description="Port the panes"` is the child in three to six words. It is the row you and the person read while it runs, and its name when you give no `name`. The description, the role, the brief and the schema are the whole request: write all four for any child you may want to continue.
 
 ## When a child ends badly
 

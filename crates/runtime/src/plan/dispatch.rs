@@ -185,7 +185,8 @@ impl Delegate for SessionDelegate {
         let agent = child_name(at)?;
         let cwd = &self.host.options.cwd;
         let reader = super::spawn::reads_only(delegation, cwd);
-        let kwargs = kwargs_of(&agent, delegation, reader)?;
+        let mut kwargs = kwargs_of(&agent, delegation, reader)?;
+        kwargs.insert("description".to_owned(), at.todo.as_str().into());
         // Plan section 7.6: a brief whose own wall denies its context is refused here, with
         // the denial as evidence, not one fetch later inside a child that cannot do its job.
         let wall = self.host.wall_for(&kwargs)?;
