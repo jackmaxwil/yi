@@ -260,7 +260,7 @@ fn written(row: &Row, fix: &Fix, with_text: bool) -> String {
         Fix::CameBack(version) => format!("came back in {version}"),
     };
     let mut out = format!(
-        "Yi failure {}\n\n- lost: {} call(s) in {} session(s), {} at most in one\n- seen: {} to {}\n- on Yi: {}\n- models: {}\n- fix: {fixed}\n- this build: {VERSION}, {} {}\n",
+        "Yi failure {}\n\n- calls: {} in {} session(s), {} at most in one\n- seen: {} to {}\n- on Yi: {}\n- models: {}\n- fix: {fixed}\n- this build: {VERSION}, {} {}\n",
         row.id,
         row.total,
         row.sessions,

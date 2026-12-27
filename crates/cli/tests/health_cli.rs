@@ -72,6 +72,33 @@ fn stats_by_failures_names_the_next_step_and_the_rows_it_cut() -> TestResult {
     Ok(())
 }
 
+/// Dies when one session's table counts an answer the gate held as a failed tool call.
+#[test]
+fn a_held_answer_is_no_error_in_one_sessions_table() -> TestResult {
+    let workspace = Workspace::new("health-held")?;
+    let lines: Value = serde_json::from_str(LINES)?;
+    let id = lines["header"]["id"].as_str().ok_or("no id")?;
+    // A session is opened from the directory named after the one the command runs in.
+    let cwd = workspace.project().canonicalize()?;
+    let name = format!("-{}--", cwd.to_string_lossy().replace('/', "-"));
+    let dir = workspace.0.join("home/.yi/sessions").join(name);
+    std::fs::create_dir_all(&dir)?;
+    let mut held = lines["held"].clone();
+    held["seq"] = json!(1);
+    let session = format!("{}\n{held}\n", lines["header"]);
+    std::fs::write(dir.join(format!("1_{id}.jsonl")), session)?;
+    let (code, json, said) = yi(&workspace, &["stats", id, "--json"])?;
+    assert_eq!(code, 0, "{said}");
+    let folded: Value = serde_json::from_str(&json)?;
+    let row = &folded["tools"][0];
+    assert_eq!(
+        (&row["tool"], &row["calls"], &row["errors"]),
+        (&json!("answer"), &json!(1), &json!(0)),
+        "{folded}"
+    );
+    Ok(())
+}
+
 /// Dies when a report to send carries the error's own words unasked, or a key when asked.
 #[test]
 fn a_report_holds_no_error_words_unless_asked_and_never_a_key() -> TestResult {
@@ -89,7 +116,7 @@ fn a_report_holds_no_error_words_unless_asked_and_never_a_key() -> TestResult {
     let (code, bare, said) = yi(&workspace, &["debug", "report", id])?;
     assert_eq!(code, 0, "{said}");
     assert!(
-        bare.contains(id) && bare.contains("lost: 3 call(s) in 1 session(s)"),
+        bare.contains(id) && bare.contains("calls: 3 in 1 session(s)"),
         "{bare}"
     );
     assert!(bare.contains("on Yi: 0.1613.0 (3)"), "{bare}");

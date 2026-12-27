@@ -67,6 +67,23 @@ fn a_runaway_session_counts_for_at_most_the_cap() -> TestResult {
     Ok(())
 }
 
+/// Dies when one damaged reply line is parsed, and counted as damaged, once for each failure after it.
+#[test]
+fn a_reply_is_read_once_however_many_calls_failed_after_it() -> TestResult {
+    let dir = Scratch::new("yi-health-reply")?;
+    session(&dir, "--p--/1_a", 1000, &[("spawn", 3)])?;
+    let path = dir.join("--p--/1_a.jsonl");
+    let text = std::fs::read_to_string(&path)?;
+    let (header, calls) = text.split_once('\n').ok_or("no header")?;
+    std::fs::write(
+        &path,
+        format!("{header}\n{{\"role\":\"assistant\"\n{calls}"),
+    )?;
+    let health = scan(&dir, 0);
+    assert_eq!((health.totals(false, 0).calls, health.bad_lines), (3, 1));
+    Ok(())
+}
+
 /// Dies when the person's own failing command, or a call they stopped, is counted as Yi's.
 #[test]
 fn a_failing_command_is_the_projects_and_a_stopped_call_nobodys() -> TestResult {

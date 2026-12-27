@@ -222,6 +222,7 @@ struct Fold<'a> {
     version: Option<String>,
     /// The newest line of each sort, parsed only when a failure or a reply needs it.
     reply: Option<&'a str>,
+    model: Option<Option<String>>,
     todos: Option<&'a str>,
 }
 
@@ -236,6 +237,7 @@ impl<'a> Fold<'a> {
             self.result(line);
         } else if is("\"role\":\"assistant\"") {
             self.reply = Some(line);
+            self.model = None;
             if line.contains("\"stopReason\":\"error\"") {
                 self.provider_error(line);
             }
@@ -346,15 +348,7 @@ impl<'a> Fold<'a> {
         if let Some(kind) = self.health.kinds.get_mut(kind) {
             said.clone_into(&mut kind.line);
         }
-        let model = match self.reply.and_then(|line| self.message(line)) {
-            Some((
-                AgentMessage::Assistant {
-                    provider, model, ..
-                },
-                _,
-            )) => Some(format!("{provider}/{model}")),
-            _ => None,
-        };
+        let model = self.model();
         self.health.failed.push(Failed {
             kind,
             tool,
@@ -363,6 +357,21 @@ impl<'a> Fold<'a> {
             version: self.version.clone(),
             model,
         });
+    }
+
+    fn model(&mut self) -> Option<String> {
+        if self.model.is_none() {
+            self.model = Some(match self.reply.and_then(|line| self.message(line)) {
+                Some((
+                    AgentMessage::Assistant {
+                        provider, model, ..
+                    },
+                    _,
+                )) => Some(format!("{provider}/{model}")),
+                _ => None,
+            });
+        }
+        self.model.clone().flatten()
     }
 
     /// Yi stopped with to-dos open and the person had to say so.
@@ -457,6 +466,7 @@ pub fn scan(dir: &Path, since_ms: u64) -> Health {
             family,
             version: None,
             reply: None,
+            model: None,
             todos: None,
         };
         text.lines().for_each(|line| fold.line(line));
@@ -620,7 +630,7 @@ pub enum Fix {
     CameBack(String),
 }
 
-fn dotted(version: &str) -> Option<Vec<u64>> {
+pub(crate) fn dotted(version: &str) -> Option<Vec<u64>> {
     version.split('.').map(|part| part.parse().ok()).collect()
 }
 
