@@ -71,8 +71,8 @@ replaced at each update, so never put one there.
 - **match_phrases** point Yi at the skill when the user's message holds one:
   rows of a label and phrases between bars. Write the two or three words that
   carry the request, in the words people type: `create a plan` also hears
-  "create a technical implementation plan" and "creating the plan". Word
-  endings, small words, a typo and up to two extra words do not matter; the
+  "create a technical implementation plan" and "creating the plan". Most
+  word endings, small words, a typo and up to two extra words do not matter; the
   order does, and so do `not`, `no` and `just`. A phrase with one meaningful
   word (`ship it`) needs its small word beside it, and one with punctuation
   (`error[E`) is searched as text. Part of a word never counts. Leave out

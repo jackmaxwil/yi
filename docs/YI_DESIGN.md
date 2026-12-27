@@ -558,7 +558,7 @@ Frontmatter is read at discovery. A skill carries phrases in `match_phrases:` (r
 `label: phrase | phrase`) and in the older `trigger:` list, and one matcher reads both, for every
 `skills.routing` mode and for `yi debug skills`. A phrase matches a line of a typed message when its
 words appear in order with at most two others between them; filler words (`memory::rank`'s list,
-less `not`, `no` and `just`) are not counted, word endings are ignored, and a typed word of five
+less `not`, `no` and `just`) are not counted, most word endings are ignored, and a typed word of five
 letters or more may be one letter off. A phrase with one meaningful word, such as `ship it`, needs
 its filler beside it, and one with punctuation, such as `error[E`, or in a script that puts no
 spaces between words is searched as text. The fullest match comes first; an even one goes
