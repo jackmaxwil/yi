@@ -3,7 +3,6 @@
 
 ELT: the session JSONL is immutable truth, this extractor is versioned, and
 everything under --out is a disposable derived store, regenerated every sweep.
-Human decisions live in marks.jsonl and are joined at derive time.
 
 Deterministic by construction: sorted inputs, no wall clock in derived rows.
 Two sweeps over the same corpus produce byte-identical stores; --selfcheck
@@ -915,42 +914,13 @@ def failure_events(sid, calls, ts):
     return events
 
 
-def load_marks(out_dir):
-    marks = collections.defaultdict(list)
-    path = out_dir / "marks.jsonl"
-    if not path.exists():
-        return marks
-    for line in path.read_text(errors="replace").splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        marks[row.get("fingerprint")].append(row)
-    return marks
-
-
-def lifecycle(marks_for_fp, last_seen):
-    if not marks_for_fp:
-        return "NEW", None
-    latest = sorted(marks_for_fp, key=lambda m: m.get("ts", 0))[-1]
-    mark, ref = latest.get("mark"), latest.get("ref")
-    if mark == "retired":
-        return "RETIRED", ref
-    if mark == "fixed":
-        return ("REGRESSED" if last_seen > latest.get("ts", 0) else "FIXED"), ref
-    return "CASED", ref
-
-
-def build_board(events, marks):
+def build_board(events):
     grouped = collections.defaultdict(list)
     for event in events:
         grouped[event["fingerprint"]].append(event)
     board = []
     for fp, rows in grouped.items():
         stamps = [r["ts"] for r in rows]
-        state, ref = lifecycle(marks.get(fp, []), max(stamps))
         board.append(
             {
                 "v": SCHEMA_VERSION,
@@ -962,8 +932,6 @@ def build_board(events, marks):
                 "sessions": sorted({r["sessionId"] for r in rows}),
                 "firstSeen": min(stamps),
                 "lastSeen": max(stamps),
-                "state": state,
-                "ref": ref,
                 "resolution": dict(
                     sorted(collections.Counter(r["resolutionAction"] for r in rows).items())
                 ),
@@ -1003,7 +971,7 @@ def sweep(sessions_dir, out_dir):
     mu_rows.sort(key=lambda r: (r["startedAt"], r["sessionId"]))
     orientation_rows.sort(key=lambda r: r["sessionId"])
     delegation_rows.sort(key=lambda r: (r["sessionId"], r["briefBytes"]))
-    board = build_board(events, load_marks(out_dir))
+    board = build_board(events)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # Self-ignoring: the derived store is disposable and must never reach a
@@ -1059,12 +1027,12 @@ def report(result, sessions_dir, out_dir):
         out.append(f"  {name:<7} {body}")
     out.append("")
     out.append("top issues")
-    out.append(f"  {'fp':<13}{'tool':<9}{'n':<4}{'state':<11}{'seen':<24}example")
+    out.append(f"  {'fp':<13}{'tool':<9}{'n':<4}{'seen':<24}example")
     for row in result["board"][:15]:
         seen = f"{stamp(row['firstSeen'])}..{stamp(row['lastSeen'])}"
         out.append(
             f"  {row['fingerprint']:<13}{row['tool']:<9}{row['count']:<4}"
-            f"{row['state']:<11}{seen:<24}{row['example'][:60]}"
+            f"{seen:<24}{row['example'][:60]}"
         )
     if not result["board"]:
         out.append("  (none)")
@@ -1149,25 +1117,10 @@ def backtest(pattern, sessions_dir):
     return hits
 
 
-def mark(out_dir, fp, state, ref):
-    out_dir.mkdir(parents=True, exist_ok=True)
-    row = {
-        "fingerprint": fp,
-        "mark": state,
-        "ref": ref,
-        "ts": int(time.time() * 1000),
-    }
-    with (out_dir / "marks.jsonl").open("a") as handle:
-        handle.write(json.dumps(row) + "\n")
-    return row
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sessions", type=Path, nargs="+", help="session JSONL directories")
     parser.add_argument("--out", type=Path, default=Path(".yi/mining"))
-    parser.add_argument("--mark", nargs=2, metavar=("FINGERPRINT", "STATE"))
-    parser.add_argument("--ref", default=None, help="case path or commit for --mark")
     parser.add_argument("--dedupe", metavar="TEXT")
     parser.add_argument("--backtest", metavar="REGEX")
     parser.add_argument("--selfcheck", action="store_true")
@@ -1177,12 +1130,6 @@ def main(argv=None):
         import selfcheck
 
         return selfcheck.selfcheck()
-    if args.mark:
-        fp, state = args.mark
-        if state not in ("cased", "fixed", "retired"):
-            parser.error("state must be cased, fixed, or retired")
-        print(json.dumps(mark(args.out, fp, state, args.ref)))
-        return 0
     root = Path(__file__).resolve().parents[3]
     if args.dedupe:
         scored, missing = dedupe(args.dedupe, root, Path.cwd() / ".yi" / "rules")

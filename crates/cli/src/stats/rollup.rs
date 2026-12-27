@@ -1,5 +1,5 @@
-//! `yi stats --since 7d --by model|upstream|day|prices|plan|skills [--top N]`: the sessions directory
-//! folded into one table, the per-route prices it implies, the plan engine's ops, or skill uptake.
+//! `yi stats --since 7d --by model|upstream|day|prices|plan|skills|failures [--top N]`: the sessions
+//! directory folded into one table, its route prices, plan ops, skill uptake or Yi's own failures.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -27,6 +27,7 @@ enum By {
     Prices,
     Plan,
     Skills,
+    Failures,
 }
 
 /// What `--since`, `--by` and `--top` asked for; all unset means `yi stats` is the one-session view.
@@ -63,15 +64,16 @@ impl Flags {
             "prices" => Ok(By::Prices),
             "plan" => Ok(By::Plan),
             "skills" => Ok(By::Skills),
+            "failures" => Ok(By::Failures),
             _ => Err(bad(
                 "by",
                 &raw,
-                "wants model, upstream, day, prices, plan or skills",
+                "wants model, upstream, day, prices, plan, skills or failures",
             )),
         });
         let top = self.top.map(|raw| {
             raw.parse()
-                .map_err(|_| bad("top", &raw, "wants a number of sessions"))
+                .map_err(|_| bad("top", &raw, "wants a number of rows"))
         });
         Ok(Query {
             since: since.transpose()?,
@@ -208,7 +210,7 @@ fn grouped(scan: &Scan, by: By, zone: &Zone) -> Vec<(String, Group)> {
                 format!("{host} {route}")
             }
             By::Day => day_label(zone, request.at_ms),
-            By::Skills => continue,
+            By::Skills | By::Failures => continue,
         };
         let group = groups.entry(key).or_default();
         group.add(request);
@@ -591,6 +593,13 @@ pub fn run(query: &Query, dir: &Path, plans: &Path, json_out: bool) -> i32 {
         .as_ref()
         .map(|(_, span)| now_ms().saturating_sub(*span));
     let top = query.top;
+    if by == By::Failures {
+        let span = query
+            .since
+            .as_ref()
+            .map(|(raw, span)| (raw.as_str(), *span));
+        return super::failures::run(dir, span, top, json_out);
+    }
     let mut scanned = scan(dir, since.unwrap_or(0));
     if by == By::Plan {
         fold_journals(&mut scanned, plans, since.unwrap_or(0));

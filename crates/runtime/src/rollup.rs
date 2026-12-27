@@ -261,7 +261,7 @@ fn skill_names(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn jsonl_files(dir: &Path, since_ms: u64, out: &mut Vec<PathBuf>) {
+pub(crate) fn jsonl_files(dir: &Path, since_ms: u64, out: &mut Vec<PathBuf>) {
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {

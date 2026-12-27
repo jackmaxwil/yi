@@ -59,6 +59,7 @@ mod custom_providers;
 mod daemon_send;
 mod daemon_words;
 mod draft_wire;
+mod health_cli;
 mod history_wire;
 mod host_pair;
 mod install_script;

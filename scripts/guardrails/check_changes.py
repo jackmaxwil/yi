@@ -20,6 +20,7 @@ Header keys, each optional:
   cut: <path> | <the deleted line, verbatim> | <why>    repeatable; `cut: none <path>` owns a net deletion
   keep: <path> | <a line that stays, verbatim> | <why>  repeatable; check_intent.py holds both on every branch
   revives: <change file> <path>  /  drops: <change file> <path>     overturn a cut or keep, beside a decision
+  fixes: <failure id>                                   repeatable; an id `yi stats --by failures` prints
   shares: #<pr> <why>                                   repeatable; lets owners.py pass a file that PR also changes
 Cells split on an unescaped ` | `; a literal pipe is `\\|`, as the table writes it. Incident: 43 of
 100 conflicted main merges touched a ledger row, a 2-4 KB line every feature appends to.
@@ -34,20 +35,21 @@ NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9]+(-[a-z0-9]+)*\.md$")
 LEDGER, LEDGER_OPS = "Feature ledger", {"ledger+": 2, "ledger~": 3, "ledger=": 6, "ledger-": 1}
 CELL = re.compile(r"(?<!\\) \| ")
 INTENT = ("cut", "keep", "revives", "drops", "shares")
-KEYS = {"issue", "growth", "raise", "decision", "version", "decisions", *LEDGER_OPS, *INTENT}
+FIXES, FAILURE = "docs/known-fixes.json", re.compile(r"^[a-z_]+/[0-9a-f]{12}$")
+KEYS = {"fixes", "issue", "growth", "raise", "decision", "version", "decisions", *LEDGER_OPS, *INTENT}
 GROWTH = re.compile(r"^\+(\d+)\s+\S")
 RAISE = re.compile(r"^(tests|comments|over-cap|crate [a-z][a-z0-9-]*) \+(\d+)$")
 VERSION = re.compile(r"^version:\s*(\S+)", re.M)
 DECISIONS = "| id | decision | why | reversible via |"
 # The selfcheck switches each check off in turn and must then fail for it (040).
 CHECKS = ("header", "key", "decision", "raise", "growth", "twice", "prose", "name", "stamp", "exact", "rows", "version", "decisions",
-          "ledger-edit", "ledger-apply", "ledger-ops", "intent")
+          "ledger-edit", "ledger-apply", "ledger-ops", "intent", "fixes")
 OFF = set()
 
 
 def parse(text):
     """(fields, errors). Fields: the header's values, `raise` summed per key, `body` the prose."""
-    fields, errs = {"decision": [], "raise": {}, "ledger": [], **{key: [] for key in INTENT}}, []
+    fields, errs = {"decision": [], "raise": {}, "ledger": [], "fixes": [], **{key: [] for key in INTENT}}, []
     head, sep, body = text[4:].partition("\n---\n")
     if text[:4] != "---\n" or not sep:
         if "header" not in OFF:
@@ -62,6 +64,10 @@ def parse(text):
             if "decision" not in OFF and (value.count("|") != 2 or not all(cell.strip() for cell in value.split("|"))):
                 errs.append("a decision is three cells: <decision> | <why> | <reversible via>")
             fields["decision"].append(value)
+        elif key == "fixes":
+            if not FAILURE.match(value) and "fixes" not in OFF:
+                errs.append(f"fixes names a failure as `yi stats --by failures` prints it, `<kind>/<12 hex>`, not {value!r}")
+            fields[key].append(value)
         elif key in INTENT:
             if intent_error(key, value) and "intent" not in OFF:
                 errs.append(intent_error(key, value))
@@ -262,11 +268,14 @@ def view_edits(was, now):
 def tree_edits(base):
     """ADR, change and archive files main already holds, edited or deleted here."""
     errs = []
-    for path in git("diff", "--name-only", "--no-renames", base, "--", "docs/solutions/adr", DIR, "docs/archive").stdout.splitlines():
+    for path in git("diff", "--name-only", "--no-renames", base, "--", "docs/solutions/adr", DIR, "docs/archive", FIXES).stdout.splitlines():
         exists_at_fork = at(base, path) is not None
         if path.startswith("docs/archive/"):
             if exists_at_fork:
                 errs.append(f"{path}: archived rows live only here; add a new file instead")
+        elif path == FIXES:
+            if exists_at_fork:
+                errs.append(f"{path}: the recorder writes it; add a `fixes:` line to a change file")
         elif path.startswith("docs/solutions/adr/"):
             errs.append(f"{path}: ADRs are rendered from the decision log by the recorder")
         elif exists_at_fork:
@@ -283,7 +292,7 @@ def recorded(base):
     expected = (record_changes.expected_at(ROOT, base), record_changes.archived_at(ROOT, base, keep))
     fork_names = held(base)
     changed = {p for p in git("diff", "--name-only", "--no-renames", base, "--", "docs/CHANGELOG.md", "docs/ARCHITECTURE.md",
-                              "docs/solutions", "docs/archive", DIR).stdout.split() if not p.startswith(f"{DIR}/") or p[len(DIR) + 1:] in fork_names}
+                              "docs/solutions", "docs/archive", FIXES, DIR).stdout.split() if not p.startswith(f"{DIR}/") or p[len(DIR) + 1:] in fork_names}
     return any(bool(writes) and changed <= writes.keys() and all(
         (ROOT / p).is_file() and (ROOT / p).read_text() == text for p, text in writes.items()) for writes in expected)
 
@@ -337,11 +346,13 @@ def cases():
         "a clause on a missing key": apply_ledger(LEDGER_FIXTURE, [("ledger+", ["ghost", "x"])])[1],
         "a delete of a missing key": apply_ledger(LEDGER_FIXTURE, [("ledger-", ["ghost"])])[1],
         "a cut with no why": parse("---\ncut: a.py | x = 1\n---\nx\n")[1],
+        "a fix naming no failure id": parse("---\nfixes: the edit bug\n---\nx\n")[1],
         "a revive naming no change file": parse("---\nrevives: a.py\n---\nx\n")[1],
         "a share naming no pull request": parse("---\nshares: crates/a.rs\n---\nx\n")[1],
     }
     passed = {
         "a good file": file_errors([("2026-10-01-change-files.md", GOOD)]),
+        "a fixed failure": parse("---\nfixes: not_run/69dfd8c8136a\nfixes: held/a4b7ba5fb562\n---\nx\n")[1],
         "intent lines": parse("---\ncut: a.md | | x | y | a table row | the owner cut it\ncut: none b.py\n"
                               "keep: c.py | z = 2 | a rule\nrevives: 2026-10-01-x.md a.md\nshares: #12 both rename the type\n---\nx\n")[1],
         "a recorded file's stamp": file_errors([("2026-10-01-x.md", GOOD.replace("---\nissue", "---\nversion: 0.9.0\nissue"))], {"2026-10-01-x.md"}),
@@ -441,8 +452,13 @@ def fork_cases():
             bad.append("a change file this gate refuses still lent its raise")
     seed = {"docs/CHANGELOG.md": "# Changelog\n", "docs/ARCHITECTURE.md": "version: 0.1.0\n", "docs/archive/changelog-a.md": "| 0.1.0 | d | one |\n"}
     seed |= {"docs/changes/2026-10-01-x.md": "---\nversion: 0.1.0\nissue: Refs #1\n---\nx\n", "docs/solutions/README.md": "", **{f"scripts/{n}": (ROOT / "scripts" / n).read_bytes() for n in ("record_changes.py", "adr.py", "pr_body.py")}}
+    seed[FIXES] = "{}\n"
     with scratch_repo("yi-changes-", seed) as (tmp, run):
         gate = lambda: run(sys.executable, "scripts/guardrails/check_changes.py")
+        (tmp / FIXES).write_text('{"held/a4b7ba5fb562": "0.1.0"}\n')
+        if gate().returncode != 1:
+            bad.append("a hand-edited list of known fixes was accepted")
+        (tmp / FIXES).write_text("{}\n")
         (tmp / "docs/archive/changelog-b.md").write_text("new\n")
         if gate().returncode:
             bad.append(f"a new archive file was refused: {gate().stdout}")

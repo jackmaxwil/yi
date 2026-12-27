@@ -24,13 +24,12 @@ The split this skill runs on:
 |---|---|
 | what counts as a failure, a repeat, a streak, a denial | what a cluster *means* |
 | the fingerprint that groups failures into one issue | which issue is worth a fix |
-| issue state (NEW/CASED/FIXED/REGRESSED/RETIRED) | what the fix should be |
-| redaction of every emitted string | the wording of a proposal |
+| redaction of every emitted string | what the fix should be |
 | novelty score, backtest count | whether the proposal survives them |
 
 Nothing in the left column is a judgement call, and nothing in the right column
-lands without the user. The extractor never mutates lifecycle state on its own:
-marks are written only by a user-run `--mark`.
+lands without the user. Whether a failure of Yi's own was fixed, and whether the
+fix held, is `yi stats --by failures`: see `yi://skills/health`.
 
 ## Method
 
@@ -54,8 +53,7 @@ moves the stores.
 
 Raw JSONL is immutable truth, the extractor is versioned, and the derived
 stores are caches — delete `.yi/mining/` whenever it looks wrong and sweep
-again. `marks.jsonl` is the exception: it is the human decision log, append
-only, and the join happens at derive time.
+again.
 
 ### 2. Read the report, not the corpus
 
@@ -73,7 +71,7 @@ arrives in a fixed order:
    and `customType`. Read this first: it says what the corpus can support
    before any rule is designed. A signal with a count of zero cannot carry a
    proposal, however good the idea is.
-4. **top issues** — fingerprint, tool, count, lifecycle state, first/last seen,
+4. **top issues** — fingerprint, tool, count, first/last seen,
    redacted example.
 5. **orientation and delegation summaries**, wins, repeated calls, compactions.
    Orientation ends at the first call that can change the tree; a `bash` call is
@@ -122,21 +120,7 @@ smallest change that would have prevented it, and where it lands.
 
 The user lands changes. A rule they accept becomes a file in `.yi/rules`, which
 is also where `/advisor promote <advice-id>` lands one they agreed with live.
-Never edit config, rules, prompts, or skills yourself, and never write a mark
-on the user's behalf.
-
-Once an issue is acted on, the user records it — the extractor's lifecycle is
-driven only by these:
-
-```sh
-python3 skills/yi/session-mining/extract.py --mark <fp> cased --ref docs/cases/<case>.md
-python3 skills/yi/session-mining/extract.py --mark <fp> fixed --ref <commit>
-python3 skills/yi/session-mining/extract.py --mark <fp> retired
-```
-
-`REGRESSED` is derived, not marked: a fixed fingerprint reappearing in a
-session newer than its fix mark. That is the board's whole point — it can tell
-you that a fix did not hold.
+Never edit config, rules, prompts, or skills yourself.
 
 ## Redaction
 
@@ -152,5 +136,5 @@ a ledger row, an eval case, a pasted report — goes through it.
 
 `python3 skills/yi/session-mining/extract.py --selfcheck` is the gate: it
 sweeps a committed fixture carrying planted fake secrets and fails if any plant
-reaches an output file, if two sweeps differ by a byte, or if the lifecycle and
-novelty logic drift. Run it after any change to the extractor.
+reaches an output file, if two sweeps differ by a byte, or if the
+novelty logic drifts. Run it after any change to the extractor.

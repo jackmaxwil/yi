@@ -28,6 +28,7 @@ pub mod gate;
 pub mod goal;
 pub mod handoff;
 pub mod harness;
+pub mod health;
 pub mod history;
 pub mod host;
 pub mod hosts;
