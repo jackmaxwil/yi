@@ -85,6 +85,8 @@ pub struct Editor {
     pub(super) found: RefCell<Found>,
     /// Both texts show instead of the editor; which of them where only one fits.
     pub(super) compare: Option<usize>,
+    /// The picked change shows where a narrow pane's timeline has room for one of the two.
+    pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
     /// How far down its viewport is scrolled.
@@ -391,7 +393,7 @@ fn panes(win: &Win) -> Vec<PaneId> {
     hub.map_or_else(Vec::new, |hub| panes_in(&hub, win.window))
 }
 
-fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
+pub(super) fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     let grid = &hub.model.grid;
     let Some(shown) = grid.window(window) else {
         // A pane drawn alone, as a scene's is.
@@ -423,13 +425,25 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     true
 }
 
-/// Why Save or Find has nothing to act on in `window`.
+/// The 0-based line the caret is on, in the code pane the person types into.
+pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
+    let pane = panes(win).first().copied()?;
+    let edit = win.edits.get(&text_of(pane))?;
+    let before = edit.text.get(..edit.focus)?;
+    Some((pane, before.matches('\n').count()))
+}
+
+/// Why Save, Find or the asking who wrote the caret's line has nothing to act on in `window`.
 pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
     let pane = panes_in(hub, window).first().copied();
     let file = pane.filter(|pane| shown_path(&hub.model, *pane).is_some());
     let Some(pane) = file else {
         return Some("No file is open");
     };
+    if command == super::past::WHO {
+        let typed = held(hub, pane).is_some_and(|on| on.window == window);
+        return (!typed).then_some("Put the caret in a line first");
+    }
     let unsaved = draft_of(hub, pane).is_some_and(Draft::dirty);
     (command == SAVE && !unsaved).then_some("Nothing here is unsaved")
 }

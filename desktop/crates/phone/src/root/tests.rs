@@ -218,13 +218,18 @@ impl Phone {
         place(&self.runtime, end)
     }
 
-    /// Draws until the composer is back above the bar: the card takes its room from the
-    /// conversation over the frames after it arrives, as on the Mac.
+    /// Draws until the composer is back above the bar and an ask's card stands still: the card takes
+    /// its room over the frames after it arrives, and a press while it moved landed beside the button.
     fn settle(&mut self) -> Check {
+        let (mut last, mut still) = (None, 0);
         for _ in 0..240 {
             let [_, y, _, h] = self.rect(".composer")?;
-            let [_, bar, _, _] = self.rect("narrow.bar")?;
-            if y + h <= bar + 0.5 {
+            // With the keyboard up there is no bar to stand above.
+            let bar = self.rect("narrow.bar").map_or(f32::MAX, |[_, y, ..]| y);
+            let at = Some((y, self.rect(&format!(".{}", ALLOW.0)).ok()));
+            still = if at == last { still + 1 } else { 0 };
+            last = at;
+            if y + h <= bar + 0.5 && still >= 10 {
                 return Ok(());
             }
             self.frame();

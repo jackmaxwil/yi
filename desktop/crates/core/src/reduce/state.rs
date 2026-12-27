@@ -12,6 +12,7 @@ use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::drafts::{DraftId, Drafts};
 use crate::reduce::jobs::watch::{Watch, Watched};
+use crate::reduce::past::{Pasts, WHY};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
 use crate::reduce::searches::Searches;
@@ -81,6 +82,8 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    /// Files' timelines that show.
+    pub pasts: Pasts,
     pub searches: Searches,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
@@ -223,6 +226,10 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// An edited file's timeline: `_yi/history`.
+    Past(DraftId),
+    /// Who wrote a line of it: `_yi/why`.
+    Wrote(DraftId),
     /// A page of a session's search: `_yi/search`, by the number its answer is read by.
     Search {
         thread: ThreadId,
@@ -281,6 +288,10 @@ impl Asked {
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let text = |at: &str| params.pointer(at).and_then(Value::as_str);
         let thread = text("/sessionId").map(ThreadId::new);
+        let file = |thread| DraftId {
+            thread,
+            path: text("/path").unwrap_or_default().to_owned(),
+        };
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
@@ -292,10 +303,9 @@ impl Asked {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
-            (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(DraftId {
-                thread,
-                path: text("/path").unwrap_or_default().to_owned(),
-            }),
+            (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(file(thread)),
+            (yi_types::history::HISTORY_METHOD, Some(thread)) => Self::Past(file(thread)),
+            (WHY, Some(thread)) => Self::Wrote(file(thread)),
             (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
             (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
             (request::NEW, _) => Self::New {
@@ -396,6 +406,8 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Past(_)
+            | Asked::Wrote(_)
             | Asked::Search { .. }
             | Asked::Edits(_)
             | Asked::Handoff

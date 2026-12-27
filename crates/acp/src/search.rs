@@ -4,10 +4,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use serde_json::Value;
-use yi_types::edits::{EditsParams, EditsResult};
+use yi_runtime::draft::edits::answer_saving;
+use yi_runtime::timeline::record_saves;
+use yi_types::edits::EditsParams;
 use yi_types::search::{SearchParams, SearchResult};
 
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
@@ -42,6 +44,14 @@ static CHANGING: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn changing() -> bool {
     CHANGING.load(Ordering::Relaxed) > 0
+}
+
+/// Held by each change whose saves are being recorded after its answer went out.
+static RECORDING: RwLock<()> = RwLock::new(());
+
+/// Waits for the saves of every change answered so far to be on their files' timelines.
+pub(crate) fn recorded() {
+    drop(RECORDING.write().unwrap_or_else(PoisonError::into_inner));
 }
 
 type Refused = (i64, String);
@@ -99,8 +109,10 @@ impl AcpState {
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, Refused>> {
-        let root = match self.folder_of(params) {
-            Ok(root) => root,
+        let found = (self.folder_of(params))
+            .and_then(|root| Ok((root, self.session(params)?.0.session.store())));
+        let (root, store) = match found {
+            Ok(found) => found,
             Err(refused) => return Some(Err(refused)),
         };
         let asked: EditsParams = match serde_json::from_value(params.clone()) {
@@ -110,16 +122,28 @@ impl AcpState {
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         CHANGING.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
+            let (told, id) = (Arc::clone(&sink), request.clone());
             let done = tokio::task::spawn_blocking(move || {
-                yi_runtime::draft::edits::answer(&home, &root, &asked.files, &asked.ask)
+                let (files, ask) = (&asked.files, &asked.ask);
+                let done = answer_saving(&home, &root, files, ask, &mut |_| ());
+                // Invariant: held before the answer goes, so a timeline asked for after it waits.
+                let _recording = RECORDING.read().unwrap_or_else(PoisonError::into_inner);
+                let (result, saves) = match done {
+                    Ok(done) => done,
+                    Err(why) => return crate::respond(&told, id, Err((INVALID_PARAMS, why))),
+                };
+                let result = serde_json::to_value(result).unwrap_or(Value::Null);
+                // The answer carries the undo, so it waits for no record.
+                crate::respond(&told, id, Ok(result));
+                if let Some(store) = &store {
+                    record_saves(&home, &root, store, &saves);
+                }
             })
             .await;
-            let answer: Result<EditsResult, Refused> = match done {
-                Ok(done) => done.map_err(|why| (INVALID_PARAMS, why)),
-                Err(error) => Err((INTERNAL_ERROR, format!("the edits task failed: {error}"))),
-            };
-            let answer = answer.map(|result| serde_json::to_value(result).unwrap_or(Value::Null));
-            crate::respond(&sink, request, answer);
+            if let Err(error) = done {
+                let why = format!("the edits task failed: {error}");
+                crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
+            }
             CHANGING.fetch_sub(1, Ordering::Relaxed);
         });
         None

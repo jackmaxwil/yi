@@ -34,6 +34,8 @@ pub enum Hit {
     EditorTab(PaneId, usize),
     /// A scope chip or file row in a review pane's pinned header.
     Review(PaneId, crate::panes::ReviewPick),
+    /// A change listed in an open timeline.
+    Past(PaneId, usize),
     EditorClose(PaneId, usize),
     /// A search pane's field, switch, tick or line.
     Finder(PaneId, crate::search_view::Spot),

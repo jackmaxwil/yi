@@ -367,6 +367,7 @@ mod tests {
             initialized: true,
             cwd: root.clone(),
             home: root.join("home"),
+            sessions_dir: root.join("sessions"),
             prompt_serial: 0,
         };
         away().insert("wake-reload".to_owned(), Away::Evicted);

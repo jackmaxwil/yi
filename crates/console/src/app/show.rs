@@ -168,7 +168,15 @@ impl App {
                 let Some(path) = path.to_str() else {
                     return refused("The file's name is not valid UTF-8.");
                 };
-                if let Err(error) = self.show_file(path, params.cwd.clone(), line, !front) {
+                if let Err(error) = self.show_file(
+                    path,
+                    params.cwd.clone(),
+                    line,
+                    super::editor::Show {
+                        quiet: !front,
+                        gone: false,
+                    },
+                ) {
                     return refused(&error);
                 }
                 let name = path.rsplit('/').next().unwrap_or(path);

@@ -12,6 +12,7 @@ use yd_core::ids::{Millis, WindowId};
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::stand_in::Host;
+use yd_core::reduce::past::stand_in;
 use yd_core::reduce::state::Link;
 use yd_core::row::Rows;
 use yd_ui::grid_view::view::alone;
@@ -25,6 +26,8 @@ use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of, undo, why};
 use crate::dice::Dice;
 use crate::test_support::{press, tap};
+
+mod past;
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -97,7 +100,9 @@ impl Desk {
             }
             if !asked.is_empty() {
                 let hub = self.rt.state.hub.clone();
-                self.host.answer(&mut hub.try_borrow_mut()?.model, asked);
+                let model = &mut hub.try_borrow_mut()?.model;
+                let asked = stand_in::answers(model, asked);
+                self.host.answer(model, asked);
             }
         }
         Ok(())

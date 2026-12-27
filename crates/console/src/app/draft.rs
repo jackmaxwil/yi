@@ -38,7 +38,7 @@ struct Leaving {
 }
 
 impl App {
-    fn editors(&mut self) -> impl Iterator<Item = &mut Editor> {
+    pub(super) fn editors(&mut self) -> impl Iterator<Item = &mut Editor> {
         let open = self.state.panes.values_mut();
         open.filter_map(|pane| match &mut pane.content {
             PaneContent::Editor(tabs) => Some(tabs.files_mut()),
@@ -48,7 +48,7 @@ impl App {
         .chain(self.drafts.closing.iter_mut())
     }
 
-    fn draft_editor(&mut self, id: u64) -> Option<&mut Editor> {
+    pub(super) fn draft_editor(&mut self, id: u64) -> Option<&mut Editor> {
         self.editors().find(|editor| editor.draft.id == id)
     }
 
@@ -143,7 +143,12 @@ impl App {
     pub(super) fn lose_drafts(&mut self) {
         self.searches().for_each(|pane| pane.finder.lost());
         let now = Instant::now();
-        self.editors().for_each(|editor| editor.draft.lost(now));
+        for editor in self.editors() {
+            editor.draft.lost(now);
+            if let Some(pane) = &mut editor.past {
+                pane.past.lost();
+            }
+        }
     }
 
     pub(super) fn lose_draft(&mut self, id: u64) {
@@ -204,6 +209,7 @@ impl App {
             .filter(|editor| editor.draft.session.as_ref() == Some(session))
             .filter(|editor| editor.draft.place.as_ref() == place)
             .for_each(|editor| editor.draft.told(notice, now));
+        self.past_moved(session, notice);
     }
 
     /// The person changed files another way here: in one that is open it is an edit of theirs.
@@ -237,6 +243,7 @@ impl App {
             });
         }
         self.send_drafts(outbound, now);
+        self.pump_pasts(outbound, now);
         let mut moved = false;
         for editor in self.editors() {
             let aside = editor.draft.aside(now);

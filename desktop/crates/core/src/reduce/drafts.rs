@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
-pub use yi_types::draft::{Clash, Splice, changed_lines};
+pub use yi_types::draft::{Clash, GONE, Splice, changed_lines};
 use yi_types::edits::FileEdits;
 use yi_types::event::AgentEvent;
 pub use yi_types::steps::{Step, Swap, carry, follow, row_after};
@@ -79,7 +79,7 @@ pub struct Draft {
     pub text: String,
     /// Moves with every change of the text: an editor that has not made it takes it then.
     pub stamp: u64,
-    /// That change was the person's own answer to a clash, which undo takes back.
+    /// That change was the person's own, made another way than by typing, which undo takes back.
     pub own: bool,
     /// When the server last said it holds what was typed.
     pub kept: Option<Millis>,
@@ -197,6 +197,31 @@ impl Drafts {
         self.files.iter().filter(|(_, draft)| draft.owes())
     }
 
+    /// Makes an older text of a file its words, as if they were typed: saved by nobody yet. A
+    /// file that is gone is typed back; why not, for one that only shows.
+    pub(crate) fn put_back(&mut self, id: &DraftId, text: String) -> Result<(), String> {
+        let draft = self.files.get_mut(id).ok_or("The file is not open")?;
+        if draft.buffer.bring_back() {
+            draft.text.clear();
+        }
+        if draft.writable() {
+            draft.typed(text);
+            draft.own = true;
+            return Ok(());
+        }
+        let why = draft.read_only().unwrap_or("it has not opened yet");
+        Err(format!("This file only shows here: {why}"))
+    }
+
+    /// A file whose timeline shows is no passing look: its next change must be heard of.
+    pub(crate) fn watch(&mut self, id: &DraftId) {
+        if let Some(draft) = self.files.get_mut(id).filter(|draft| draft.peeks) {
+            draft.peeks = false;
+            draft.buffer.look();
+            draft.when = When::Now;
+        }
+    }
+
     /// The person changed files of `thread` another way in this app, and `undo` puts them back.
     pub(crate) fn mine(&mut self, thread: &ThreadId, undo: &[FileEdits]) {
         for (id, draft) in &mut self.files {
@@ -247,7 +272,11 @@ impl Wire {
         let draft = self.drafts.open(&id);
         draft.by_yi &= !matches!(act, DraftAct::Keep | DraftAct::Take);
         match act {
-            DraftAct::Type(text) => return draft.typed(text),
+            DraftAct::Type(text) => {
+                draft.typed(text);
+                // Said of a line that may stand elsewhere now.
+                return self.pasts.forget(&id);
+            }
             DraftAct::Open if std::mem::take(&mut draft.peeks) => draft.buffer.look(),
             DraftAct::Open => {}
             DraftAct::Peek => draft.peeks |= fresh,
@@ -263,12 +292,14 @@ impl Wire {
     pub fn drafts_due(&self, now: Millis) -> Option<Millis> {
         let up = matches!(self.link, Link::Up { .. });
         let waits = self.drafts.files.values().filter(|_| up);
+        let pasts = self.pasts.due().filter(|_| up);
+        let pasts = pasts.map(|due| due.0.saturating_sub(now.0));
         let waits = waits.filter_map(|draft| match draft.when {
             When::Idle => None,
             When::Typed | When::Now => Some(0),
             When::At(due) => Some(due.0.saturating_sub(now.0)),
         });
-        waits.min().map(Millis)
+        waits.chain(pasts).min().map(Millis)
     }
 
     /// Asks what each file has to ask, one at a time a file.
@@ -276,6 +307,7 @@ impl Wire {
         if !matches!(self.link, Link::Up { .. }) {
             return;
         }
+        self.send_pasts(now, out);
         let mut asks = Vec::new();
         for (id, draft) in &mut self.drafts.files {
             if !draft.due(now) {
@@ -362,10 +394,15 @@ impl Wire {
         at: Millis,
         out: &mut Vec<Request>,
     ) {
+        let mut moved = None;
         for (id, draft) in &mut self.drafts.files {
             if id.thread == *thread && draft.named == notice.path {
                 draft.buffer.told(notice);
+                moved = Some(id.clone());
             }
+        }
+        if let Some(id) = moved {
+            self.past_moved(&id, notice);
         }
         self.send_drafts(at, out);
     }
@@ -398,6 +435,7 @@ impl Wire {
                 draft.buffer.look();
             }
         }
+        self.look_pasts(thread, at, out);
         self.send_drafts(at, out);
     }
 }

@@ -10,6 +10,7 @@ pub mod daemon;
 mod draft;
 mod fork;
 mod forward;
+mod history;
 pub mod host;
 mod launch;
 pub use launch::{Admit, Admitted};
@@ -182,6 +183,7 @@ struct AcpState {
     initialized: bool,
     cwd: PathBuf,
     home: PathBuf,
+    sessions_dir: PathBuf,
     prompt_serial: u64,
 }
 
@@ -619,10 +621,6 @@ impl AcpState {
                     &asked.paths,
                 )))
             }
-            "_yi/why" => {
-                let (session, _) = found?;
-                Ok(crate::review::why(&session, &self.cwd, params))
-            }
             yi_types::acp::JOB_OUTPUT_METHOD => {
                 let (session, _) = found?;
                 let asked: yi_types::acp::AcpJobOutputParams = method::parse(params);
@@ -826,6 +824,7 @@ fn read_stdin(line_tx: tokio::sync::mpsc::UnboundedSender<attach::Incoming>, pen
 
 pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     let schedules_root = yi_runtime::schedule::schedules_root(&options.session_dir);
+    let sessions_dir = options.session_dir.clone();
     let repo = JsonlRepo::new(options.session_dir, options.cwd.display().to_string());
     let sink = stdout_sink();
     let pending: PendingAsks = Arc::new(Mutex::new(Some(HashMap::new())));
@@ -849,6 +848,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         build: options.build,
         admit: options.admit,
         home: options.home,
+        sessions_dir,
         launched: HashMap::new(),
         replay_to: None,
         sink: Arc::clone(&sink),
@@ -929,6 +929,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         yi_types::search::SEARCH_METHOD => state.search(id.clone(), &params),
                         yi_types::edits::EDITS_METHOD => state.edits(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
+                        yi_types::history::HISTORY_METHOD => state.history(id.clone(), &params),
+                        "_yi/why" => state.why(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),

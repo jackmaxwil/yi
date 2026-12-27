@@ -27,6 +27,7 @@ mod names;
 pub mod notify;
 pub mod palette;
 pub mod panes;
+mod past_view;
 pub mod placed;
 mod primes;
 pub mod pty;

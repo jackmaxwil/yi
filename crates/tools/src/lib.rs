@@ -10,6 +10,7 @@ pub mod hashline;
 pub mod ignore;
 mod ipython;
 pub mod jobs;
+mod objects;
 mod orient;
 pub mod plugin;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod poll;
 mod process;
 mod redact;
 pub mod reduce;
+mod renames;
 pub mod ripwire;
 pub mod sandbox;
 #[cfg(test)]
@@ -44,6 +46,7 @@ pub use grep::{GrepTool, line_matcher};
 pub use ipython::{CellCalls, CellSpill, IpythonTool, KernelBridge, KernelCellOutcome};
 pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
+pub use objects::{Object, repo_objects};
 pub use orient::{GATES, GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, host_command,
@@ -51,6 +54,7 @@ pub use process::{
 };
 pub use redact::{Redactor, SecretHit, find_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
+pub use renames::{Origin, RENAMES_RAW, Renames};
 pub use sandbox::{
     Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, kernel_cell_note,
     nested_sandbox_note, read_walk_row, refusal_rows, reseal, sandbox_refusal, set_wrapper,

@@ -106,6 +106,19 @@ impl Draft {
         self.why_not().is_none() && self.buffer.ready()
     }
 
+    /// Follows the saved text the buffer now has, so the next look compares with that.
+    fn refresh(&mut self) {
+        if self.saved != self.buffer.was() {
+            self.saved = self.buffer.was().to_owned();
+            self.saved_lines = self.saved.split('\n').map(str::to_owned).collect();
+        }
+        (self.seen, self.view_seen) = (None, None);
+    }
+
+    pub(crate) fn was(&self) -> &str {
+        self.buffer.was()
+    }
+
     pub(crate) fn marks(&self) -> &[Range<usize>] {
         &self.marks
     }
@@ -205,7 +218,7 @@ impl Editor {
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(row);
-        self.found = None;
+        (self.found, self.wrote, self.wrote_row) = (None, None, None);
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
         self.draft.due = Some(latest.min(at + PAUSE));
     }
@@ -234,12 +247,7 @@ impl Editor {
         let disk = |draft: &Draft| draft.clash().map(|clash| clash.disk.clone());
         let bar = disk(draft);
         let answered = draft.buffer.answered(result, &draft.now);
-        if draft.saved != draft.buffer.was() {
-            draft.saved = draft.buffer.was().to_owned();
-            draft.saved_lines = draft.saved.split('\n').map(str::to_owned).collect();
-        }
-        draft.seen = None;
-        draft.view_seen = None;
+        draft.refresh();
         draft.saving &= !answered.saved && answered.refused.is_none();
         draft.saving &= draft.buffer.clash().is_none();
         if let Some(why) = answered.refused {
@@ -352,6 +360,30 @@ impl Editor {
             (None, Some(_)) => return None,
         };
         Some(patch(&self.path, theirs, &self.text.lines().join("\n")))
+    }
+
+    /// An older text of the file goes into the editor as one more edit, saved by nobody yet; says
+    /// what came of it.
+    pub(crate) fn put_back(&mut self, text: &str, at: Instant) -> String {
+        let (lines, cap) = (text.split('\n').count(), crate::app::MAX_EDITOR_LINES);
+        if lines > cap {
+            return format!(
+                "that version is {lines} lines; one past {cap} lines is not edited here"
+            );
+        }
+        let back = self.draft.buffer.bring_back();
+        self.draft.refresh();
+        if !self.draft.typable() {
+            let why = self.draft.why_not().unwrap_or("it has not opened yet");
+            return format!("this file only shows here: {why}");
+        }
+        self.past = None;
+        if !back && self.text.lines().join("\n") == text {
+            return "the editor already holds that version".to_owned();
+        }
+        self.show(text, true);
+        self.touched(0, at);
+        "that version is in the editor, not saved yet · undo takes it back out".to_owned()
     }
 
     /// Puts `text` in place of what is shown: as one more edit when it is the person's `own`, else

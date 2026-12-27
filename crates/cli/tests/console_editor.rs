@@ -15,8 +15,10 @@ use yi_console::client::{self, ClientEvent, Outbound};
 use yi_console::model::{Editor, PaneContent};
 use yi_console::{ConsoleStep, input_event, parse_script};
 use yi_runtime::draft::{answer, changed};
+use yi_runtime::timeline::Timeline;
 use yi_tui::drive::Step;
 use yi_types::draft::{DraftAsk, DraftParams};
+use yi_types::history::HistoryParams;
 
 use crate::scratch::Scratch;
 
@@ -27,26 +29,30 @@ type TestResult = Result<(), Box<dyn Error>>;
 const FILE: &str = "limit.rs";
 const TEXT: &str = "fn limit() {\n    // 日本 naïve\n}\n";
 
-struct Desk {
-    app: App,
+pub(crate) struct Desk {
+    pub(crate) app: App,
     outbound: Outbound,
     socket: BufReader<UnixStream>,
     /// `_yi/draft` asks the host has not answered.
     asks: VecDeque<Value>,
-    held: bool,
+    pub(crate) held: bool,
     /// The searches and replaces a test answers itself; none is a server without them.
     found: Option<VecDeque<Value>>,
     /// An older server's answer to `_yi/draft`.
-    refusal: Option<&'static str>,
+    pub(crate) refusal: Option<&'static str>,
+    /// A server swapping the folder's worker, which turns `_yi/history` away for now.
+    pub(crate) busy: bool,
+    /// `_yi/history` and `_yi/why` asks, in the order they came.
+    pub(crate) looks: Vec<Value>,
     /// A session the server no longer knows.
     dead: Option<Value>,
     marks: u64,
-    dir: Rc<Scratch>,
+    pub(crate) dir: Rc<Scratch>,
 }
 
 impl Desk {
     /// A console joined to a server with one session, in the folder of [`FILE`].
-    fn new(text: impl AsRef<[u8]>) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(text: impl AsRef<[u8]>) -> Result<Self, Box<dyn Error>> {
         let dir = Scratch::new("yi-desk")?;
         dir.home()?;
         std::fs::create_dir_all(dir.join("repo"))?;
@@ -54,7 +60,7 @@ impl Desk {
         Self::join(Rc::new(dir), "one.sock")
     }
 
-    fn join(dir: Rc<Scratch>, socket: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn join(dir: Rc<Scratch>, socket: &str) -> Result<Self, Box<dyn Error>> {
         let path = dir.join(socket);
         let listener = UnixListener::bind(&path)?;
         let (events, received) = client::events();
@@ -76,6 +82,8 @@ impl Desk {
             held: false,
             found: None,
             refusal: None,
+            busy: false,
+            looks: Vec::new(),
             dead: None,
             marks: 0,
             dir,
@@ -88,19 +96,19 @@ impl Desk {
     }
 
     /// The console with [`FILE`] open and the host's word on it.
-    fn open(text: impl AsRef<[u8]>) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn open(text: impl AsRef<[u8]>) -> Result<Self, Box<dyn Error>> {
         let mut desk = Self::new(text)?;
         desk.show(FILE)?;
         desk.rest()?;
         Ok(desk)
     }
 
-    fn show(&mut self, name: &str) -> TestResult {
+    pub(crate) fn show(&mut self, name: &str) -> TestResult {
         let path = self.root().join(name);
         self.play(&format!("key alt-/\ntype e {}\nkey enter", path.display()))
     }
 
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         self.dir.join("repo")
     }
 
@@ -108,7 +116,7 @@ impl Desk {
         self.app.reduce_client(&self.outbound, event);
     }
 
-    fn play(&mut self, script: &str) -> TestResult {
+    pub(crate) fn play(&mut self, script: &str) -> TestResult {
         for step in parse_script(script)? {
             let events = match &step {
                 ConsoleStep::Tui(Step::Type(text)) => yi_tui::drive::typed_events(text),
@@ -122,7 +130,7 @@ impl Desk {
     }
 
     /// One tick, then every frame it sent; a marker of the test's own says where they end.
-    fn pump(&mut self) -> TestResult {
+    pub(crate) fn pump(&mut self) -> TestResult {
         self.app.tick(&self.outbound);
         self.marks += 1;
         let mark = json!({"mark": self.marks});
@@ -150,6 +158,12 @@ impl Desk {
                     self.asks.push_back(frame);
                     continue;
                 }
+                "_yi/history" | "_yi/why" => {
+                    self.looks.push(frame.clone());
+                    let reply = self.past(&frame);
+                    self.reply(&frame, reply);
+                    continue;
+                }
                 "initialize" => json!({"protocolVersion": 2,
                     "info": {"name": "yi", "version": "test"},
                     "capabilities": {"session": {"delete": {}}}, "authMethods": []}),
@@ -166,6 +180,35 @@ impl Desk {
         }
         while !self.held && self.answer_one()? {}
         Ok(())
+    }
+
+    /// What the host's own timeline of the folder answers.
+    fn past(&self, frame: &Value) -> Value {
+        let params = &frame["params"];
+        if let Some(why) = self.refusal {
+            return json!({"error": {"code": -32601, "message": why}});
+        }
+        if self.busy {
+            return json!({"error": {"code": -32000, "message": "the folder is restarting"}});
+        }
+        let (home, sessions) = (self.dir.join("home"), self.dir.join("sessions"));
+        let path = params["path"].as_str().unwrap_or_default();
+        let told = Timeline::new(&home, &sessions, &self.root(), path).and_then(|past| {
+            if frame["method"] == "_yi/why" {
+                let line = params["lines"][0].as_u64().unwrap_or_default();
+                let by = past.written()?;
+                let by = by.by(u32::try_from(line).unwrap_or_default())?;
+                let answer = json!({"line": line, "uncommitted": true, "by": by});
+                return Ok(json!({"path": path, "answers": [answer], "cap": 8, "unasked": []}));
+            }
+            let ask: HistoryParams =
+                serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+            Ok(json!(past.answer(ask.ask)?))
+        });
+        match told {
+            Ok(result) => json!({"result": result}),
+            Err(why) => json!({"error": {"code": -32602, "message": why}}),
+        }
     }
 
     fn reply(&mut self, ask: &Value, mut reply: Value) {
@@ -223,7 +266,7 @@ impl Desk {
         self.stir()
     }
 
-    fn stir(&mut self) -> TestResult {
+    pub(crate) fn stir(&mut self) -> TestResult {
         let root = self.root();
         let stands = answer(&self.dir.join("home"), &root, FILE, DraftAsk::Open)?;
         self.notice(json!(changed(&stands)));
@@ -231,7 +274,7 @@ impl Desk {
     }
 
     /// Runs past the pause after the last key until nothing more is asked.
-    fn rest(&mut self) -> TestResult {
+    pub(crate) fn rest(&mut self) -> TestResult {
         std::thread::sleep(Duration::from_millis(160));
         for _ in 0..8 {
             self.pump()?;
@@ -246,7 +289,7 @@ impl Desk {
         Ok(())
     }
 
-    fn file(&self) -> std::io::Result<String> {
+    pub(crate) fn file(&self) -> std::io::Result<String> {
         std::fs::read_to_string(self.root().join(FILE))
     }
 
@@ -257,11 +300,11 @@ impl Desk {
         }
     }
 
-    fn text(&self) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn text(&self) -> Result<String, Box<dyn Error>> {
         Ok(self.editor()?.text.lines().join("\n"))
     }
 
-    fn rows(&mut self) -> Result<Vec<String>, Box<dyn Error>> {
+    pub(crate) fn rows(&mut self) -> Result<Vec<String>, Box<dyn Error>> {
         let mut area = self.editor()?.room;
         (area.width, area.height) = (180, 30);
         let theme = self.app.theme;
@@ -277,7 +320,7 @@ impl Desk {
         Ok(self.rows()?.get(3).cloned().unwrap_or_default())
     }
 
-    fn says(&self) -> String {
+    pub(crate) fn says(&self) -> String {
         self.app.state.banner.clone().unwrap_or_default()
     }
 }
@@ -991,11 +1034,11 @@ fn the_foot_names_the_find_and_the_keys_that_work() -> TestResult {
     assert_eq!(foot[0], "find limit  2 of 3");
     assert_eq!(
         foot[1],
-        "ctrl+s save   ⌥/ / find   ctrl+z undo   ctrl+r redo"
+        "ctrl+s save   ⌥/ / find   ctrl+z undo   ctrl+r redo   ⌥h timeline   ⌥l who wrote it"
     );
     desk.app.cmd_hints = true;
     let rows = desk.rows()?;
-    let hints = "⌘S save   ⌘⇧L find   ⌘U undo   ⌘⇧U redo";
+    let hints = "⌘S save   ⌘⇧L find   ⌘U undo   ⌘⇧U redo   ⌥h timeline   ⌥l who wrote it";
     assert_eq!(rows.last().map(String::as_str), Some(hints));
     Ok(())
 }
@@ -1044,19 +1087,19 @@ fn a_key_in_the_largest_file_costs_less_than_a_frame() -> TestResult {
 
 /// Under `repo`, in a folder that can go with it.
 const DEEP: &str = "repo/src/limit.rs";
-const NEW: &str = "wait-frame 8000 no sessions for this root\nkey alt-n\n\
+pub(crate) const NEW: &str = "wait-frame 8000 no sessions for this root\nkey alt-n\n\
                    wait-frame 8000 ask below, or start with";
 const AGAIN: &str = "wait-frame 8000 !connecting…\nwait-frame 8000 !no sessions";
 
 /// The built console in a process of its own, drawing into `<name>` under `dir`.
-struct Drive {
+pub(crate) struct Drive {
     child: crate::reaped::Reaped,
     frames: PathBuf,
 }
 
 impl Drive {
     /// Opens [`DEEP`] over the whole screen, then plays `script`.
-    fn start(
+    pub(crate) fn start(
         dir: &Scratch,
         socket: &Path,
         name: &str,
@@ -1083,7 +1126,7 @@ impl Drive {
     }
 
     /// Waits until a frame has a row that holds `needle`, and returns that row.
-    fn row(&self, needle: &str) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn row(&self, needle: &str) -> Result<String, Box<dyn Error>> {
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(20) {
             let frames = crate::session_files::frame_entries(&self.frames).unwrap_or_default();
@@ -1098,14 +1141,16 @@ impl Drive {
         Err(format!("no row held {needle:?}").into())
     }
 
-    fn finish(mut self) -> TestResult {
+    pub(crate) fn finish(mut self) -> TestResult {
         let status = self.child.0.wait()?;
         assert!(status.success(), "the console exited {status}");
         Ok(())
     }
 }
 
-fn served(name: &str) -> Result<(Scratch, crate::reaped::Reaped, PathBuf), Box<dyn Error>> {
+pub(crate) fn served(
+    name: &str,
+) -> Result<(Scratch, crate::reaped::Reaped, PathBuf), Box<dyn Error>> {
     let dir = Scratch::new(name)?;
     dir.home()?;
     std::fs::create_dir_all(dir.join("repo/src"))?;

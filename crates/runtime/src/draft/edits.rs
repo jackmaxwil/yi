@@ -9,7 +9,7 @@ use yi_types::draft::{MAX_DRAFT, StoredDraft, draft_file, hash};
 use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsResult, FileEdits};
 use yi_types::search::SEARCH_TOTAL;
 
-use super::{Found, Slot, Written, drafts_dir, look, placed};
+use super::{Found, Saved, Slot, Written, drafts_dir, look, placed};
 
 /// Bytes of diffs one preview carries over all its files.
 pub const PREVIEW_BYTES: usize = 512 * 1024;
@@ -161,12 +161,12 @@ impl Planned {
 
     /// Writes the draft where one is kept, else the file. An app with the file open hears of it
     /// as of any change, from the watch on the files it has open.
-    fn make(&self, gate: &ReadGate) -> Result<(), (EditState, String)> {
+    fn make(&self, gate: &ReadGate, saved: &mut Option<Saved>) -> Result<(), (EditState, String)> {
         let failed = |why: String| (EditState::Failed, why);
         if self.unsaved {
             return self.slot.keep(&self.draft).map_err(failed);
         }
-        match self.slot.write(gate, &self.draft).map_err(failed)? {
+        match (self.slot.write(gate, &self.draft, saved)).map_err(failed)? {
             Written::Saved(_) => Ok(()),
             Written::Moved => {
                 let why = "it was written by something else at the same moment".to_owned();
@@ -216,6 +216,18 @@ pub fn answer_after(
     ask: &EditsAsk,
     held: &mut dyn FnMut(&Path),
 ) -> Result<EditsResult, String> {
+    answer_saving(home, root, files, ask, held).map(|(result, _)| result)
+}
+
+/// [`answer_after`] with each file it wrote, by its path. Invariant: they are handed back once the
+/// lock is let go, so what is done with them holds up no one's typing.
+pub fn answer_saving(
+    home: &Path,
+    root: &Path,
+    files: &[FileEdits],
+    ask: &EditsAsk,
+    held: &mut dyn FnMut(&Path),
+) -> Result<(EditsResult, Vec<(String, Saved)>), String> {
     if files.len() > EDITS_FILES {
         return Err(format!(
             "{} files in one set, and one takes {EDITS_FILES} (EDITS_FILES); send them in two",
@@ -260,7 +272,7 @@ pub fn answer_after(
     }
     let sound = plans.iter().all(|plan| matches!(plan, Plan::Ready(_)));
     let preview = *ask == EditsAsk::Preview;
-    let mut result = EditsResult::default();
+    let (mut result, mut saves) = (EditsResult::default(), Vec::new());
     let (mut going, mut room) = (sound, PREVIEW_BYTES);
     for (asked, plan) in files.iter().zip(plans) {
         let plan = match plan {
@@ -290,7 +302,10 @@ pub fn answer_after(
             continue;
         }
         held(&plan.slot.file);
-        match plan.make(&gate) {
+        let mut saved = None;
+        let made = plan.make(&gate, &mut saved);
+        saves.extend(saved.map(|saved| (plan.path.clone(), saved)));
+        match made {
             Ok(()) => {
                 let row = plan.row(EditState::Made, &plan.draft.text);
                 result.undo.push(FileEdits {
@@ -309,5 +324,5 @@ pub fn answer_after(
             }
         }
     }
-    Ok(result)
+    Ok((result, saves))
 }

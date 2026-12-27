@@ -10,6 +10,7 @@ use yi_types::acp_method::{
 };
 use yi_types::draft::{DraftParams, DraftResult};
 use yi_types::edits::{EditsParams, EditsResult};
+use yi_types::history::{HistoryParams, HistoryResult, HistoryRow};
 use yi_types::search::{SearchParams, SearchResult};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
@@ -90,6 +91,42 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
         asks = asks.saturating_add(1);
     }
     assert_eq!(asks, 7);
+    Ok(())
+}
+
+/// Dies with a `_yi/history` ask renamed, or a row losing a key a newer host sent: an app of one
+/// version lists the past a host of another recorded.
+#[test]
+fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    let recorded = ["history-v1.jsonl", "history-renamed-v1.jsonl"];
+    let recorded = recorded.map(|name| std::fs::read_to_string(dir.join(name)));
+    let recorded = recorded.into_iter().collect::<Result<String, _>>()?;
+    for line in recorded.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        if let Some(params) = frame.get("params") {
+            let typed: HistoryParams = serde_json::from_value(params.clone())?;
+            assert_eq!(&serde_json::to_value(typed)?, params);
+            asks = asks.saturating_add(1);
+        }
+        if let Some(rows) = frame["result"].get("rows").and_then(Value::as_array) {
+            for row in rows {
+                let mut newer = row.clone();
+                newer["kind"] = Value::from("teleport");
+                newer["zzNewer"] = serde_json::json!([1.5, null]);
+                assert_eq!(through::<HistoryRow>(row)?["kind"], row["kind"]);
+                let read: HistoryRow = serde_json::from_value(newer.clone())?;
+                assert_eq!(serde_json::to_value(read)?, newer);
+            }
+        }
+    }
+    let typed: [(&str, Through); 3] = [
+        ("history-v1.jsonl", through::<HistoryResult>),
+        ("history-renamed-v1.jsonl", through::<HistoryResult>),
+        ("why-v2.jsonl", through::<AcpWhyResult>),
+    ];
+    assert_eq!((asks, checked(&dir, typed.into_iter())?), (12, 13));
     Ok(())
 }
 
