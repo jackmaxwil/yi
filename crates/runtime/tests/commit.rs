@@ -543,7 +543,8 @@ fn a_stopped_hook_first_puts_the_unticked_work_back() -> TestResult {
 }
 
 /// Dies when a hook that was stopped, or that failed, took unticked work off the disk and nothing
-/// says so; or when the command the note names does not put every file of it back.
+/// says so; or when the command the note names does not put every file of it back, or puts back
+/// one that no hook touched.
 #[test]
 fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
     for stopped in [true, false] {
@@ -559,6 +560,7 @@ fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
         ];
         repo.put("a.txt", "a\nticked\n")?;
         repo.put("big.txt", &big)?;
+        repo.put("later.txt", "as it was\n")?;
         for (path, text) in &left {
             repo.put(path, text)?;
         }
@@ -576,15 +578,22 @@ fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
         let why = result.refused.ok_or("it was committed")?;
         assert_eq!(why.starts_with("Stopped."), stopped, "{why}");
         let note = result.note.ok_or("nothing was said")?;
-        let said = "Not ticked, but changed as the hooks ran: neu 日本.txt, p.txt, z.txt. [… 3 of 4 files named: KEPT_NAMED is 3; the command puts all of them back] `git -C ";
+        let said = "Not ticked, but changed as the hooks ran: neu 日本.txt, p.txt, z.txt. [… 3 of 4 files named: KEPT_NAMED is 3; the command is for all of them] `git -C ";
         assert!(note.starts_with(said), "{note}");
         let gone = "big.txt changed too: it is over 1048576 bytes (FILE_CAP), so no copy was kept.";
         assert!(note.ends_with(gone), "{note}");
+        // The words are pasted when they are read, and Yi or the person may have gone on by then.
+        repo.put("later.txt", "edited since é\n")?;
         remedy(&repo, &note, 0)?;
         for (path, text) in &left {
             let now = std::fs::read_to_string(repo.root.join(path))?;
             assert_eq!(&now, text, "{path}, stopped: {stopped}");
         }
+        let later = std::fs::read_to_string(repo.root.join("later.txt"))?;
+        assert_eq!(
+            later, "edited since é\n",
+            "the command took more than it names"
+        );
         assert_eq!(repo.git(&["diff", "--cached", "--name-only"])?, "");
     }
     Ok(())
