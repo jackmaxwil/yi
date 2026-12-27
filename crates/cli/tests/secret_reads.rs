@@ -259,7 +259,7 @@ fn twenty_agents_at_once_never_ask_two_at_a_time() -> TestResult {
     std::fs::remove_file(home.join("denied"))?;
     std::fs::remove_file(home.join(".yi/secrets.refused/db.pass"))?;
     for said in at_once(&home, 20)? {
-        assert!(said.contains("stdout: \"      18"), "{said}");
+        assert!(said.contains("18\\n\", stderr"), "{said}");
     }
     assert_eq!(calls(&home).len(), 21);
     assert!(!home.join("two").exists(), "two were asked at a time");
