@@ -387,6 +387,8 @@ fn a_commit_and_a_put_back_in_yi_are_the_persons() -> TestResult {
         assert_eq!(list.rows[0].by.as_deref(), Some("Ada"));
     }
 
+    // Git stamps to the second: put back within the commit's own, this text would be listed before it.
+    std::thread::sleep(Duration::from_secs(1));
     desk.put("1\n2\n3\n")?;
     chat.step("c2", "edit", json!({"path": FILE}))?;
     let shown = yi_runtime::commit::changes(&desk.home, &desk.root, &[], None).files;
