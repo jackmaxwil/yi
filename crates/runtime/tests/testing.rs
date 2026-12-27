@@ -1388,6 +1388,10 @@ fn a_file_that_failed_with_no_failed_test_says_why() -> TestResult {
 /// Dies with a runner that begins just as its host ends, and is then nobody's to stop.
 #[test]
 fn nothing_starts_once_the_host_ends() -> TestResult {
+    // The end is the whole process's, and no other test's run starts after it.
+    if crate::commit::alone("testing::nothing_starts_once_the_host_ends")? {
+        return Ok(());
+    }
     let mut desk = Desk::new(&["py"])?;
     yi_runtime::kill_running_jobs();
     desk.run(TestsOf::All)?;

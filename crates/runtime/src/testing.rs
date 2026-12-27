@@ -84,7 +84,11 @@ pub(crate) fn retire(owner: JobOwner) {
     let gone = locked(&BENCHES)
         .as_mut()
         .and_then(|benches| benches.remove(&owner));
-    if let Some(stop) = gone.and_then(|bench| locked(&bench.book).stop.clone()) {
+    let Some(bench) = gone else { return };
+    let mut book = locked(&bench.book);
+    // A press may be between its scan and its start.
+    book.over = true;
+    if let Some(stop) = &book.stop {
         stop.store(true, Ordering::SeqCst);
     }
 }
@@ -465,6 +469,9 @@ impl Bench {
         let dir = Folder::new()
             .map_err(|error| format!("the run's folder could not be made: {error}"))?;
         let mut book = locked(&self.book);
+        if book.over {
+            return Err("The chat was closed.".to_owned());
+        }
         if book.going() {
             return Err(GOING.to_owned());
         }

@@ -110,6 +110,8 @@ pub(super) struct Book {
     pub aside: bool,
     /// Tests that ran and were not asked for, by their file and name, and whether they failed.
     beside: BTreeMap<(String, String), bool>,
+    /// Its session is over, and nothing starts any more.
+    pub over: bool,
     /// Rows went away since the apps were told.
     pub dropped: bool,
 }
@@ -919,6 +921,7 @@ pub(super) fn resolve(root: &Path, units: &[Unit], beside: &str, named: &str) ->
 mod tests {
     use std::collections::BTreeSet;
     use std::os::unix::process::CommandExt as _;
+    use std::sync::Arc;
 
     use super::super::scan::{self, Known, Placed};
     use super::{Book, Folder, TestState};
@@ -942,6 +945,28 @@ mod tests {
         std::fs::remove_file(root.join(path))?;
         book.take(root, &read, Vec::new());
         assert!(!book.files.contains_key(path));
+        Ok(())
+    }
+
+    /// Dies with a press that comes as its chat closes started all the same, and nobody left to stop
+    /// it.
+    #[test]
+    fn nothing_starts_once_the_chat_is_closed() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Folder::new()?;
+        let root = dir.0.as_path();
+        std::fs::create_dir_all(root.join(".venv/bin"))?;
+        std::fs::write(root.join(".venv/bin/pytest"), "")?;
+        std::fs::write(
+            root.join("test_shop.py"),
+            "def test_total(): ...
+",
+        )?;
+        let owner = yi_tools::jobs::JobOwner::mint();
+        let bench = super::super::of(owner, root, Arc::new(|_| ()), Arc::new(|_| Ok(())));
+        super::super::retire(owner);
+        let press = yi_types::testing::TestsAsk::Run(yi_types::testing::TestsOf::All);
+        let refused = bench.ask(root, &press).err();
+        assert_eq!(refused.as_deref(), Some("The chat was closed."));
         Ok(())
     }
 

@@ -2013,7 +2013,7 @@ fn a_folder_git_cannot_read_says_why_in_gits_words() -> TestResult {
 /// Runs `test` once more, in a process with no other test in it; false in that process. What Yi
 /// seals is the whole process's, so another test's git put this folder's settings back, and told of
 /// it, before the look that was to find them changed.
-fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
     if std::env::var(AGAIN).is_ok_and(|asked| asked == "alone") {
         return Ok(false);
     }
