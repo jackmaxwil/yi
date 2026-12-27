@@ -36,7 +36,6 @@ The notice, `result()` and `status()` all end in the same `next:` line. Make tha
 | the connection dropped, or the run just stopped | a follow-up: `'carry on'` is enough, it has read everything it had read |
 | you interrupted or cancelled it, or it sent you a `failure` | a follow-up holding your correction |
 | its replies kept reaching the output limit | a follow-up asking for the first part only |
-| its kernel died | a follow-up; its variables are gone, its transcript is not |
 | no credential, or a quota spent | the same follow-up once that route answers, or a new child on another model |
 | the provider refused the request itself | a new child: the same request is refused again |
 | its transcript could not be saved, or it ran on another machine | a new child: this one takes no follow-up |
