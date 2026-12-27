@@ -309,6 +309,38 @@ fn a_commit_made_as_its_branch_is_merged_is_not_in_it() -> TestResult {
     Ok(())
 }
 
+/// Dies when a merge writes over a file git ignores that came into the project folder after the
+/// folder was looked at, in the moment before git writes.
+#[test]
+fn an_ignored_file_made_as_a_merge_begins_is_not_written_over() -> TestResult {
+    let Some(here) = again("ignored") else {
+        let repo = Repo::of(
+            |at| put(at, ".gitignore", "*.env\n"),
+            |at| {
+                put(at, "ö.env", "the chat's")?;
+                git(at, &["add", "-f", "ö.env"]).map(drop)
+            },
+            |at| put(at, "n", "n"),
+        )?;
+        let first = format!(
+            "case \" $* \" in *\" merge --ff-only \"*) echo \"the person's\" > '{}/project/ö.env';; esac",
+            here(&repo)?.display()
+        );
+        let test = "two_yis::an_ignored_file_made_as_a_merge_begins_is_not_written_over";
+        let ran = again_with_git(test, &first, here(&repo)?, "ignored")?;
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success(), "{said}");
+        let theirs = std::fs::read_to_string(repo.project.join("ö.env"))?;
+        assert_eq!(theirs, "the person's\n");
+        return Ok(());
+    };
+    let asked = MergeParams::default();
+    let merged = yi_runtime::environment::merge(&here.join("home"), &here.join("lane"), &asked);
+    let said = merged.said.ok_or("nothing was said")?;
+    assert!(said.starts_with("yi/0f3e was not merged."), "{said}");
+    Ok(())
+}
+
 /// Dies when what a killed commit leaves locked has the next merge fail with git's own words, for
 /// want of somebody who looks at the changes first.
 #[test]
