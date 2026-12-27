@@ -132,8 +132,9 @@ async fn complete(
     if cold {
         session.seed_messages(Vec::new());
     }
-    session.set_turn_cap(1);
+    // Invariant: no cap on a full child, whose parent's next message may join this very run.
     if !full {
+        session.set_turn_cap(1);
         session.set_tools(Vec::new());
     }
     let mut repaired = session
@@ -146,8 +147,8 @@ async fn complete(
     }
     if !full {
         session.set_tools(tools);
+        session.restore_turn_cap(turn_cap);
     }
-    session.restore_turn_cap(turn_cap);
     if cold {
         let repair_messages = session.messages();
         session.seed_messages(messages.into_iter().chain(repair_messages).collect());
