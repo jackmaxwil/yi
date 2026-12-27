@@ -121,60 +121,73 @@ fn a_command_that_ignores_the_stop_is_killed_after_the_grace() -> Fallible {
 }
 
 /// Dies when a stopped command is waited for as long as a program that is none of its own holds
-/// its pipes: a daemon it left, or on macOS one that another thread started at the same instant.
+/// its pipes (a server it left, or on macOS one that another thread started at the same instant),
+/// or when that program then dies of the pipe it writes to.
 #[test]
-fn a_stop_ends_though_a_stranger_holds_the_pipes() -> Fallible {
+fn a_stop_neither_waits_for_nor_ends_a_stranger_on_its_pipes() -> Fallible {
     let dir = Scratch::new("yi-stop-stranger")?;
     let mut shell = command("/bin/sh");
-    shell.current_dir(&dir).arg("-c").arg(
-        "python3 -c 'import os\n\
+    // Five seconds of it, whatever becomes of this test.
+    let server = "for n in $(seq 25); do echo tick; echo $n >> ticks; sleep 0.2; done";
+    shell.current_dir(&dir).env("SERVER", server).arg("-c").arg(
+        "python3 -c 'import os, signal\n\
+         signal.signal(signal.SIGPIPE, signal.SIG_DFL)\n\
          if os.fork() == 0:\n    os.setpgrp()\n    \
-         if os.fork() == 0: os.execvp(\"sleep\", [\"sleep\", \"25\"])\n    os._exit(0)\n\
-         os.wait()'; echo said; : > ready; sleep 25",
+         if os.fork() == 0: os.execvp(\"sh\", [\"sh\", \"-c\", os.environ[\"SERVER\"]])\n    os._exit(0)\n\
+         os.wait()'; echo said; : > ready; sleep 5",
     );
     let ready = dir.join("ready");
     let cancelled: CancelFlag = Arc::new(move || ready.exists());
     let started = Instant::now();
     // More than a pipe holds, so the one that writes it is held up too.
     let capture = run_captured(shell, Some(vec![b' '; 200_000]), &cancelled, OUTPUT_CAP)?;
-    let elapsed = started.elapsed();
+    let stopped = started.elapsed();
     assert!(capture.cancelled);
-    assert_eq!(capture.stdout, "said\n");
-    assert!(
-        elapsed < Duration::from_secs(15),
-        "still waited on the pipes after {elapsed:?}"
-    );
+    assert!(capture.stdout.contains("said\n"), "{}", capture.stdout);
+    let ticks =
+        || std::fs::read_to_string(dir.join("ticks")).map_or(0, |text| text.lines().count());
+    let (then, asked) = (ticks(), Instant::now());
+    while ticks() < then + 2 {
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "stopped after {stopped:?}, and the stranger wrote {then} of 25 and no more"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 
-/// Dies with a program left that began after the tree was looked at, out of the group: a runner
-/// that is deaf to the stop starts its next tests all the same.
+/// Dies with a program left that a runner deaf to the stop began during it: in the command's group,
+/// or, as under `timeout`, in one of its own that outlives the shell that obeyed.
 #[test]
 fn what_a_deaf_runner_starts_during_the_stop_is_ended_too() -> Fallible {
-    let runner = "trap '' TERM; : > index.lock; while :; do
-        bash -c 'set -m; sleep 25 & echo $! >> late; wait' >/dev/null 2>&1 & sleep 0.05; done";
-    let (dir, capture) = cancelled_holder("late", runner)?;
-    assert!(capture.cancelled, "{}", capture.stderr);
-    let late = std::fs::read_to_string(dir.join("late"))?;
-    let left = || {
-        let runs = |pid: &&str| {
-            let mut ask = command("/bin/sh");
-            ask.args(["-c", "kill -0 $0 2>/dev/null", pid]);
-            ask.status().is_ok_and(|status| status.success())
+    // Incident: a loop with no end of its own outlived its test and filled the process table.
+    let runner = "trap '' TERM; : > index.lock; n=0; end=$(($(date +%s) + 4))
+        while [ $n -lt 60 ] && [ $(date +%s) -lt $end ]; do n=$((n + 1))
+        bash -c 'set -m; sleep 5 & echo $! >> late; wait' >/dev/null 2>&1 & sleep 0.05; done";
+    let regrouped = format!(
+        "cat > runner.sh <<'E'\n{runner}\nE\nbash -c 'set -m; sh runner.sh & wait' >/dev/null 2>&1"
+    );
+    // This one is over before the kill, and what it began has no parent to be found by then.
+    let over = regrouped
+        .replace("-lt 60", "-lt 15")
+        .replace("done\nE", "done; sleep 0.8\nE");
+    for (name, script) in [("deaf", runner), ("regrouped", &regrouped), ("over", &over)] {
+        let (dir, capture) = cancelled_holder(name, script)?;
+        assert!(capture.cancelled, "{}", capture.stderr);
+        assert_eq!(capture.kill_error, None, "{name}");
+        let late = std::fs::read_to_string(dir.join("late")).unwrap_or_default();
+        assert!(!late.is_empty(), "{name}: nothing was started");
+        let left = || {
+            let pids = late.lines().filter_map(|pid| pid.parse().ok());
+            let programs = pids.filter_map(yi_tools::Program::of);
+            programs.filter(yi_tools::Program::runs).count()
         };
-        late.lines().filter(runs).count()
-    };
-    assert!(!late.is_empty(), "nothing was started during the stop");
-    let asked = Instant::now();
-    while left() > 0 {
         // The system may take a moment to be done with one that was killed.
-        assert!(
-            asked.elapsed() < Duration::from_secs(10),
-            "{} of {} still run",
-            left(),
-            late.lines().count()
-        );
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(100));
+        let count = left();
+        let all = late.lines().count();
+        assert_eq!(count, 0, "{name}: {count} of {all} still run");
     }
     Ok(())
 }

@@ -524,16 +524,19 @@ fn stop_ends_every_process_of_the_run() -> TestResult {
     let mut desk = Desk::new(&["py"])?;
     let pids = desk.play.root.with_file_name("pids");
     // The shell that leaves the group is bash: dash refuses `set -m` without a terminal, mid-line.
+    // What it starts ends within a second of this test, should that be killed.
     // Its words are dropped: now and then it says `child setpgid`, which ends the half line.
     let script = format!(
-        r#"export PIDS='{}' DEEP='trap "" TERM; echo $$ >> "$PIDS"; exec sleep 600'
+        r#"export PIDS='{}' HOST={} DEEP='trap "" TERM; echo $$ >> "$PIDS"
+for n in $(seq 60); do kill -0 $HOST 2>/dev/null || exit; sleep 1; done'
 echo $$ >> "$PIDS"
 echo "tests/test_calc.py::test_adds PASSED [ 12%]"
 printf 'tests/test_calc.py::test_adds_wrong '
 sh -c "$DEEP" &
 bash -c 'set -m; sh -c "$DEEP" & wait' 2>/dev/null &
 wait"#,
-        pids.display()
+        pids.display(),
+        std::process::id()
     );
     desk.play
         .stand_in(&desk.play.root.join("py/.venv/bin/python"), &script)?;
