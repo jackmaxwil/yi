@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yi_types::debug::{AcpDebugChanged, DEBUG_CHANGED, DebugStatus, DebugView};
 
+use crate::acp_check::alive;
 use crate::daemon::spawn_daemon;
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
-use crate::serve_signals::alive;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -220,7 +220,7 @@ fn a_killed_server_leaves_no_debugger_and_no_program() -> TestResult {
         let [program, debugger, yi] = pids.split_whitespace().collect::<Vec<_>>()[..] else {
             return Err(format!("not three processes: {pids}").into());
         };
-        assert!(alive(program) && alive(debugger) && alive(yi));
+        assert!(alive(program)? && alive(debugger)? && alive(yi)?);
         if worker {
             assert_ne!(
                 yi,
@@ -235,7 +235,11 @@ fn a_killed_server_leaves_no_debugger_and_no_program() -> TestResult {
             daemon.0.kill()?;
             daemon.0.wait()?;
         }
-        wait("both gone", || !alive(program) && !alive(debugger))?;
+        wait("both gone", || {
+            [program, debugger]
+                .iter()
+                .all(|pid| matches!(alive(pid), Ok(false)))
+        })?;
     }
     Ok(())
 }

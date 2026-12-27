@@ -18,7 +18,7 @@ raise: crate runtime +3958
 raise: crate tools +206
 raise: crate types +958
 raise: comments +337
-raise: tests +3785
+raise: tests +3789
 cut: desktop/crates/core/src/feed.rs | pub const DEBUGGER: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[1]); | a phone asks the host for the debugger itself; it is no longer a copy of the Mac app's rows
 cut: desktop/crates/panes/src/debugger/desc.rs | fact(row, "Changed at", "changed_at"), | where a value last changed came from the same lldb stop, which is gone
 cut: desktop/crates/panes/src/debugger/pane.rs | row_command(desc::STOP_WHEN_CHANGES, "Stop When It Changes", VARIABLES), | only lldb could stop when a value changed, and every app drives every debugger alike
