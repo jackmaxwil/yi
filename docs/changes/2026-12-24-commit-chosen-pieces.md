@@ -8,7 +8,7 @@ raise: crate runtime +3245
 raise: crate tools +448
 raise: crate types +747
 raise: comments +388
-raise: tests +5443
+raise: tests +5445
 cut: none crates/console/src/app/diffs.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
