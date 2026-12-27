@@ -1,7 +1,7 @@
 ---
 issue: Closes #3256
-growth: +758 one rebuild path for an ended child, its new limits and its recut checkout; the service's private rebuild is deleted into it, and spawn shares its admission and record with it
-raise: tests +639, comments +55, crate runtime +758
+growth: +767 one rebuild path for an ended child, its new limits and its recut checkout; the service's private rebuild is deleted into it, and spawn shares its admission and record with it
+raise: tests +697, comments +57, crate runtime +767
 cut: none python/yi_runtime/src/rlm/__init__.py
 cut: none crates/runtime/src/lane/fork.rs
 ledger~: kernel + ipython + rlm() subagents | any of them with an answer `schema` checked once and repaired once | any of them with an answer `schema` checked once and repaired once, and every one continued by a follow-up however it ended
@@ -23,6 +23,7 @@ repository does not have yet is in it as uncommitted changes, and where that wor
 files carry git's conflict markers and the child is told which. Its earlier work is also kept
 whole on a ref, so a conflict in a binary file or a crash half way loses none of it. A child
 that switched branch or detached its head has its own branch moved to its work first. Where the two
-have parted, its checkout stays and the follow-up or merge is refused by name.
+parted, its checkout stays, and the follow-up, the merge or a plan's `done` is refused with the
+command that joins them.
 
 A message to a name no child has now also lists the children that ended and can be continued.
