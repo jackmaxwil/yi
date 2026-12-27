@@ -12,6 +12,11 @@ shares: #3141 it adds module lines in types, one field where the chat pane build
 shares: #3252 it adds its own module and scene names; this adds one line beside each and one paragraph on the tables
 shares: #3259 it adds its own module and scene names; this adds one line beside each and one paragraph on the tables
 cut: none crates/runtime/src/spec/tool.rs
+cut: desktop/crates/core/src/reduce/todos.rs | pub const LIST_ROWS: usize = 24; | it capped the side column's list of todos, which is gone: the column says the count
+cut: desktop/crates/panes/src/chat/pane/tests.rs | assert_eq!(side.len(), 4, "every item of the list is there: {side:?}"); | it pinned the side column's list of every todo
+cut: desktop/crates/panes/src/chat/pane/tests/plan.rs | fn the_panel_asks_the_question_with_buttons_that_reply() -> Check { | the panel over the composer asked a question the chat row also asked; the table's row asks it once
+cut: none desktop/crates/panes/src/chat/plan.rs
+cut: none desktop/crates/panes/src/chat/plan/rows.rs
 cut: desktop/crates/panes/src/chat/plan/panel.rs | pub fn folding( | the panel over the composer drew the whole list a second time; it is one line now, which a press opens to the table
 cut: desktop/crates/panes/src/chat/pane/environment.rs | fn mark(state: &TodoState) -> &'static str { | the side column listed every todo a third time; it says the mark and the count
 ---

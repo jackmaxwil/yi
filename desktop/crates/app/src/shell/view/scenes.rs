@@ -173,6 +173,21 @@ pub const SCENES: &[Scene] = &[
         setup: |hub| worked(hub, "chat/again"),
     },
     Scene {
+        name: "shell/narrow-spec-missing",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/spec-missing"),
+    },
+    Scene {
+        name: "shell/narrow-plan-needs-you",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/plan-needs-you"),
+    },
+    Scene {
+        name: "shell/narrow-plan-groups",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/plan-groups"),
+    },
+    Scene {
         name: "shell/narrow-menu",
         stage: Stage::View(phone_menu),
         setup: phone_lines_menu,
