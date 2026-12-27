@@ -9,10 +9,10 @@ match_phrases: |
   ask: fake green test | test passes against broken code
   ask: disable gate and run | prove the gate
 near_miss: |
-  Decline the request politely.
+  Which tests are slow?
   Run every test in this crate.
   Make the error text red.
-  Is this theorem true for all integers?
+  Write a test for the parser.
 ---
 
 # Refuting a test before claiming it

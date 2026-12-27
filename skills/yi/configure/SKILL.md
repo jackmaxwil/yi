@@ -20,7 +20,7 @@ near_miss: |
   Redesign the settings page.
   Is the config file valid JSON?
   Configure the router in my house.
-  Explain how the loader parses a file.
+  Explain how the default is chosen.
 ---
 
 # configure

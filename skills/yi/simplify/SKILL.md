@@ -15,7 +15,7 @@ match_phrases: |
   ask: delete unused code | remove duplication | code bloat | overcomplicated
   ask: too much code | trim the change
 near_miss: |
-  Explain this in simple terms.
+  Explain this code to me.
   Reduce the font size in the header.
   Is there a simple way to get to the airport?
   Make the logo smaller.

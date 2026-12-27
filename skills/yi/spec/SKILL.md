@@ -10,15 +10,16 @@ description: >
 covers: tool:spec
 match_phrases: |
   ask: spec the requirements | write the spec | write a spec check | spec tool
-  ask: freeze the spec | run the spec | spec is red | spec is stale
-  ask: spec failing | tap check | numbered requirements
-  ask: check every requirement | meet all requirements | acceptance check
-  ask: requirements to checks | hold to requirements | update the spec
+  ask: freeze the spec | spec is red | spec is stale | spec failing
+  ask: tap check | numbered requirements | check every requirement
+  ask: meet all requirements | acceptance check | requirements to checks
+  ask: hold to requirements | update the frozen spec | yi spec
 near_miss: |
   No spec, just answer me.
   What are the specs of this Mac?
-  Can you be more specific about the error?
+  Is there a check box on this form?
   Read the HTTP spec and explain caching.
+  Update the OpenAPI spec.
 ---
 
 # spec

@@ -17,6 +17,7 @@ near_miss: |
   Ask me questions before you start.
   Grade this essay from one to ten.
   Which tests are hidden behind the flag in CI?
+  One watch costs 200 dollars.
 ---
 
 # Finishing alone

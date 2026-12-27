@@ -10,16 +10,15 @@ description: >
   its own.
 covers: tool:annotate
 match_phrases: |
-  ask: pin this result | pin the result | pin tool result
-  ask: keep this in context | keep result in context | discard this result
-  ask: discard old results | drop old output | drop old reads
-  ask: free up context | context filling up | context is full
-  ask: reclaimed placeholder | get reclaimed result back
+  ask: pin this result | pin tool result | keep this in context
+  ask: keep result in context | discard this result | discard old results
+  ask: drop old output | drop old reads | free up context | context filling up
+  ask: context is full | reclaimed placeholder | get reclaimed result back
   ask: result was reclaimed | trim your context | record a finding
   ask: clean up context
 near_miss: |
   Pin that key to the third picker.
-  Annotate this chart with the peak value.
+  Add the context the reader needs to this chart.
   What is the model's context window size?
   Drop the old column from the table.
 ---

@@ -7,16 +7,16 @@ description: >
   committing to it. Do NOT use to build the feature itself, or when reading
   the code would answer the question.
 match_phrases: |
-  ask: throwaway version | proof of concept | mock this up | a few versions of
-  ask: try it out first | sketch the ui | prototype | static mock
-  ask: make a mock | show me a mock | mockup | show multiple options
-  ask: show me options | show options side by side | try a few looks
+  ask: throwaway version | proof of concept | mock this up | sketch the ui
+  ask: prototype | static mock | make a mock | show me a mock | mockup
+  ask: show multiple options | show options side by side | try a few looks
   ask: try some variations | throwaway code | spike it out first
-  ask: quick experiment | does this library hold up
+  ask: quick experiment | does this library hold up | try the idea first
+  ask: show a few options
 near_miss: |
-  Stub the HTTP client in the unit test.
-  Ship the picker branch in a PR.
-  Fix the JavaScript inheritance bug.
+  Mock the HTTP client in the unit test.
+  Show me the parse options struct.
+  Is there a quick way to the station?
   What are my options for lunch?
 ---
 

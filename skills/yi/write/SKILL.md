@@ -12,9 +12,8 @@ match_phrases: |
   ask: create a new file | create the file | write new file
   ask: write the whole file | rewrite whole file | rewrite entire file
   ask: replace the file | replace whole file | overwrite file
-  ask: write was refused | write refused | write tool failed
-  ask: file already exists | save to new file | write landed wrong
-  ask: line too wide to edit
+  ask: write was refused | write tool failed | file already exists
+  ask: save to new file | write landed wrong | line too wide to edit
 near_miss: |
   Write a haiku about the forge.
   Change one line in the config loader.

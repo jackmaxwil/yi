@@ -8,9 +8,9 @@ description: >
   Do NOT use to get past a refusal; a refusal is evidence, not an obstacle.
 match_phrases: |
   ask: work around blocker | what is blocking progress | figure out blocker
-  ask: todo is blocked | unblock yourself | clear blockers
-  ask: clear all blockers | get unstuck | you got stuck | tool refused
-  ask: keeps refusing | permission denied everywhere | red check not mine
+  ask: todo is blocked | unblock yourself | clear all blockers | get unstuck
+  ask: you got stuck | tool refused | keeps refusing
+  ask: permission denied everywhere | red check not mine
   ask: check you did not break | same error again | need my input
 near_miss: |
   Block this user on the site.

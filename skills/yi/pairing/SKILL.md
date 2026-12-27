@@ -5,8 +5,8 @@ description: >
   through the relay: `yi daemon pair` on the host, the phone's Camera or `yi host pair` on the
   laptop. No SSH and no Tailscale needed.
 match_phrases: |
-  ask: pair my phone | pair phone | pair iphone | pair laptop | pair device
-  ask: pairing code | scan qr code | qr code to connect | connect my phone
+  ask: pair my phone | pair iphone | pair laptop | pair device | pairing code
+  ask: scan qr code | qr code to connect | connect my phone
   ask: connect iphone to yi | daemon pair | host pair
   ask: reach daemon through relay | use yi from phone | phone not connecting
   ask: add my phone | relay not reachable | unpair phone

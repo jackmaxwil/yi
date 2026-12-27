@@ -9,7 +9,7 @@ match_phrases: |
   ask: configure mcp
 near_miss: |
   Start the web server on port 8080.
-  What does the acronym mean in this email?
+  What are the settings for this printer?
   Restart the game server.
   Which tools do you have available?
 ---

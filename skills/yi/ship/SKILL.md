@@ -9,13 +9,13 @@ description: >
 match_phrases: |
   ask: git push | gh pr | glab mr | commit and push | ship it
   ask: open a pull request | create a pull request | ci is failing | ci is red
-  ask: checks are failing | review comments | ship this | put up a pr
-  ask: pipeline failed | commit and pr | open pr | create pr | ship pr
-  ask: fix and pr | land the pr | push the branch | fix failing ci
-  ask: get pr green | merge
+  ask: checks are failing | review comments | put up a pr | pipeline failed
+  ask: commit and pr | open pr | ship pr | fix and pr | land the pr
+  ask: push the branch | fix failing ci | get pr green | merge it | merge this
+  ask: commit this
 near_miss: |
-  What is CI and why do teams use it?
-  The postal address field is too narrow on the form.
+  What is a merge conflict?
+  Does this comment need a reply?
   Show me the git log for this file.
   Do not commit anything yet, just show me the diff.
 ---

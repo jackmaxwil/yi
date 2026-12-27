@@ -10,16 +10,17 @@ description: >
 within: scripts/guardrails/check_guardrails.sh
 match_phrases: |
   ask: cargo nextest | cargo test | cargo clippy | PermissionDenied
-  ask: run just check | run the gate | run gate | run the tests
-  ask: run test suite | run cargo test | nextest filter | run clippy
-  ask: gate is red | gate failing | tests pass locally | fix failing test
-  ask: failing test | permissiondenied in test | run focused tests
-  ask: fix the tests
+  ask: run just check | run the gate | run the tests | run test suite
+  ask: run cargo test | nextest filter | run clippy | gate is red
+  ask: gate failing | tests pass locally | fix failing test | failing test
+  ask: permissiondenied in test | run focused tests | fix the tests
+  ask: just check fails
 near_miss: |
   Which gate does my flight leave from?
   Just check the spelling of this sentence.
   Test the picker by hand in a window.
   What is a unit test?
+  Run a security check on this address.
 ---
 
 # gate

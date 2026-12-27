@@ -10,7 +10,7 @@ match_phrases: |
   ask: hover state design | make the panels distinct
 near_miss: |
   Design a database schema.
-  Hire a designer for the logo.
+  Which language is this written in?
   Turn the light off in the hall.
   Which design pattern is this class?
 ---

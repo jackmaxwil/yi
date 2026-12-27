@@ -4,7 +4,7 @@ description: >
   Join a daemon on another machine: `yi --on HOST` runs the console over `ssh HOST yi attach`.
   Use when the user wants their sessions to run on a remote host.
 match_phrases: |
-  ask: yi on host | yi --on host | run on remote host | run sessions on remote
+  ask: yi on host | run on remote host | run sessions on remote
   ask: join remote daemon | attach to remote | attach over ssh | yi attach
   ask: connect to remote yi | connect to daemon on | use yi on server
   ask: console over ssh | remote sessions | remote machine sessions

@@ -12,8 +12,8 @@ match_phrases: |
   ask: crash address | figure out what binary does | what does dll export
   ask: stripped binary | vendor library internals | crackme | so file symbols
 near_miss: |
-  Compile the project and open it.
-  Break this task into smaller parts.
+  Ship the binary to the server.
+  What code does the parser return?
   How large is the yi binary?
   Reverse the order of the list.
 ---

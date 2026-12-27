@@ -13,10 +13,10 @@ match_phrases: |
   ask: optimize against the check | get number down | get score up
   ask: tune until passes
 near_miss: |
-  Revise the plan after the critique.
-  What is a refinement type?
+  Write the output to a file.
+  Is there a benchmark for this model?
   Show me several layout options.
-  The oil refinery project needs a logo.
+  What was the score of the game?
 ---
 
 # Refine a deliverable

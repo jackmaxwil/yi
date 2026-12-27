@@ -10,7 +10,7 @@ match_phrases: |
   ask: trace the call path | find dead code | hotspots in code
   ask: find existing helper | does helper already exist | orient in the repo
 near_miss: |
-  Trip the wire on the alarm.
+  What breaks when the server is down?
   Draw a map of the office.
   Who called me yesterday?
   Show the path to the screenshots.

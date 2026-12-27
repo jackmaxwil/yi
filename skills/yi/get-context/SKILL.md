@@ -12,13 +12,14 @@ match_phrases: |
   ask: get context | use get_context | context packet | orientation packet
   ask: orient yourself | orient in repo | get oriented | learn the codebase
   ask: explore the codebase | explore the repo | understand this repo
-  ask: familiarize with codebase | unfamiliar code | new to this repo
-  ask: where do i start in repo | overview of the code | build context first
+  ask: familiarize with codebase | unfamiliar code | where do i start in repo
+  ask: overview of the code | build context first | never seen this repo
 near_miss: |
   How large is this model's context window?
   In the context of sales, what does churn mean?
   Get me the file you mentioned.
   Explore other name ideas.
+  Create a new repo for the demo.
 ---
 
 # get_context

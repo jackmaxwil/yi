@@ -20,7 +20,7 @@ near_miss: |
   Read the room before you answer.
   Did you read my last message?
   Is this easy to read for a customer?
-  Find where the picker is defined.
+  Which file defines the picker?
 ---
 
 # read

@@ -8,12 +8,12 @@ description: >
   under this skill to make a round pass.
 within: scripts/forge_pr.py
 match_phrases: |
-  ask: review the pr | review pr | review prs | review pull request
-  ask: check pr review | check the pr | fix pr findings | fix review findings
-  ask: review and fix | adversarially review pr | run reviews and fixes
-  ask: review open prs | review draft prs | sweep the prs | re-review
-  ask: another review round | intake prs | review every open pull request
-  ask: check my pull request | review our open prs
+  ask: review the pr | review pull request | check pr review | check the pr
+  ask: fix pr findings | fix review findings | review and fix
+  ask: adversarially review pr | run reviews and fixes | review draft prs
+  ask: sweep the prs | re-review | another review round | intake prs
+  ask: review every open pull request | check my pull request
+  ask: review our open prs
 near_miss: |
   Merge that PR once it is green.
   Open a PR for this change.
