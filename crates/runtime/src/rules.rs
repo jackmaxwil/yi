@@ -386,6 +386,7 @@ pub struct RuleEngine {
     repeats: Mutex<Option<BTreeMap<String, u32>>>,
     loader: std::sync::OnceLock<SkillLoader>,
     matcher: std::sync::OnceLock<Matcher>,
+    claimed: Mutex<BTreeSet<PathBuf>>,
 }
 
 fn matches(rule: &RuleDoc, haystack: &str) -> bool {
@@ -480,6 +481,7 @@ impl RuleEngine {
             repeats: Mutex::new(None),
             loader: std::sync::OnceLock::new(),
             matcher: std::sync::OnceLock::new(),
+            claimed: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -530,6 +532,12 @@ impl RuleEngine {
             rules.retain(|existing| existing.name != rule.name);
             rules.push(rule);
         }
+    }
+
+    pub fn claim(&self, key: &Path) -> bool {
+        self.claimed
+            .lock()
+            .is_ok_and(|mut set| set.insert(key.to_path_buf()))
     }
 
     pub fn set_deliver(&self, deliver: DeliverFn) {

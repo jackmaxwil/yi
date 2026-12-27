@@ -3819,7 +3819,8 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             }
             let request = request
                 .replace("01a22be3-5766-78a5-8871-d142132c58d9", &session_id)
-                .replace("01a22c29-b397-7ab4-b937-15b7181ba409", &session_id);
+                .replace("01a22c29-b397-7ab4-b937-15b7181ba409", &session_id)
+                .replace("01a2a940-0216-7233-b44e-f3b10b22f3f4", &session_id);
             client.send(&serde_json::from_str(&request)?)?;
             let id = recorded["id"].clone();
             let frames =
@@ -3830,7 +3831,7 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             refused = refused.saturating_add(1);
         }
     }
-    assert_eq!(refused, 23, "every recorded refusal");
+    assert_eq!(refused, 25, "every recorded refusal");
     client.finish()
 }
 
