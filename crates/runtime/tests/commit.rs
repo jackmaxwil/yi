@@ -2196,6 +2196,35 @@ fn a_chat_in_a_subfolder_is_told_the_list_covers_the_repository() -> TestResult 
     Ok(())
 }
 
+/// Dies when the hooks a commit runs are in a folder of the project that git ignores, as husky keeps
+/// them, and nothing says that a change to them is not shown; or when it is said of seen ones.
+#[test]
+fn hooks_in_an_ignored_folder_are_said_to_be_unseen() -> TestResult {
+    let repo = Repo::with("yi-commit-husky", &[("a.txt", "a\n")])?;
+    assert_eq!(repo.look().note, None);
+    repo.git(&["config", "core.hooksPath", ".hüsky/_"])?;
+    repo.put(".hüsky/_/pre-commit", "#!/bin/sh\ntouch ../ran\n")?;
+    let hook = repo.root.join(".hüsky/_/pre-commit");
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755))?;
+    let look = repo.look();
+    assert_eq!(
+        (look.note, look.files.len()),
+        (None, 1),
+        "it is in the list"
+    );
+    repo.put(".hüsky/_/.gitignore", "*\n")?;
+    repo.put("a.txt", "b\n")?;
+    let look = repo.look();
+    let why = "The hooks here are in .hüsky/_, which git ignores: a change to them is not in this list, and a commit or push runs them.";
+    assert_eq!((look.note.as_deref(), look.files.len()), (Some(why), 1));
+    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+    assert!(
+        repo.root.with_file_name("ran").exists(),
+        "the hook did not run"
+    );
+    Ok(())
+}
+
 /// Dies when a file that only became a program shows as changed with no word of what changed.
 #[test]
 fn a_changed_mode_is_said() -> TestResult {

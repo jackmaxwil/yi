@@ -3,16 +3,16 @@ issue: Closes #3204
 shares: #3272 it brings the terminal's missing features to both apps, and this brings commits to all three; each adds its own arm, screen and rows in the same lists
 shares: #3270 it reports Yi's own failures, and this adds commits a person makes; they meet in the lists of modules and in one path the session miner skips
 shares: #3141 it adds language help to a chat, and this adds commits, with Yi's own gits kept from what an agent may write; each adds its own arm in the same lists
-growth: +6971 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+growth: +6995 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: over-cap +1
 raise: crate acp +217
 raise: crate console +2090
 raise: crate permission +2
-raise: crate runtime +3459
-raise: crate tools +459
+raise: crate runtime +3488
+raise: crate tools +454
 raise: crate types +747
-raise: comments +413
-raise: tests +5734
+raise: comments +416
+raise: tests +5782
 cut: none crates/console/src/app/diffs.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
@@ -44,6 +44,7 @@ cut: none desktop/crates/panes/src/changes/pane/tests.rs
 cut: none desktop/tests/journeys/daily/run.py
 cut: crates/runtime/src/environment/merge.rs | let range = format!("{base}..{branch}"); | a merge takes the one commit it looked at, by its id, since one made meanwhile came in by the name of the branch and wrote over an ignored file
 cut: crates/runtime/src/environment/merge.rs | let held = (!asked.dry).then_some(held); | a look no longer takes the folder even for a moment, since that refused a commit pressed just then; it only reads what has it
+cut: crates/tools/tests/contain.rs | std::fs::write(&config, "the host's\n")?; | a config written while a git of the host's ran was taken for the host's own, and named a hook of the next commit; it is put back now
 decision: a person's commit is made by the host from the pieces they ticked, in an index of its own, with the repository's hooks and signing as if typed by hand, and only the committed paths are reset in the real index; it never forces a push, and a push to the main branch is asked for twice by its name | the owner, 2026-12-23, of the approved screens: "Approve, start building"; committing from each app's own git would be written three times, and could take what an agent or another terminal had staged | delete `_yi/changes`, `_yi/commit`, `_yi/push` and `runtime/src/commit.rs`, and commit from a terminal
 ledger+: console editor and viewers | a review opens on the folder's uncommitted work, where space ticks a piece, `e` writes the message, `d` has Yi draft it, `c` commits, `p` commits and pushes and `u` puts a piece back, with a running hook's words and its Stop on show (`commit_console::the_keys_alone_commit_a_ticked_piece_and_push_it`, T2)
 ledger+: desktop app | Changes opens on the folder's uncommitted work with a box on every file and piece, the message under it typed or drafted by Yi, Commit and Commit and push, a running hook's words and its Stop, and Put back by piece, asked first; a phone ticks the same rows and commits from a sheet that stays up on a refusal (`a_phone_commits_one_piece_of_two_past_a_hook_that_first_refuses`, `tests/journeys/daily/fixtures/commit.json`, T2)
@@ -66,8 +67,9 @@ markers in, or land on another branch than the one shown, is refused in words, a
 a bare address, with the git command that does it. A branch made from another one is pushed under
 its own name, which is shown before the press. A part that takes the place of other staged text
 says so, and so does a folder whose git settings Yi put back, for as long as the changed ones are
-kept. Settings changed in the same folder just before a press stop it, so that nobody else's hook
-runs, and the next press goes through; those changed in another person's folder leave it alone.
+kept. Settings changed in the same folder just before a press stop it, and the next press goes
+through; those changed in another person's folder leave it alone. A hook in a folder that git ignores
+runs like any other, and the list says that a change to it does not show.
 
 One commit, push, put back, replace or merge runs in a folder at a time, whichever app or Yi began
 it: the others wait a few seconds, saying what for, and one that still cannot run says what is there

@@ -123,6 +123,35 @@ impl Repo {
         })
     }
 
+    /// Says that the hooks a commit here runs are in a folder of this one that git ignores: a program
+    /// may have changed them, and no list shows it.
+    fn unseen_hooks(&self) -> Option<String> {
+        let hooks = ["config", "--type=path", "--get-all", "core.hooksPath"];
+        let hooks = asked(&self.top, &hooks)?;
+        // The last is the one Yi's own gits are given, so that they run none.
+        let hooks = self.top.join(hooks.lines().rev().nth(1)?);
+        let under = hooks.strip_prefix(&self.top).ok()?;
+        let ignored = [
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+        ];
+        let ignored = ignored
+            .map(OsStr::new)
+            .into_iter()
+            .chain([under.as_os_str()]);
+        let ignored = git(&self.top, None, &ignored.collect::<Vec<_>>(), None).ok()?;
+        (!ignored.is_empty()).then(|| {
+            format!(
+                "The hooks here are in {}, which git ignores: a change to them is not in this list, and a commit or push runs them.",
+                under.display()
+            )
+        })
+    }
+
     fn head(&self) -> Option<String> {
         asked(&self.top, &["rev-parse", "-q", "--verify", "HEAD"])
     }
@@ -831,7 +860,7 @@ fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesR
         let said = format!("This chat is in {under}; what shows here is the whole repository's.");
         result.note = both(Some(said), result.note);
     }
-    result.note = both(result.note, kept(repo));
+    result.note = both(result.note, both(kept(repo), repo.unseen_hooks()));
     if total > look.found.len() {
         result.cut = Some(format!(
             "[… {} of {total} changed files shown: MAX_FILES is {MAX_FILES}; `git status` in the folder lists the rest]",

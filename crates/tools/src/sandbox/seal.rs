@@ -379,21 +379,16 @@ pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
     Ok(changed)
 }
 
-/// After a host git that writes these itself. Invariant: what a contained process wrote in the moment
-/// since [`verify`] is blessed with it, a window one command long.
+/// After a host git of [`writes_sealed`]: takes in the names of admin dirs, all that one writes here.
+/// Incident: a config planted as one ran was sealed in too, and named a hook of the next commit.
 pub fn reseal() {
     if let Ok(mut held) = roots().lock() {
         for (path, root) in held.iter_mut() {
-            again(path, root);
+            if let Saved::Names(listed) = &mut root.saved {
+                *listed = names(path);
+            }
         }
     }
-}
-
-fn again(path: &Path, root: &mut Root) {
-    root.saved = match root.saved {
-        Saved::Names(_) => Saved::Names(names(path)),
-        _ => saved(path),
-    };
 }
 
 /// Notes what the host is about to make of the sealed `file`, whose text `change` turns into
