@@ -806,17 +806,27 @@ async fn a_file_staged_over_a_folder_leads_into_no_repository_in_it() -> TestRes
 fn a_signing_key_that_refuses_stops_the_commit() -> TestResult {
     let repo = Repo::with("yi-commit-sign", &[("a.txt", "a\n")])?;
     repo.put("a.txt", "a\n2\n")?;
-    let signer = repo.home.join("signer");
-    std::fs::write(&signer, "#!/bin/sh\necho 'no key today' >&2\nexit 1\n")?;
+    let (signer, asked) = (repo.home.join("signer"), repo.home.join("asked"));
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\necho 'no key today' >&2\nexit 1\n",
+        asked.display()
+    );
+    std::fs::write(&signer, script)?;
     std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755))?;
     repo.git(&["config", "gpg.program", signer.to_str().ok_or("path")?])?;
     repo.git(&["config", "gpg.format", "openpgp"])?;
     repo.git(&["config", "commit.gpgsign", "true"])?;
+    let head = repo.git(&["rev-parse", "HEAD"])?;
     let refused = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
-    assert!(
-        refused.sha.is_none() && refused.output.contains("no key today"),
-        "{refused:?}"
-    );
+    assert!(refused.sha.is_none(), "{refused:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"])?, head);
+    assert!(asked.exists(), "the signer was not asked: {refused:?}");
+    let said = |words: &str| refused.output.contains(words);
+    assert!(said("gpg failed to sign the data"), "{refused:?}");
+    // An older git keeps the signer's own words to itself.
+    let git = yi_runtime::lane::stage::git_version(&repo.git(&["--version"])?);
+    let git = git.ok_or("a git of no version")?;
+    assert!(git < (2, 41) || said("no key today"), "{refused:?}");
     Ok(())
 }
 
