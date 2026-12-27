@@ -105,6 +105,34 @@ fn the_external_editor_never_opens_over_a_secret() -> TestResult {
     Ok(())
 }
 
+/// Dies with what a press beside the chat adds to it typed into the secret that is asked for, and
+/// kept with it, or into the search of what was sent.
+#[test]
+fn words_added_to_the_prompt_go_nowhere_else() -> TestResult {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = app();
+    type_text(&mut app, &tx, "look:");
+    assert!(yi_tui::input::add_to_prompt(&mut app, "tests/é.rs::adds"));
+    assert_eq!(app.composer_text(), "look:\ntests/é.rs::adds");
+    press(&mut app, &tx, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert!(!yi_tui::input::add_to_prompt(&mut app, "in the search"));
+    let mut app = self::app();
+    open_secret(&mut app, &tx, "github.token");
+    assert!(!yi_tui::input::add_to_prompt(&mut app, "in the secret"));
+    type_text(&mut app, &tx, VALUE);
+    let _ = commands(&mut rx);
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    let mut kept = None;
+    while let Ok(command) = rx.try_recv() {
+        if let Command::KeepSecret { value, .. } = command {
+            kept = Some(value.0.clone());
+        }
+    }
+    assert_eq!(kept.as_deref(), Some(VALUE));
+    assert_eq!(app.composer_text(), "");
+    Ok(())
+}
+
 #[test]
 fn a_path_is_not_a_secret_name() -> TestResult {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
