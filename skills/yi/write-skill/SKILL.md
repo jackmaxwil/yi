@@ -82,8 +82,8 @@ replaced at each update, so never put one there.
 - **match_phrases** point Yi at the skill when the user's message holds one:
   rows of a label and phrases between bars. Write the two or three words that
   carry the request, in the words people type: `create a plan` also hears
-  "create a technical implementation plan" and "creating the plan". Word
-  endings, small words, a typo and up to two extra words do not matter; the
+  "create a technical implementation plan" and "creating the plan". Most
+  word endings, small words, a typo and up to two extra words do not matter; the
   order does, and so do `not`, `no` and `just`. A phrase with one meaningful
   word (`ship it`) needs its small word beside it, and one with punctuation
   (`error[E`) is searched as text. Part of a word never counts. Leave out
@@ -134,7 +134,7 @@ there. Putting its text in front of Yi unasked, which `skills.routing`
 
         yi debug skills --match "what has changed since 1.4?"
 
-        Relevant: yi://skills/release-notes (matched "what changed since")
+        Relevant: yi://skills/<name> (matched "what changed since")
 
    `silent` means no skill was pointed at. `--replay <file>` does it for a file
    of messages, one a line, and `yi debug skills` alone shows whether the skill

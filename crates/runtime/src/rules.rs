@@ -658,10 +658,7 @@ impl RuleEngine {
     }
 
     // Incident: `read` once bypassed FetchLog; `loaded` is the suppress beside the logged skill reads.
-    fn skill_already_loaded(&self, state: &FireState, rule: &RuleDoc) -> bool {
-        let Some(name) = skill_name(rule) else {
-            return false;
-        };
+    fn skill_already_loaded(&self, state: &FireState, name: &str) -> bool {
         if state.loaded.contains(name) {
             return true;
         }
@@ -747,7 +744,7 @@ impl RuleEngine {
             let n = state.bump(&evidence);
             let spent = n < rule.after.max(1) || !state.eligible(rule, &evidence);
             if (hit.is_some() && spent)
-                || self.skill_already_loaded(&state, rule)
+                || self.skill_already_loaded(&state, name)
                 || loader.is_some_and(|loader| yi_tools::walled(&loader.deny_read, &rule.path))
             {
                 continue;
@@ -773,7 +770,7 @@ impl RuleEngine {
         }
         for name in &asked {
             if skills().all(|rule| rule.name != *name)
-                && !state.loaded.contains(name)
+                && !self.skill_already_loaded(&state, name)
                 && let Some(body) = loader.and_then(|loader| loader.body(name, true))
             {
                 state.loaded.insert(name.clone());

@@ -18,6 +18,7 @@ near_miss: |
   What colour is the logo?
   Dark mode for my website, please.
   Add a dark theme to my website.
+  Write them to a csv file.
 ---
 
 # theme

@@ -67,29 +67,25 @@ fn content(words: &[String]) -> Vec<String> {
     kept.map(|word| stem(word)).collect()
 }
 
+/// Words another word hides in: without its ending "theme" is "them", which every request holds.
+const WHOLE: [&str; 6] = ["news", "note", "paste", "plane", "rune", "theme"];
+
 fn stem(word: &str) -> String {
-    if !word.is_ascii() || word.len() < 5 {
-        let one = word
-            .strip_suffix('s')
-            .filter(|one| word.is_ascii() && one.len() >= 2);
-        let one = one.filter(|one| !one.ends_with('s')).unwrap_or(word);
-        return (one
-            .strip_suffix('e')
-            .filter(|base| one.is_ascii() && base.len() > 2))
-        .unwrap_or(one)
-        .to_owned();
+    if !word.is_ascii() {
+        return word.to_owned();
     }
     let endings = [
-        ("ies", "y"),
-        ("ing", ""),
-        ("ied", "y"),
-        ("ed", ""),
-        ("es", "e"),
-        ("s", ""),
+        ("ies", "y", 3),
+        ("ing", "", 3),
+        ("ied", "y", 3),
+        ("ed", "", 3),
+        ("es", "e", 3),
+        ("s", "", 2),
     ];
-    let cut = (endings.iter()).find_map(|(ending, back)| {
+    let cut = (endings.iter()).find_map(|(ending, back, least)| {
         let base = word.strip_suffix(ending)?;
-        (base.len() >= 3 && !word.ends_with("ss")).then(|| format!("{base}{back}"))
+        let cuts = base.len() >= *least && !word.ends_with("ss") && !WHOLE.contains(&word);
+        cuts.then(|| format!("{base}{back}"))
     });
     let mut stem = cut.unwrap_or_else(|| word.to_owned());
     let mut tail = stem.chars().rev();
@@ -97,15 +93,15 @@ fn stem(word: &str) -> String {
     if stem.len() > 3 && last == before && !matches!(last, Some('s' | 'l' | 'e')) {
         stem.pop();
     }
-    if stem.len() > 3 && stem.ends_with('e') {
+    if stem.len() > 3 && stem.ends_with('e') && !WHOLE.contains(&stem.as_str()) {
         stem.pop();
     }
     stem
 }
 
-fn near(one: &str, other: &str) -> bool {
-    let (a, b) = (one.chars().count(), other.chars().count());
-    a.max(b) >= 5 && a.abs_diff(b) <= 1 && crate::memory::edit_distance(one, other) <= 1
+fn near(known: &str, typed: &str) -> bool {
+    let (a, b) = (known.chars().count(), typed.chars().count());
+    b >= 5 && a.abs_diff(b) <= 1 && crate::memory::edit_distance(known, typed) <= 1
 }
 
 fn form(text: &str) -> Option<Form> {
@@ -298,6 +294,7 @@ mod tests {
             ("pressure-test", "pressure test this idea"),
             ("make a plan", "making a plan"),
             ("open pr", "open prs"),
+            ("change theme", "changing themes"),
             ("fix the build", "that fixes the build"),
             (
                 "\u{4fee}\u{590d}\u{9519}\u{8bef}",
@@ -322,6 +319,7 @@ mod tests {
             ("review plan", "preview the plan"),
             ("run just check", "run a security check"),
             ("why not working", "why this works"),
+            ("change theme", "rename these files and change them"),
         ] {
             assert!(!said(phrase, message), "`{phrase}` fired on: {message}");
         }
