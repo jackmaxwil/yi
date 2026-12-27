@@ -80,6 +80,7 @@ pub struct Bench {
     pub engine: PlanEngine,
     pub store: PlanStore,
     pub plan: PlanId,
+    pub parent: PathBuf,
     _root: Scratch,
 }
 
@@ -181,6 +182,7 @@ pub fn bench(
         engine,
         store,
         plan,
+        parent,
         _root: root,
     })
 }
