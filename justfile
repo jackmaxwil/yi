@@ -395,7 +395,7 @@ publish version:
     # scripts/install.sh finds the latest archive for its machine, and its digest, in this one file.
     { echo "# yi {{version}} forge build of commit $(git rev-parse HEAD)"; cat target/package/yi{,-desktop}-{{version}}-*.tar.gz.sha256 target/package/yi-host-{{version}}-*.sha256; } \
       > target/package/SHA256SUMS
-    assets+=(target/package/SHA256SUMS)
+    assets+=(target/package/SHA256SUMS docs/known-fixes.json)
     # A draft until every asset is up: a run that dies leaves nothing yi update reads, and the
     # next run deletes that draft and starts again.
     existing=$(curl -fsS -H @"$auth" "$api?limit=50" | python3 -c '

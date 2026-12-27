@@ -109,6 +109,7 @@ pub mod exa;
 pub mod fetch;
 pub mod goal;
 pub mod graph;
+pub mod health;
 pub mod history;
 pub mod host_verb;
 pub mod image;

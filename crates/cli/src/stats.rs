@@ -1,6 +1,7 @@
 //! `yi stats [session-id]` — replay one session's JSONL for per-tool latency, failure kinds,
 //! truncation, shell categories, edit mix and tokens. No collector: the file is the ledger.
 
+pub(crate) mod failures;
 mod rollup;
 
 pub use rollup::{Flags, Query};
@@ -207,10 +208,9 @@ fn reduce_entry(entry: &Entry, tools: &mut BTreeMap<String, ToolRow>, totals: &m
             row.calls = row.calls.saturating_add(1);
             let details = details.clone().unwrap_or(Value::Null);
             totals.actions = totals.actions.saturating_add(actions_of(&details));
-            if *is_error {
+            let failed = yi_runtime::health::kind_of(*is_error, &details).filter(|_| *is_error);
+            if let Some(kind) = failed {
                 row.errors = row.errors.saturating_add(1);
-                let kind =
-                    yi_types::event::ToolErrorKind::from_details(&details).unwrap_or("tool_error");
                 let seen = row.error_kinds.entry(kind.to_owned()).or_default();
                 *seen = seen.saturating_add(1);
             }

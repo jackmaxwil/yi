@@ -14,6 +14,7 @@ const USAGE: &str = "usage: yi debug <verb>
   skills            the skills a session in this directory would see
   profile [verb]    run a traced console (or `yi <verb>`) on a private daemon, then report
   trace <dir>       report a YI_TRACE directory and write <dir>/trace.json for Perfetto
+  report <id> [with-text]  one failure of `yi stats --by failures`, written up to send
   wait              sleep until killed, to attach a profiler
   select <file> <command>  ask --model which lines of <file>, <command>'s output, matter";
 
@@ -32,6 +33,13 @@ pub(crate) fn run(args: &Args) -> i32 {
             None => usage(),
         },
         "select" => select(args, &rest),
+        "report" => match rest.as_slice() {
+            [id] => crate::stats::failures::report(&default_session_dir(args), id, false),
+            [id, "with-text"] => {
+                crate::stats::failures::report(&default_session_dir(args), id, true)
+            }
+            _ => usage(),
+        },
         "wait" => loop {
             std::thread::park();
         },
