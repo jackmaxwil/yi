@@ -1,7 +1,7 @@
 ---
 issue: Closes #3208
 shares: #3141 it changes how a call is walled, and this adds a debugger that a session keeps
-shares: #3218 each adds its own module to the one list of the console's drive tests
+shares: #3218 it edits the console's drive tests, which this holds only through #3247, and that lands first
 shares: #2823 both add a test module to the one list of them
 shares: #3270 each adds its own entry to the same lists of modules, tests, scenes or design rows
 shares: #3268 each adds its own entry to the same lists of modules, tests, scenes or design rows
@@ -10,14 +10,14 @@ shares: #3266 each adds its own entry to the same lists of modules, tests, scene
 shares: #3265 each adds its own entry to the same lists of modules, tests, scenes or design rows
 shares: #3262 it edits the skill's phrases, and this names debug:// in its text
 shares: #3261 it edits the skill's phrases, and this names debug:// in its text
-growth: +7347 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
+growth: +7447 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
 raise: crate acp +74
-raise: crate console +2013
+raise: crate console +2113
 raise: crate runtime +4019
 raise: crate tools +223
 raise: crate types +1018
-raise: comments +343
-raise: tests +4110
+raise: comments +344
+raise: tests +4202
 cut: desktop/crates/core/src/feed.rs | pub const DEBUGGER: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[1]); | a phone asks the host for the debugger itself; it is no longer a copy of the Mac app's rows
 cut: desktop/crates/panes/src/debugger/desc.rs | fact(row, "Changed at", "changed_at"), | where a value last changed came from the same lldb stop, which is gone
 cut: desktop/crates/panes/src/debugger/pane.rs | row_command(desc::STOP_WHEN_CHANGES, "Stop When It Changes", VARIABLES), | only lldb could stop when a value changed, and every app drives every debugger alike

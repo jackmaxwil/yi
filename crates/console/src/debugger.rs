@@ -547,7 +547,7 @@ impl Debugger {
             };
             row.push_span(Span::styled(key.to_string(), cap));
             row.push_span(Span::styled(format!(" {what}"), word));
-            if on && y < area.bottom() {
+            if on {
                 self.drawn.push((rect, Press::Key(key)));
             }
         }
@@ -638,7 +638,13 @@ impl Debugger {
                 false => row,
             }));
         }
-        out.resize(height.saturating_sub(foot.len()), Line::default());
+        let above = height.saturating_sub(foot.len());
+        out.resize(above, Line::default());
+        // The keys stand over whatever does not fit above them, and nothing under them is pressed.
+        let low = area
+            .y
+            .saturating_add(u16::try_from(above).unwrap_or(u16::MAX));
+        self.drawn.retain(|(rect, _)| rect.y < low);
         out.extend(foot);
         let program = short_path(&view.state.program);
         (format!("◉ debugger {program}").trim_end().to_owned(), out)

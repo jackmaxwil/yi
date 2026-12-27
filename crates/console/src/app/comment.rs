@@ -240,9 +240,11 @@ pub(crate) fn review_hits(
         let down = row.checked_sub(top)?.checked_add(review.head.len())?;
         let y = inner.y.saturating_add(u16::try_from(down).ok()?);
         let at = Rect::new(inner.x, y, inner.width.min(NUMBER), 1);
-        (y < inner.bottom()).then_some((at, ReviewPick::Line(*file, *line)))
+        Some((at, ReviewPick::Line(*file, *line)))
     });
-    chips.chain(rows).chain(numbers).collect()
+    let all = chips.chain(rows).chain(numbers);
+    all.filter(|(at, _)| at.bottom() <= inner.bottom())
+        .collect()
 }
 
 /// A line's rows with the cursor on them.
