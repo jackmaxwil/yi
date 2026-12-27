@@ -201,9 +201,9 @@ and its reseal, a window of one command, and it is blessed; no file has such a w
 names are sealed anew. Two ways to a program stay
 open. On Linux a process still running as a person commits can write a hook into `.git/hooks` after the
 last check and before git comes to it, and that one runs; it is found and named afterwards, and macOS
-refuses the write. And a config that says `include.path` to a file inside the tree hands over all that
+refuses the write (#3279). And a config that says `include.path` to a file inside the tree hands over all that
 config can name, `core.hooksPath` and git 2.54's `hook.<name>.command` too, which Yi's own gits run as
-well. Hooks kept inside the tree are the person's to read: the list shows a changed one, and says so where
+well (#3278). Hooks kept inside the tree are the person's to read: the list shows a changed one, and says so where
 git ignores their folder. A person's own `git config` in that checkout, on Linux, is put back too and its
 text kept beside it. A lane on a branch outside `yi/` cannot move it, nor
 stash, since neither leaf has a parent the rules may name.

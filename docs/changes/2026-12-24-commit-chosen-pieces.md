@@ -65,7 +65,7 @@ A Yi that is killed mid-commit leaves nothing for a person to clear up: the next
 folder finishes what git had done and drops the rest. A commit that would leave a conflict's
 markers in, or land on another branch than the one shown, is refused in words, and so is a push to
 a bare address, with the git command that does it. A branch made from another one is pushed under
-its own name, which is shown before the press. A part that takes the place of other staged text
+its own name, which is shown before the press. A tick, whole or part, that takes the place of other staged text
 says so, and so does a folder whose git settings Yi put back, for as long as the changed ones are
 kept. Settings changed in the same folder just before a press stop it, and the next press goes
 through; those changed in another person's folder leave it alone. A hook in a folder that git ignores
