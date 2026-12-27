@@ -1,4 +1,6 @@
 ---
+version: 0.1619.0
+decisions: D945
 issue: Refs #3253
 shares: #2823 it edits the text of the pairing skill, this its phrases
 raise: tests +155, crate runtime +1
