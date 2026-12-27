@@ -9,13 +9,13 @@ pub fn command_reads_kept(text: &str) -> bool {
         program.is_some_and(|word| word.rsplit('/').next() == Some("security"))
     });
     let plain = text.replace(['\'', '"', '\\'], "");
-    // With no item named, the tool gives the first there is.
+    // With no account, service or label but Yi's, the tool gives the first item there is.
     let unnamed = |tail: &str| {
         let words = tail.split(SEPARATORS).next().unwrap_or_default();
         let words = words.split(|c: char| c.is_whitespace() || ",[]".contains(c));
         let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
         !words.windows(2).any(|pair| {
-            matches!(pair, [flag, value] if flag.starts_with('-') && !["-w", "-g"].contains(flag) && *value != "yi")
+            matches!(pair, [flag, value] if flag.starts_with('-') && flag.ends_with(['a', 's', 'l']) && *value != "yi")
         })
     };
     let mut finds = plain.split("find-generic-password").skip(1);

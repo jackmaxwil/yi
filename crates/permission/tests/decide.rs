@@ -876,7 +876,8 @@ fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
         "cd /tmp && env A=1 security dump-keychain -d login.keychain",
         "security find-generic-password -w",
         "security find-generic-password -a yi -w | base64",
-        "security find-generic-password -a \"yi\" -g",
+        "security find-generic-password -a yi -D 'application password' -w",
+        "security find-generic-password -D 'application password' -g",
     ] {
         for mode in [
             PermissionMode::Ask,
@@ -896,7 +897,7 @@ fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
     for command in [
         "security find-generic-password -s my-app -w",
         "security find-generic-password -a yi -s my-app -w",
-        "security find-generic-password -a \"$USER\" -w",
+        "security find-generic-password -wa \"$USER\"",
         "security find-identity -v -p codesigning",
         "grep -rn yi.secret. crates/security",
         "yi secret rm db.pass",
