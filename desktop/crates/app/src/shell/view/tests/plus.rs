@@ -306,7 +306,7 @@ fn reasoning_opens_the_thoughts_and_compact_folds_them_again() -> Check {
         !steps.iter().any(|k| k.contains(".step.")),
         "a run of steps is its one line: {steps:?}"
     );
-    let line = |k: &&str| k.contains(".work.") && !k.ends_with(".rows");
+    let line = |k: &&str| k.contains(".work.") && !k.ends_with(".rows") && !k.ends_with(".run");
     let line = steps.iter().find(|k| line(k)).ok_or("no line")?.to_string();
     tap(&mut runtime, &line)?;
     let open = |runtime: &Runtime<Win>| {

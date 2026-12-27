@@ -1,9 +1,10 @@
 {
- "about": "A turn waits on an approval and the app is quit and started again with no record of the ask: the server sends the unanswered request again to the new client, so the approval card comes back and the thread is said to need you, and once the app is started again and Enter answers it the command runs and nothing says the approval was lost.",
+ "about": "A turn waits on an approval and the app is killed, as a crash ends it, and started again: the server sends the unanswered request again to the new client, so the approval card comes back and the thread is said to need you. Killed and started once more, Enter answers it, the command runs and nothing says the approval was lost. A real quit is not this: it answers the approval cancelled.",
  "worker": true,
  "empty": true,
  "runs": [
   {
+   "killed": true,
    "steps": [
     {
      "t": 3.0,
@@ -36,6 +37,7 @@
    }
   },
   {
+   "killed": true,
    "steps": [
     {
      "t": 8,
