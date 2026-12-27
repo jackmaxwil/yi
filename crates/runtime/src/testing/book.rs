@@ -13,7 +13,7 @@ use yi_types::testing::{
 
 use super::read::{self, Done, Suite};
 use super::runners::{Pick, Unit, join};
-use super::scan::{Known, Placed, Places, Scan};
+use super::scan::{Held, Known, Placed, Places, Scan};
 
 pub(super) const OUTPUT: &str = "output.txt";
 /// Holds the process id of the job out now, and when it began, while there is one.
@@ -269,12 +269,18 @@ impl Book {
     }
 
     /// The files under `root` that have rows, which a new reading is to hold on to.
-    pub(super) fn held(&self, root: &Path) -> BTreeSet<String> {
+    pub(super) fn held(&self, root: &Path) -> Held {
         let files = self
             .files
             .values()
             .filter(|file| !file.loose && self.root == root);
-        files.map(|file| file.path.clone()).collect()
+        let finished = |file: &TestFile| {
+            let tests = file.tests.iter().filter(|test| test.state.finished());
+            tests.map(|test| test.name.clone()).collect()
+        };
+        files
+            .map(|file| (file.path.clone(), finished(file)))
+            .collect()
     }
 
     pub(super) fn finished(&self) -> Vec<String> {
@@ -919,7 +925,6 @@ pub(super) fn resolve(root: &Path, units: &[Unit], beside: &str, named: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::os::unix::process::CommandExt as _;
     use std::sync::Arc;
 
@@ -933,7 +938,7 @@ mod tests {
         let (root, path) = (dir.0.as_path(), "shop/tests.py");
         std::fs::create_dir(root.join("shop"))?;
         std::fs::write(root.join(path), "")?;
-        let read = scan::scan(root, &BTreeSet::new());
+        let read = scan::scan(root, &scan::Held::new());
         book.take(root, &read, Vec::new());
         let at = Placed {
             loose: false,

@@ -59,9 +59,12 @@ pub(super) fn text(root: &Path, path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The files with rows, and the names of those of them with a result.
+pub(super) type Held = BTreeMap<String, HashSet<String>>;
+
 /// The tests under `root`, and the files `held`, in which a runner named tests, whatever is read in
 /// them: their names, their size and their own words may say nothing of a test.
-pub(super) fn scan(root: &Path, held: &BTreeSet<String>) -> Scan {
+pub(super) fn scan(root: &Path, held: &Held) -> Scan {
     let gate = CatastrophicContext::detect(root);
     let gate = ReadGate::new(&gate);
     let paths = yi_tools::list_files(root, FILES);
@@ -83,9 +86,11 @@ pub(super) fn scan(root: &Path, held: &BTreeSet<String>) -> Scan {
     let (mut files, mut marks) = (BTreeMap::new(), BTreeMap::new());
     let mut texts = HashMap::new();
     let (mut listed, mut dropped, mut large) = (0_usize, 0_usize, 0_usize);
-    let paths = (paths.into_iter()).filter(|path| !foreign(path) && !held.contains(path));
-    for path in paths.chain(held.iter().cloned()) {
-        let kept = held.contains(&path);
+    let paths = (paths.into_iter()).filter(|path| !foreign(path) && !held.contains_key(path));
+    // Before the others, which would take their places under the limit.
+    for path in held.keys().cloned().chain(paths) {
+        let finished = held.get(&path);
+        let kept = finished.is_some();
         let name = path.rsplit('/').next().unwrap_or(&path);
         let mark = MARKS.contains(&name);
         if !mark && !kept && !may_test(&path) {
@@ -125,7 +130,8 @@ pub(super) fn scan(root: &Path, held: &BTreeSet<String>) -> Scan {
             if !names.insert(found.name.clone()) {
                 continue;
             }
-            if listed >= TESTS_LISTED {
+            let finished = finished.is_some_and(|names| names.contains(&found.name));
+            if listed >= TESTS_LISTED && !finished {
                 dropped = dropped.saturating_add(1);
             } else {
                 listed = listed.saturating_add(1);

@@ -958,6 +958,49 @@ fn a_list_past_its_limit_says_what_it_left_out() -> TestResult {
     Ok(())
 }
 
+/// Dies with a failure past the limit gone at the next look, its place taken by a file that had
+/// none, or with the list another one each time it is opened.
+#[test]
+fn a_list_at_its_limit_keeps_its_files_and_their_failures() -> TestResult {
+    const FILES: usize = 5;
+    const EACH: usize = TESTS_LISTED / (FILES - 1);
+    let mut desk = Desk::new(&["py"])?;
+    std::fs::remove_dir_all(desk.play.root.join("py/tests"))?;
+    let text = |count: usize| -> String {
+        let tests = (0..count).map(|n| format!("def test_{n}(): ...\n"));
+        tests.collect()
+    };
+    for n in 0..FILES {
+        write(&desk.play.root.join(format!("py/test_{n}.py")), &text(EACH))?;
+    }
+    let last = EACH - 1;
+    let python = desk.play.root.join("py/.venv/bin/python");
+    let said = format!("echo 'test_3.py::test_{last} FAILED [100%]'\nexit 1");
+    desk.play.stand_in(&python, &said)?;
+    let failed = format!("test_{last}");
+    desk.run(one("py/test_3.py", &failed))?;
+    let listed = |desk: &Desk| -> Vec<(String, usize)> {
+        let files = desk.app.files().iter();
+        files
+            .map(|file| (file.path.clone(), file.tests.len()))
+            .collect()
+    };
+    let first = listed(&desk);
+    assert_eq!(first.len(), FILES - 1);
+    for _ in 0..2 {
+        desk.app.lost();
+        desk.send();
+        assert_eq!(listed(&desk), first);
+        assert_eq!(desk.test("py/test_3.py", &failed)?.state, Failed);
+    }
+    // One before it grows: a row with no result makes the room.
+    write(&desk.play.root.join("py/test_0.py"), &text(EACH + 1))?;
+    desk.app.lost();
+    desk.send();
+    assert_eq!(desk.test("py/test_3.py", &failed)?.state, Failed);
+    Ok(())
+}
+
 /// Dies with problems past their limit dropped without a row, or a run of more failures than one
 /// command names that runs other tests and does not say so.
 #[test]
