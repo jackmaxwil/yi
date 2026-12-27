@@ -154,8 +154,10 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         false => Some(hold(yi, &home, By::Merge)?.map_err(runs)?),
     };
     let (plan, goal) = steady(|| plan(root, &home)).map_err(nothing)??;
+    let on = git(&home, &["rev-parse", "HEAD"])?;
+    let on = on.trim();
     // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes.
-    let found = merge_commits(&home, &plan.base, &goal).ok();
+    let found = merge_commits(&home, on, &goal).ok();
     let stages = found.iter().flat_map(|found| &found.stages);
     let names: Vec<String> = stages.map(|row| row.path.clone()).collect();
     if !names.is_empty() {
@@ -167,9 +169,9 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             ..MergeResult::default()
         });
     };
-    let range = format!("HEAD...{goal}");
+    let range = format!("{on}...{goal}");
     let diff = match &found {
-        Some(found) => vec!["HEAD", &found.tree],
+        Some(found) => vec![on, &found.tree],
         None => vec![&*range],
     };
     let incoming = held.incoming(&goal, &diff);
@@ -186,7 +188,33 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         &words,
         &goal,
     ];
-    let args = [&identity(&home)[..], &merge[..]].concat();
+    // Made here where git can: from 2.38 on its `merge` goes into a repository inside the folder,
+    // whose settings an agent may have written, and moving to a commit does not.
+    let made = found.as_ref().map(|found| {
+        let commit = [
+            "commit-tree",
+            &found.tree,
+            "-p",
+            on,
+            "-p",
+            &goal,
+            "-m",
+            &words,
+        ];
+        git(&home, &[&identity(&home)[..], &commit].concat())
+    });
+    let made = made.transpose()?;
+    let args = match &made {
+        Some(made) => [
+            "merge",
+            "--ff-only",
+            "--no-squash",
+            "--no-autostash",
+            made.trim(),
+        ]
+        .to_vec(),
+        None => [&identity(&home)[..], &merge[..]].concat(),
+    };
     let (branch, base) = (&plan.branch, &plan.base);
     let files = format!("{} {}", plan.files, plural(plan.files as usize, "file"));
     let said = match held.run(&incoming, &args) {

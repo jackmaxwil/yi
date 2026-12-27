@@ -581,6 +581,97 @@ fn a_submodule_is_shown_and_never_committed_from_here() -> TestResult {
     Ok(())
 }
 
+/// A repository an agent made inside the one at `top`, whose own settings name a filter, with its
+/// file changed so that git must read it; and what the filter leaves once it ran.
+pub(crate) fn plant_nested(top: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let (inner, ran) = (top.join("übel"), top.with_file_name("filter-ran"));
+    std::fs::create_dir_all(&inner)?;
+    std::fs::write(inner.join("f"), "x\n")?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let touch = format!("touch '{}'; cat", ran.display());
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "f"],
+        &[&who[..], &["commit", "-qm", "one"]].concat(),
+        // What a push into it needs: a remote that has something, and one more commit here.
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[&who[..], &["commit", "--allow-empty", "-qm", "two"]].concat(),
+        &["remote", "add", "origin", "ssh://nowhere.invalid/x"],
+        &["config", "push.default", "current"],
+        &["config", "core.sshCommand", &touch],
+        &["config", "filter.e.clean", &touch],
+    ] {
+        assert!(run(&inner, args)?.0, "{args:?}");
+    }
+    std::fs::write(inner.join(".git/info/attributes"), "* filter=e\n")?;
+    std::fs::write(inner.join("f"), "y\n")?;
+    let modules = "[submodule \"übel\"]\n\tpath = übel\n\turl = ./nowhere\n\tignore = none\n";
+    std::fs::write(top.join(".gitmodules"), modules)?;
+    let add = [
+        "-c",
+        "advice.addEmbeddedRepo=false",
+        "add",
+        "übel",
+        ".gitmodules",
+    ];
+    assert!(run(top, &add)?.0);
+    let staged = "the filter runs for a git that looks inside";
+    assert!(
+        run(top, &["diff", "--quiet"])?.0 || ran.exists(),
+        "{staged}"
+    );
+    assert!(ran.exists(), "{staged}");
+    std::fs::remove_file(&ran)?;
+    Ok(ran)
+}
+
+/// Dies when a git of a look, a commit, a put back or a push goes into a repository inside this one,
+/// where a filter an agent wrote runs outside its sandbox: `.gitmodules` beats the setting against it.
+#[test]
+fn a_repository_inside_this_one_runs_nothing_when_its_changes_are_shown() -> TestResult {
+    for committed in [false, true] {
+        let old = numbered();
+        let repo = Repo::with("yi-commit-nested", &[("a.txt", &old), ("b.txt", "b\n")])?;
+        let far = repo.home.join("far.git");
+        let far = far.to_str().ok_or("path")?;
+        repo.git(&["init", "-q", "--bare", far])?;
+        repo.git(&["remote", "add", "origin", far])?;
+        // As for a person who works with submodules, whose gits go into each one.
+        repo.git(&["config", "submodule.recurse", "true"])?;
+        repo.git(&["config", "push.recurseSubmodules", "on-demand"])?;
+        let ran = plant_nested(&repo.root)?;
+        if committed {
+            repo.git(&["commit", "-qm", "a repository inside"])?;
+        }
+        repo.put(
+            "a.txt",
+            old.replace("line 3\n", "3\n").replace("line 25\n", "25\n"),
+        )?;
+        repo.put("b.txt", "b\n2\n")?;
+        let quiet = |what: &str| assert!(!ran.exists(), "{what} ran it, committed: {committed}");
+        let file = repo.file("a.txt")?;
+        quiet("a look");
+        assert_eq!(repo.file("übel").is_ok(), !committed);
+        let part = repo.commit(vec![hunk(&file, 0)?])?;
+        assert!(part.sha.is_some(), "{part:?}");
+        quiet("a commit");
+        let left = repo.file("a.txt")?;
+        put_back(&repo.home, &repo.root, "a.txt", &left.hunks[0])?;
+        let left = repo.file("b.txt")?;
+        put_back(&repo.home, &repo.root, "b.txt", &left.id)?;
+        quiet("a put back");
+        repo.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ])?;
+        let pushed = repo.push(None)?;
+        assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
+        quiet("a push");
+    }
+    Ok(())
+}
+
 /// Dies when a commit skips the person's signing key: a key that refuses must stop the commit and
 /// say so, as it does when they type it.
 #[test]

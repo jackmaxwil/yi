@@ -178,7 +178,8 @@ fn asking(cwd: &Path, index: Option<&Path>, args: &[impl AsRef<OsStr>]) -> Resul
         .collect();
     crate::lane::hostgit::settings::allowed(&words)?;
     let mut command = crate::lane::hostgit::host_git(cwd)?;
-    command.args(PLAIN).args(args);
+    command.args(PLAIN);
+    crate::lane::hostgit::settings::give(&mut command, args);
     // Some of what it says is read here, so it says it in English.
     command.env("LC_ALL", "C");
     if let Some(index) = index {

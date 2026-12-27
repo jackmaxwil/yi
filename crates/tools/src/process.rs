@@ -149,10 +149,11 @@ fn host_program_on(
 
 /// Config the host's git takes from nobody: most of these run code, and a contained process can
 /// reach a tree's hooks path and its config. Env, so a git's own argv reads the same.
-const HOST_GIT_CONFIG: [(&str, &str); 7] = [
+const HOST_GIT_CONFIG: [(&str, &str); 8] = [
     ("core.fsmonitor", "false"),
-    // A planted gitlink's `.git` would send `status` into a git with that repository's config.
+    // Either would send git into a planted gitlink, where that repository's config names programs.
     ("diff.ignoreSubmodules", "dirty"),
+    ("submodule.recurse", "false"),
     ("core.hooksPath", "/dev/null"),
     ("commit.gpgsign", "false"),
     ("tag.gpgsign", "false"),
@@ -163,7 +164,7 @@ const HOST_GIT_CONFIG: [(&str, &str); 7] = [
 ];
 
 /// How many of [`HOST_GIT_CONFIG`] hold for [`person_git`] too.
-const PERSON_GIT_CONFIG: usize = 2;
+const PERSON_GIT_CONFIG: usize = 3;
 
 /// A caller's repository context never redirects the host's git; identity and transport stay.
 fn host_git_config(process: &mut Command) {
