@@ -2009,11 +2009,35 @@ fn a_folder_git_cannot_read_says_why_in_gits_words() -> TestResult {
     Ok(())
 }
 
+/// Runs `test` once more, in a process with no other test in it; false in that process. What Yi
+/// seals is the whole process's, so another test's git put this folder's settings back, and told of
+/// it, before the look that was to find them changed.
+fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
+    if std::env::var(AGAIN).is_ok_and(|asked| asked == "alone") {
+        return Ok(false);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the process with one test in it is this test binary, run again"
+    )]
+    let ran = Command::new(std::env::current_exe()?)
+        .args([test, "--exact"])
+        .env(AGAIN, "alone")
+        .output()?;
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "no test is called {test}");
+    Ok(true)
+}
+
 /// Dies when what a hook, or a process beside it, wrote into the config the host's next git reads
 /// is taken as Yi's own, is lost, or is put back unsaid because an app looked meanwhile; or when
 /// the upstream a first push sets, or git's own `gc`, reads as tampering.
 #[test]
 fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
+    if alone("commit::a_config_changed_while_a_commit_ran_is_put_back_and_named")? {
+        return Ok(());
+    }
     let repo = Repo::with("yi-commit-seal", &[("a.txt", "a\n")])?;
     let bare = repo.home.join("far");
     repo.git(&["init", "-q", "--bare", bare.to_str().ok_or("path")?])?;
