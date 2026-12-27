@@ -1,4 +1,6 @@
 ---
+version: 0.1617.0
+decisions: D944
 issue: Refs #2616
 decision: the spec is drawn as a table of requests from a typed record on the `spec` result (`yi_types::spec_row::SpecCall` under `details.spec`), and Desktop and the phone draw the TODO list as its twin; each table stands where it was made and later calls change it there, a line each rests over the reply box while something is open, and the side column says only the mark and the count; titles are one word, `Spec` and `TODO` | the owner chose it from rendered options, "Build A", after refusing a round whose titles were sentences ("should be an icon or one word"); a spec was the tool's own text in every app, and Desktop listed the todos three times | revert this change: the `spec` call is a generic row again and `plan/panel.rs` draws the panel over the composer; the record on the tool result is additive and can stay
 ledger~: spec (harness-run requirements check) | the `spec` tool's `freeze` | a `spec` result carries `details.spec`, a row a requirement with what its check looks at, and the terminal draws the made spec as a table, a later check as its count with the passing ids on one line and each missing request whole, and a line above the Plan panel while a request is open (`spec_rows::a_later_check_prints_only_what_it_found`, T0); the `spec` tool's `freeze`
