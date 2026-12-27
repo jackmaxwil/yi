@@ -388,6 +388,16 @@ pub fn real_git() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
 /// `script` as `<dir>/git` ahead of the real git on `PATH`, which it execs afterwards. nextest
 /// gives each test its own process, so the shim reaches no other test.
 pub fn shim_git(dir: &Path, script: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let path = stand_in_git(dir, script)?;
+    unsafe { std::env::set_var("PATH", path) };
+    Ok(())
+}
+
+/// Writes that git and gives the `PATH` it is first on.
+pub fn stand_in_git(
+    dir: &Path,
+    script: &str,
+) -> Result<std::ffi::OsString, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
     let real = real_git()?;
     std::fs::create_dir_all(dir)?;
@@ -396,7 +406,7 @@ pub fn shim_git(dir: &Path, script: &str) -> Result<(), Box<dyn std::error::Erro
     std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::var_os("PATH").ok_or("no PATH")?;
     let first = std::iter::once(dir.to_path_buf());
-    let joined = std::env::join_paths(first.chain(std::env::split_paths(&path)))?;
-    unsafe { std::env::set_var("PATH", joined) };
-    Ok(())
+    Ok(std::env::join_paths(
+        first.chain(std::env::split_paths(&path)),
+    )?)
 }

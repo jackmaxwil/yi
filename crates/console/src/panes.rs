@@ -293,6 +293,17 @@ pub fn review_parts(
             Style::default().fg(theme.warning),
         ));
     }
+    let bringing = diff.map_or_else(Vec::new, |diff| {
+        crate::app::draft::settle::bring_rows(&diff.bring)
+    });
+    for (at, row) in bringing.into_iter().enumerate() {
+        let style = match at {
+            0 => Style::default().fg(theme.warning),
+            _ => Style::default().fg(theme.text),
+        };
+        let row = Line::styled(row, style);
+        head.extend(yi_tui::wrap::wrap_line(&row, width, ""));
+    }
     let selected = diff.map_or(0, |diff| diff.selected.min(patches.len().saturating_sub(1)));
     let shown = room.clamp(1, FILE_ROWS).min(patches.len().max(1));
     let first = selected
@@ -368,10 +379,8 @@ pub fn review_parts(
             theme,
         ));
     }
-    head.push(Line::styled(
-        "s scope · ↑/↓ file · w why each hunk · l land under the session's title",
-        theme.dim_style(),
-    ));
+    let keys = crate::app::draft::settle::review_keys(diff.map(|diff| &diff.bring));
+    head.push(Line::styled(keys, theme.dim_style()));
     let mut body: Vec<Line<'static>> = Vec::new();
     let mut heads = Vec::new();
     if patches.is_empty() {

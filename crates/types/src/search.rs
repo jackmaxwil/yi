@@ -605,7 +605,7 @@ impl Finder {
             }
         }
         let made = result.made();
-        let stopped: Vec<String> = (result.stopped())
+        let stopped: Vec<String> = (result.told())
             .map(|file| match (&file.state, &file.why) {
                 (EditState::Moved, _) if change == Change::Undo => {
                     format!("{} changed since and stays as it is", file.path)

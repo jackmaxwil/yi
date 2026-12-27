@@ -7,8 +7,6 @@ use std::sync::mpsc::sync_channel;
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use yd_core::command::table::Run;
-use yd_core::command::tools::changes::MERGE;
 use yd_core::feed::{CHANGES, FILES, FeedStatus, SourceCmd};
 use yd_core::ids::ThreadId;
 use yd_core::inbox::{Inbox, Sender, inbox};
@@ -227,10 +225,10 @@ fn an_untracked_file_the_host_sends_as_a_patch_is_a_change_row() -> Check {
     Ok(())
 }
 
-/// Dies when the phone puts a hunk back on its own, when its merge row is not the host's dry
-/// plan, or when merging does not ask the host for one.
+/// Dies when the phone puts a hunk back on its own, or offers no merge with a host that cannot
+/// bring main in.
 #[test]
-fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
+fn a_hunk_goes_back_and_a_checkout_plans_its_merge_by_the_hosts_verbs() -> Check {
     let at = changes_project("verbs")?;
     let plan = json!({"branch": "yi/0f3e", "base": "main", "home": "/p", "commits": 2, "files": 3});
     let hunk = "@@ -1 +1 @@".to_owned();
@@ -240,12 +238,7 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
             json!({"path": "src/main.rs", "hunk": hunk}),
             json!({}),
         )
-        .with("_yi/merge", json!({"dry": true}), json!({"plan": plan}))
-        .with(
-            "_yi/merge",
-            json!({"dry": false}),
-            json!({"plan": plan, "said": "Merged yi/0f3e into main in /p: 3 files."}),
-        );
+        .with("_yi/merge", json!({"dry": true}), json!({"plan": plan}));
     let mut joined = joined(&host)?;
     let (tx, rx) = sync_channel(8);
     tx.send(SourceCmd::Root(at.clone()))?;
@@ -253,7 +246,6 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
         file: PathBuf::from("src/main.rs"),
         hunk: hunk.clone(),
     })?;
-    tx.send(SourceCmd::Run(Run::new(MERGE)))?;
     drop(tx);
     changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
     joined.inbox.drain(&mut joined.model);
@@ -264,20 +256,41 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
         .ok_or("the host's revert was not asked")?;
     assert_eq!(revert["params"]["path"], Value::from("src/main.rs"));
     assert_eq!(revert["params"]["hunk"], Value::from(hunk));
-    assert!(
-        heard
-            .iter()
-            .any(|call| call["method"] == "_yi/merge" && call["params"]["dry"] == false),
-        "the host's merge was not asked"
-    );
-    let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
-    assert_eq!(merge.words("base"), Some("main"));
-    assert_eq!(merge.words("branch"), Some("yi/0f3e"));
-    assert_eq!(merge.words("done"), Some("1"));
-    assert_eq!(
-        merge.words("said"),
-        Some("Merged yi/0f3e into main in /p: 3 files.")
-    );
+    let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
+    let named = (repo.words("base"), repo.words("branch"));
+    assert_eq!(named, (Some("main"), Some("yi/0f3e")), "an older host");
+    Ok(())
+}
+
+/// Dies with main never offered on a phone, or offered where the host says there is nothing new
+/// in it.
+#[test]
+fn the_phone_says_the_base_moved_only_when_the_host_does() -> Check {
+    let offered = json!({"from": "main", "into": "yi/0f3e"});
+    let begun = json!({"from": "main", "into": "yi/0f3e", "active": true, "refused": "later"});
+    let none = json!({"from": "main", "into": "yi/0f3e", "refused": "nothing new"});
+    for (n, (told, moved)) in [(offered, Some("1")), (begun, Some("1")), (none, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = changes_project(&format!("moved-{n}"))?;
+        let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?.with(
+            "_yi/bring",
+            json!({"do": "look"}),
+            told,
+        );
+        let mut joined = joined(&host)?;
+        let (tx, rx) = sync_channel(8);
+        tx.send(SourceCmd::Root(at))?;
+        drop(tx);
+        changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
+        joined.inbox.drain(&mut joined.model);
+        let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
+        assert_eq!(repo.words("moved"), moved);
+        let named = (repo.words("base"), repo.words("branch"));
+        let offers = "its merge is offered, into main by name";
+        assert_eq!(named, (Some("main"), Some("yi/0f3e")), "{offers}");
+    }
     Ok(())
 }
 

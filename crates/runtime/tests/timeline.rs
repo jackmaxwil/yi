@@ -5,15 +5,18 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::json;
-use yi_runtime::timeline::{Timeline, record_save};
+use yi_runtime::draft::bring_telling;
+use yi_runtime::timeline::{Timeline, record_merge, record_save};
 use yi_session::{CreateOptions, JsonlRepo, SessionRepo as _, SharedSession, lock_session};
 use yi_tools::Checkpoints;
 use yi_types::checkpoint::{CheckpointAt, CheckpointData, FileSaved, TreeSnapshot};
 use yi_types::draft::{DraftAsk, MAX_DRAFT, hash};
 use yi_types::history::{HISTORY_PAGE, HistoryAsk, HistoryKind, HistoryResult, HistoryRow};
 use yi_types::message::{AgentMessage, UserContent};
+use yi_types::settle::{BringAsk, Side};
 
 use crate::scratch::Scratch;
+use crate::settle;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -1129,6 +1132,49 @@ fn a_merge_is_listed_where_its_text_is_its_own() -> TestResult {
         patch.contains("-main") && patch.contains("+resolved"),
         "{patch}"
     );
+    Ok(())
+}
+
+/// Dies with what a finished merge wrote listed twice, or credited to the turn that was open as
+/// the person finished it: the file they settled, one only main had changed, and one the turn wrote.
+#[test]
+fn a_finished_merge_is_one_commit_a_file_and_no_turns_work() -> TestResult {
+    let repo = settle::Repo::new()?;
+    if !settle::brings(&repo)? {
+        return Ok(());
+    }
+    let desk = Desk {
+        home: repo.home.clone(),
+        root: repo.lane.clone(),
+        dir: Scratch::new("yi-timeline")?,
+    };
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("Look around")?;
+    repo.bring(BringAsk::Start)?;
+    repo.all(settle::FILE, &Side::Both)?;
+    let (done, landed) = bring_telling(&repo.home, &repo.lane, BringAsk::Finish)?;
+    assert!(!done.active);
+    record_merge(&chat.store, &landed.ok_or("nothing came in")?);
+    std::fs::write(repo.lane.join("own.txt"), "Yi's\n")?;
+    chat.ends()?;
+    let titles = |path: &str| -> Result<Vec<(HistoryKind, String)>, String> {
+        let list = desk.list(path)?;
+        assert_eq!(list.notes, Vec::<String>::new(), "{path}");
+        let rows = list.rows.into_iter();
+        Ok(rows.map(|row| (row.kind, row.title)).collect())
+    };
+    let commit = |title: &str| (HistoryKind::Commit, title.to_owned());
+    let mut settled = titles(settle::FILE)?;
+    assert_eq!(
+        settled.remove(0),
+        commit("Merge branch 'main' into yi/0f3e")
+    );
+    settled.sort_by(|a, b| a.1.cmp(&b.1));
+    let before = ["base", "main's work", "the session's work"].map(commit);
+    assert_eq!(settled, before);
+    assert_eq!(titles("calm.txt")?, [commit("main's work"), commit("base")]);
+    let turn = (HistoryKind::Turn, "Look around".to_owned());
+    assert_eq!(titles("own.txt")?, [turn]);
     Ok(())
 }
 

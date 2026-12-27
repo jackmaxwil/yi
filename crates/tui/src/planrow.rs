@@ -143,6 +143,9 @@ pub(crate) fn lines(
     theme: &Theme,
     mode: TranscriptMode,
 ) -> Option<Vec<Line<'static>>> {
+    if cell.name == "spec" && mode != TranscriptMode::Verbose {
+        return crate::specrow::lines(cell, width, theme);
+    }
     let settled = matches!(cell.status, ToolStatus::Done | ToolStatus::Failed);
     if cell.name != "plan" || mode == TranscriptMode::Verbose || !settled {
         return None;

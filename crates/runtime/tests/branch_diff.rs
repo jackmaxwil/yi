@@ -424,12 +424,18 @@ fn a_checkouts_branch_merges_into_its_project_folder() -> TestResult {
     let text = lane.to_str().ok_or("a path that is not text")?;
     git(&home, &["worktree", "add", "-q", "-b", "yi/0f3e", text])?;
     std::fs::write(lane.join("a.rs"), "one\ntwo\n")?;
-    let waiting = yi_runtime::environment::merge(&lane, true);
+    let kept = Scratch::new("yi-branch-diff-home")?;
+    let merge = |dry: bool| {
+        let asked = yi_types::lane::MergeParams {
+            dry,
+            ..Default::default()
+        };
+        yi_runtime::environment::merge(&kept, &lane, &asked)
+    };
+    let waiting = merge(true);
     assert!(waiting.uncommitted && waiting.plan.is_none(), "{waiting:?}");
     git(&lane, &["commit", "-q", "-am", "work"])?;
-    let plan = yi_runtime::environment::merge(&lane, true)
-        .plan
-        .ok_or("no plan")?;
+    let plan = merge(true).plan.ok_or("no plan")?;
     assert_eq!(
         (
             plan.branch.as_str(),
@@ -444,7 +450,7 @@ fn a_checkouts_branch_merges_into_its_project_folder() -> TestResult {
         "one\n",
         "a dry run merges nothing"
     );
-    let merged = yi_runtime::environment::merge(&lane, false);
+    let merged = merge(false);
     let said = merged.said.ok_or("the merge said nothing")?;
     assert!(said.starts_with("Merged yi/0f3e into main"), "{said}");
     assert_eq!(std::fs::read_to_string(home.join("a.rs"))?, "one\ntwo\n");

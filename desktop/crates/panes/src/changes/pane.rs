@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod bring;
 mod edits;
 mod lines;
 mod merge;
@@ -149,9 +150,10 @@ pub struct State {
     pub confirm: Option<Asked>,
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
-    pub merge: Option<(Option<ThreadId>, merge::Merge)>,
+    pub merge: Option<ThreadId>,
     /// The commit whose diff is open under it, by its hash.
     pub commit: Option<String>,
+    pub bring: bring::Seen,
 }
 
 use yd_core::feed::Commit;
@@ -310,12 +312,16 @@ pub fn meta(pane: &PaneCx<'_>) -> String {
     )
 }
 
+/// A cell of the `repo` row that is there and not empty.
+fn repo<'a>(table: Option<&'a Table>, cell: &str) -> Option<&'a str> {
+    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
+    repo.words(cell).filter(|word| !word.is_empty())
+}
+
 /// "vs main · a1b9f3e": what the changes are measured against, as the git feed's row says;
 /// a thread's own checkout is named first, since its edits are not in the project's folder.
 fn against(table: Option<&Table>) -> Option<String> {
-    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
-    let word = |cell: &str| repo.words(cell).filter(|word| !word.is_empty());
-    let (base, commit) = (word("base")?, word("commit")?);
+    let (base, commit) = (repo(table, "base")?, repo(table, "commit")?);
     Some(match lane(table) {
         Some(branch) => format!("checkout {branch} vs {base} · {commit}"),
         None => format!("vs {base} · {commit}"),
@@ -324,9 +330,7 @@ fn against(table: Option<&Table>) -> Option<String> {
 
 /// The branch of the checkout Yi gave the thread, `yi/<session id>`, when it works in one.
 fn lane(table: Option<&Table>) -> Option<&str> {
-    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
-    repo.words("branch")
-        .filter(|branch| branch.starts_with("yi/"))
+    repo(table, "branch").filter(|branch| branch.starts_with("yi/"))
 }
 
 fn view(pane: &PaneCx<'_>, _: &mut Cx<Win>) -> El {
@@ -341,8 +345,11 @@ fn diffs(pane: &PaneCx<'_>) -> El {
     let state = pane.state::<State>().unwrap_or(&empty);
     let table = pane.model().tables.get(FEED);
     let shown = pane.thread().map(|thread| thread.id.clone());
-    let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
-    let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
+    let shown = shown.filter(|shown| state.merge.as_ref() == Some(shown));
+    let made = shown.and_then(|id| pane.model().wire.merges.get(&id));
+    let said = made.map(|made| merge::line(tokens, &key, pane.pane, made));
+    let said = [said, bring::rows(pane, &key, table, &state.bring)];
+    let said: Vec<El> = said.into_iter().flatten().collect();
     let ours = pane.thread().map(edits::edits);
     let (commits, more, made) = commits(table, pane.thread().map_or(0, born));
     let heading = match pane.thread().map(|thread| thread.cwd.as_str()) {
@@ -371,9 +378,9 @@ fn diffs(pane: &PaneCx<'_>) -> El {
     if files.is_empty() && commits.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
-        return match said {
-            Some(said) => col().w_full().h_full().child(said).child(body),
-            None => body,
+        return match said.is_empty() {
+            false => col().w_full().h_full().children(said).child(body),
+            true => body,
         };
     }
     let sha = state.commit.as_deref().unwrap_or_default();
@@ -400,9 +407,10 @@ fn diffs(pane: &PaneCx<'_>) -> El {
     let bar = bar.child(held.children(chips)).child(spacer());
     let base = against(table).unwrap_or_default();
     let base = text(base).font(META).color(colour(tokens.faint));
+    let to = lane(table).and(repo(table, "base"));
     let bar = bar
         .child(base.truncate().shrink().min_w(0.0))
-        .children(merge::button_of(tokens, &key, pane.pane, table));
+        .children(to.map(|to| merge::button_of(tokens, &key, pane.pane, to)));
     col()
         .key(key.clone())
         .w_full()

@@ -102,10 +102,15 @@ fn a_files_past_is_told_to_every_client_and_a_version_goes_back_as_a_draft() -> 
         "-c",
         "user.email=ada@example.invalid",
     ];
-    git_in(
-        &root,
-        &[&who[..], &["commit", "-qm", "Limit the rate"]].concat(),
-    )?;
+    // Git stamps to the second: made in the second of the save that puts its text back, the commit
+    // would be listed after it.
+    let made = yi_tools::keyless_command("git")
+        .args(who)
+        .args(["commit", "-qm", "Limit the rate"])
+        .env("GIT_COMMITTER_DATE", "@1000000000 +0000")
+        .current_dir(&root)
+        .status()?;
+    assert!(made.success());
     let second = FIRST.replace("limit()", "limit(n: u32)");
     turn(&dir, &root, "Take the limit as a number", &[&second])?;
 
