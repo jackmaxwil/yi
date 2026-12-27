@@ -36,7 +36,6 @@ mod user_config;
 mod watch;
 mod why;
 mod worker;
-
 use mcp_child::{run_yi_mcp, run_yi_mcp_child};
 use std::sync::Arc;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
@@ -394,7 +393,8 @@ fn build_session(
     if let Some(check) = &config().check
         && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
     {
-        host.gate_with(gate, check.gate_budget_s);
+        host.gate_with(gate.clone(), check.gate_budget_s);
+        yi_runtime::harness::bind_gate(&work, gate);
     }
     if !faux {
         for why in yi_runtime::classifier::attach(&session, &work, &home, &config()) {

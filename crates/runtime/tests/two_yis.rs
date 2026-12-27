@@ -33,7 +33,8 @@ fn asked(home: &Path, at: &Path) -> CommitParams {
     }
 }
 
-fn commit_all(home: &Path, at: &Path) -> Result<CommitResult, String> {
+/// Everything the uncommitted list of `at` shows, committed as a person's press does.
+pub(crate) fn commit_all(home: &Path, at: &Path) -> Result<CommitResult, String> {
     let asked = asked(home, at);
     let held = begin(home, at, Doing::Commit, drop)?;
     Ok(commit(at, &asked, &held.run))
