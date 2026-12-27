@@ -79,6 +79,8 @@ pub struct Family {
     pub events: tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>,
     pub scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>>,
     pub hold: Arc<yi_runtime::provider::FauxHold>,
+    /// The dollars of every reply billed to the parent, in order.
+    pub billed: Arc<Mutex<Vec<f64>>>,
 }
 
 /// How many usage rows the store booked under a cause `wanted` accepts.
@@ -197,6 +199,8 @@ fn family_build(
     let hold_child = Arc::clone(&hold_stream);
     let notices: Arc<Mutex<Vec<String>>> = Arc::default();
     let (seen, told, journal) = (Arc::clone(&built), Arc::clone(&notices), store.clone());
+    let billed: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let bill = Arc::clone(&billed);
     let unplugged = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let plug = Arc::clone(&unplugged);
     let (events, _keep) = tokio::sync::broadcast::channel(256);
@@ -259,7 +263,11 @@ fn family_build(
         events: events.clone(),
         parent_messages: Arc::new(Vec::new),
         report: Arc::new(|_message, _| {}),
-        attribute: Arc::new(|_usage| {}),
+        attribute: Arc::new(move |usage| {
+            if let Ok(mut billed) = bill.lock() {
+                billed.push(usage.cost.total.as_f64().unwrap_or(0.0));
+            }
+        }),
         store: Arc::new(move || {
             (!plug.load(std::sync::atomic::Ordering::SeqCst)).then(|| journal.clone())
         }),
@@ -268,6 +276,7 @@ fn family_build(
     Family {
         scripts,
         hold: hold_stream,
+        billed,
         host,
         built,
         notices,

@@ -143,8 +143,8 @@ class Refiner(unittest.TestCase):
 
         # A drop can break a rule too: with one road left into rlm.run, dropping it strands rlm.run's own edges.
         roads = [edge for edge in graph["edges"] if edge["to"] == "rlm.run"]
-        one_road = dict(graph, edges=[edge for edge in graph["edges"] if edge != roads[0]])
-        drop = {"kind": "drop_edge", "edge": roads[1], "rationale": "the last road in"}
+        one_road = dict(graph, edges=[edge for edge in graph["edges"] if edge not in roads[1:]])
+        drop = {"kind": "drop_edge", "edge": roads[0], "rationale": "the last road in"}
         _, (verdict,) = self.refine([drop], run, graph=one_road)
         self.assertEqual(verdict["reason"], "unreachable")
 

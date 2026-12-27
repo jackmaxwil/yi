@@ -21,6 +21,7 @@ mod check_probe;
 #[path = "support/checker.rs"]
 mod checker;
 mod checkpoint_turns;
+mod child_ending;
 mod child_forks;
 mod child_trail;
 mod child_transcript;
