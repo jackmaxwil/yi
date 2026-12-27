@@ -25,6 +25,9 @@ pub struct SpecCall {
     /// Why the spec was turned down or its check did not run, a sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trouble: Vec<String>,
+    /// What the check printed that counts for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
