@@ -992,10 +992,13 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   up, its transcript no longer saving, its worktree given back, deleted, or cut off with the Yi
   that ran it. `SubagentHost::revive` builds the session again over the kept transcript, from the
   contract on its last `spawned` line: same id, role, tools, model and walls (under the parent's
-  own of today), a new lease drawn from the parent's, billed from its next turn. Limits are renewed
-  only when named (`tokens`, `deadline_s` on `rlm.send`, which need `followup`). Its worktree is
+  own of today), a new lease drawn from the parent's, billed from its next turn. A limit that ended
+  it is renewed only when named (`tokens`, `deadline_s` on `rlm.send`, which need `followup`), its
+  ledger line standing for a child off the roster; tokens it had left carry over. Its worktree is
   cut from the parent's HEAD under the same branch, with work HEAD lacks laid over it uncommitted
-  and conflicts marked. One rebuild runs at a time, and a service's respawn is the same rebuild.
+  and conflicts marked. `refs/yi/recut/<id>` holds that work until the recut is done, and
+  `refs/yi/before/<id>` keeps it whole after a conflict. A child whose transcript lies outside this
+  session's directory is the session's this one was forked from, and is refused. One rebuild runs at a time, and a service's respawn is the same rebuild.
   Refused by name: a line with no contract, a service, a child in a forked `tree`, on another host,
   or of a session that worked in another directory. Nothing runs again unasked after a restart.
 - A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped

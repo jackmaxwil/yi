@@ -9,6 +9,9 @@ use yi_types::subagent::{
 
 use crate::session::AgentSession;
 
+/// How many ended children a refusal names.
+const ENDED_NAMES: usize = 12;
+
 impl super::SubagentHost {
     /// The kernel whose running cell a spawn records as the cell that spawned the child.
     pub fn attach_kernel(&self, kernel: &Arc<crate::kernel::KernelService>) {
@@ -134,6 +137,38 @@ impl super::SubagentHost {
 
     pub fn trail(&self, name: &str) -> Option<PathBuf> {
         Some(self.last_spawned(name)?.1)
+    }
+
+    /// The names a refusal adds to the roster's: children a follow-up builds again. Takes no roster
+    /// lock, since its caller holds it.
+    pub(crate) fn ended_names(&self, held: &[&str]) -> String {
+        let Some(store) = (self.options.store)() else {
+            return String::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for line in lines(&yi_session::lock_session(&store)) {
+            if let ChildTrail::Spawned(line) = line
+                && !names.contains(&line.name)
+                && !held.contains(&line.name.as_str())
+            {
+                names.push(line.name);
+            }
+        }
+        let all = names.len();
+        let cut = match all > ENDED_NAMES {
+            true => format!(
+                " [{ENDED_NAMES} of {all}, ENDED_NAMES={ENDED_NAMES}: grep \"spawned\" with path=history://self]"
+            ),
+            false => String::new(),
+        };
+        names.truncate(ENDED_NAMES);
+        match all {
+            0 => String::new(),
+            _ => format!(
+                "; ended, and a follow-up starts them again: {}{cut}",
+                names.join(", ")
+            ),
+        }
     }
 
     /// The newest spawn line of a child of this session, by name or id, and its transcript.

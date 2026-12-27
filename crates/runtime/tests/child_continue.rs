@@ -189,6 +189,23 @@ async fn a_deleted_childs_name_reaches_the_last_child_that_had_it() -> Fallible<
         assert!(family.reaches("porter", "finished").await);
         family.host.delete("porter")?;
     }
+    let unknown = send(&family, "carry on", json!({"target": "portr"}));
+    let unknown = unknown.err().ok_or("taken")?;
+    assert!(unknown.contains("starts them again: porter"), "{unknown}");
+
+    // A session forked from this one lists the same child, which is not its to write to.
+    let own = yi_session::lock_session(&family.store).file_path().cloned();
+    let own = own.ok_or("no file")?;
+    let copy = own.with_file_name("fork.jsonl");
+    std::fs::copy(&own, &copy)?;
+    let store = yi_session::open_shared(&copy).ok_or("no fork")?;
+    let dir = own.parent().ok_or("no directory")?.to_path_buf();
+    let forked = support::family(dir, rig.repo.clone(), store, None);
+    let refused = send(&forked, "carry on", json!({}))
+        .err()
+        .ok_or("two writers")?;
+    assert!(refused.contains("forked from"), "{refused}");
+
     family.queue(vec![done("again")])?;
     assert_eq!(send(&family, "carry on", json!({}))?["state"], "woken");
     assert!(family.reaches("porter", "finished").await);
@@ -267,6 +284,44 @@ async fn a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them(
     );
     assert!(family.reaches("porter", "finished").await);
     assert_eq!(family.host.result("porter", None)?["text"], "ported");
+
+    // Refused new limits lift none: what was handed back is not the child's to spend.
+    family
+        .host
+        .set_deadline(std::time::Instant::now().checked_add(std::time::Duration::from_secs(900)));
+    let refused = send(
+        &family,
+        "again",
+        json!({"tokens": 9000, "deadline_s": 90_000}),
+    );
+    assert!(refused.is_err_and(|why| why.contains("ask for less")));
+    let unfunded = send(&family, "carry on", json!({}))?;
+    assert_eq!(unfunded["state"], "inboxed", "{unfunded}");
+
+    family.queue(vec![done("more"), done("past it")])?;
+    assert_eq!(
+        send(&family, "go on", json!({"tokens": 100}))?["state"],
+        "woken"
+    );
+    let host = Arc::clone(&family.host);
+    let over = move || {
+        !matches!(
+            host.status()["members"][0]["state"].as_str(),
+            Some("running" | "starting")
+        )
+    };
+    assert!(support::wait_until(12_000, over).await);
+    family.host.delete("porter")?;
+    let refused = send(&family, "carry on", json!({}))
+        .err()
+        .ok_or("a new lease")?;
+    assert!(refused.contains("tokens="), "{refused}");
+    family.queue(vec![done("at last")])?;
+    assert_eq!(
+        send(&family, "go on", json!({"tokens": 5000}))?["state"],
+        "woken"
+    );
+    assert!(family.reaches("porter", "finished").await);
 
     for (wrong, says) in [
         (json!({"tokens": 5000, "followup": false}), "followup=True"),
