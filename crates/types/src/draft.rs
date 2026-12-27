@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::edits::FileEdits;
+
 pub const DRAFT_METHOD: &str = "_yi/draft";
 /// The session update sent when a draft or the file under it moved.
 pub const DRAFT_CHANGED: &str = "_yi/draft_changed";
@@ -31,6 +33,8 @@ pub struct DraftParams {
 pub enum DraftAsk {
     /// The text to show: the draft where one is kept, else the file's.
     Open,
+    /// The same text for a passing look: the file is not watched, so no notice of it follows.
+    Peek,
     /// Replaces `cut` bytes at `at` of the text `over` with `put`; `hash` is the whole text then.
     /// `was` and `base` start a draft from a file that changed since this client opened it.
     Edit {
@@ -79,6 +83,10 @@ pub struct DraftResult {
     /// Why the file is shown and not edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<String>,
+    /// The branch being brought in, when the draft is the file's part of a merge being settled:
+    /// it is saved by finishing the merge, never by a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merging: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -108,6 +116,9 @@ pub struct StoredDraft {
     /// Every line of the file ends `\r\n`; `was` and `text` hold `\n`, and a save puts it back.
     #[serde(default)]
     pub crlf: bool,
+    /// The clashes being settled, whose pieces make up `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling: Option<crate::settle::Settling>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -342,6 +353,9 @@ fn unpinned<T: AsRef<str> + PartialEq>(old: &[T], new: &[T]) -> Vec<usize> {
     kept.map(|(at, _)| at).collect()
 }
 
+/// Why a file that is not there is only shown.
+pub const GONE: &str = "this file is gone";
+
 /// The file as it stands beside a draft it changed under; `text` is none when it is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
@@ -393,6 +407,9 @@ pub struct Buffer {
     opened: bool,
     clash: Option<Clash>,
     read_only: Option<String>,
+    merging: Option<String>,
+    /// What takes back a change this app made another way, until its text is shown here.
+    mine: Option<FileEdits>,
 }
 
 impl Buffer {
@@ -435,6 +452,28 @@ impl Buffer {
         self.clash.as_ref().filter(|_| !answered)
     }
 
+    /// The branch being brought in, when this text is part of a merge.
+    #[must_use]
+    pub fn merging(&self) -> Option<&str> {
+        self.merging.as_deref()
+    }
+
+    /// Why no older version goes in the place of this text yet: it would answer every open clash
+    /// at once, and a merge's text is part of what that merge writes.
+    #[must_use]
+    pub fn settles_first(&self) -> Option<String> {
+        match (&self.merging, self.clash()) {
+            (Some(from), _) => Some(format!(
+                "{from} is being brought into this file. Finish that or abandon it, then go back to a version."
+            )),
+            (None, Some(_)) => Some(
+                "This file changed under your text. Settle that first, then go back to a version."
+                    .to_owned(),
+            ),
+            (None, None) => None,
+        }
+    }
+
     /// The text the person's edits began from, which changed lines are marked against.
     #[must_use]
     pub fn was(&self) -> &str {
@@ -463,6 +502,18 @@ impl Buffer {
         self.wishes.save = true;
     }
 
+    /// Lets a file that is gone be typed into, so an older text of it goes back as a draft over
+    /// nothing; true when it did. Any other reason a file is only shown stands.
+    pub fn bring_back(&mut self) -> bool {
+        let gone = self.ready && self.read_only.as_deref() == Some(GONE);
+        if gone {
+            (self.read_only, self.behind, self.opened) = (None, true, true);
+            // The host holds nothing for it, whatever this side last showed.
+            (self.synced, self.was, self.base) = Default::default();
+        }
+        gone
+    }
+
     /// The person's answer to a clash: their text stays, over the file as they were shown it.
     pub fn keep_mine(&mut self) {
         self.wishes.keep = self.clash.as_ref().map(|clash| clash.disk.clone());
@@ -480,6 +531,15 @@ impl Buffer {
         // A clash another app settled moves neither hash.
         self.wishes.look |= !known || self.clash.is_some();
         !known
+    }
+
+    /// The person changed the file another way in this app, and `undo` puts it back: the text it
+    /// left is an edit of theirs when it is shown, and it is asked for now.
+    pub fn mine(&mut self, undo: &FileEdits) {
+        if undo.hash.as_ref() != Some(&self.hash) {
+            self.mine = Some(undo.clone());
+            self.wishes.look = true;
+        }
     }
 
     /// The next ask to send, if any; `now` is the text on screen.
@@ -532,7 +592,7 @@ impl Buffer {
             DraftAsk::Keep { disk } => self.wishes.keep = Some(disk),
             DraftAsk::Edit { was, hash, .. } => self.doubt(was.is_some(), hash),
             DraftAsk::Drop { .. } => self.wishes.discard = Some(hash(sent.as_bytes())),
-            DraftAsk::Open => {}
+            DraftAsk::Open | DraftAsk::Peek => {}
         }
         self.wishes.look = true;
     }
@@ -572,6 +632,7 @@ impl Buffer {
             self.read_only.clone_from(&result.read_only);
         }
         (self.disk, self.hash) = (result.disk.clone(), result.hash);
+        self.merging = result.merging;
         let shown = self.clash.take().filter(|clash| clash.disk == result.disk);
         if result.dirty && result.disk != result.base {
             let text = result.theirs.or_else(|| shown?.text);
@@ -580,7 +641,15 @@ impl Buffer {
             let disk = result.disk.clone();
             self.clash = Some(Clash { disk, text });
         }
-        let mut answered = Answered::default();
+        // Another app's words may have come with it, and then it is not all the person's.
+        let ends = |text: &str| text.replace("\r\n", "\n");
+        let mine = (self.mine).take_if(|undo| undo.hash.as_ref() == Some(&self.hash));
+        let mine = mine.and_then(|undo| undo.made_in(result.text.as_deref()?));
+        let own = mine.is_some_and(|before| ends(&before) == ends(&self.synced));
+        let mut answered = Answered {
+            own,
+            ..Answered::default()
+        };
         if self.read_only.is_some() {
             return answered;
         }

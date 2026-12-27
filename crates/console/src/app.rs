@@ -38,11 +38,12 @@ struct Anim {
 }
 
 mod kind;
+pub(crate) use editor::MAX_EDITOR_LINES;
 pub use kind::RequestKind;
 
 pub(crate) struct Pending {
     kind: RequestKind,
-    deadline: Instant,
+    deadline: Option<Instant>,
     sent_us: u64,
 }
 
@@ -188,7 +189,7 @@ impl App {
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         if outbound.send(&frame(Some(id), method, params)) {
-            let deadline = Instant::now() + rewrite::deadline_of(&kind);
+            let deadline = rewrite::deadline_of(&kind).map(|wait| Instant::now() + wait);
             self.pending.insert(
                 RequestId(id),
                 Pending {
@@ -240,7 +241,7 @@ impl App {
         let expired: Vec<RequestId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -268,6 +269,7 @@ impl App {
         self.tick_places(outbound);
         self.tick_records(outbound, now);
         self.pump_drafts(outbound, now);
+        self.pump_searches(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -457,7 +459,12 @@ impl App {
             | RequestKind::Folders(_)
             | RequestKind::Log(_)
             | RequestKind::Handoff
-            | RequestKind::Draft(_) => {}
+            | RequestKind::Draft(_)
+            | RequestKind::History(_)
+            | RequestKind::WhoWrote(..)
+            | RequestKind::Search(..)
+            | RequestKind::Edits(_)
+            | RequestKind::SearchFile(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -698,7 +705,10 @@ impl App {
             Action::OpenTerminal => self.open_terminal(),
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
+            Action::Search => self.open_search(),
             Action::Find => self.open_navigator("/"),
+            Action::Timeline => self.toggle_timeline(),
+            Action::WhoWrote => self.ask_who_wrote(outbound),
             Action::NewElsewhere => self.open_navigator(elsewhere::IN),
             Action::Records => self.toggle_records(outbound),
             Action::AttachChat => self.open_navigator(attach::ATTACH),
@@ -793,23 +803,7 @@ impl App {
                 self.dirty = true;
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text)
-                        || self.comment_paste(&text)
-                        || self.editor_paste(&text)
-                    {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
+            CtEvent::Paste(text) => self.paste(text),
         }
     }
 
@@ -850,6 +844,9 @@ impl App {
             }
             if self.on_editor() {
                 return self.editor_key(key);
+            }
+            if self.on_search() {
+                return self.found_key(outbound, key);
             }
             return self.chat_event(CtEvent::Key(key));
         }
@@ -898,6 +895,7 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_search() => self.found_key(outbound, key),
             Zone::Panes if self.on_records() => self.records_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
@@ -926,7 +924,7 @@ mod chat;
 mod child_pane;
 pub(crate) mod comment;
 mod diffs;
-mod draft;
+pub(crate) mod draft;
 mod editor;
 mod elsewhere;
 mod files;
@@ -938,13 +936,15 @@ mod mouse;
 mod navigator;
 mod notebook;
 mod notices;
+mod past;
 pub mod port;
 mod recap;
 mod records;
 mod remote;
-mod review;
+pub(crate) mod review;
 mod rewrite;
 mod rows;
+mod search;
 mod session_open;
 mod settings;
 mod show;

@@ -97,7 +97,7 @@ fn capture_hook(
             return;
         };
         let _capture_failure_never_fails_a_turn =
-            append_checkpoint(&store, &tree, at.clone(), None);
+            append_checkpoint(&store, &shadow.cwd, &tree, at.clone(), None);
     })
 }
 
@@ -184,7 +184,7 @@ pub fn tree_probe(session: &AgentSession, cwd: &Path) -> TreeProbe {
     Arc::new(move || Some(settled_tree(&cwd)? != turn_start_tree(&store()?)?))
 }
 
-const SNAPSHOT_BUDGET: Duration = Duration::from_millis(500);
+pub(crate) const SNAPSHOT_BUDGET: Duration = Duration::from_millis(500);
 const SNAPSHOT_KILL: Duration = Duration::from_secs(5);
 
 fn calls() -> &'static Mutex<HashMap<PathBuf, CallCaptures>> {
@@ -234,6 +234,7 @@ fn capture_calls(shadow: &Shadow, cwd: &Path, first: String, store: &yi_session:
             let data = TreeSnapshot {
                 tree: tree.as_str().to_owned(),
                 call: call.take(),
+                root: Some(cwd.to_string_lossy().into_owned()),
             };
             let _a_failed_append_never_fails_a_turn =
                 yi_session::lock_session(store).append_custom_record(&data);
@@ -264,6 +265,15 @@ fn capture_calls(shadow: &Shadow, cwd: &Path, first: String, store: &yi_session:
             }
         }
     }
+}
+
+/// The milliseconds of the capture that turned `cwd`'s per-call snapshots off, if they are.
+fn steps_off(cwd: &Path) -> Option<u64> {
+    let trees = calls().lock().unwrap_or_else(PoisonError::into_inner);
+    let Flight::Off { last } = trees.get(cwd)?.flight else {
+        return None;
+    };
+    u64::try_from(last.as_millis()).ok()
 }
 
 /// The notice a surface shows at the cut: the capture that turned snapshots off, and its budget.
@@ -303,10 +313,12 @@ fn row(last: Duration) -> String {
 /// here would deadlock, since the turn hook that calls this already runs under the store's lock.
 fn append_checkpoint(
     store: &yi_session::SharedSession,
+    root: &Path,
     tree: &TreeId,
     at: CheckpointAt,
     after: Option<&TreeId>,
 ) -> Result<(), String> {
+    let steps_off = (at == CheckpointAt::TurnEnd).then(|| steps_off(root));
     let mut session = yi_session::lock_session(store);
     let leaf = session.leaf_id("main").ok().flatten();
     let data = CheckpointData {
@@ -314,6 +326,8 @@ fn append_checkpoint(
         at,
         after: after.map(|tree| tree.as_str().to_owned()),
         leaf,
+        root: Some(root.to_string_lossy().into_owned()),
+        steps_off: steps_off.flatten(),
     };
     session
         .append_custom_record(&data)
@@ -621,7 +635,9 @@ fn restore_tree(
         // the arm keeps the match exhaustive without a wildcard.
         Scope::Both | Scope::Conversation => rewind(),
     };
-    if let Err(error) = append_checkpoint(store, &replaced, CheckpointAt::Undo, Some(&after)) {
+    if let Err(error) =
+        append_checkpoint(store, project, &replaced, CheckpointAt::Undo, Some(&after))
+    {
         return UndoOutcome::Failed(error);
     }
     if let Err(error) = rewound {

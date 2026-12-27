@@ -1,12 +1,13 @@
 ---
 issue: Refs #3224
-growth: +3495 four things the Mac app does with a chat had no way in the console; weighed for deletion: the composer's marks, the palette, the review's drawing and `_yi/read` are reused, no verb is added, and what stays is the line cursor, the places list, the three lists' readers and one pane that draws them all
+growth: +3494 four things the Mac app does with a chat had no way in the console; weighed for deletion: the composer's marks, the palette, the review's drawing and `_yi/read` are reused, no verb is added, and what stays is the line cursor, the places list, the three lists' readers and one pane that draws them all
 decision: the console shows a chat's findings, its last turn's trace and its logs as three lists in one pane, a row opening in place, with no bars or charts, and a turn is timed from the entries the session stored instead of from when frames arrived | the owner: "TUI, IOS, and Desktop need full parity."; stored times read the same after a resume, where the desktop's own clock starts over, and one pane costs one key where three would cost three | delete `records.rs`, its three readers and `app/records.rs`; nothing on the wire or on disk names them
 decision: a console whose window is not in front has its terminal say a question, a failed turn, a finished turn and an approval in the chat that is open, once each holds for a second; a finish is said only for the turns the chime plays for and `console.sound: false` silences both | the owner: "TUI, IOS, and Desktop need full parity."; the Mac app says all four while no window of its is in front, and the console could not tell whether it was; this amends D918, which kept notices to approvals in other chats | drop `app/notices.rs`'s news and the focus report, and approvals in other chats are said as before
 raise: comments +168
-raise: crate console +3162
+raise: crate console +3160
+raise: crate runtime +1
 raise: crate tui +333
-raise: tests +1783
+raise: tests +1790
 ledger=: console review comments | 17.4 | core | M | S | ↵ or a press on a line's number in the console's Review comments on that line; each comment is drawn under its line and waits in the chat's draft as one mark, and the next prompt carries its place, its words and the line as it read when the comment was opened
 ledger=: console new chat elsewhere | 17.4 | core | M | S | ⌥⇧N or `in <path>` in the palette starts a chat in one of the project's checkouts as it stands, no chat's own lane among them, in a known project, or in any folder of the daemon's machine; the folder list names what the host's cap left out
 ledger=: console attached chats | 17.4 | core | M | S | ⌥⇧A (palette `attach <name>`) or a session's menu sets another chat in the draft as one mark, and the prompt carries its title and `history://` address; a draft holds twelve attached things of at most 8 KiB each, and a cut names what was kept
@@ -17,9 +18,17 @@ cut: none crates/console/src/app.rs
 cut: none crates/console/src/notify.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/tui/src/composer.rs
-shares: #3199 the editor stages add their own panes and keys to the console; whichever lands second keeps both sides, and no behaviour of the other changes
+shares: #3271 the debugger adds its own pane, keys (⌥d, F5 to F11), request and paste beside ours, on none of our keys; it lands first and this branch keeps both
+shares: #3272 it changes how a sidebar default is saved and how a restart is waited for; this branch adds two requests beside them; it lands first and both stay
+shares: #3270 one setting beside the sentence of `console.sound` and its line in the generated reference, and another test of the console
 shares: #3141 language help adds its own rows and settings to the console; both sides are kept when the second lands
 shares: #3219 one help sentence of `console.sound` and its line in the generated reference
+shares: #3268 its design lines are in other sections
+shares: #3267 its design lines are in other sections
+shares: #3266 its design lines are in other sections
+shares: #3265 its design lines are in other sections
+shares: #3262 its design lines are in other sections
+shares: #3261 its design lines are in other sections
 ---
 
 The console shows a session's changed lines, but to answer one you had to describe the place by hand.
@@ -29,7 +38,8 @@ comment is drawn under its line and waits in the chat's draft as one mark, `[lib
 any delete that touches it takes out whole, as it now does for a long paste's mark. The next prompt
 carries the place, the words and the line as it read when the comment was opened, though an edit has
 moved or changed it since. Words in the box stay until Enter or Esc, and `l` pressed before a comment
-no longer counts as the first of the two that land.
+no longer counts as the first of the two that land. The first `B` of the two that stop bringing main in
+is forgotten the same way, by a paste or a click as by another key.
 
 ⌥⇧N, or `in <path>` typed in the palette, starts a chat somewhere else: in one of the project's
 worktrees as it stands, on its branch and in no lane of its own (another chat's lane is not listed); in a project the sidebar knows; or in

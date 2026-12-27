@@ -81,8 +81,8 @@ fn a_comments_mark_deleted_from_the_draft_leaves_the_review() -> TestResult {
         "review-comment-undone",
         reviewed(Vec::new()),
         &format!(
-            "{IN_REVIEW}mouse down 104 8\n\
-             mouse up 104 8\n\
+            "{IN_REVIEW}mouse down 104 9\n\
+             mouse up 104 9\n\
              wait-frame 3000 ▸    1 │ old\n\
              type too long\n\
              key enter\n\
@@ -336,8 +336,8 @@ fn an_open_comments_words_stay_until_its_own_keys_end_it() -> TestResult {
             "{IN_REVIEW}key enter\n\
              key enter\n\
              type kept\n\
-             mouse down 104 8\n\
-             mouse up 104 8\n\
+             mouse down 104 9\n\
+             mouse up 104 9\n\
              wait-frame 3000 a comment is open: ↵ adds it, esc drops it\n\
              wait-frame 3000 › kept▌\n\
              wait-frame 3000 ▸ +  2 │ brand new line\n\

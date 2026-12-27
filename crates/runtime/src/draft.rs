@@ -1,14 +1,23 @@
 //! A person's unsaved edits, kept under `~/.yi/drafts` from the first key until a save or
 //! a drop, so a dead app, worker or machine loses at most what no client had sent yet.
 
+pub mod edits;
+
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+mod bring;
+mod settle;
+
+pub use bring::{bring, bring_telling};
+pub use settle::settle;
+
 use crate::file_cache::Stamp;
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{
-    AcpDraftChanged, DraftAsk, DraftResult, MAX_DRAFT, Splice, StoredDraft, draft_file, hash,
+    AcpDraftChanged, DraftAsk, DraftResult, GONE, MAX_DRAFT, Splice, StoredDraft, draft_file, hash,
 };
 
 #[must_use]
@@ -60,9 +69,9 @@ fn resolved(file: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// One file as the host reads it for a draft: its bytes' hash and its text with `\n` ends.
-struct Disk {
+pub(crate) struct Disk {
     hash: String,
-    text: String,
+    pub(crate) text: String,
     crlf: bool,
 }
 
@@ -81,20 +90,38 @@ impl Found {
     }
 }
 
-fn disk(bytes: Vec<u8>) -> Result<Disk, String> {
+pub(crate) fn disk(bytes: Vec<u8>) -> Result<Disk, String> {
     let hash = hash(&bytes);
     let text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'));
     let text = text.ok_or("this file is not UTF-8 text, so it is shown and not edited")?;
-    let ends = text.matches('\n').count();
-    // Invariant: only a file whose every line ends `\r\n` is read without its `\r`s; a mixed one
-    // keeps them in its text, so a save never touches a line the person did not.
-    let crlf = ends > 0 && text.matches("\r\n").count() == ends;
-    let text = if crlf {
-        text.replace("\r\n", "\n")
-    } else {
-        text
-    };
+    let (text, crlf) = reads_as(text);
     Ok(Disk { hash, text, crlf })
+}
+
+/// A file's words as an editor holds them, and whether its every line ends `\r\n`: only then are
+/// the `\r`s left out, so a save never touches a line of a mixed file the person did not.
+pub(crate) fn reads_as(text: String) -> (String, bool) {
+    let ends = text.matches('\n').count();
+    // A `\r` before the `\r\n` would be lost on the way back.
+    let whole = ends > 0 && !text.contains("\r\r\n");
+    match whole && text.matches("\r\n").count() == ends {
+        true => (text.replace("\r\n", "\n"), true),
+        false => (text, false),
+    }
+}
+
+/// Every draft kept of a file under `root`, by the file's real path. One that does not parse is
+/// passed over: its file is searched as it is on disk.
+pub(crate) fn drafts(home: &Path, root: &Path) -> HashMap<PathBuf, StoredDraft> {
+    let kept = std::fs::read_dir(drafts_dir(home)).into_iter().flatten();
+    kept.flatten()
+        .filter_map(|entry| {
+            let bytes = std::fs::read(entry.path().join("draft.json")).ok()?;
+            let draft: StoredDraft = serde_json::from_slice(&bytes).ok()?;
+            let file = PathBuf::from(&draft.file);
+            file.starts_with(root).then_some((file, draft))
+        })
+        .collect()
 }
 
 fn read(mut file: &File) -> std::io::Result<Found> {
@@ -113,26 +140,58 @@ fn read(mut file: &File) -> std::io::Result<Found> {
     })
 }
 
-fn look(gate: &ReadGate, file: &Path) -> Result<Found, String> {
-    // Opening a FIFO blocks until it has a writer, so the kind is asked first.
+/// Opening a FIFO blocks until it has a writer, so the kind is asked first; `None` is a file gone.
+fn kind(file: &Path) -> Result<Option<()>, String> {
     match std::fs::metadata(file) {
-        Ok(meta) if meta.is_dir() => return Err("this is a folder".to_owned()),
-        Ok(meta) if !meta.is_file() => return Err("this is not a regular file".to_owned()),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Found::Gone),
-        Err(error) => return Err(error.to_string()),
-        Ok(_) => {}
+        Ok(meta) if meta.is_dir() => Err("this is a folder".to_owned()),
+        Ok(meta) if !meta.is_file() => Err("this is not a regular file".to_owned()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+        Ok(_) => Ok(Some(())),
+    }
+}
+
+fn look(gate: &ReadGate, file: &Path) -> Result<Found, String> {
+    if kind(file)?.is_none() {
+        return Ok(Found::Gone);
     }
     gate.open(file, &[])
         .and_then(|file| read(&file))
         .map_err(|error| error.to_string())
 }
 
-/// `path` under `root` by its real place, and as it reads from there; a link out is refused.
-fn placed(root: &Path, path: &str) -> Result<(PathBuf, String), String> {
-    let outside = || format!("{path} is outside this session's folder, so it is not edited here");
+/// The file's bytes as they are; `None` where it is gone.
+pub(crate) fn bytes(gate: &ReadGate, file: &Path) -> Result<Option<Vec<u8>>, String> {
+    if kind(file)?.is_none() {
+        return Ok(None);
+    }
+    let opened = gate.open(file, &[]).map_err(|error| error.to_string())?;
+    let size = opened.metadata().map_err(|error| error.to_string())?.len();
+    if usize::try_from(size).map_or(true, |size| size > MAX_DRAFT) {
+        return Err(format!(
+            "the file is {size} bytes; one past {MAX_DRAFT} bytes (MAX_DRAFT) is not compared"
+        ));
+    }
+    let mut bytes = Vec::new();
+    (&opened)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(bytes))
+}
+
+/// `path` under `root` by its real place, and as it reads from there; a link out is refused, and
+/// so is what git keeps for itself, of this repository or one inside it.
+pub(crate) fn placed(root: &Path, path: &str) -> Result<(PathBuf, String), String> {
+    let outside = || format!("{path} is outside this session's folder, so it is not opened here");
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let file = resolved(&root.join(path)).map_err(|error| format!("{path}: {error}"))?;
     let under = file.strip_prefix(&root).map_err(|_| outside())?;
+    let mut parts = under.components();
+    if parts.any(|part| part.as_os_str().eq_ignore_ascii_case(".git")) {
+        return Err(format!(
+            "{path} is a protected path: git keeps it, so it is not edited here"
+        ));
+    }
     let shown = under.to_str().ok_or("the path is not UTF-8")?.to_owned();
     Ok((file, shown))
 }
@@ -176,20 +235,22 @@ impl Slot {
         }
     }
 
-    fn write(&self, gate: &ReadGate, draft: &StoredDraft) -> Result<Written, String> {
-        let bytes = match draft.crlf {
-            true => draft
-                .text
-                .replace("\r\n", "\n")
-                .replace('\n', "\r\n")
-                .into_bytes(),
-            false => draft.text.clone().into_bytes(),
+    fn write(
+        &self,
+        gate: &ReadGate,
+        draft: &StoredDraft,
+        saved: &mut Option<Saved>,
+    ) -> Result<Written, String> {
+        let ended = |text: &str| match draft.crlf {
+            true => text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            false => text.to_owned(),
         };
-        let saved = Written::Saved(hash(&bytes));
+        let bytes = ended(&draft.text).into_bytes();
+        let done = Written::Saved(hash(&bytes));
         let failed = |error: std::io::Error| format!("the file was not saved: {error}");
         let there = look(gate, &self.file)?.hash();
         if there == Some(hash(&bytes)) {
-            return Ok(saved);
+            return Ok(done);
         }
         if there != draft.base {
             return Ok(Written::Moved);
@@ -198,6 +259,13 @@ impl Slot {
             std::fs::create_dir_all(folder).map_err(failed)?;
         }
         let file = gate.open_write(&self.file, &[]).map_err(failed)?;
+        // Invariant: `file` is the one under the session's folder. Its folder may have become a
+        // link out since it was placed; one swapped later is caught by name at the rename.
+        if resolved(&self.file).map_err(failed)? != self.file {
+            return Err(
+                "the file was not saved: its folder is a link to another place now".to_owned(),
+            );
+        }
         // Invariant: judged and written through one handle, whose name is checked again at the
         // rename, so a file put there meanwhile is never the one replaced.
         let opened = read(&file).map_err(failed)?.hash();
@@ -205,15 +273,36 @@ impl Slot {
             return Ok(Written::Moved);
         }
         yi_tools::overwrite(&file, &self.file, &bytes).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        Ok(saved)
+        let was = draft.base.is_some().then(|| ended(&draft.was).into_bytes());
+        *saved = Some(Saved {
+            was,
+            now: bytes,
+            at: yi_session::now_ms(),
+        });
+        Ok(done)
     }
 }
+
+/// A save that wrote the file: its bytes before, if it was there, and after. Invariant: `at` is
+/// taken under the drafts' lock, so two saves of one file are told apart in the order they landed.
+pub struct Saved {
+    pub was: Option<Vec<u8>>,
+    pub now: Vec<u8>,
+    pub at: u64,
+}
+
+pub type Wrote<'a> = &'a mut dyn FnMut(&Saved);
 
 enum Written {
     Saved(String),
     /// The file is not the one the draft began from; nothing was written.
     Moved,
+}
+
+/// The branch being brought in, for a draft that is a file's part of that merge.
+fn merging(draft: &StoredDraft) -> Option<&str> {
+    let settling = draft.settling.as_ref()?;
+    Some(&settling.merging.as_ref()?.from)
 }
 
 /// How a file and its draft stand, `whole` with their texts.
@@ -232,6 +321,7 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
         result.hash = hash(draft.text.as_bytes());
         result.base.clone_from(&draft.base);
         result.dirty = true;
+        result.merging = merging(draft).map(str::to_owned);
         if whole {
             result.text = Some(draft.text.clone());
             result.was = Some(draft.was.clone());
@@ -244,29 +334,85 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
     result.hash = hash(text.as_bytes());
     match found {
         Found::ReadOnly(why) => result.read_only = Some(why.clone()),
-        Found::Gone => result.read_only = Some("this file is gone".to_owned()),
+        Found::Gone => result.read_only = Some(GONE.to_owned()),
         Found::Text(_) => {}
     }
     result.text = whole.then(|| text.to_owned());
     result
 }
 
+// ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
+fn lock(home: &Path) -> Result<File, String> {
+    yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
+        .map_err(|error| format!("the drafts are not reachable: {error}"))
+}
+
 /// Answers one `_yi/draft` ask about `path` under `root`.
 pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
-    // ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
-    let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
-        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    answer_telling(home, root, path, ask, &mut |_| {})
+}
+
+/// [`answer`] that tells `wrote` of a save once it has landed. Invariant: the lock is let go
+/// first, so what is done with one save holds up no one's typing.
+pub fn answer_telling(
+    home: &Path,
+    root: &Path,
+    path: &str,
+    ask: DraftAsk,
+    wrote: Wrote<'_>,
+) -> Result<DraftResult, String> {
+    let mut saved = None;
+    let answer = answer_locked(home, root, path, ask, &mut saved);
+    if let Some(saved) = &saved {
+        wrote(saved);
+    }
+    answer
+}
+
+fn answer_locked(
+    home: &Path,
+    root: &Path,
+    path: &str,
+    ask: DraftAsk,
+    saved: &mut Option<Saved>,
+) -> Result<DraftResult, String> {
+    let reads = matches!(ask, DraftAsk::Open | DraftAsk::Peek);
+    let mut _lock = (!reads).then(|| lock(home)).transpose()?;
     let (file, path) = placed(root, path)?;
     let at = draft_file(home, &file);
     let slot = Slot { at, file };
     let gate = ReadGate::new(&CatastrophicContext::detect(root));
-    let (draft, found) = (slot.load()?, look(&gate, &slot.file)?);
+    let stand = || Ok::<_, String>((slot.load()?, look(&gate, &slot.file)?));
+    let (mut draft, mut found) = stand()?;
+    // A save writes the file and then drops its draft: between the two they look like a clash.
+    if reads && (draft.as_ref()).is_some_and(|draft| draft.base != found.hash()) {
+        _lock = Some(lock(home)?);
+        (draft, found) = stand()?;
+    }
     let stale = |draft: Option<&StoredDraft>, path: String| DraftResult {
         stale: true,
         ..standing(path, draft, &found, true)
     };
+    // Invariant: a merge's draft is written by finishing the merge alone, so no save, and no
+    // answer an older app gives its bar, puts half a merge in the folder.
+    let part = draft.as_ref().and_then(merging);
+    if let Some(from) = part.filter(|_| bring::under_way(home, root)) {
+        match &ask {
+            DraftAsk::Save { .. } => {
+                let mut held = standing(path, draft.as_ref(), &found, true);
+                (held.text, held.was) = (None, None);
+                return Ok(held);
+            }
+            DraftAsk::Keep { .. } | DraftAsk::Drop { .. } => {
+                return Err(format!(
+                    "{path} is part of bringing {from} in: finish that or abandon it"
+                ));
+            }
+            DraftAsk::Open | DraftAsk::Peek | DraftAsk::Edit { .. } => {}
+        }
+    }
     match ask {
-        DraftAsk::Open => Ok(standing(path, draft.as_ref(), &found, true)),
+        DraftAsk::Open | DraftAsk::Peek => Ok(standing(path, draft.as_ref(), &found, true)),
         DraftAsk::Drop { hash: seen } => {
             if let Some(kept) = draft.filter(|draft| hash(draft.text.as_bytes()) != seen) {
                 return Ok(stale(Some(&kept), path));
@@ -284,6 +430,7 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
             if disk == found.hash() {
                 draft.base = disk;
                 draft.was = String::new();
+                draft.settling = None;
                 if let Found::Text(disk) = &found {
                     (draft.was, draft.crlf) = (disk.text.clone(), disk.crlf);
                 }
@@ -325,6 +472,9 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
                     "the text would be {kept} bytes; one past {cap} bytes (MAX_DRAFT) is not edited"
                 ));
             }
+            if let Some(settling) = &mut next.settling {
+                yi_types::settle::typed(&mut settling.pieces, &text);
+            }
             next.text = text;
             next.file = slot.file.to_string_lossy().into_owned();
             if let Some(was) = was.filter(|_| began) {
@@ -350,7 +500,7 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
             if hash(draft.text.as_bytes()) != want {
                 return Ok(stale(Some(&draft), path));
             }
-            match slot.write(&gate, &draft)? {
+            match slot.write(&gate, &draft, saved)? {
                 Written::Saved(disk) => {
                     slot.drop_draft()?;
                     Ok(DraftResult {

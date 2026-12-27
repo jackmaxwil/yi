@@ -7,7 +7,7 @@ use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
     self, AGENT_STOP, AGENT_TRACE, FRAME_OPEN, PUT_BACK, REFERENCES, THREAD_FORK, THREAD_STOP,
-    THREAD_TRACE, WHICH_TURN,
+    THREAD_TRACE, TIMELINE, WHICH_TURN,
 };
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::command::tools::design::HAND;
@@ -25,7 +25,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{
     agents, changes, chat, code_view, containers, daemons, debugger, design, findings, logs, lsp,
-    plugin_kit, plugins, remote, settings, starts, trace,
+    plugin_kit, plugins, remote, search, settings, starts, trace,
 };
 
 /// Brings a panel to the front as the window does: a phone fills with it, a Mac opens it beside.
@@ -37,6 +37,8 @@ pub(crate) const ELSEWHERE: &str = "It is not in this session";
 /// Carries out what no window has to: false for a command, or a thing, no pane knows.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show: Show) -> bool {
     asked(win, tx, command, target, show)
+        // Before the file's last turn is looked for: a line of an open file has its own answer.
+        || code_view::past::carry(win, tx, command, target)
         || across(win, tx, command, target, show)
         || settings::pane::pane_word(win, tx, command, target)
         || starts::carry(win, tx, command, show)
@@ -48,6 +50,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || logs::pane::carry(win, tx, command, target)
         || settings::pane::carry(win, tx, command, target)
         || findings::pane::carry(win, tx, command, target)
+        || search::pane::carry(win, tx, command, show)
         || code_view::refs::carry(win, tx, command, target)
         || debugger::pane::carry(win, tx, command, target)
         || lsp::pane::carry(win, tx, command, target)
@@ -187,6 +190,9 @@ pub fn why(
 fn whole(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
     match command {
         HAND => design::pane::why(hub),
+        code_view::edit::SAVE | code_view::edit::FIND | code_view::past::WHO => {
+            code_view::edit::why(hub, window, command)
+        }
         findings::desc::ACCEPT_ALL => findings::pane::why_all(hub, window),
         _ => None,
     }
@@ -214,6 +220,8 @@ fn thing(
             let last = named().and_then(chat::pane::acts::last);
             last.is_none().then_some("Open it first")
         }
+        (TIMELINE, Kind::File) => code_view::past::why(hub, window, address),
+        (WHICH_TURN, Kind::Lines) if code_view::past::tells(hub, window, address) => None,
         (WHICH_TURN, Kind::Lines) => {
             let turn = shown::thread(hub, window).and_then(|t| by_kind::turn_of(t, address.id()));
             turn.is_none().then_some("No turn here wrote it")

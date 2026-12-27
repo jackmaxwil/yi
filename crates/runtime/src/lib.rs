@@ -23,9 +23,11 @@ pub mod ext;
 pub mod family;
 pub mod fetch;
 mod file_cache;
+pub mod find;
 pub mod gate;
 pub mod goal;
 pub mod handoff;
+pub mod harness;
 pub mod history;
 pub mod host;
 pub mod hosts;
@@ -92,6 +94,7 @@ pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
 mod test_archive;
+pub mod timeline;
 pub mod title;
 pub mod todo;
 pub mod tools;
@@ -206,7 +209,8 @@ pub use yi_ai::faux;
 pub use yi_context::{Bytes, SourceBudgets, Truncated, reply_tokens};
 pub use yi_loop::ExecutionMode;
 pub use yi_permission::{
-    Class, ConfigRule, ConfigRuleAction, Decision, Grant, PermissionMode, Verdict, mode_fragment,
+    Class, ConfigRule, ConfigRuleAction, Decision, Grant, PermissionMode, Verdict, git_dirs,
+    mode_fragment,
 };
 pub use yi_session as session_store;
 pub use yi_tools::ignore::Ignore;

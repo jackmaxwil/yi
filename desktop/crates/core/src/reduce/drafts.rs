@@ -4,9 +4,13 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftParams, DraftResult};
-pub use yi_types::draft::{Clash, Splice, changed_lines};
+use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
+pub use yi_types::draft::{Clash, GONE, Splice, changed_lines};
+use yi_types::edits::FileEdits;
 use yi_types::event::AgentEvent;
+use yi_types::search::BUSY;
+use yi_types::settle::BringAsk;
+use yi_types::settle_screen::Clashes;
 pub use yi_types::steps::{Step, Swap, carry, follow, row_after};
 
 use crate::ids::{Millis, ThreadId};
@@ -22,9 +26,9 @@ const AGAIN: Millis = Millis(2_000);
 /// Files kept; past it the ones looked at longest ago go, never one with words of its own.
 const KEPT: usize = 16;
 /// JSON-RPC's "method not found", from a server that predates drafts.
-const UNKNOWN: i64 = -32601;
-/// The server's code for a worker being swapped.
-const BUSY: i64 = -32000;
+pub(super) const UNKNOWN: i64 = -32601;
+/// JSON-RPC's "invalid params", also from a server that predates the peek.
+const INVALID: i64 = -32602;
 
 /// A file by the thread it is edited through and its whole path on the thread's machine.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,6 +42,8 @@ pub struct DraftId {
 pub enum DraftAct {
     /// The file shows: how it stands is asked, once.
     Open,
+    /// The same for a passing look: a server watches only so many files, and this is not one.
+    Peek,
     /// The text is now this.
     Type(String),
     Save,
@@ -45,11 +51,16 @@ pub enum DraftAct {
     Keep,
     /// The file's text in place of theirs.
     Take,
+    Settle(SettleAct),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DraftMsg {
     Act(DraftId, DraftAct),
+    /// The branch a thread's checkout began from, brought into it.
+    Bring(ThreadId, BringAsk),
+    /// The work in a thread's checkout, merged into its project folder.
+    Merge(ThreadId, MergeAsk),
     /// The time is now this: what is due is sent. A window's poll sends it, as
     /// [`Wire::drafts_due`] asks.
     Now(Millis),
@@ -74,7 +85,7 @@ pub struct Draft {
     pub text: String,
     /// Moves with every change of the text: an editor that has not made it takes it then.
     pub stamp: u64,
-    /// That change was the person's own answer to a clash, which undo takes back.
+    /// That change was the person's own, made another way than by typing, which undo takes back.
     pub own: bool,
     /// When the server last said it holds what was typed.
     pub kept: Option<Millis>,
@@ -82,7 +93,12 @@ pub struct Draft {
     pub refused: Option<String>,
     /// The thread's own agent wrote the file under words not saved, as its edit's result said.
     pub by_yi: bool,
+    /// What came of the last answer to a clash, until the next.
+    pub said: Option<String>,
+    settling: Option<Clashes>,
     buffer: Buffer,
+    /// Only looked at so far, so the server does not watch it.
+    peeks: bool,
     /// The path the server names the file by in its notices.
     named: String,
     /// When the first words not yet sent were typed.
@@ -163,6 +179,7 @@ impl Draft {
 
     fn lost(&mut self, retry: Option<Millis>) {
         self.buffer.lost();
+        self.settling.iter_mut().for_each(Clashes::look);
         self.when = retry.map_or(When::Idle, When::At);
     }
 }
@@ -190,6 +207,46 @@ impl Drafts {
         self.files.iter().filter(|(_, draft)| draft.owes())
     }
 
+    /// Makes an older text of a file its words, as if they were typed: saved by nobody yet. A
+    /// file that is gone is typed back; why not, for one that only shows.
+    pub(crate) fn put_back(&mut self, id: &DraftId, text: String) -> Result<(), String> {
+        let draft = self.files.get_mut(id).ok_or("The file is not open")?;
+        if let Some(why) = draft.buffer.settles_first() {
+            return Err(why);
+        }
+        if draft.buffer.bring_back() {
+            draft.text.clear();
+        }
+        if draft.writable() {
+            // Clashes all answered give way to the text that is there now.
+            draft.settling = None;
+            draft.typed(text);
+            draft.own = true;
+            return Ok(());
+        }
+        let why = draft.read_only().unwrap_or("it has not opened yet");
+        Err(format!("This file only shows here: {why}"))
+    }
+
+    /// A file whose timeline shows is no passing look: its next change must be heard of.
+    pub(crate) fn watch(&mut self, id: &DraftId) {
+        if let Some(draft) = self.files.get_mut(id).filter(|draft| draft.peeks) {
+            draft.peeks = false;
+            draft.buffer.look();
+            draft.when = When::Now;
+        }
+    }
+
+    /// The person changed files of `thread` another way in this app, and `undo` puts them back.
+    pub(crate) fn mine(&mut self, thread: &ThreadId, undo: &[FileEdits]) {
+        for (id, draft) in &mut self.files {
+            let undo = undo.iter().filter(|_| id.thread == *thread);
+            if let Some(undo) = undo.into_iter().find(|undo| undo.path == draft.named) {
+                draft.buffer.mine(undo);
+            }
+        }
+    }
+
     fn open(&mut self, id: &DraftId) -> &mut Draft {
         self.looks = self.looks.saturating_add(1);
         while self.files.len() >= KEPT && !self.files.contains_key(id) {
@@ -215,6 +272,13 @@ impl Wire {
     pub(crate) fn draft(&mut self, msg: DraftMsg, out: &mut Vec<Request>) {
         let (id, act) = match msg {
             DraftMsg::Act(id, act) => (id, act),
+            DraftMsg::Bring(thread, ask) => {
+                self.bring(thread, ask);
+                return self.send_settles(self.seen, out);
+            }
+            DraftMsg::Merge(thread, ask) => {
+                return self.merge_home(&thread, ask, self.seen, out);
+            }
             DraftMsg::Now(now) => {
                 let now = self.clock(now);
                 return self.send_drafts(now, out);
@@ -226,16 +290,48 @@ impl Wire {
                 return self.send_drafts(self.seen, out);
             }
         };
+        let waits = self.threads.get(&id.thread);
+        let waits = waits.is_some_and(|thread| thread.prefill.is_some() || thread.unsent.is_some());
+        let act = match act {
+            DraftAct::Settle(SettleAct::Ask { full }) => DraftAct::Settle(SettleAct::Ask {
+                full: full || waits,
+            }),
+            act => act,
+        };
+        let fresh = self.drafts.get(&id).is_none();
         let draft = self.drafts.open(&id);
         draft.by_yi &= !matches!(act, DraftAct::Keep | DraftAct::Take);
+        if act != DraftAct::Open {
+            draft.said = None;
+        }
+        let watched = matches!(act, DraftAct::Open | DraftAct::Settle(_));
+        if watched && std::mem::take(&mut draft.peeks) {
+            draft.buffer.look();
+        }
+        let mut asked = None;
         match act {
-            DraftAct::Type(text) => return draft.typed(text),
+            DraftAct::Type(text) => {
+                draft.typed(text);
+                // Said of a line that may stand elsewhere now.
+                return self.pasts.forget(&id);
+            }
             DraftAct::Open => {}
-            DraftAct::Save => draft.buffer.save(),
+            DraftAct::Settle(act) => asked = draft.settle(act),
+            // An answer may still be on its way; what is open then is not saved.
+            DraftAct::Save => match &mut draft.settling {
+                Some(clashes) => clashes.save(),
+                None => draft.buffer.save(),
+            },
+            DraftAct::Peek => draft.peeks |= fresh,
             DraftAct::Keep => draft.buffer.keep_mine(),
             DraftAct::Take => draft.buffer.take_theirs(&draft.text),
         }
         draft.when = When::Now;
+        if let Some(asked) = asked
+            && let Some(thread) = self.threads.get_mut(&id.thread)
+        {
+            thread.prefill = Some(asked);
+        }
     }
 
     /// How long until [`DraftMsg::Now`] would send something: zero when it is due, none when
@@ -243,12 +339,14 @@ impl Wire {
     pub fn drafts_due(&self, now: Millis) -> Option<Millis> {
         let up = matches!(self.link, Link::Up { .. });
         let waits = self.drafts.files.values().filter(|_| up);
+        let pasts = self.pasts.due().filter(|_| up);
+        let pasts = pasts.map(|due| due.0.saturating_sub(now.0));
         let waits = waits.filter_map(|draft| match draft.when {
             When::Idle => None,
             When::Typed | When::Now => Some(0),
             When::At(due) => Some(due.0.saturating_sub(now.0)),
         });
-        waits.min().map(Millis)
+        waits.chain(pasts).min().map(Millis)
     }
 
     /// Asks what each file has to ask, one at a time a file.
@@ -256,12 +354,20 @@ impl Wire {
         if !matches!(self.link, Link::Up { .. }) {
             return;
         }
+        self.send_pasts(now, out);
         let mut asks = Vec::new();
         for (id, draft) in &mut self.drafts.files {
             if !draft.due(now) {
                 continue;
             }
+            draft.save_settled();
             if let Some(ask) = draft.buffer.next(&draft.text) {
+                let ask = match ask {
+                    DraftAsk::Open if draft.peeks => DraftAsk::Peek,
+                    ask => ask,
+                };
+                // The server watches a file from the first thing done to it.
+                draft.peeks &= ask == DraftAsk::Peek;
                 asks.push(DraftParams {
                     session_id: id.thread.as_str().to_owned(),
                     path: id.path.clone(),
@@ -274,6 +380,7 @@ impl Wire {
                 self.call(DRAFT_METHOD, params, now, out);
             }
         }
+        self.send_settles(now, out);
     }
 
     pub(crate) fn drafted(
@@ -295,6 +402,10 @@ impl Wire {
                 return draft.lost(again);
             }
             Err(Refusal::Lost | Refusal::Unsent) => return draft.lost(None),
+            Err(Refusal::Server { code: INVALID, .. }) if draft.peeks => {
+                draft.peeks = false;
+                return draft.lost(Some(at));
+            }
             Err(Refusal::Server { code: UNKNOWN, .. }) => Err(format!(
                 "Yi on {host} is older than this app: update it there to edit files"
             )),
@@ -312,6 +423,9 @@ impl Wire {
         }
         if told.kept {
             draft.kept = Some(at);
+        }
+        if told.saved {
+            draft.settling = None;
         }
         // Words typed while the ask was out have waited long enough.
         if draft.when != When::Idle {
@@ -332,10 +446,17 @@ impl Wire {
         at: Millis,
         out: &mut Vec<Request>,
     ) {
+        let mut moved = None;
         for (id, draft) in &mut self.drafts.files {
             if id.thread == *thread && draft.named == notice.path {
                 draft.buffer.told(notice);
+                draft.settling.iter_mut().for_each(Clashes::look);
+                moved = Some(id.clone());
             }
+        }
+        self.look_bring(thread);
+        if let Some(id) = moved {
+            self.past_moved(&id, notice);
         }
         self.send_drafts(at, out);
     }
@@ -366,10 +487,40 @@ impl Wire {
         for (id, draft) in &mut self.drafts.files {
             if thread.is_none_or(|thread| *thread == id.thread) {
                 draft.buffer.look();
+                draft.settling.iter_mut().for_each(Clashes::lost);
             }
         }
+        let threads: Vec<ThreadId> = self.brings.keys().cloned().collect();
+        for id in threads
+            .iter()
+            .filter(|id| thread.is_none_or(|thread| thread == *id))
+        {
+            self.look_bring(id);
+        }
+        let asks = |(id, merge): (&ThreadId, &Merge)| {
+            let asks = merge.lost && merge.out.is_none() && merge.stands.is_none();
+            (asks && thread.is_none_or(|thread| thread == id)).then(|| id.clone())
+        };
+        let lost: Vec<ThreadId> = self.merges.iter().filter_map(asks).collect();
+        for id in lost {
+            self.merge_home(&id, MergeAsk::Look, at, out);
+        }
+        self.look_pasts(thread, at, out);
         self.send_drafts(at, out);
     }
+}
+
+mod settle;
+pub use settle::{Bring, Brings, Merge, MergeAsk, Merges, SettleAct};
+
+/// The clashes of a file as every app draws them.
+pub mod clashes {
+    pub use yi_types::settle::{
+        BringAsk, BringFile, BringResult, Side, Spot, Whole, spots, text_of,
+    };
+    pub use yi_types::settle_screen::{
+        Row, STOP, Screen, Tint, ago, clashing, flush, held_text, lines_of,
+    };
 }
 
 pub mod stand_in;

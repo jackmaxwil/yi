@@ -88,6 +88,8 @@ pub struct Facts {
     /// The apps `open` in config.json names, in order; empty, there is no Open in.
     pub open: Vec<String>,
     pub last_pane: bool,
+    /// The pane is a file's.
+    pub file: bool,
     pub zoomed: bool,
     pub pinned: bool,
     /// The pane shows a review.
@@ -99,6 +101,10 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
         Target::Pane(_) => {
+            let file = [
+                act("Timeline", Action::Timeline),
+                act("Who wrote this line", Action::WhoWrote),
+            ];
             let review = facts
                 .review
                 .then(|| act("Comment on a line", Action::Comment));
@@ -113,7 +119,8 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act("New session in…", Action::NewElsewhere),
                 act("Findings, trace and logs", Action::Records),
             ];
-            review.into_iter().chain(pane).collect()
+            let file = file.into_iter().filter(|_| facts.file);
+            file.chain(review).chain(pane).collect()
         }
         Target::NewSession(roots) => roots
             .iter()
@@ -363,6 +370,7 @@ mod tests {
             running: false,
             open: Vec::new(),
             last_pane: false,
+            file: false,
             zoomed: false,
             pinned: false,
             review: false,

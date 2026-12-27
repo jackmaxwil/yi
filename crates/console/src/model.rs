@@ -8,6 +8,7 @@ use yi_tui::{AskChoice, UiEvent};
 use yi_types::status_mark::StatusMark;
 
 use crate::app::port::RemotePort;
+pub use crate::app::review::ReviewScope;
 use crate::layout::{PaneId, PaneIds, TileLayout};
 pub use crate::primes::Primes;
 
@@ -278,6 +279,7 @@ pub enum PaneContent {
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
+    Search(Box<crate::search_view::SearchPane>),
     Records(Box<crate::records::Records>),
 }
 
@@ -292,32 +294,6 @@ pub struct FileDiff {
     pub turn: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReviewScope {
-    #[default]
-    Branch,
-    Turn,
-    Session,
-}
-
-impl ReviewScope {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Branch => Self::Turn,
-            Self::Turn => Self::Session,
-            Self::Session => Self::Branch,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Branch => "branch",
-            Self::Turn => "turn",
-            Self::Session => "session",
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct SessionDiff {
     pub files: Vec<(String, FileDiff)>,
@@ -330,6 +306,7 @@ pub struct SessionDiff {
     pub why_due: Option<(String, Vec<u32>)>,
     /// The title a second `l` lands under; any other key clears it.
     pub land_armed: Option<String>,
+    pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
     pub comments: crate::app::comment::Comments,
@@ -419,8 +396,9 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
+            | PaneContent::Browser(_)
             | PaneContent::Records(_)
-            | PaneContent::Browser(_) => None,
+            | PaneContent::Search(_) => None,
         }
     }
 

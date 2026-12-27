@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::broadcast;
 use yi_loop::ExecutionMode;
@@ -120,7 +119,7 @@ struct Shared {
     turn_cap: Mutex<Option<u32>>,
     lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
-    turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
+    turn_time: Mutex<deadline::RunClock>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
     /// A checked loop is open or the worker is being replaced: only a tagged prompt starts a run.
@@ -279,7 +278,7 @@ impl AgentSession {
                 turn_cap: Mutex::new(None),
                 lease: Mutex::default(),
                 shape: OnceLock::new(),
-                turn_time: Mutex::new((None, None)),
+                turn_time: Mutex::default(),
                 cancelled: false.into(),
                 held: false.into(),
                 paused: false.into(),
@@ -555,6 +554,14 @@ impl AgentSession {
         if let Ok(mut slot) = self.shared.coupling.lock() {
             *slot = Some(coupling);
         }
+    }
+
+    pub fn turn_coupling(&self) -> Option<TurnCoupling> {
+        self.shared
+            .coupling
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     pub fn set_waits(&self, count: Arc<dyn Fn() -> u64 + Send + Sync>) {
@@ -928,6 +935,9 @@ pub fn user_input(text: &str) -> AgentMessage {
 }
 
 fn attribute_to_shared(shared: &Arc<Shared>, child: &Usage) {
+    if let Some(bill) = shared.bills_to() {
+        bill(child);
+    }
     if let Ok(mut messages) = shared.messages.lock()
         && let Some(AgentMessage::Assistant { usage, .. }) = messages
             .iter_mut()

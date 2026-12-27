@@ -60,24 +60,10 @@ const POOL: &str = "/.yi/lanes/";
 /// A repository's checkouts, the main one first, read from git's own files: the console never
 /// starts a program.
 fn trees(root: &Path) -> Vec<Tree> {
-    let Some(at) = root
-        .ancestors()
-        .map(|dir| dir.join(".git"))
-        .find(|git| git.exists())
-    else {
+    let Some(shared) = yi_tui::popup::git_dirs(root).pop() else {
         return Vec::new();
     };
     let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
-    // A linked checkout's `.git` is a file naming its own admin directory, which names the shared one.
-    let shared = if at.is_dir() {
-        at
-    } else {
-        let named = read(at.clone());
-        let named = named.trim().strip_prefix("gitdir: ").unwrap_or_default();
-        let admin = at.parent().unwrap_or(root).join(named);
-        let common = read(admin.join("commondir"));
-        std::fs::canonicalize(admin.join(common.trim())).unwrap_or(admin)
-    };
     let tree = |dir: &Path, head: &Path, main: bool| {
         let head = read(head.join("HEAD"));
         let branch = match head.trim().strip_prefix("ref: refs/heads/") {

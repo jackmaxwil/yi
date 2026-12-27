@@ -1,3 +1,5 @@
+use yi_types::settle::BringAsk;
+
 use crate::layout::PaneId;
 use crate::model::SessionId;
 
@@ -39,6 +41,22 @@ pub enum RequestKind {
     Folders(String),
     /// `_yi/read` of the worker's log, for a lists pane.
     Log(PaneId),
-    /// The editor, by its draft's id: its tab may have moved since the ask.
-    Draft(u64),
+    Draft(DraftKind),
+    /// The editor whose timeline it is, by its draft's id.
+    History(u64),
+    /// The editor, and the line on its screen.
+    WhoWrote(u64, usize),
+    /// A search pane by its id, and the number its answer is read by.
+    Search(u64, u64),
+    Edits(u64),
+    /// The file of a search pane's picked line.
+    SearchFile(u64, String),
+}
+
+/// An ask about an unsaved text; an editor goes by its draft's id, as its tab may move meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftKind {
+    Text(u64),
+    Clashes(u64),
+    Bring(SessionId, BringAsk),
 }

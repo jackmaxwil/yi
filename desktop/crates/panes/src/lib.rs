@@ -36,6 +36,7 @@ pub mod registry;
 pub mod remote;
 pub mod report;
 pub mod script_pane;
+pub mod search;
 pub mod settings;
 pub mod starts;
 pub mod terminal;

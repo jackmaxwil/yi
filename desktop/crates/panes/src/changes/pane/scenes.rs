@@ -3,8 +3,10 @@
 
 use rune::{Cx, El};
 use yd_core::feed::FeedEvent;
+use yd_core::ids::RowId;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::clashes::{BringFile, BringResult};
 use yd_core::row::rows_from_json;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
 use yd_ui::win::{Hub, Win};
@@ -39,7 +41,42 @@ pub const SCENES: &[Scene] = &[
             }
         },
     },
+    Scene {
+        name: "changes/bring",
+        stage: Stage::View(mockup),
+        setup: |hub| bringing(hub, 8),
+    },
 ];
+
+/// Main clashing in `files` files with the shown thread's work, one of them settled.
+pub fn bringing(hub: &mut Hub, files: usize) {
+    sample(hub);
+    let changes = hub.model.tables.get(FEED);
+    let repo = changes.and_then(|table| table.find(&RowId::new("repo")).cloned());
+    if let Some(repo) = repo {
+        let moved = FeedEvent::Upsert(repo.text("moved", "2"));
+        step(&mut hub.model, Msg::Feed(FEED, moved));
+    }
+    let name = |n: usize| match n {
+        0 => "src/日本.rs".to_owned(),
+        n => format!("src/part_{n}.rs"),
+    };
+    let files = (0..files).map(|n| BringFile {
+        path: name(n),
+        left: n,
+    });
+    let stands = BringResult {
+        from: "main".to_owned(),
+        into: "yi/1".to_owned(),
+        active: true,
+        files: files.collect(),
+        ..BringResult::default()
+    };
+    crate::code_view::edit::scenes::listed(hub);
+    let thread = yd_core::ids::ThreadId::new(crate::code_view::edit::scenes::THREAD);
+    let bring = hub.model.wire.brings.entry(thread).or_default();
+    bring.stands = Some(stands);
+}
 
 /// The two files and the comment on line 20.
 pub fn sample(hub: &mut Hub) {

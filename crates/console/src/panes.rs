@@ -300,6 +300,17 @@ pub fn review_parts(
             Style::default().fg(theme.warning),
         ));
     }
+    let bringing = diff.map_or_else(Vec::new, |diff| {
+        crate::app::draft::settle::bring_rows(&diff.bring)
+    });
+    for (at, row) in bringing.into_iter().enumerate() {
+        let style = match at {
+            0 => Style::default().fg(theme.warning),
+            _ => Style::default().fg(theme.text),
+        };
+        let row = Line::styled(row, style);
+        head.extend(yi_tui::wrap::wrap_line(&row, width, ""));
+    }
     let selected = diff.map_or(0, |diff| diff.selected.min(patches.len().saturating_sub(1)));
     let shown = room.clamp(1, FILE_ROWS).min(patches.len().max(1));
     let first = selected
@@ -376,8 +387,9 @@ pub fn review_parts(
         ));
     }
     let comments = diff.map(|diff| &diff.comments);
-    let keys = comment::Comments::keys(comments);
-    head.push(Line::styled(keys, theme.dim_style()));
+    let keys = comment::Comments::keys(comments, diff.map(|diff| &diff.bring));
+    let keys = Line::styled(keys, theme.dim_style());
+    head.extend(yi_tui::wrap::wrap_line(&keys, width, ""));
     let mut lines = Vec::new();
     let mut body: Vec<Line<'static>> = Vec::new();
     let mut heads = Vec::new();

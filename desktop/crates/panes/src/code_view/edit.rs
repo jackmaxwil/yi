@@ -7,12 +7,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{El, Key, KeyEvent, ScrollPos, TextEdit, Tx};
-use yd_core::command::run::{PREVIEW, previewed, shown_path};
+use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::clashes::Screen;
 use yd_core::reduce::drafts::{
     Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines, row_after,
 };
@@ -27,8 +28,9 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use super::settle::{self, Settling};
 
-pub(super) mod scenes;
+pub(crate) mod scenes;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -83,8 +85,10 @@ pub struct Editor {
     on: Option<On>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
-    /// Both texts show instead of the editor; which of them where only one fits.
-    pub(super) compare: Option<usize>,
+    /// What this pane shows of the file's clashes.
+    pub(super) settle: Settling,
+    /// The picked change shows where a narrow pane's timeline has room for one of the two.
+    pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
     /// How far down its viewport is scrolled.
@@ -130,11 +134,21 @@ fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
     hub.model.tables.get(FILES)?.find(&id)
 }
 
-/// Asks how the shown file stands, once: another app may hold words of the person's for it.
+/// How the file `pane` shows is asked about: the preview tab's is only looked at.
+fn look(hub: &Hub, pane: PaneId) -> DraftAct {
+    let open = hub.model.tables.get(OPEN_FILES).and_then(opened_last);
+    match hub.model.grid.thing(pane).is_none() && open.is_some_and(previewed) {
+        true => DraftAct::Peek,
+        false => DraftAct::Open,
+    }
+}
+
+/// Asks how the shown file stands, once: another app may hold words of the person's for it. A
+/// preview that is kept is asked about again.
 pub(super) fn opened(hub: &Hub, pane: PaneId, key: &str) -> Option<El> {
-    let id = id_of(hub, pane)?;
-    let named = format!("{key}.draft.{}.{}.ask", id.thread.as_str(), id.path);
-    Some(ask(named, Msg::Draft(DraftMsg::Act(id, DraftAct::Open))))
+    let (id, act) = (id_of(hub, pane)?, look(hub, pane));
+    let named = format!("{key}.draft.{}.{}.{act:?}.ask", id.thread.as_str(), id.path);
+    Some(ask(named, Msg::Draft(DraftMsg::Act(id, act))))
 }
 
 /// Tells the wire what a person did to the file `pane` shows.
@@ -249,6 +263,10 @@ pub fn start(
         let mut edit = kept.unwrap_or_else(|| fresh(&text));
         edit.focused = false;
         win.edits.insert(text_of(pane), edit);
+        // With the caret in it a preview is no passing look: what Yi writes to it must be heard.
+        if let Some(id) = on.draft {
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Open)));
+        }
     }
     if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
         let mut lost = 0;
@@ -365,7 +383,7 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key != Key::Escape {
         return false;
     }
-    if !find::close(win, pane, tx) {
+    if !find::close(win, pane, tx) && !settle::wrote(win, pane, tx) {
         stop(win, pane, tx);
     }
     true
@@ -373,19 +391,21 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The code panes of this window, the one the person is in first.
 fn panes(win: &Win) -> Vec<PaneId> {
-    let Ok(hub) = win.hub.try_borrow() else {
-        return Vec::new();
-    };
+    let hub = win.hub.try_borrow().ok();
+    hub.map_or_else(Vec::new, |hub| panes_in(&hub, win.window))
+}
+
+pub(super) fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     let grid = &hub.model.grid;
-    let Some(window) = grid.window(win.window) else {
+    let Some(shown) = grid.window(window) else {
         // A pane drawn alone, as a scene's is.
         return vec![SCENE_PANE];
     };
-    let docked = window.layout.docked().map(|(pane, _)| pane);
+    let docked = shown.layout.docked().map(|(pane, _)| pane);
     let mut panes: Vec<_> = docked
         .filter(|pane| grid.kind(*pane) == Some(PaneKind::Code))
         .collect();
-    let front = focused(&hub, win.window);
+    let front = focused(hub, window);
     panes.sort_by_key(|pane| Some(*pane) != front);
     panes
 }
@@ -402,9 +422,40 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     match pane {
         Some(pane) if command == SAVE => act(win, pane, DraftAct::Save, tx),
         Some(pane) => find::open(win, pane, tx),
-        None => {}
+        None => return false,
     }
     true
+}
+
+/// The 0-based line the caret is on, in the code pane the person types into.
+pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
+    let pane = panes(win).first().copied()?;
+    let edit = win.edits.get(&text_of(pane))?;
+    let before = edit.text.get(..edit.focus)?;
+    Some((pane, before.matches('\n').count()))
+}
+
+/// Why Save, Find or the asking who wrote the caret's line has nothing to act on in `window`.
+pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
+    let pane = panes_in(hub, window).first().copied();
+    let file = pane.filter(|pane| shown_path(&hub.model, *pane).is_some());
+    let Some(pane) = file else {
+        return Some("No file is open");
+    };
+    if command == super::past::WHO {
+        let typed = held(hub, pane).is_some_and(|on| on.window == window);
+        return (!typed).then_some("Put the caret in a line first");
+    }
+    if command != SAVE {
+        return None;
+    }
+    let draft = draft_of(hub, pane);
+    let clashes = draft.and_then(|draft| draft.settling()?.screen.as_ref());
+    match clashes.map(Screen::left) {
+        Some(0) => None,
+        Some(_) => Some("Settle every clash first"),
+        None => (!draft.is_some_and(Draft::dirty)).then_some("Nothing here is unsaved"),
+    }
 }
 
 /// Whether the pane's draft has words its editor does not show.
@@ -444,8 +495,9 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
+            let act = look(&hub, pane);
             drop(hub);
-            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Open)));
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, act)));
             continue;
         }
         let Some(draft) = draft_of(&hub, pane).filter(|draft| draft.ready()) else {
@@ -453,11 +505,11 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
         shows |= draft.dirty() || editor.is_some_and(|editor| editor.skips > 0);
-        let settled =
-            editor.is_some_and(|editor| editor.compare.is_some()) && draft.clash().is_none();
+        let settled = draft.settling().is_none();
+        let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
         if settled {
-            with(win, pane, |editor| editor.compare = None);
+            with(win, pane, |editor| editor.settle = Settling::default());
             changed = true;
         }
         if behind(win, pane) {

@@ -97,15 +97,18 @@ impl Comments {
     }
 
     /// The review's key row, and how many comments the chat's draft holds.
-    pub(crate) fn keys(comments: Option<&Self>) -> String {
+    pub(crate) fn keys(
+        comments: Option<&Self>,
+        bring: Option<&super::draft::settle::Bring>,
+    ) -> String {
         let on_line = comments.is_some_and(|comments| comments.at.is_some());
         let keys = if on_line {
-            "↑/↓ line · ↵ comment on it · esc back to the files"
+            "↑/↓ line · ↵ comment on it · esc back to the files".to_owned()
         } else {
-            "s scope · ↑/↓ file · ↵ comment · w why each hunk · l land under the session's title"
+            super::draft::settle::review_keys(bring).replace("↑/↓ file", "↑/↓ file · ↵ comment")
         };
         match comments.map_or(0, |comments| comments.placed.len()) {
-            0 => keys.to_owned(),
+            0 => keys,
             count => format!(
                 "{} in the draft · {keys}",
                 yi_tui::cell::count_label(count, "comment")
