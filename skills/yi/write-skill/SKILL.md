@@ -113,7 +113,7 @@ there. Putting its text in front of Yi unasked, which `skills.routing`
 
         yi debug skills --match "what has changed since 1.4?"
 
-        Relevant: yi://skills/release-notes (matched "what changed since")
+        Relevant: yi://skills/<name> (matched "what changed since")
 
    `silent` means no skill was pointed at. `--replay <file>` does it for a file
    of messages, one a line, and `yi debug skills` alone shows whether the skill
