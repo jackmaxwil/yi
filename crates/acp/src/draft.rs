@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use yi_runtime::draft::{Stamps, answer, changed, stamps};
+use yi_runtime::draft::{Saved, Stamps, answer, answer_telling, changed, stamps};
+use yi_runtime::timeline::record_save;
 use yi_types::draft::{AcpDraftChanged, DraftAsk, DraftParams};
 
 use crate::update::{draft_changed, update_notification};
@@ -45,7 +46,7 @@ fn watch(watch: Watch) -> bool {
 }
 
 /// Tells every session with `file` open, each by the path it knows the file by.
-fn tell(sink: &LineSink, file: &Path, notice: &AcpDraftChanged) {
+pub(crate) fn tell(sink: &LineSink, file: &Path, notice: &AcpDraftChanged) {
     let open = open();
     for held in open.iter().filter(|held| held.file == file) {
         let notice = AcpDraftChanged {
@@ -57,7 +58,7 @@ fn tell(sink: &LineSink, file: &Path, notice: &AcpDraftChanged) {
 }
 
 /// One pass over the open files: what moved since the last is read once and told.
-fn look(home: &Path, sink: &LineSink) {
+pub(crate) fn look(home: &Path, sink: &LineSink) {
     let mut moved: Vec<(PathBuf, String, PathBuf)> = Vec::new();
     for held in open().iter_mut() {
         let now = stamps(home, &held.file);
@@ -82,21 +83,18 @@ impl AcpState {
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, (i64, String)>> {
-        if let Ok(id) = Self::session_id(params) {
-            self.ensure_loaded(&id);
-        }
-        let root = match self.session(params) {
-            Ok((handle, _)) => crate::review::root(&handle.session, &self.cwd),
-            Err(error) => return Some(Err(error)),
-        };
         let asked = match serde_json::from_value::<DraftParams>(params.clone()) {
             Ok(asked) => asked,
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_yi/draft: {error}")))),
         };
-        // A session in its own checkout still shows the project folder's files, by whole path.
-        let whole = Path::new(&asked.path);
-        let project = !whole.starts_with(&root) && whole.starts_with(&self.cwd);
-        let root = if project { self.cwd.clone() } else { root };
+        let (root, project) = match self.folder_of(params, &asked.path) {
+            Ok(found) => found,
+            Err(error) => return Some(Err(error)),
+        };
+        let store = match self.session(params) {
+            Ok((handle, _)) => handle.session.store(),
+            Err(error) => return Some(Err(error)),
+        };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         tokio::spawn(async move {
             let peeks = asked.ask == DraftAsk::Peek;
@@ -106,7 +104,13 @@ impl AcpState {
                 // Read before the answer, so a write as it is made is still told.
                 let named = from.join(&asked.path).canonicalize().ok();
                 let before = named.map(|file| (stamps(&at, &file), file));
-                let mut result = answer(&at, &from, &asked.path, asked.ask)?;
+                let mut wrote = |saved: &Saved| {
+                    if let Some(store) = &store {
+                        // The file is saved by now, so a record that fails is only not listed.
+                        let _unlisted = record_save(&at, &from, store, &asked.path, saved);
+                    }
+                };
+                let mut result = answer_telling(&at, &from, &asked.path, asked.ask, &mut wrote)?;
                 let file = from.canonicalize().unwrap_or_else(|_| from.clone());
                 let file = file.join(&result.path);
                 if project {

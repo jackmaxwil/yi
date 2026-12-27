@@ -89,6 +89,23 @@ fn not_project_content(checkpoint_root: &Path, project: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Makes `dir` for this user alone, and closes the store in Yi's own folder where an older Yi
+/// left it open: a snapshot holds the files a project keeps out of git and out of others' reach.
+fn owner_only(checkpoint_root: &Path, dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let made = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir);
+    let ours = checkpoint_root.parent().and_then(Path::file_name);
+    if ours.is_some_and(|name| name == ".yi")
+        && std::fs::metadata(checkpoint_root)?.permissions().mode() & 0o077 != 0
+    {
+        std::fs::set_permissions(checkpoint_root, std::fs::Permissions::from_mode(0o700))?;
+    }
+    made
+}
+
 fn staged_for(checkpoint_root: &Path, project: &Path) -> Vec<String> {
     let mut staged = ["add", "--all", "--", "."].map(str::to_owned).to_vec();
     // Incident: `yi` started in `~` staged the shadow into itself, each capture slower.
@@ -109,7 +126,7 @@ impl Checkpoints {
         let main_tree = (common.as_deref())
             .and_then(Path::parent)
             .unwrap_or(project);
-        std::fs::create_dir_all(&git_dir)
+        owner_only(checkpoint_root, &git_dir)
             .map_err(|error| CheckpointError::GitMissing(error.to_string()))?;
         let old = checkpoint_root.join(project_key(project));
         let index = git_dir.join(format!("index-{}", project_key(project)));
@@ -241,26 +258,37 @@ impl Checkpoints {
     /// A capture with `excluded` (paths relative to the project) left out. Invariant: the drop and
     /// the tree use a copy of the index, so a turn's capture between them puts nothing back.
     pub fn capture_excluding(&self, excluded: &[&Path]) -> Result<TreeId, CheckpointError> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if excluded.is_empty() {
             return self.capture();
         }
         self.stage()?;
-        let shared = (self.index.clone()).unwrap_or_else(|| self.git_dir.join("index"));
+        self.scratch(|own, copy| {
+            let shared = (self.index.clone()).unwrap_or_else(|| self.git_dir.join("index"));
+            std::fs::copy(&shared, copy).map_err(|error| CheckpointError::Git {
+                command: "add".to_owned(),
+                message: format!("{}: {error}", shared.display()),
+            })?;
+            own.drop_staged(excluded).and_then(|()| own.write_tree())
+        })
+    }
+
+    /// `act` with an index no other handle has, which starts empty and is gone after.
+    fn scratch<T>(
+        &self,
+        act: impl FnOnce(&Self, &Path) -> Result<T, CheckpointError>,
+    ) -> Result<T, CheckpointError> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let copy = shared.with_extension(format!("{}-{nth}", std::process::id()));
-        std::fs::copy(&shared, &copy).map_err(|error| CheckpointError::Git {
-            command: "add".to_owned(),
-            message: format!("{}: {error}", shared.display()),
-        })?;
+        let shared = (self.index.clone()).unwrap_or_else(|| self.git_dir.join("index"));
+        let index = shared.with_extension(format!("{}-{nth}", std::process::id()));
         let own = Self {
-            index: Some(copy.clone()),
+            index: Some(index.clone()),
             serial: Arc::default(),
             ..self.own_index()
         };
-        let tree = own.drop_staged(excluded).and_then(|()| own.write_tree());
-        let _index_is_scratch = std::fs::remove_file(&copy);
-        tree
+        let done = act(&own, &index);
+        let _index_is_scratch = std::fs::remove_file(&index);
+        done
     }
 
     // `-f`: git refuses to drop a journal that grew since it was staged.
@@ -363,10 +391,84 @@ impl Checkpoints {
         Ok(crate::diff::GitPatch::from_text(text))
     }
 
-    /// Invariant: `<tree>:<path>` is one revision argument, and it opens with
-    /// the tree's hex, so no path can present itself to git as an option.
+    /// Invariant: the argument opens with the tree's hex, so no path can present itself to git
+    /// as an option.
     pub fn show(&self, tree: &TreeId, path: &str) -> Result<String, CheckpointError> {
         self.git(&["show", &format!("{}:{path}", tree.as_str())])
+    }
+
+    /// Stores one file's bytes as a capture stores them, under the project's own attributes, as a
+    /// tree of that file alone, waiting for no capture. Pruned at the age a capture is.
+    pub fn keep(&self, path: &str, bytes: &[u8]) -> Result<TreeId, CheckpointError> {
+        self.scratch(|own, _| {
+            let store = ["hash-object", "-w", "--stdin", "--path", path];
+            let blob = own.git_fed(&store, Some(bytes))?;
+            let held = format!("100644,{},{path}", blob.trim());
+            own.git(&["update-index", "--add", "--cacheinfo", &held])?;
+            own.write_tree()
+        })
+    }
+
+    /// `path` as git's trees spell it. A Mac's files answer to an accent written as one letter or
+    /// as two, git stores the one, and it respells every path it is given.
+    #[must_use]
+    pub fn spelled(&self, path: &str) -> String {
+        let told = (cfg!(target_os = "macos") && !path.is_ascii())
+            .then(|| {
+                self.scratch(|own, _| own.git(&["check-attr", "-z", "text", "--", path]))
+                    .ok()
+            })
+            .flatten();
+        let told = told.as_deref().and_then(|told| told.split('\0').next());
+        told.filter(|told| !told.is_empty())
+            .unwrap_or(path)
+            .to_owned()
+    }
+
+    /// The `names` (each an id or `<tree>:<path>`) this store still holds, by name.
+    pub fn objects(
+        &self,
+        names: &[String],
+        whole: bool,
+    ) -> Result<HashMap<String, crate::Object>, CheckpointError> {
+        let mut git = host_git(&self.work_tree)?;
+        git.arg("--git-dir").arg(&self.git_dir);
+        crate::objects::objects(git, names, whole)
+    }
+
+    /// What the change from `from` to `to` renamed and took away.
+    pub fn renames(&self, from: &TreeId, to: &TreeId) -> Option<crate::Renames> {
+        let trees = [from.as_str(), to.as_str()];
+        let args = [&["diff-tree"], &crate::RENAMES_RAW[..], &trees].concat();
+        let listed = self.git(&args).ok()?;
+        Some(crate::Renames::from_text(&listed))
+    }
+
+    /// The same from the project's own commit to its files as they are, `path` among them though
+    /// git may not hold it yet. The project's index is read from a copy and left as it was.
+    pub fn renames_here(&self, path: &str) -> Option<crate::Renames> {
+        let asked = |index: Option<&Path>, args: &[&str]| {
+            let mut git = host_git(&self.work_tree)?;
+            git.args(args).current_dir(&self.work_tree);
+            if let Some(index) = index {
+                git.env("GIT_INDEX_FILE", index);
+            }
+            let done = git.output().ok().filter(|done| done.status.success());
+            let done = done.ok_or_else(|| CheckpointError::GitMissing(args.join(" ")))?;
+            Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+        };
+        let listed = self.scratch(|_, copy| {
+            let index = asked(None, &["rev-parse", "--git-path", "index"])?;
+            std::fs::copy(self.work_tree.join(index.trim_end()), copy)
+                .map_err(|error| CheckpointError::GitMissing(error.to_string()))?;
+            asked(
+                Some(copy),
+                &["add", "-N", "--", &format!(":(literal){path}")],
+            )?;
+            let args = [&["diff-index"], &crate::RENAMES_RAW[..], &["HEAD"]].concat();
+            asked(Some(copy), &args)
+        });
+        Some(crate::Renames::from_text(&listed.ok()?))
     }
 
     /// Writes the tree into `into` as a work tree of its own, through a private index, so the

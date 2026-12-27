@@ -27,6 +27,10 @@ impl Node {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    pub(crate) fn is_file(&self) -> bool {
+        !self.dir
+    }
 }
 
 pub struct Files {

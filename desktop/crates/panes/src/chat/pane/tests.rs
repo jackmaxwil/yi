@@ -2,14 +2,14 @@
 
 use std::error::Error;
 
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{ElementInfo, Env, Key, Runtime};
 use yd_core::ids::WindowId;
 use yd_core::pane::PaneKind;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
-use crate::test_support::settle;
+use crate::test_support::{press as key, settle};
 
 mod acts;
 mod again;
@@ -75,16 +75,6 @@ fn focus_card(rt: &mut Runtime<Win>, ask: &str) -> Result<(), Box<dyn Error>> {
     rt.pointer_up(x + 4.0, y + 4.0);
     rt.frame(0.016);
     Ok(())
-}
-
-fn key(rt: &mut Runtime<Win>, key: Key, cmd: bool) {
-    let mods = Mods {
-        cmd,
-        logo: cmd,
-        ..Mods::default()
-    };
-    rt.key(KeyEvent { key, mods });
-    rt.frame(0.016);
 }
 
 fn answers(rt: &Runtime<Win>) -> Result<Vec<Option<String>>, Box<dyn Error>> {

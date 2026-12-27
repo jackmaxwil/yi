@@ -197,9 +197,13 @@ impl App {
         }
         if let Some(pane) = self.state.panes.get_mut(&pane_id) {
             if let PaneContent::Editor(editor) = &mut pane.content {
-                let top = match &mut editor.draft.compare {
-                    Some(compare) => &mut compare.top,
-                    None => &mut editor.scroll_top,
+                let editor: &mut Editor = editor;
+                let settling = editor.draft.settling.as_mut();
+                let settling = settling.filter(|settling| !settling.writing);
+                let top = match (&mut editor.past, settling) {
+                    (Some(past), _) => &mut past.top,
+                    (None, Some(settling)) => &mut settling.top,
+                    (None, None) => &mut editor.scroll_top,
                 };
                 *top = if delta >= 0 {
                     top.saturating_sub(delta.unsigned_abs())
@@ -221,7 +225,8 @@ impl App {
             return None;
         };
         let under = y.checked_sub(editor.room.y)?;
-        if under >= editor.room.height || editor.draft.compare.is_some() {
+        let hidden = editor.draft.text_hidden() || editor.past.is_some();
+        if under >= editor.room.height || hidden {
             return None;
         }
         let row = usize::from(under).saturating_add(editor.scroll_top);
@@ -288,6 +293,7 @@ impl App {
             Some((_, crate::render::Hit::Review(pane, pick))) => {
                 self.review_pick(pane, pick);
             }
+            Some((_, crate::render::Hit::Past(pane, row))) => self.past_pick(pane, row),
             _ => self.press_more(outbound, x, y),
         }
     }

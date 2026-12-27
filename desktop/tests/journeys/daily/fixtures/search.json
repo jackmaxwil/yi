@@ -36,6 +36,11 @@
      "cmd": true
     },
     {
+     "t": 11.5,
+     "type": "move",
+     "key": "search-9.undo"
+    },
+    {
      "t": 12,
      "type": "mark",
      "name": "end"

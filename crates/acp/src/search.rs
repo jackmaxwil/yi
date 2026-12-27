@@ -2,14 +2,16 @@
 //! make from it, each answered from a blocking task.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
-use yi_types::edits::{EditsParams, EditsResult};
+use yi_runtime::draft::edits::answer_saving;
+use yi_runtime::timeline::record_saves;
+use yi_types::edits::EditsParams;
 use yi_types::search::{SearchParams, SearchResult};
 
+use crate::settle::json;
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
 
 /// The search each app has running, by the name it gave, with the flag that stops it.
@@ -37,31 +39,15 @@ fn end(app: &str, stop: &Arc<AtomicBool>) {
     }
 }
 
-/// Changes being made. A worker replaced under one leaves nobody to say what it did.
-static CHANGING: AtomicUsize = AtomicUsize::new(0);
-
-pub(crate) fn changing() -> bool {
-    CHANGING.load(Ordering::Relaxed) > 0
-}
-
 type Refused = (i64, String);
 
 impl AcpState {
-    /// The folder the session named in `params` works in.
-    fn folder_of(&mut self, params: &Value) -> Result<PathBuf, Refused> {
-        if let Ok(id) = Self::session_id(params) {
-            self.ensure_loaded(&id);
-        }
-        let (handle, _) = self.session(params)?;
-        Ok(crate::review::root(&handle.session, &self.cwd))
-    }
-
     pub(crate) fn search(
         &mut self,
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, Refused>> {
-        let root = match self.folder_of(params) {
+        let root = match self.folder(params) {
             Ok(root) => root,
             Err(refused) => return Some(Err(refused)),
         };
@@ -99,28 +85,28 @@ impl AcpState {
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, Refused>> {
-        let root = match self.folder_of(params) {
-            Ok(root) => root,
+        let found = (self.folder(params))
+            .and_then(|root| Ok((root, self.session(params)?.0.session.store())));
+        let (root, store) = match found {
+            Ok(found) => found,
             Err(refused) => return Some(Err(refused)),
         };
         let asked: EditsParams = match serde_json::from_value(params.clone()) {
             Ok(asked) => asked,
             Err(error) => return Some(Err((INVALID_PARAMS, error.to_string()))),
         };
-        let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
-        CHANGING.fetch_add(1, Ordering::Relaxed);
-        tokio::spawn(async move {
-            let done = tokio::task::spawn_blocking(move || {
-                yi_runtime::draft::edits::answer(&home, &root, &asked.files, &asked.ask)
-            })
-            .await;
-            let answer: Result<EditsResult, Refused> = match done {
-                Ok(done) => done.map_err(|why| (INVALID_PARAMS, why)),
-                Err(error) => Err((INTERNAL_ERROR, format!("the edits task failed: {error}"))),
-            };
-            let answer = answer.map(|result| serde_json::to_value(result).unwrap_or(Value::Null));
-            crate::respond(&sink, request, answer);
-            CHANGING.fetch_sub(1, Ordering::Relaxed);
+        let home = self.home.clone();
+        let (at, from) = (home.clone(), root.clone());
+        let work = move || {
+            let (files, ask) = (&asked.files, &asked.ask);
+            let (result, saves) = answer_saving(&at, &from, files, ask, &mut |_| ())?;
+            Ok((json(serde_json::to_value(result)), saves))
+        };
+        // The answer carries the undo, so it waits for no record.
+        self.away(request, Some(&self.changing), work, move |saves| {
+            if let (Some(store), Some(saves)) = (&store, saves) {
+                record_saves(&home, &root, store, &saves);
+            }
         });
         None
     }

@@ -42,6 +42,10 @@ pub enum Action {
     Save,
     Undo,
     Redo,
+    /// The open file's timeline.
+    Timeline,
+    /// Who wrote the line the cursor is on.
+    WhoWrote,
     Menu,
     Settings,
     Pin,
@@ -111,6 +115,8 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('y') => Some(Action::OpenTerminal),
         KeyCode::Char('w') => Some(Action::OpenBrowser),
         KeyCode::Char('e') => Some(Action::OpenEditor),
+        KeyCode::Char('h') => Some(Action::Timeline),
+        KeyCode::Char('l') => Some(Action::WhoWrote),
         KeyCode::Char('f') => Some(Action::Search),
         KeyCode::Char('?') => Some(Action::Keys),
         KeyCode::Char('c') => Some(Action::Menu),
@@ -240,7 +246,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 31] = [
+pub const CHORDS: [Chord; 33] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
@@ -284,6 +290,20 @@ pub const CHORDS: [Chord; 31] = [
         "⌘S ⌘⇧L ⌘U ⌘⇧U",
         "",
         None,
+    ),
+    chord(
+        "timeline of the open file",
+        "⌥h",
+        "⌥h",
+        "",
+        Some(Action::Timeline),
+    ),
+    chord(
+        "who wrote this line",
+        "⌥l",
+        "⌥l",
+        "",
+        Some(Action::WhoWrote),
     ),
     chord(
         "sidebar: rail, full or hidden",
@@ -365,11 +385,13 @@ pub const CHORDS: [Chord; 31] = [
 ];
 
 /// The editor's own keys, with ⌘ and in a terminal that keeps ⌘ for itself.
-pub(crate) const EDITOR: [(&str, &str, &str); 4] = [
+pub(crate) const EDITOR: [(&str, &str, &str); 6] = [
     ("⌘S", "ctrl+s", "save"),
     ("⌘⇧L", "⌥/ /", "find"),
     ("⌘U", "ctrl+z", "undo"),
     ("⌘⇧U", "ctrl+r", "redo"),
+    ("⌥h", "⌥h", "timeline"),
+    ("⌥l", "⌥l", "who wrote it"),
 ];
 
 /// One hint-row key and its drop rank: the row sheds the lowest rank first, whole,

@@ -13,6 +13,7 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::clashes::Screen;
 use yd_core::reduce::drafts::{
     Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines, row_after,
 };
@@ -27,6 +28,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use super::settle::{self, Settling};
 
 pub(crate) mod scenes;
 mod steps;
@@ -83,8 +85,10 @@ pub struct Editor {
     on: Option<On>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
-    /// Both texts show instead of the editor; which of them where only one fits.
-    pub(super) compare: Option<usize>,
+    /// What this pane shows of the file's clashes.
+    pub(super) settle: Settling,
+    /// The picked change shows where a narrow pane's timeline has room for one of the two.
+    pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
     /// How far down its viewport is scrolled.
@@ -379,7 +383,7 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key != Key::Escape {
         return false;
     }
-    if !find::close(win, pane, tx) {
+    if !find::close(win, pane, tx) && !settle::wrote(win, pane, tx) {
         stop(win, pane, tx);
     }
     true
@@ -391,7 +395,7 @@ fn panes(win: &Win) -> Vec<PaneId> {
     hub.map_or_else(Vec::new, |hub| panes_in(&hub, win.window))
 }
 
-fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
+pub(super) fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     let grid = &hub.model.grid;
     let Some(shown) = grid.window(window) else {
         // A pane drawn alone, as a scene's is.
@@ -423,15 +427,35 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     true
 }
 
-/// Why Save or Find has nothing to act on in `window`.
+/// The 0-based line the caret is on, in the code pane the person types into.
+pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
+    let pane = panes(win).first().copied()?;
+    let edit = win.edits.get(&text_of(pane))?;
+    let before = edit.text.get(..edit.focus)?;
+    Some((pane, before.matches('\n').count()))
+}
+
+/// Why Save, Find or the asking who wrote the caret's line has nothing to act on in `window`.
 pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
     let pane = panes_in(hub, window).first().copied();
     let file = pane.filter(|pane| shown_path(&hub.model, *pane).is_some());
     let Some(pane) = file else {
         return Some("No file is open");
     };
-    let unsaved = draft_of(hub, pane).is_some_and(Draft::dirty);
-    (command == SAVE && !unsaved).then_some("Nothing here is unsaved")
+    if command == super::past::WHO {
+        let typed = held(hub, pane).is_some_and(|on| on.window == window);
+        return (!typed).then_some("Put the caret in a line first");
+    }
+    if command != SAVE {
+        return None;
+    }
+    let draft = draft_of(hub, pane);
+    let clashes = draft.and_then(|draft| draft.settling()?.screen.as_ref());
+    match clashes.map(Screen::left) {
+        Some(0) => None,
+        Some(_) => Some("Settle every clash first"),
+        None => (!draft.is_some_and(Draft::dirty)).then_some("Nothing here is unsaved"),
+    }
 }
 
 /// Whether the pane's draft has words its editor does not show.
@@ -481,11 +505,11 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
         shows |= draft.dirty() || editor.is_some_and(|editor| editor.skips > 0);
-        let settled =
-            editor.is_some_and(|editor| editor.compare.is_some()) && draft.clash().is_none();
+        let settled = draft.settling().is_none();
+        let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
         if settled {
-            with(win, pane, |editor| editor.compare = None);
+            with(win, pane, |editor| editor.settle = Settling::default());
             changed = true;
         }
         if behind(win, pane) {

@@ -211,6 +211,8 @@ async fn a_failed_files_step_leaves_the_conversation_where_it_was() -> TestResul
         at: CheckpointAt::TurnEnd,
         after: None,
         leaf: None,
+        root: None,
+        steps_off: None,
     })?;
     let first = prompts(&run.store())?
         .first()
@@ -252,6 +254,8 @@ async fn an_open_turn_previews_nothing_and_says_why() -> TestResult {
         at: CheckpointAt::TurnStart,
         after: None,
         leaf: None,
+        root: None,
+        steps_off: None,
     })?;
     let turns = yi_runtime::turns(&run.store());
     assert_eq!(turns.len(), 2, "the open start is a turn of its own");

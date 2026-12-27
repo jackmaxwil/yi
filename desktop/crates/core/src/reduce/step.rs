@@ -9,12 +9,16 @@ pub(crate) mod tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use yi_types::search::BUSY;
+use yi_types::settle::BringAsk;
 
 use crate::command::table::Run as Command;
+use crate::feed::{CHANGES, SourceCmd};
 use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::reduce::agents;
+use crate::reduce::drafts::{MergeAsk, UNKNOWN};
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{Asked, Back, Failure, Held, Later, Link, MAX_FAILURES, Pending, Wire};
@@ -31,10 +35,6 @@ use yi_types::event::AgentEvent;
 /// How long a request may wait for its answer. A prompt is not held to it: the server
 /// answers one only when the thread takes it, which may be turns away.
 pub const DEADLINE: Millis = Millis(30_000);
-/// The server's code for a worker that is being swapped: the request may be made again.
-const BUSY: i64 = -32000;
-/// JSON-RPC: the server has no such method.
-const UNKNOWN: i64 = -32601;
 
 /// Folds one event from the wire client into the model.
 pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
@@ -89,6 +89,9 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
     effects.extend(watch::arrive(model));
+    if std::mem::take(&mut model.wire.changed) {
+        effects.push(Effect::Source(CHANGES, SourceCmd::Refresh));
+    }
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
     }
@@ -188,6 +191,11 @@ impl Wire {
                         self.unsteered(&id, &words);
                     }
                 }
+                let ended = matches!(
+                    &*event,
+                    Kept::Known(yi_types::event::AgentEvent::AgentEnd { .. })
+                );
+                let ended = ended && child.is_none();
                 let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
                 match thread.sync.take(seq) {
@@ -198,10 +206,15 @@ impl Wire {
                     Taken::Hole => self.resume(&id, at, out),
                     Taken::Apart => {}
                 }
+                if ended {
+                    // Its last steps may be one row with its turn until now.
+                    self.look_pasts(Some(&id), at, out);
+                }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
+                    self.lose_merges(&id, at, out);
                     self.look_drafts(Some(&id), at, out);
                 }
                 if self.thread(&id).sync.live() {
@@ -309,8 +322,16 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            // A replace changes the files whether or not it is waited for, and only its answer undoes it.
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. } | Asked::Edits(_))
+            // What writes a folder has no clock on it: it ends when it is done, waited for or not,
+            // and only its answer says what it did.
+            let waits = matches!(
+                pending.asked,
+                Asked::Prompt { .. }
+                    | Asked::Edits(_)
+                    | Asked::Merge(_, MergeAsk::Go)
+                    | Asked::Bring(_, BringAsk::Finish)
+            );
+            late(pending.at) && !waits
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -516,6 +537,11 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
+            Asked::Bring(thread, _) => self.brought(&thread, Ok(result), at, out),
+            Asked::Merge(thread, ask) => self.merged(&thread, ask, Ok(result), at, out),
+            Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
+            Asked::Wrote(file) => self.who_told(&file, Ok(result)),
             Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
             Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Prompt { .. }
@@ -546,6 +572,13 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
+            (Asked::Bring(thread, _), _) => return self.brought(thread, Err(&why), at, out),
+            (Asked::Merge(thread, ask), _) => {
+                return self.merged(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
+            (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
             (Asked::Search { thread, ask }, _) => {
                 return self.searched(thread, *ask, Err(&why), at, out);
             }

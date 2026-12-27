@@ -169,6 +169,24 @@ fn the_picked_line_is_looked_at_and_not_opened() -> TestResult {
     Ok(())
 }
 
+/// Dies with a found line opened in a file whose timeline shows, and only the timeline seen.
+#[test]
+fn a_found_line_opens_as_text_over_the_files_timeline() -> TestResult {
+    let mut desk = Desk::open("é\nLIMIT\n")?;
+    desk.found = Some(VecDeque::new());
+    desk.play("key alt-h")?;
+    desk.rest()?;
+    assert!(desk.pane()?[0].ends_with("timeline"));
+    desk.play("key alt-f\ntype LIMIT")?;
+    desk.rest()?;
+    desk.find()?;
+    desk.play("key down\nkey down\nkey enter")?;
+    desk.rest()?;
+    assert_eq!(desk.pane()?[0], "✎ limit.rs");
+    assert_eq!(desk.editor()?.text.cursor().0, 1);
+    Ok(())
+}
+
 /// Dies with a frame that takes seconds on a line with thousands of matches, as minified code has.
 #[test]
 fn a_line_of_thousands_of_matches_is_drawn_as_fast_as_one_of_one() -> TestResult {

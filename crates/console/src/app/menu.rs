@@ -67,6 +67,9 @@ impl App {
             cmd: self.cmd_hints,
             running,
             open: self.state.open_apps.clone(),
+            file: matches!(&target, Target::Pane(pane) if matches!(
+                self.state.panes.get(pane).map(|pane| &pane.content),
+                Some(PaneContent::Editor(_)))),
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
@@ -559,6 +562,7 @@ mod tests {
             running: false,
             open: Vec::new(),
             last_pane: false,
+            file: false,
             zoomed: false,
             pinned: false,
         };
