@@ -15,7 +15,7 @@ use yi_lsp::model::{Event, Language, LanguageRef, TrustProfile};
 use yi_lsp::registry::LANGUAGES;
 use yi_types::acp_method::LspItem;
 
-use actor::{Actor, Cmd, Job, Shown, Subject, Told};
+use actor::{Actor, Cmd, Held, Job, Shown, Subject, Told};
 
 pub use admission::Admission;
 pub use edits::proposed;
@@ -130,8 +130,29 @@ pub struct Answer {
     pub text: Arc<str>,
     pub trust: Trust,
     pub confined: Confined,
-    versions: BTreeMap<String, i64>,
+    held: Held,
     view: View,
+    language: LanguageRef,
+}
+
+impl Answer {
+    /// `abs` as its asker reads it now, or a refusal where the server answered about other words:
+    /// the places it named would change or show the wrong ones.
+    fn text_of(&self, root: &Path, abs: &Path) -> Result<String, Refusal> {
+        let now = self.view.text(abs).map_err(Refusal::Other)?;
+        let path = files::rel_of(root, abs).unwrap_or_default();
+        match self.held.get(&path) {
+            Some((_, held)) if **held == *now => Ok(now),
+            None if !self.view.unsaved(abs) => Ok(now),
+            None if path.is_empty() || !files::serves(&self.language, abs) => {
+                let (file, server) = (abs.display(), &self.server);
+                Err(Refusal::Unanswered(format!(
+                    "{file} has unsaved changes {server} does not read. Save it, then ask again."
+                )))
+            }
+            _ => Err(Refusal::Stale),
+        }
+    }
 }
 
 struct Handle {
@@ -540,8 +561,8 @@ impl LspService {
             match self.wait_for(&answer, query, until.unwrap_or(asked)) {
                 // What it read is no answer once a store or wall was linked to where it read.
                 Ok(Ok(_)) if *about.barred != *self.barred(&query.deny, about.profile) => {}
-                Ok(Ok(Told { value, versions })) => {
-                    let revision = versions.get(&subject.path).copied().unwrap_or_default();
+                Ok(Ok(Told { value, held })) => {
+                    let revision = held.get(&subject.path).map_or(0, |(version, _)| *version);
                     return Ok(Answer {
                         value,
                         provenance: format!(
@@ -554,8 +575,9 @@ impl LspService {
                         text: subject.text,
                         trust: about.trust,
                         confined: about.confined,
-                        versions,
+                        held,
                         view,
+                        language: language.clone(),
                     });
                 }
                 Ok(Err(why)) => return Err(why),

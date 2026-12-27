@@ -6,7 +6,8 @@ The script maps a method to a list of steps; each message of that method takes t
 position it asked for), "hold" (answer nothing yet), "release" (first answer every held
 request with this result), "notify" (messages to send after), "progress" (so many reports of it
 0.3 s apart, before its answer), "raw" (bytes to write), "exit",
-"ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own,
+"find" (answer with every place of this word in the project's .rs files, or a rename's edits of
+them: in the text it was given where the file is open, else in the file), "ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own,
 in a group of its own for "apart", and writes its pid to .fake.helper; "say" is its last line of errors. It writes its pid to
 .fake.pid and at the end of .fake.pids, and the initializationOptions it was given to .fake.init;
 in the restricted box all of these are in its own temporary folder.
@@ -16,9 +17,11 @@ in "read" holds, or "refused".
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 
 def read():
@@ -38,6 +41,51 @@ def read():
 
 ROOT = [""]
 READ = ["refused"]
+OPEN = {}
+
+
+def offset(text, place):
+    """The index of a place: its line from 0, its character in the protocol's UTF-16 units."""
+    lines = text.split("\n")
+    head = lines[place["line"]].encode("utf-16-le")[: 2 * place["character"]]
+    return sum(len(line) + 1 for line in lines[: place["line"]]) + len(head.decode("utf-16-le"))
+
+
+def hold(method, params):
+    """Keeps what the client says an open file reads."""
+    uri = params["textDocument"]["uri"]
+    if method == "textDocument/didOpen":
+        OPEN[uri] = params["textDocument"]["text"]
+    elif method == "textDocument/didClose":
+        OPEN.pop(uri, None)
+    for change in params.get("contentChanges", []):
+        if "range" not in change:
+            OPEN[uri] = change["text"]
+            continue
+        old = OPEN[uri]
+        start, end = (offset(old, change["range"][key]) for key in ("start", "end"))
+        OPEN[uri] = old[:start] + change["text"] + old[end:]
+
+
+def places(word):
+    """Each place of `word`, as (uri, range)."""
+    top = urllib.parse.unquote(ROOT[0][len("file://"):])
+    for folder, _, names in sorted(os.walk(top)):
+        for name in sorted(names):
+            path = os.path.join(folder, name)
+            if not name.endswith(".rs"):
+                continue
+            uri = "file://" + urllib.parse.quote(path)
+            if uri in OPEN:
+                text = OPEN[uri]
+            else:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            for nth, line in enumerate(text.split("\n")):
+                for found in re.finditer(r"\b%s\b" % re.escape(word), line):
+                    units = [len(line[:at].encode("utf-16-le")) // 2 for at in found.span()]
+                    start, end = ({"line": nth, "character": unit} for unit in units)
+                    yield uri, {"start": start, "end": end}
 
 
 def write(message):
@@ -81,6 +129,8 @@ def main():
             leave(".fake.init", json.dumps(message["params"].get("initializationOptions")))
         if method == "textDocument/didChange":
             leave(".fake.changes", json.dumps(message) + "\n", "a")
+        if (method or "") in ("textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"):
+            hold(method, message["params"])
         steps = script.get(method)
         if method == "exit" and not steps:
             return 0
@@ -125,6 +175,15 @@ def main():
             text = "line %d character %d" % (at["line"], at["character"])
             write({"jsonrpc": "2.0", "id": message["id"],
                    "result": {"contents": {"kind": "markdown", "value": text}}})
+        elif "find" in step:
+            found = [{"uri": uri, "range": at} for uri, at in places(step["find"])]
+            if method == "textDocument/rename":
+                changes = {}
+                for one in found:
+                    edit = {"range": one["range"], "newText": message["params"]["newName"]}
+                    changes.setdefault(one["uri"], []).append(edit)
+                found = {"changes": changes}
+            write({"jsonrpc": "2.0", "id": message["id"], "result": found})
         elif "error" in step:
             write({"jsonrpc": "2.0", "id": message["id"], "error": step["error"]})
         elif "result" in step and "id" in message:

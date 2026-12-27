@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yi_lsp::model::{CustomLanguage, LanguageRef, Spot};
 use yi_runtime::lsp_service::{Admission, LspService, Operation, Query, Refusal, typed};
+use yi_types::acp_method::LspItem;
 
 type Done = Result<(), Box<dyn Error>>;
 
@@ -405,6 +406,113 @@ fn a_rename_over_two_files_tells_each_line_in_the_text_a_person_sees() -> Done {
         .map(|range| text.get(range.at..range.at + range.cut));
     assert_eq!(cut.collect::<Vec<_>>(), [Some("main"), Some("main")]);
     assert_eq!(files()?, [], "a change to this file alone needs no list");
+    Ok(())
+}
+
+/// The unsaved text of `path` is `put` over what the file reads.
+fn unsaved(folder: &Folder, path: &str, put: &str) -> Result<String, Box<dyn Error>> {
+    let disk = std::fs::read_to_string(folder.root.join(path))?;
+    let text = format!("{put}{disk}");
+    let ask = yi_types::draft::DraftAsk::Edit {
+        at: 0,
+        cut: 0,
+        put: put.to_owned(),
+        over: yi_types::draft::hash(disk.as_bytes()),
+        hash: yi_types::draft::hash(text.as_bytes()),
+        was: None,
+        base: None,
+    };
+    yi_runtime::draft::answer(&folder.home, &folder.root, path, ask)?;
+    Ok(text)
+}
+
+/// Dies with a rename that changes the wrong words, or a reference that leads to the wrong line,
+/// in a file with unsaved words that this server never opened, or opened and closed for a
+/// thirty-third. The scripted server answers from the text it was given, as a real one does.
+#[test]
+fn unsaved_words_a_server_never_opened_are_the_ones_it_answers_about() -> Done {
+    const USE: &str = "pub fn f() -> u32 {\n    crate::twice(2)\n}\n";
+    const TYPED: &str = "pub fn gé() -> u32 {\n    crate::other(1)\n}\n";
+    let folder = Folder::new("unsaved")?;
+    std::fs::write(folder.root.join("src/one.rs"), USE)?;
+    let paths: Vec<String> = (0..40).map(|n| format!("src/two{n}.rs")).collect();
+    for path in &paths {
+        std::fs::write(folder.root.join(path), USE)?;
+        unsaved(&folder, path, TYPED)?;
+    }
+    let service = folder.service(json!({"textDocument/references": [{"find": "twice"}],
+        "textDocument/rename": [{"find": "twice"}]}))?;
+    let ask = |operation| -> Result<_, Box<dyn Error>> {
+        let query = Query {
+            drafts: true,
+            text: Some("double".to_owned()),
+            ..folder.query(operation)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        Ok(typed(&service, &query, &answer).map_err(|why| why.to_string())?)
+    };
+    let found = ask(Operation::References)?.items;
+    assert_eq!(found.len(), paths.len() + 1);
+    let wrong = |item: &&LspItem| item.text != "crate::twice(2)";
+    assert_eq!(found.iter().find(wrong), None);
+    let files = ask(Operation::Rename)?.items.remove(0).files;
+    assert_eq!(files.len(), paths.len() + 1);
+    for file in files {
+        let at = file.hits.first().ok_or("no hit")?;
+        let line = if file.unsaved { 5 } else { 2 };
+        assert_eq!(
+            (at.line, &*at.text),
+            (line, "crate::twice(2)"),
+            "{}",
+            file.path
+        );
+    }
+    Ok(())
+}
+
+/// Dies with places the server found in other words than the person reads by the time they are
+/// shown, with a list of fixes that calls such a one "left out", or with a question asked again
+/// for ever about a file no server here is told of.
+#[test]
+fn a_place_in_words_the_server_did_not_read_is_refused() -> Done {
+    let folder = Folder::new("guard")?;
+    std::fs::write(folder.root.join("src/two.rs"), "fn 二() {}\n")?;
+    std::fs::write(folder.root.join("notes.md"), "# né\n")?;
+    let at = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 4}});
+    let edit = json!({"changes": {"$ROOT/src/two.rs": [{"range": at, "newText": "deux"}]}});
+    let place = |path: &str| json!([{"uri": format!("$ROOT/{path}"), "range": at}]);
+    let service = folder.service(json!({
+        "textDocument/references": [{"result": place("src/two.rs")}],
+        "textDocument/definition": [{"result": place("notes.md")}],
+        "textDocument/rename": [{"result": edit}],
+        "textDocument/codeAction": [{"result": [{"title": "Name it", "edit": edit}]}],
+    }))?;
+    let mut asked = Vec::new();
+    for operation in [
+        Operation::References,
+        Operation::Rename,
+        Operation::CodeActions,
+        Operation::Definition,
+    ] {
+        let query = Query {
+            drafts: true,
+            text: Some("deux".to_owned()),
+            ..folder.query(operation)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        assert!(typed(&service, &query, &answer).is_ok(), "{operation:?}");
+        asked.push((query, answer));
+    }
+    unsaved(&folder, "src/two.rs", "// é\n")?;
+    unsaved(&folder, "notes.md", "é\n")?;
+    let refused = (asked.iter()).map(|(query, answer)| {
+        let refused = typed(&service, query, answer).err();
+        refused.map_or("shown", |why| why.state())
+    });
+    assert_eq!(
+        refused.collect::<Vec<_>>(),
+        ["stale", "stale", "stale", "unanswered"]
+    );
     Ok(())
 }
 

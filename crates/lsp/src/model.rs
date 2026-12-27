@@ -228,7 +228,7 @@ pub enum State {
 
 pub struct Doc {
     pub version: DocumentVersion,
-    pub text: String,
+    pub text: std::sync::Arc<str>,
 }
 
 #[derive(Clone)]

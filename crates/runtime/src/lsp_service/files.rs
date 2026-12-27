@@ -77,6 +77,16 @@ impl View {
             None => crate::draft::file_text(abs, opened),
         }
     }
+
+    /// Whether the asker reads words in `abs` that are not on the disk.
+    pub(super) fn unsaved(&self, abs: &Path) -> bool {
+        let home = self.drafts.as_ref();
+        let draft = home.and_then(|home| crate::draft::unsaved_text(home, abs));
+        draft.is_some_and(|draft| {
+            let disk = crate::draft::file_text(abs, self.gate.open(abs, &self.walls));
+            disk.is_ok_and(|disk| disk != draft)
+        })
+    }
 }
 
 pub(super) fn kind(path: &str) -> String {
@@ -90,6 +100,11 @@ pub(super) fn kind(path: &str) -> String {
 pub(super) fn inside(root: &Path, path: &str) -> Option<PathBuf> {
     let abs = root.join(path).canonicalize().ok()?;
     abs.starts_with(root).then_some(abs)
+}
+
+pub(super) fn serves(language: &LanguageRef, path: &Path) -> bool {
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    extension.is_some_and(|ext| language.has_extension(ext))
 }
 
 pub(super) fn rel_of(root: &Path, abs: &Path) -> Option<String> {
@@ -123,10 +138,8 @@ pub(super) fn project(root: &Path, language: &LanguageRef) -> Seen {
     let files = yi_tools::list_files(root, WATCHED).into_iter();
     let read = files.filter(|path| {
         let path = Path::new(path);
-        let extension = path.extension().and_then(|ext| ext.to_str());
         let name = path.file_name().and_then(|name| name.to_str());
-        extension.is_some_and(|ext| language.has_extension(ext))
-            || name.is_some_and(|name| PROJECT_FILES.contains(&name))
+        serves(language, path) || name.is_some_and(|name| PROJECT_FILES.contains(&name))
     });
     read.filter_map(|path| {
         let abs = root.join(path);
