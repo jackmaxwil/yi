@@ -18,12 +18,11 @@ pub(crate) fn custom_message(
         app.apply_projection(outcome, edited);
         return;
     }
-    if custom_type == "heartbeat_prompt" {
-        if crate::transcript::user_text(content).contains("<watcher") {
-            app.answer.reconcile();
-        } else {
-            app.settle_wake();
-        }
+    let beat = custom_type == "heartbeat_prompt";
+    if beat && crate::transcript::user_text(content).contains("<watcher") {
+        app.answer.reconcile();
+    } else if beat || (display && app.answer.over()) {
+        app.settle_wake();
     }
     if !display || app.answer.reconciling() {
         return;
@@ -49,11 +48,13 @@ impl App {
     }
 }
 
-/// As [`host_message`], for a stored user message, which a typed prompt may also be.
+/// As [`host_message`], for a stored user message: a typed prompt or a worker's end opens an
+/// answer of its own, and a notice or a deadline word belongs to the turn it lands in.
 pub(crate) fn replay_user(app: &mut App, attribution: &Attribution, text: String, typed: bool) {
     match attribution {
         _ if typed => app.open_user_turn(),
         Attribution::Host(HostSource::Job) => return app.answer.reconcile(),
+        Attribution::Host(HostSource::Notice | HostSource::Deadline) => {}
         _ => {
             app.settle_wake();
             app.answer.seal();

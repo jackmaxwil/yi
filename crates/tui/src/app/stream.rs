@@ -920,7 +920,7 @@ impl App {
     ) {
         if tool_name == ANSWER_TOOL {
             self.tool_started.remove(&tool_call_id);
-            self.answer.refused(is_error);
+            self.answer.called(is_error, result.terminate);
             return;
         }
         self.count_kind(&tool_name);

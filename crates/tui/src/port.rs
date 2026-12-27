@@ -667,7 +667,9 @@ impl App {
                     tool_name,
                     is_error,
                     ..
-                } if tool_name == crate::transcript::ANSWER_TOOL => self.answer.refused(*is_error),
+                } if tool_name == crate::transcript::ANSWER_TOOL => {
+                    self.answer.called(*is_error, *terminate)
+                }
                 AgentMessage::ToolResult {
                     tool_call_id,
                     tool_name,

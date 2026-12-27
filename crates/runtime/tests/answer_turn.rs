@@ -348,6 +348,120 @@ async fn a_problem_line_does_not_end_a_wake_silently() -> TestResult {
     Ok(())
 }
 
+/// Dies with a worker's message, a goal step or a finding after the answer taken for an edit of
+/// it: the reply was recorded over the delivered answer, and the user lost that answer.
+#[tokio::test]
+async fn other_news_after_the_answer_is_answered_below_it() -> TestResult {
+    for kind in ["agent_message", "goal_prompt", "discovery"] {
+        let root = Scratch::new("yi-answer-other-news")?;
+        let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
+        let (messages, projections) = woken(&root, news, vec![says(NOTE)]).await?;
+        assert_eq!(
+            answers(&messages),
+            vec![DELIVERED.to_owned(), NOTE.to_owned()]
+        );
+        assert_eq!(
+            outcomes(&projections),
+            vec!["candidate", "candidate"],
+            "{kind}: {projections:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a refused edit kept: the same patch sent again cut a second row, one the user had,
+/// and a summary alone then put the refused edit in the answer's place.
+#[tokio::test]
+async fn a_refused_edit_leaves_the_delivered_rows_as_they_were() -> TestResult {
+    let cut = "CUT 6.=6";
+    let row = "- **21 Dec 17:35:58.** One summary, no failure text.\n";
+    for (then, shown) in [
+        (
+            calls(vec![patched("Done: edited.", cut)]),
+            vec![DELIVERED.to_owned(), DELIVERED.replace(row, "")],
+        ),
+        (summary_only(NOTE), vec![DELIVERED.to_owned()]),
+    ] {
+        let root = Scratch::new("yi-answer-wake-refused-edit")?;
+        let script = vec![
+            calls(vec![patched("Problem: the scan failed.", cut)]),
+            then,
+            says("A second answer nobody asked for."),
+        ];
+        let (messages, _) = woken(&root, job_wake(), script).await?;
+        let refused = (messages.iter())
+            .find(|message| {
+                matches!(message, AgentMessage::ToolResult { tool_name, details: Some(details), .. }
+                    if tool_name == "answer" && details["outcome"] == "held")
+            })
+            .ok_or("the Problem line was not refused")?
+            .plain_text();
+        assert!(
+            refused.contains(&format!("6:{}", row.trim_end())),
+            "{refused}"
+        );
+        assert_eq!(answers(&messages), shown);
+    }
+    Ok(())
+}
+
+/// Dies with a corrected answer recorded as if a watcher had replaced it: one that arrives
+/// between a refused reply and its correction made every client keep the refused reply.
+#[tokio::test]
+async fn a_correction_after_a_watcher_in_the_same_turn_is_marked_an_edit() -> TestResult {
+    let root = Scratch::new("yi-answer-steered-watcher")?;
+    let go = root.join("go");
+    let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", go.display());
+    let store = memory_store();
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![
+        calls(vec![call(
+            "c1",
+            "todo",
+            json!({"op": "init", "items": ["write the note"]}),
+        )]),
+        says("The count is 336."),
+        calls(vec![call(
+            "c2",
+            "bash",
+            json!({"command": wait, "wait": 60}),
+        )]),
+        calls(vec![call(
+            "c3",
+            "todo",
+            json!({"op": "done", "label": "write the note", "evidence": "`true` exit 0"}),
+        )]),
+        // The command above changed files as far as the list knows, so it asked for a look.
+        calls(vec![call(
+            "c4",
+            "todo",
+            json!({"op": "drop", "label": "t2", "reason": "nothing to draw"}),
+        )]),
+        answered("Done: counted.", "The count is 356."),
+    ]);
+    let mut session = session(Arc::clone(&provider));
+    session.attach_store(Arc::clone(&store))?;
+    wired(&mut session, &root, provider);
+    let mut events = session.subscribe();
+    session.prompt("count")?;
+    while !matches!(events.recv().await?,
+        yi_types::event::AgentEvent::ToolExecutionStart { tool_name, .. } if tool_name == "bash")
+    {
+    }
+    session.deliver(watcher_wake(), true);
+    std::fs::write(&go, "")?;
+    session.wait_idle().await;
+    let messages = session.messages();
+    let steered = (messages.iter())
+        .position(|message| notes(std::slice::from_ref(message), "heartbeat_prompt") == 1);
+    let corrected = (messages.iter()).position(|message| message.plain_text().contains("356"));
+    assert!(steered.is_some() && steered < corrected, "{messages:#?}");
+    let projections = stored_projections(&store)?;
+    assert_eq!(outcomes(&projections), vec!["candidate", "revised"]);
+    assert_eq!(projections[1]["edited"], true, "{projections:?}");
+    Ok(())
+}
+
 /// Dies with the next prompt answered into the old reply: what the user types after a wake, or
 /// while one runs, opens an answer of its own.
 #[tokio::test]

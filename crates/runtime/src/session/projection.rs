@@ -70,14 +70,18 @@ fn lets_go(current: Option<&Candidate>, message: &AgentMessage) -> bool {
     reopens(message) || (asks(message) && !woken)
 }
 
-/// The delivered answer a turn opened by `opening` may only edit; none when it asks for its own.
+/// The delivered answer a turn opened by `opening` may only edit. Incident: the reply to a
+/// worker's message was recorded over it, so any turn that is no wake lets go of it.
 pub(super) fn wake(shared: &Shared, opening: &[&AgentMessage]) -> Option<String> {
     let mut slot = shared.projection.lock().ok()?;
-    let current = slot.as_mut()?;
-    current.edited = false;
-    current.woken = opening.iter().any(|message| wakes(message))
+    let woken = opening.iter().any(|message| wakes(message))
         && !opening.iter().any(|message| asks(message));
-    current.woken.then(|| current.text.clone())
+    if !woken {
+        *slot = None;
+    }
+    let current = slot.as_mut()?;
+    (current.woken, current.edited) = (true, false);
+    Some(current.text.clone())
 }
 
 /// Lets go of the delivered answer, so the next reply is one of its own.
@@ -113,7 +117,8 @@ fn projection(current: &Candidate, candidate: &str, outcome: &str) -> AgentMessa
         "candidate": candidate,
         "outcome": outcome,
     });
-    if current.edited {
+    // Clients keep the first answer once a job or watcher spoke, unless a revision says it edits.
+    if outcome == "revised" {
         details["edited"] = json!(true);
     }
     AgentMessage::Custom {

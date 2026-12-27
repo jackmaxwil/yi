@@ -1083,6 +1083,113 @@ fn resume_replays_and_prompt_streams() -> TestResult {
     )
 }
 
+/// An answer, a job's edit of its last line, and a worker's message with the reply to it: three
+/// runs as the runtime sends them, their entries counted from `first`.
+fn answer_runs(first: u64, tag: &str) -> [Vec<AgentMessage>; 3] {
+    let record = |target: u64, candidate: u64, outcome: &str| AgentMessage::Custom {
+        custom_type: "answer_projection".to_owned(),
+        content: UserContent::Text(String::new()),
+        display: false,
+        details: Some(json!({
+            "target": format!("e{}", first + target), "base": format!("e{}", first + target),
+            "candidate": format!("e{}", first + candidate), "outcome": outcome,
+            "edited": outcome == "revised",
+        })),
+        timestamp: 0,
+    };
+    let job = yi_types::message::HostSource::Job;
+    [
+        vec![
+            user_message("did it fail"),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan is still running.")),
+            record(1, 1, "candidate"),
+        ],
+        vec![
+            AgentMessage::host_text(job, "job 7 finished (exit 0): grep", 0),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan found nothing.")),
+            record(1, 4, "revised"),
+        ],
+        vec![
+            AgentMessage::host_note("agent_message", format!("{tag} worker says hi."), 0),
+            assistant(&format!("{tag} worker is fine.")),
+            record(7, 7, "candidate"),
+        ],
+    ]
+}
+
+fn resume_answer_runs(frame: &Value) -> Vec<Value> {
+    let entries: Vec<Value> = (0u64..)
+        .zip(answer_runs(0, "Stored").iter().flatten())
+        .map(|(seq, message)| entry(&format!("e{seq}"), None, seq, message))
+        .collect();
+    vec![
+        replay("s-alpha", &entries, 0, None),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": entries.len()})),
+    ]
+}
+
+fn live_answer_runs(frame: &Value) -> Vec<Value> {
+    let mut events = Vec::new();
+    for run in answer_runs(9, "Live") {
+        events.push(AgentEvent::AgentStart);
+        for message in run {
+            events.push(AgentEvent::MessageStart {
+                message: message.clone(),
+            });
+            events.push(AgentEvent::MessageEnd { message });
+        }
+        events.push(AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        });
+    }
+    let mut frames = vec![ok(frame, json!({}))];
+    frames.extend(
+        (10u64..)
+            .zip(&events)
+            .map(|(seq, sent)| event("s-alpha", seq, sent)),
+    );
+    frames
+}
+
+/// Dies with a console pane drawing the reply to a worker's message over the answer before it,
+/// or keeping the line a job's edit corrected, live or in a session it opens.
+#[test]
+fn only_an_edit_takes_a_delivered_answers_place_in_a_pane() -> TestResult {
+    let frame = run_frames(
+        "answers",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_answer_runs),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", live_answer_runs),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 Stored worker is fine.\n\
+         type did it fail\n\
+         key enter\n\
+         wait-frame 5000 Live worker is fine.\n\
+         wait-idle 5000\n\
+         quit\n",
+    )?;
+    for tag in ["Stored", "Live"] {
+        for (words, count) in [
+            ("was clean.", 1),
+            ("scan found nothing.", 1),
+            ("scan is still running.", 0),
+            ("worker says hi.", 1),
+            ("worker is fine.", 1),
+        ] {
+            let words = format!("{tag} {words}");
+            assert_eq!(frame.matches(&words).count(), count, "{words}: {frame}");
+        }
+    }
+    Ok(())
+}
+
 fn resume_alpha_mid_turn(frame: &Value) -> Vec<Value> {
     let mut frames = resume_alpha(frame);
     if let Some(reply) = frames.last_mut() {

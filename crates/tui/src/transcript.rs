@@ -534,17 +534,24 @@ pub(crate) struct AnswerTrack {
     candidate: Vec<usize>,
     /// Invariant: a job or watcher woke the answered turn, so only an edit of the answer shows.
     reconciling: bool,
+    over: bool,
 }
 
 impl AnswerTrack {
     pub(crate) fn reconciling(&self) -> bool {
         self.reconciling
     }
+
+    /// Whether the turn has ended, so what comes next opens one: no stored entry says it did.
+    pub(crate) fn over(&self) -> bool {
+        self.over
+    }
+
     pub(crate) fn reconcile(&mut self) {
         if !self.canonical.is_empty() {
             self.reconciling = true;
             // The prose of a plain-text answer is the answer now, not a draft to take back.
-            (self.withheld, self.bodied) = (Vec::new(), false);
+            (self.withheld, self.bodied, self.over) = (Vec::new(), false, false);
         }
     }
 
@@ -620,8 +627,9 @@ impl AnswerTrack {
     }
 
     /// Invariant: a refused answer holds the draft beside it, so the resubmission leaves it.
-    pub(crate) fn refused(&mut self, is_error: bool) {
+    pub(crate) fn called(&mut self, is_error: bool, ends: Option<bool>) {
         self.bodied |= is_error;
+        self.over |= ends == Some(true);
     }
 
     pub(crate) fn wrote(&mut self, before: usize, after: usize) {
@@ -652,6 +660,7 @@ impl AnswerTrack {
                 StopReason::Length | StopReason::Error | StopReason::Aborted
             );
             let plain = *stop_reason == StopReason::Stop && calls.count() == 0;
+            self.over = plain;
             if (answers && !cut) || plain {
                 self.bodied |= plain || answers_with_body(content);
                 self.withheld.append(&mut self.message);

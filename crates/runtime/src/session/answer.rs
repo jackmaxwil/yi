@@ -178,13 +178,6 @@ impl AnswerHandle {
         *state = Answering::Held { draft, noted };
     }
 
-    /// Holds a delivered answer as the refused call left it, its edits kept.
-    pub(crate) fn keep(&self, held: Draft) {
-        if let Answering::Held { draft, .. } = &mut *state(&self.0) {
-            *draft = held;
-        }
-    }
-
     /// The delivered answer as edited takes its place.
     pub(crate) fn accept_edit(&self, draft: String) {
         super::projection::edited(&self.0);

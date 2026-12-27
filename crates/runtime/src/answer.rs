@@ -61,7 +61,7 @@ fn outcome_output(text: impl Into<String>, outcome: &str) -> ToolOutput {
 
 impl AnswerTool {
     /// Invariant: the delivered answer changes by `patch` alone, so a `text` over it is refused,
-    /// and so is a Problem or Ready line, which would be news no one sees.
+    /// and so is a Problem or Ready line, news no one would see. A refused call changes no row.
     fn edit(&self, line: &str, rewrites: bool, held: Draft) -> ToolOutput {
         let patched = held.submitted();
         let unseen = StatusLine::of(line).is_some_and(StatusLine::hides_a_standing_reply)
@@ -72,9 +72,10 @@ impl AnswerTool {
             false => (self.handle).judge(patched.as_deref().unwrap_or("The answer stands.")),
         };
         if let Some(refusal) = refusal {
-            let choices = self.handle.edit_or_leave(&held.text);
-            self.handle.keep(held);
-            return outcome_output(format!("{refusal}\n{choices}"), "held");
+            let unmade = patched.map_or("", |_| " The patch was not made.");
+            let rows = self.handle.held().map_or(held.text, |draft| draft.text);
+            let choices = self.handle.edit_or_leave(&rows);
+            return outcome_output(format!("{refusal}{unmade}\n{choices}"), "held");
         }
         let said = match patched {
             Some(text) => {

@@ -8,7 +8,12 @@ use crate::cell::{Cell, ToolStatus};
 
 impl App {
     pub fn commit_cell(&mut self, cell: &Cell) {
-        if self.answer.reconciling() && !matches!(cell, Cell::Assistant { .. }) {
+        // A wake shows none of its work; what the app or a provider tells the user still draws.
+        let work = matches!(
+            cell,
+            Cell::Tool(_) | Cell::Explored(_) | Cell::Thought { .. } | Cell::Section(_)
+        );
+        if work && self.answer.reconciling() {
             return;
         }
         if !matches!(cell, Cell::Section(mark) if mark.leads()) {

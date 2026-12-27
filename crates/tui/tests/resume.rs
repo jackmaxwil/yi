@@ -194,16 +194,11 @@ fn wake_turn(words: &str, record: Entry) -> Result<Vec<Entry>, Box<dyn Error>> {
     let read = json!([
         {"type": "toolCall", "id": "c9", "name": "read", "arguments": {"path": "late.log"}},
     ]);
-    let job = AgentMessage::host_text(
-        yi_types::message::HostSource::Job,
-        "<async_result job=\"7\">job 7 finished (exit 0): grep</async_result>",
-        0,
-    );
     Ok(vec![
         entry(1, typed("did the compaction fail")),
         entry(2, says(DELIVERED)?),
         projection(3, 2, 2, 2, "candidate"),
-        entry(4, job),
+        entry(4, job_wake()),
         entry(5, says(words)?),
         record,
         entry(7, reply(read, 900, false)?),
@@ -276,6 +271,141 @@ fn an_edit_after_a_wake_takes_the_answers_place() -> TestResult {
         assert_eq!(has("trimmed old messages"), 1, "{live}: {lines:#?}");
         assert_eq!(has("found nothing more"), 1, "{live}: {lines:#?}");
         assert_eq!(has("still running"), 0, "{live}: {lines:#?}");
+    }
+    Ok(())
+}
+
+fn job_wake() -> AgentMessage {
+    AgentMessage::host_text(
+        yi_types::message::HostSource::Job,
+        "<async_result job=\"7\">job 7 finished (exit 0): grep</async_result>",
+        0,
+    )
+}
+
+/// Dies with a reopened chat showing the line a wake corrected: a notice or a deadline word
+/// between the job and the edit ended the wake on resume, and live it did not.
+#[test]
+fn a_host_word_inside_a_wake_keeps_the_edit() -> TestResult {
+    use yi_types::message::HostSource::{Deadline, Notice};
+    let after = DELIVERED.replace("is still running", "found nothing more");
+    for source in [Notice, Deadline] {
+        for live in [false, true] {
+            let word = AgentMessage::host_text(source, "[host] a word", 0);
+            let mut entries = wake_turn(&after, edited(projection(6, 2, 2, 5, "revised")))?;
+            entries.insert(4, entry(4, word));
+            let lines = drawn(&entries, live);
+            let has = |needle: &str| lines.iter().filter(|line| line.contains(needle)).count();
+            assert_eq!(
+                has("found nothing more"),
+                1,
+                "{source:?} {live}: {lines:#?}"
+            );
+            assert_eq!(has("still running"), 0, "{source:?} {live}: {lines:#?}");
+            assert_eq!(has("a word"), 1, "{source:?} {live}: {lines:#?}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with the answer covered by the reply to a worker's message, or with that message and the
+/// work it started hidden on resume because a job woke the session before it; and with a message
+/// that lands inside the wake opening the wake's own work to view.
+#[test]
+fn mail_after_a_wake_opens_a_turn_of_its_own() -> TestResult {
+    let read = |id: &str, path: &str| -> Result<[Entry; 2], Box<dyn Error>> {
+        let call =
+            json!([{"type": "toolCall", "id": id, "name": "read", "arguments": {"path": path}}]);
+        Ok([
+            entry(20, reply(call, 900, false)?),
+            entry(21, result(id, "read", "1:hi")?),
+        ])
+    };
+    let mail = |text: &str| {
+        entry(
+            22,
+            AgentMessage::host_note("agent_message", text.to_owned(), 0),
+        )
+    };
+    let silent =
+        json!([{"type": "toolCall", "id": "a2", "name": "answer", "arguments": {"summary": NOTE}}]);
+    let mut accepted = entry(24, result("a2", "answer", "The delivered answer stands.")?);
+    if let Entry::Message { terminate, .. } = &mut accepted {
+        *terminate = Some(true);
+    }
+    for ending in [
+        vec![entry(23, reply(silent, 900, false)?), accepted],
+        vec![
+            entry(23, says(NOTE)?),
+            projection(24, 2, 2, 23, "unchanged"),
+        ],
+    ] {
+        let mut entries = vec![
+            entry(1, typed("did the compaction fail")),
+            entry(2, says(DELIVERED)?),
+            projection(3, 2, 2, 2, "candidate"),
+            entry(4, job_wake()),
+            mail("half way"),
+        ];
+        entries.extend(read("c9", "late.log")?);
+        entries.extend(ending);
+        entries.push(mail("The worker says hi."));
+        entries.extend(read("c10", "mail.log")?);
+        entries.push(entry(30, says("The worker is fine.")?));
+        entries.push(projection(31, 30, 30, 30, "candidate"));
+        let lines = drawn(&entries, false);
+        let has = |needle: &str| lines.iter().filter(|line| line.contains(needle)).count();
+        for (needle, count) in [
+            ("trimmed old messages", 1),
+            ("still running", 1),
+            ("late.log", 0),
+            ("nothing beyond", 0),
+            ("The worker says hi.", 1),
+            ("mail.log", 1),
+            ("The worker is fine.", 1),
+        ] {
+            assert_eq!(has(needle), count, "{needle}: {lines:#?}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with what the app tells the user hidden for as long as a wake runs: a slash command's
+/// output and a provider's failure drew nothing.
+#[test]
+fn a_wake_hides_neither_a_notice_nor_a_provider_error() -> TestResult {
+    let mut app = app();
+    let send = |app: &mut App, message: AgentMessage| {
+        app.reduce_agent(AgentEvent::MessageStart {
+            message: message.clone(),
+        });
+        app.reduce_agent(AgentEvent::MessageEnd { message });
+    };
+    let Entry::Message {
+        message: record, ..
+    } = projection(3, 2, 2, 2, "candidate")
+    else {
+        return Err("projection fixture is not a message".into());
+    };
+    app.reduce_agent(AgentEvent::AgentStart);
+    for message in [typed("did it fail"), says(DELIVERED)?, record] {
+        send(&mut app, message);
+    }
+    app.reduce_agent(AgentEvent::AgentStart);
+    send(&mut app, job_wake());
+    app.notice("3 sessions listed");
+    let mut failed = serde_json::to_value(reply(json!([]), 1, false)?)?;
+    failed["stopReason"] = json!("error");
+    failed["errorMessage"] = json!("529 overloaded");
+    send(&mut app, serde_json::from_value(failed)?);
+    app.reduce_agent(serde_json::from_value(
+        json!({"type": "agent_end", "messages": []}),
+    )?);
+    send(&mut app, typed("next"));
+    let lines = flat(&app.take_commits());
+    let has = |needle: &str| lines.iter().filter(|line| line.contains(needle)).count();
+    for needle in ["still running", "3 sessions listed", "529 overloaded"] {
+        assert_eq!(has(needle), 1, "{needle}: {lines:#?}");
     }
     Ok(())
 }
