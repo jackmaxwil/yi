@@ -7,6 +7,7 @@ cut: none crates/runtime/tests/rules_e2e.rs
 cut: none docs/YI_DESIGN.md
 cut: none skills/yi/write-skill/SKILL.md
 shares: #3252 its design lines are in other sections
+shares: #3259 its design lines are in other sections
 shares: #3247 its design lines are in other sections
 shares: #3141 its design lines are in other sections
 shares: #3219 it adds a test elsewhere in the same file
