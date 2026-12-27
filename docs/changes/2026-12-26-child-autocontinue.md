@@ -1,7 +1,7 @@
 ---
 issue: Closes #3258
 growth: +193 the retry and the one automatic continue both end in the rebuild path stage three added, so neither has machinery of its own
-raise: tests +84, comments +9, crate runtime +60
+raise: tests +124, comments +9, crate runtime +63
 decision: Yi itself continues a child whose connection dropped after it had worked, once in 10 minutes | the right next step never differs, and leaving it to the parent cost a turn or lost the work; every other ending stays the parent's to judge | leave every dropped connection to the parent again
 ---
 A child whose connection dropped carries on by itself.
