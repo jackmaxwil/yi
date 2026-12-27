@@ -561,17 +561,25 @@ that same configuration and the actor's read wall. A child is sent no catalog: o
 at `read("yi://skills")`, and a second names each skill its parent read; a reader with no `read`
 is sent neither.
 
-Frontmatter is read at discovery. `trigger:` supplies literal directive evidence, and the optional
-`match_phrases:` block supplies grouped recall phrases, never permission. The local matcher uses
-rare-anchor token matching, punctuation-preserving diagnostic prefixes and fielded BM25F over the
-name, description, headings and body. `skills.routing` defaults to `pointers`; `preview` loads a
-complete authorized body for an explicit `$name`, while `auto` additionally permits a reviewed
-profile or exact directive only when the manifest carries `auto-load: true`. `debug` and `assess`
-are the initial bounded profiles; publishing directives load `land` but never authorize a side
-effect. An inferred load requires a positive witness and an explicit exclusion for every rival.
+Frontmatter is read at discovery. A skill carries phrases in `match_phrases:` (rows of
+`label: phrase | phrase`) and in the older `trigger:` list, and one matcher reads both, for every
+`skills.routing` mode and for `yi debug skills`. A phrase matches a line of a typed message when its
+words appear in order with at most two others between them; filler words (`memory::rank`'s list,
+less `not`, `no` and `just`) are not counted, most word endings are ignored, and a typed word of five
+letters or more may be one letter off. A phrase with one meaningful word, such as `ship it`, needs
+its filler beside it, and one with punctuation, such as `error[E`, or in a script that puts no
+spaces between words is searched as text. The fullest match comes first; an even one goes
+to the repository's skill, then Yi's own, then another bundle's. A message the rewriter polished is
+matched, `$name` included, on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
+is missing, or whose file the session's wall covers, is never pointed at by a phrase.
+
+A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
+with the rest named, once a session per skill. `skills.routing` defaults to `pointers`; `preview`
+loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked
+`auto-load: true` when a line of the message is one of its phrases and nothing else, and no rival's.
 Bodies fit within 8192 bytes including their envelope, and authority is checked again at delivery.
-`yi debug skills --match` explains a proposal and `--replay` evaluates distinct messages without
-injecting bodies.
+`yi debug skills --match` prints what an unwalled session here would add behind a message, and
+`--replay` does it for each distinct message of a file.
 
 The catalog clips each description at 60 chars, `read("yi://skills")` serves every listed skill
 with its whole description (32 KiB, then names past a cut row), and `read("yi://skills/<name>")`
@@ -586,7 +594,7 @@ repository says `within: <path>` and is listed, matched and read only where the 
 that path. `read("yi://skills/<name>/<file>")` serves a file beside a skill's `SKILL.md`; a path
 that would leave the skill's directory is refused.
 
-- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292.
+- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292, D829.
 
 ### 7.9 Web search
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
