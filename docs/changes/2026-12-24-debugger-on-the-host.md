@@ -48,6 +48,7 @@ cut: desktop/crates/phone/src/root/tests/rows.rs | // A phone's debugger panel w
 cut: desktop/crates/phone/src/root/tests/all.rs | for slug in ["debugger", "lsp"] { | the debugger is the host's own on a phone too, so its panel no longer asks for the Mac app
 cut: none crates/console/src/app.rs
 cut: none crates/console/src/app/editor.rs
+cut: none crates/console/src/app/navigator.rs
 cut: none crates/tools/src/diff.rs
 cut: none crates/tools/src/process.rs
 cut: none desktop/crates/panes/src/acts.rs
