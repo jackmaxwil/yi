@@ -1267,6 +1267,27 @@ fn a_failure_only_its_runner_names_stays_until_it_passes() -> TestResult {
     Ok(())
 }
 
+/// Dies with what a test said lost to a row of another file, whose class it has it from: that row
+/// is of no test, and the failure counts twice.
+#[test]
+fn a_test_from_another_files_class_has_its_own_message() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    shared(&desk)?;
+    desk.play
+        .replay("python", "pytest-shared.txt", "pytest-shared.xml", 1)?;
+    desk.run(TestsOf::All)?;
+    let test = desk.test(SHARED[2].0, SHARED[2].1)?;
+    let said = test.message.as_deref().unwrap_or_default();
+    assert!(said.starts_with("AssertionError: nothing sold"), "{said}");
+    let at = test.at.as_ref().ok_or("no place")?;
+    assert_eq!((at.path.as_str(), at.line), ("py/tests/test_base.py", 3));
+    assert_eq!(desk.states("py/tests/test_base.py"), []);
+    assert_eq!(desk.app.counts().words(), "3 failed · 1 passed");
+    // Its exit code of 1 is of these.
+    assert_eq!(problems(&desk), Vec::<&str>::new());
+    Ok(())
+}
+
 /// Dies with an ignored test failed on a run that went well: nextest says that it began, and says
 /// no more of it. The other package's test ends its program, which is a failure still.
 #[test]

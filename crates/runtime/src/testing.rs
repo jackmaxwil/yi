@@ -714,7 +714,7 @@ impl Bench {
                 "[… no file of a run may pass {FILE} bytes (FILE {FILE}), nor what a test prints while pytest keeps it; run pytest in a terminal for the whole]"
             ));
         }
-        let report = report::read(unit.kind, &report);
+        let report = report::read(unit.kind, &report, &root.join(&unit.dir));
         let wrote = report.is_some();
         events.extend(report.into_iter().flatten());
         self.heard(root, places, events, &[], begun);
