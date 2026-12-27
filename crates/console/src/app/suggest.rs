@@ -23,6 +23,14 @@ impl App {
     }
 
     pub(super) fn absorb_side(&mut self, kind: &RequestKind, reply: &Value) -> bool {
+        if let RequestKind::Folders(dir) = kind {
+            self.absorb_folders(dir, reply);
+            return true;
+        }
+        if let RequestKind::Log(pane) = kind {
+            self.absorb_log(*pane, reply);
+            return true;
+        }
         if let RequestKind::Draft(kind) = kind {
             match kind {
                 DraftKind::Text(id) => self.draft_answered(*id, reply),
@@ -86,6 +94,12 @@ impl App {
         }
         if let RequestKind::Suggest(session, ask) = kind {
             return self.answer_suggest(session, *ask, Err(gone()));
+        }
+        if let RequestKind::Folders(dir) = kind {
+            return self.absorb_folders(dir, &serde_json::json!({}));
+        }
+        if let RequestKind::Log(pane) = kind {
+            return self.absorb_log(*pane, &serde_json::json!({}));
         }
         if let RequestKind::Recap(session, ask) = kind {
             return self.no_recap(session, *ask, &gone());

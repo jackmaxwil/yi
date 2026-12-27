@@ -40,6 +40,10 @@ pub enum RequestKind {
     Handoff,
     /// Whether it asks how the debugger stands, or something of it.
     Debug(SessionId, bool),
+    /// `_yi/folders` for the folder the palette's query names, as typed.
+    Folders(String),
+    /// `_yi/read` of the worker's log, for a lists pane.
+    Log(PaneId),
     Draft(DraftKind),
     /// The editor whose timeline it is, by its draft's id.
     History(u64),

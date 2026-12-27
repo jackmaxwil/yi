@@ -10,13 +10,14 @@
       "steps": [
         {
           "t": 3.0,
-          "type": "tap",
-          "key": "chat-8.composer.input"
+          "type": "key",
+          "name": "k",
+          "cmd": true
         },
         {
-          "t": 3.2,
+          "t": 3.3,
           "type": "type",
-          "text": "write the file"
+          "text": "Show Files"
         },
         {
           "t": 3.8,
@@ -24,7 +25,38 @@
           "name": "Enter"
         },
         {
-          "t": 10.0,
+          "t": 4.2,
+          "type": "key",
+          "name": "k",
+          "cmd": true
+        },
+        {
+          "t": 4.5,
+          "type": "type",
+          "text": "Show Changes"
+        },
+        {
+          "t": 5.0,
+          "type": "key",
+          "name": "Enter"
+        },
+        {
+          "t": 6.0,
+          "type": "tap",
+          "key": "chat-8.composer.input"
+        },
+        {
+          "t": 6.2,
+          "type": "type",
+          "text": "write the file"
+        },
+        {
+          "t": 6.8,
+          "type": "key",
+          "name": "Enter"
+        },
+        {
+          "t": 12.0,
           "type": "mark",
           "name": "end"
         }

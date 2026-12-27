@@ -78,9 +78,15 @@ const BARE: Tools = Tools {
     ..TOOLS
 };
 
+/// Linux runs no text without its first line, where macOS hands it to the shell.
 fn script(at: &Path, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(at.parent().unwrap_or(at))?;
-    std::fs::write(at, text)?;
+    let first = if text.starts_with("#!") {
+        ""
+    } else {
+        "#!/bin/sh\n"
+    };
+    std::fs::write(at, format!("{first}{text}"))?;
     std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755))
 }
 
@@ -449,8 +455,7 @@ fn a_stop_shows_its_own_thread_even_when_the_debugger_does_not_list_it_yet() -> 
 /// Puts a Python in the project's environment whose `debugpy` is the recording of the real one.
 fn fake_python(rig: &Rig) -> TestResult {
     let (adapter, log) = (fixture("adapter.py"), fixture("debugpy-take.jsonl"));
-    let own =
-        format!("#!/bin/sh\n[ \"$1\" = -m ] && exec python3 '{adapter}' replay '{log}'\nexit 0\n");
+    let own = format!("[ \"$1\" = -m ] && exec python3 '{adapter}' replay '{log}'\nexit 0\n");
     Ok(script(&rig.place.root.join(".venv/bin/python"), &own)?)
 }
 
@@ -458,7 +463,7 @@ fn fake_python(rig: &Rig) -> TestResult {
 /// file where the real server would be.
 fn fake_node(rig: &Rig, name: &str) -> TestResult {
     let (adapter, log) = (fixture("adapter.py"), fixture(name));
-    let own = format!("#!/bin/sh\nexec python3 '{adapter}' serve '{log}' \"$2\"\n");
+    let own = format!("exec python3 '{adapter}' serve '{log}' \"$2\"\n");
     script(&rig.place.root.join("node"), &own)?;
     let server = ".yi/debug/js-debug/src/dapDebugServer.js";
     Ok(script(&rig.place.home.join(server), "")?)
@@ -521,7 +526,7 @@ fn a_debugger_that_is_not_installed_shows_the_command_that_installs_it() -> Test
     };
     assert!(missing("probe")?.ends_with(&format!("run: {install}")));
     let env = rig.place.root.join(".venv");
-    script(&env.join("bin/python"), "#!/bin/sh\nexit 1\n")?;
+    script(&env.join("bin/python"), "exit 1")?;
     let python = rig.file(".venv/bin/python");
     assert_eq!(
         missing("take.py")?,
@@ -534,7 +539,7 @@ fn a_debugger_that_is_not_installed_shows_the_command_that_installs_it() -> Test
             "debugpy is not in {python}. To install it, run: uv pip install --python {python} debugpy"
         )
     );
-    script(&rig.place.root.join("node"), "#!/bin/sh\n")?;
+    script(&rig.place.root.join("node"), "")?;
     let why = missing("node")?;
     assert!(
         why.contains(
@@ -588,6 +593,8 @@ fn a_launch_that_cannot_run_says_why_and_the_next_one_works() -> TestResult {
     rig.until("a refusal", |view| {
         said(view, "no program is being debugged")
     })?;
+    // LLDB puts its reason in the answer's body and sends no `message`.
+    refused(&Rig::new(fake("lldb-refuses"))?)?;
     let large = Rig::new(fake("lldb-too-large"))?;
     large.launch("probe", &[])?;
     let large = large.until("the end", |view| view.state.status == DebugStatus::Failed)?;
@@ -915,7 +922,7 @@ fn ends(pid: &str) -> bool {
 fn the_adapter_and_its_program_end_with_the_session() -> TestResult {
     let dir = Scratch::new("yi-debug-deaf")?;
     let (deaf, pid) = (dir.join("deaf"), dir.join("pid"));
-    let own = "#!/bin/sh\nsleep 600 &\necho $! > \"$1.new\"\nmv \"$1.new\" \"$1\"\nwait\n";
+    let own = "sleep 600 &\necho $! > \"$1.new\"\nmv \"$1.new\" \"$1\"\nwait\n";
     script(&deaf, own)?;
     let argv = [&deaf, &pid].map(|path| path.display().to_string());
     let rig = Rig::new(leaked(&argv.each_ref().map(String::as_str)))?;
@@ -1632,6 +1639,37 @@ fn a_file_keeps_one_text_for_its_breakpoints_and_one_more_for_a_line_that_left()
     Ok(())
 }
 
+/// Dies with what a newer Yi keeps on a breakpoint dropped by this one, when it sets another or
+/// changes that very one.
+#[test]
+fn a_newer_yis_fields_on_a_breakpoint_outlive_a_change_by_this_one() -> TestResult {
+    let rig = Rig::new(BARE)?;
+    rig.mark("probe.c", C_LINE)?;
+    let store = breakpoints_file(&rig.place.home, &rig.place.project);
+    let kept = || -> Result<serde_json::Value, Box<dyn Error>> {
+        Ok(serde_json::from_slice(&std::fs::read(&store)?)?)
+    };
+    let mut newer = kept()?;
+    newer["breakpoints"][0]["group"] = "é".into();
+    newer["color"] = "red".into();
+    std::fs::write(&store, newer.to_string())?;
+    rig.mark("probe.c", C_LINE + 1)?;
+    let look = rig.debug.ask(DebugAsk::Look)?.state.ok_or("no state")?;
+    let mark = look.breakpoints.iter().find(|mark| mark.line == C_LINE);
+    rig.ask(DebugAsk::Break(Breakpoint {
+        condition: Some("now > 3".to_owned()),
+        ..mark.ok_or("no breakpoint")?.clone()
+    }))?;
+    let held = kept()?;
+    let mark = &held["breakpoints"][0];
+    assert_eq!(mark["condition"], "now > 3", "{held}");
+    assert_eq!(
+        (&mark["group"], &held["color"]),
+        (&"é".into(), &"red".into())
+    );
+    Ok(())
+}
+
 /// Dies with one checkout's typing moving the breakpoints of the project's others.
 #[test]
 fn a_draft_moves_only_its_own_checkouts_breakpoints() -> TestResult {
@@ -1671,7 +1709,7 @@ fn a_program_started_with_unsaved_edits_says_so() -> TestResult {
 /// Puts a Python in the project's environment: `asked` answers whether `debugpy` is in it, and
 /// `adapter` is what it runs as `debugpy`.
 fn own_python(rig: &Rig, asked: &str, adapter: &str) -> TestResult {
-    let own = format!("#!/bin/sh\n[ \"$1\" = -m ] || {{ {asked}; }}\n{adapter}\n");
+    let own = format!("[ \"$1\" = -m ] || {{ {asked}; }}\n{adapter}\n");
     Ok(script(&rig.place.root.join(".venv/bin/python"), &own)?)
 }
 
@@ -1708,9 +1746,9 @@ fn a_helper_that_gave_no_answer_is_never_a_missing_debugger() -> TestResult {
         let rig = Rig::new(BARE)?;
         let path = |name: &str| -> &'static str { rig.file(name).leak() };
         let (xcrun_at, poetry_at) = (path("bin/xcrun"), path("bin/poetry"));
-        script(Path::new(xcrun_at), &format!("#!/bin/sh\n{xcrun}\n{act}\n"))?;
-        script(Path::new(poetry_at), &format!("#!/bin/sh\n{poetry}\n"))?;
-        let own = format!("#!/bin/sh\n[ \"$1\" = -m ] || exit 0\n{act}\n");
+        script(Path::new(xcrun_at), &format!("{xcrun}\n{act}\n"))?;
+        script(Path::new(poetry_at), &format!("{poetry}\n"))?;
+        let own = format!("[ \"$1\" = -m ] || exit 0\n{act}\n");
         script(&rig.place.root.join("bin/own"), &own)?;
         std::fs::write(rig.place.root.join("poetry.lock"), "")?;
         let tools = Tools {
@@ -1944,6 +1982,20 @@ fn the_real_lldb_debugs_the_probe() -> TestResult {
             Some(_) => key_c(&rig)?,
         }
     }
+    if let Some(rig) = lldb("lldb-refuses", None)? {
+        std::fs::write(rig.file("probe"), "")?;
+        refused(&rig)?;
+    }
+    Ok(())
+}
+
+/// Launches an empty file, which is no program, and waits for LLDB's own word on it.
+fn refused(rig: &Rig) -> TestResult {
+    rig.launch("probe", &[])?;
+    let view = rig.until("the end", |view| view.state.status == DebugStatus::Failed)?;
+    let why = &view.state.reason;
+    assert!(why.contains("not a valid executable"), "{why}");
+    assert!(said(&view, "not a valid executable"));
     Ok(())
 }
 
@@ -2025,7 +2077,7 @@ fn the_real_debugpy_debugs_a_python_file() -> TestResult {
     let rig = Rig::new(BARE)?;
     let (adapter, log) = (fixture("adapter.py"), log("debugpy-take")?);
     let own = format!(
-        "#!/bin/sh\n[ \"$1 $2\" = \"-m debugpy.adapter\" ] && exec python3 '{adapter}' record '{}' python3 \"$@\"\nexec python3 \"$@\"\n",
+        "[ \"$1 $2\" = \"-m debugpy.adapter\" ] && exec python3 '{adapter}' record '{}' python3 \"$@\"\nexec python3 \"$@\"\n",
         log.display()
     );
     script(&rig.place.root.join(".venv/bin/python"), &own)?;

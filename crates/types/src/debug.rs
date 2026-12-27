@@ -399,6 +399,8 @@ pub struct Breakpoint {
     /// Why this run cannot stop here, as the debugger says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unbound: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[expect(
@@ -622,6 +624,17 @@ pub enum DebugField {
 }
 
 impl DebugField {
+    /// This field with its breakpoint as `view` has it now; none once that breakpoint is gone.
+    #[must_use]
+    pub fn now(self, view: &DebugView) -> Option<Self> {
+        let held = |mark: Breakpoint| view.breakpoint(&mark.path, mark.line).cloned();
+        Some(match self {
+            Self::Condition(mark) => Self::Condition(held(mark)?),
+            Self::Print(mark) => Self::Print(held(mark)?),
+            other => other,
+        })
+    }
+
     /// What `typed` asks for here: nothing typed takes away what the line changes.
     pub fn ask(self, typed: &str) -> Result<Option<DebugAsk>, String> {
         let text = typed.trim();

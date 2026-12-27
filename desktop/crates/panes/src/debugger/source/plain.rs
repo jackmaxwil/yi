@@ -1,6 +1,6 @@
 //! The source area with no stop to show: how the run stands, and the line that starts one.
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune::{El, Tx, col, row, text};
 use yd_core::path::base_name;
 use yd_core::reduce::debug::{DebugState, DebugStatus, DebugView};
 use yd_core::tokens::Tokens;
@@ -8,7 +8,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, colour, white};
 use yd_ui::theme::scale::RADIUS_BUTTON;
-use yd_ui::win::{Win, field as field_of};
+use yd_ui::win::Win;
 
 use crate::debugger::fields::{self, START, Typing, input};
 
@@ -71,21 +71,6 @@ pub fn plain(tokens: &Tokens, key: &str, heading: &str, line: &str) -> El {
         .children(line)
 }
 
-/// Fills the line to run with what ran last, or the file being read, unless one is typed there.
-fn begun(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let words = fields::suggested(pane.hub, pane.pane)?;
-    let id = pane.pane;
-    let fill = move |win: &mut Win, _, tx: &mut Tx| {
-        let edit = win.edits.entry(field_of(id, START)).or_default();
-        if !edit.focused {
-            *edit = TextEdit::new(&words);
-            tx.wake_after(std::time::Duration::ZERO);
-        }
-    };
-    let key = format!("{key}.begun.{}", fields::suggested(pane.hub, id)?);
-    Some(el().key(key).size(0.0, 0.0).on_layout_tx(fill))
-}
-
 pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let state = &view.state;
@@ -127,5 +112,4 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
         .child(typed)
         .children(said)
         .child(how.color(colour(tokens.faint)).wrap())
-        .children(begun(pane, key))
 }

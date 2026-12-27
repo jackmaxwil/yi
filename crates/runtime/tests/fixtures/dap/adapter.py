@@ -101,7 +101,7 @@ def serve(path, at):
 
 class Act:
     """One thread in `take`, called by `main`, stopped at the first breakpoint of the file. It says
-    no as real adapters do, and holds back what a test waits to have in flight."""
+    no as `lldb-dap` does, with its reason in the body alone, and holds back what a test waits to have in flight."""
 
     def __init__(self, named=None):
         self.named = named and int(named)
@@ -117,7 +117,7 @@ class Act:
         self.send(type="event", event=event, body=body)
 
     def answer(self, to, why=None, **body):
-        told = {"message": why} if why else {"body": body}
+        told = {"message": None, "body": {"error": {"format": why, "id": 3, "showUser": True}}} if why else {"body": body}
         self.send(type="response", request_seq=to["seq"], command=to["command"], success=not why, **told)
 
     def stopped(self, reason):

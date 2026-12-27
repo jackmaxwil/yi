@@ -62,7 +62,11 @@ fn tooled(name: &str) -> Result<(Runtime<Win>, Asked), Box<dyn Error>> {
 
 /// The debugger's stop at rest, with every ask of the debugger from here on.
 fn stopped() -> Result<(Runtime<Win>, Debugged), Box<dyn Error>> {
-    let mut runtime = unframed("debugger/mockup")?;
+    debugging("debugger/mockup")
+}
+
+fn debugging(scene: &str) -> Result<(Runtime<Win>, Debugged), Box<dyn Error>> {
+    let mut runtime = unframed(scene)?;
     rest(&mut runtime);
     let asks = Debugged::default();
     let log = Rc::clone(&asks);
@@ -407,5 +411,35 @@ fn a_problems_rows_ask_for_its_fix_open_its_line_and_show_its_finding() -> Check
     let tabs = (0..open.len()).filter_map(|at| open.get(at));
     let front = tabs.max_by_key(|tab| yd_core::command::run::opened(tab));
     assert_eq!(front.and_then(|tab| tab.words("path")), Some(FILE));
+    Ok(())
+}
+
+/// Dies with Start running the program that ran last, not the one typed, once the window was made
+/// narrower and shorter in between.
+#[test]
+fn a_line_typed_to_run_outlives_a_smaller_window() -> Check {
+    let (mut runtime, asks) = debugging("debugger/not-started")?;
+    tap(&mut runtime, "debugger-0.start.input")?;
+    let clear = |win: &mut Win, _: &mut rune::Tx| {
+        win.edits.values_mut().for_each(rune::TextEdit::clear);
+    };
+    runtime.update(clear);
+    strike(
+        &mut runtime,
+        Key::Text("mine.py --é".into()),
+        Mods::default(),
+    );
+    let state = by_key(&runtime.elements(), "debugger-0.source.state")
+        .ok_or("no heading")?
+        .rect;
+    press_at(&mut runtime, (state[0] + 4.0, state[1] + 4.0));
+    runtime.set_viewport((620.0, 420.0), 1.0);
+    rest(&mut runtime);
+    tap(&mut runtime, "debugger-0.source.state.start")?;
+    let asks = asks.borrow();
+    let [DebugAsk::Launch(launch)] = asks.as_slice() else {
+        return Err(format!("{asks:?}").into());
+    };
+    assert_eq!(launch.line(), "mine.py --é");
     Ok(())
 }

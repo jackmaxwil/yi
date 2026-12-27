@@ -990,13 +990,23 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   exit. `retire` is the only exit from the roster: it refuses a worktree child with no
   disposition, aborts a live run, disposes the kernel, settles the lane, returns the lease and
   publishes one final `ChildUpdate`. A `worktree` lane goes back by `rlm.merge_worktree` (§14).
+- A run ends as its own last reply left it: a reply carries its run's number, so a run that ends
+  with none never reads as the run before it. A bad ending names one next call, from the class of
+  its cause, as hint-graph edges out of `rlm.wait` on `child_ended(<fact>)`: the finish notice,
+  `result`'s error and the member's `note` in `rlm.status` and `rlm.wait` end in the same line.
+  Most name `rlm.send(name, …, followup=True)`, which starts the kept child's next run and lifts a
+  cancel; a refused request, a spent limit, a transcript that stopped saving and a child on
+  another host name a new child. A child on another host takes no message after its brief.
+- A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
+  reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail
   adds `role` and `task`, and the end trail adds `elapsedMs`, `cost`, and `answerPreview`. Admission
   keeps the child session id, role, capped task and start instant; one terminal snapshot supplies
   both the update and trail. Fresh reap, repossession and parent close journal one end, never a
   duplicate after conclusion, and `parent closed` outranks generic interrupted or revoked text.
 - State: `ChildExit { Completed, Failed { class }, Interrupted, Reaped, Repossessed }`,
-  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline }`, `ChildStatus`,
+  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline, LeaseSpent, OutputLimit,
+  Unsaved }`, `ChildStatus`,
   `ChildActivity`, `ChildFlag { NeedsYou, Stuck }`; `family.rs` holds `Cause` and
   `MemberState { Queued, Running, Finished, Failed, NeedsYou, Stuck, RepossessionPending }`.
 - Owner: [`runtime/src/subagent.rs`](../crates/runtime/src/subagent.rs),
@@ -1515,13 +1525,21 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   JSON, Quote, Inspect; on a prompt Re-ask from here and Rewind to here, the conversation or it and
   its files; on an answer Fork here, a side session beside the chat; Open in ▸ each app `open` in config.json
   names, run by the daemon on the message saved as markdown),
-  a pane (close, zoom, split) or a sidebar session (open, open beside, pin or unpin); ⌥c opens it for the
+  a pane (close, zoom, split) or a sidebar session (open, open beside, attach, pin); ⌥c opens it for the
   focused pane or session. A verb that never applies is absent, one blocked now is greyed with
   its reason, and a row with a key names it. With more than one pane in a tab, the focused pane's
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn this console
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s: an approval in a chat
+  that is not the focused pane, always. The console asks the terminal to report focus (DEC 1004),
+  and while its window is not in front it also says an approval in the focused chat, a question (the
+  chat's own or a child's), a failed turn and a finished one, each with its first line of
+  words. Notices due together go out 1.1 s apart, for a terminal that takes one a second: approvals,
+  then questions, failures and finishes, and a question answered before its turn is not said. A key
+  or the window's return drops those still to come. A finish is said for the turns the chime plays
+  for, once the work rests, and `console.sound: false` silences both. None of these is written into
+  a chat, and a terminal that reports no focus gets only the first. A turn this console
   prompted plays one short chime through the platform's player when it ends, watched or not,
   unless `console.sound` is false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
@@ -1535,6 +1553,15 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   a blank row between workspaces and no headers. Sessions started in one directory share an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
+- ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
+  (as it stands, claiming no lane; the project folder itself is named, a chat's own lane, held or
+  free, is left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.
+  A console joined to another host lists no checkouts and says so.
+- ⌥⇧A, or Attach to the prompt on a session's menu, sets another chat in the focused chat's draft
+  as one mark; the prompt carries its title and its `history://` address, never its words. A draft
+  holds twelve attached things, each of at most 8 KiB with the cut named in the prompt; a review
+  comment over that is refused in its box. A mark is whole or gone: an insert inside one goes after
+  it, and a delete that touches one takes all of it, the paste's and the picture's too.
 - A session is titled once by the summarizer after its first turn (`_yi/name`); the first
   prompt stays its name until then, and the daemon's ledger keeps the title.
 - The focused session's console OSC 2 title is `Yi >` its label while ready, `Yi !` while
@@ -1547,7 +1574,11 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   (`s` cycles; a session with no git base shows its own edits). Each file names the todo that was running when
   it changed, reads that changed nothing are counted, the header carries the claims and the
   landing, and `l` runs `/land` under the session's title. ↑/↓ selects a file and `w` asks the
-  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. A resumed
+  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. ↵, or a press on
+  a line's number, comments on a line: the comment is drawn under it and waits in the chat's draft
+  as one mark, which the next prompt replaces with the place, the words and the line. The comment
+  keeps the line's text from when it was opened: after an edit it is drawn under the nearest line
+  within 50 with that text, else above the file's lines with its old number. A resumed
   session's replay fills Review's edits and reads, and the notebook's cells, as live frames do; a
   replay from entry 0 counts the turns itself and restarts the notebook. Ordinary cell updates
   preserve a reader's scroll position; only opening or a full replay resets it to bottom.
@@ -1555,6 +1586,15 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   (`_yi/history`): the changes on the left, on the right what the picked one did or, with `c`,
   how it differs from the file now. ↵ puts that version in the editor and `b` the one before it,
   unsaved and undone in one step. ⌥l names the change that wrote the caret's line (`_yi/why`).
+- ⌥⇧F opens the lists pane beside a chat, one list at a time (`s` cycles): the findings, read from
+  the todos, the goal's discoveries and the claims no todo carries; the last turn's steps, timed from
+  the entries the session stored; the last 40 tool calls with 20 lines of output each, then the tail
+  of the worker's log, read from the daemon's machine by `_yi/read log://worker` on opening and on
+  `r`, never polled. ↵ opens a row in place and `a` puts it in the chat's draft. Filing, dismissing
+  and merging a finding stay the desktop's: that triage lives in the app, on no wire. A list is
+  built when its chat's entries, goal, todos or claims changed and never while the chat rests; the
+  trace keeps its rows and reads only the new entries, and a draw lays out only the rows on
+  screen.
 - ⌘Y (⌥y) opens a terminal pane beside the focused one, running `$SHELL` in the focused
   session's working directory (its lane worktree once `_yi/workdir` names one), else the
   console's root. The PTY is the console's own: no daemon state, nothing on the socket. The

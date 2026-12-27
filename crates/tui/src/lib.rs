@@ -63,6 +63,7 @@ pub mod rows;
 mod secret;
 pub mod section;
 mod session_actions;
+pub mod specrow;
 pub mod status;
 mod suggest;
 pub mod table;

@@ -272,7 +272,7 @@ pub enum PaneContent {
         session: SessionId,
         scope: ReviewScope,
         drawn: Drawn<ReviewKey, crate::panes::Review>,
-        ui: crate::panes::ReviewUi,
+        ui: Box<crate::panes::ReviewUi>,
     },
     Terminal(Box<crate::pty::Pty>),
     Editor(Box<crate::editor_view::Tabs>),
@@ -280,6 +280,7 @@ pub enum PaneContent {
     Browser(Box<crate::browser::BrowserPane>),
     Search(Box<crate::search_view::SearchPane>),
     Debugger(Box<crate::debugger::Debugger>),
+    Records(Box<crate::records::Records>),
 }
 
 pub use crate::commit::ReviewScope;
@@ -310,6 +311,7 @@ pub struct SessionDiff {
     pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
+    pub comments: crate::app::comment::Comments,
 }
 
 pub const MAX_DIFF_FILES: usize = 512;
@@ -397,6 +399,7 @@ impl Pane {
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
             | PaneContent::Browser(_)
+            | PaneContent::Records(_)
             | PaneContent::Search(_)
             | PaneContent::Debugger(_) => None,
         }

@@ -174,10 +174,10 @@ pub fn of(owner: JobOwner, place: Place, tell: Tell) -> Arc<Debug> {
         return Arc::clone(held);
     }
     let made = Arc::new(Debug::new(place, TOOLS, tell));
-    let moved_away = all.insert(owner, Arc::clone(&made));
-    // Its end waits for its adapter, which no other session's debugger waits for.
-    drop(open);
-    drop(moved_away);
+    if let Some(moved_away) = all.insert(owner, Arc::clone(&made)) {
+        // Its program is over; its end waits for its adapter, which no other session waits for.
+        std::thread::spawn(move || drop(moved_away));
+    }
     made
 }
 
