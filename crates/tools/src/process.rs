@@ -83,7 +83,7 @@ pub enum HostRefused {
 /// A program Yi itself runs on the host, by absolute path. Incident: bare names resolved through
 /// PATH, so a tree's `bin` on it (direnv, an activated venv) ran a contained write on the host.
 pub fn host_command(program: &str, cwd: &Path) -> Result<Command, HostRefused> {
-    let resolved = host_program(program, cwd).ok_or_else(|| HostRefused::Missing {
+    let (_, resolved) = host_program(program, cwd).ok_or_else(|| HostRefused::Missing {
         program: program.to_owned(),
     })?;
     let mut process = keyless_command(resolved);
@@ -108,9 +108,23 @@ pub fn person_git(cwd: &Path) -> Result<Command, HostRefused> {
     Ok(process)
 }
 
-/// The first executable `program` on PATH outside a tree a contained process writes. Temp roots
-/// stay searched: nothing puts one on PATH in the field, and every git shim in the suite lives there.
-fn host_program(program: &str, cwd: &Path) -> Option<PathBuf> {
+/// A program Yi found, for a command of a person's own to start the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPath {
+    /// As PATH has it: rustup's `cargo` is a link to a program that goes by the name it is called.
+    pub path: PathBuf,
+    /// No other stands before it, so whatever looks for the name itself comes to this one.
+    pub first: bool,
+}
+
+/// What [`host_command`] starts for `program`.
+pub fn host_path(program: &str, cwd: &Path) -> Option<HostPath> {
+    host_program(program, cwd).map(|(found, _)| found)
+}
+
+/// The first executable `program` on PATH outside a tree a contained process writes, and its target.
+/// Temp roots stay searched: no PATH in the field has one, and the suite's git shims live there.
+fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
     let home = crate::plugin::home();
     let search = (home.as_deref())
         .and_then(crate::plugin::search_path)
@@ -124,7 +138,7 @@ fn host_program_on(
     cwd: &Path,
     home: Option<&Path>,
     search: &std::ffi::OsStr,
-) -> Option<PathBuf> {
+) -> Option<(HostPath, PathBuf)> {
     let cwds = [Some(cwd.to_path_buf()), std::env::current_dir().ok()];
     let trees: Vec<PathBuf> = (cwds.into_iter().flatten())
         .map(|dir| git_root(&dir).unwrap_or(dir))
@@ -137,19 +151,24 @@ fn host_program_on(
         .collect();
     // A path someone configured (`lanes.land`) is no PATH lookup, and is held to the same rule: a
     // relative one resolves in the lane, and the canonical target is judged, never the spelling.
-    let outside = |real: &Path| {
-        crate::exec::is_executable_file(real) && !trees.iter().any(|tree| real.starts_with(tree))
+    let clear = |real: &Path| !trees.iter().any(|tree| real.starts_with(tree));
+    let found = |path: PathBuf, first: bool| {
+        let real = path.canonicalize().ok()?;
+        // A link in the tree gives a program outside it whatever name it likes.
+        let at = path.parent()?.canonicalize().ok()?;
+        let outside = crate::exec::is_executable_file(&real) && clear(&real) && clear(&at);
+        outside.then_some((HostPath { path, first }, real))
     };
     if program.contains('/') {
-        let real = cwd.join(program).canonicalize().ok()?;
-        return outside(&real).then_some(real);
+        return found(cwd.join(program), true);
     }
-    std::env::split_paths(search)
-        .filter(|dir| dir.is_absolute())
+    let all = std::env::split_paths(search).filter(|dir| dir.is_absolute());
+    let there = all
         .map(|dir| dir.join(program))
-        .filter(|path| path.exists())
-        .filter_map(|path| path.canonicalize().ok())
-        .find(|real| outside(real))
+        .filter(|path| path.exists());
+    there
+        .enumerate()
+        .find_map(|(at, path)| found(path, at == 0))
 }
 
 /// Config the host's git takes from nobody: most of these run code, and a contained process can
@@ -720,11 +739,24 @@ mod tests {
         let near = [join("missing"), join("dangling"), bin, links, spelled];
         let on = |dirs: &[PathBuf]| {
             let search = std::env::join_paths(dirs)?;
-            Ok::<_, Box<dyn std::error::Error>>(host_program_on("prog", &tree, None, &search))
+            let found = host_program_on("prog", &tree, None, &search);
+            Ok::<_, Box<dyn std::error::Error>>(found)
         };
         assert_eq!(on(&near)?, None);
         let all = [near.as_slice(), std::slice::from_ref(&outside)].concat();
-        assert_eq!(on(&all)?, Some(outside.join("prog").canonicalize()?));
+        let found = |dir: &Path, first| {
+            let (path, real) = (dir.join("prog"), outside.join("prog").canonicalize()?);
+            Ok::<_, std::io::Error>(Some((HostPath { path, first }, real)))
+        };
+        assert_eq!(on(&all)?, found(&outside, false)?);
+        // By the name it is called: a program with many of them does what that one says.
+        let (called, planted) = (join("called"), join("tree/links"));
+        for dir in [&called, &planted] {
+            std::fs::create_dir_all(dir)?;
+            symlink(outside.join("prog"), dir.join("prog"))?;
+        }
+        assert_eq!(on(std::slice::from_ref(&called))?, found(&called, true)?);
+        assert_eq!(on(&[planted, called.clone()])?, found(&called, false)?);
         Ok(())
     }
 

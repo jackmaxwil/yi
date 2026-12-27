@@ -49,6 +49,8 @@ pub(super) struct Unit {
     pub dir: String,
     /// The words that start it, or the command that would install it.
     pub program: Result<Vec<String>, String>,
+    /// Where the first of them is, for one that is on PATH and goes by its name in what is shown.
+    pub found: Option<String>,
     /// Go's module path.
     pub module: String,
 }
@@ -60,6 +62,15 @@ impl Unit {
             (Some(_), Kind::Nextest) => !loose.doc(),
             (Some(_), kind) => kind == Kind::Cargo,
             (None, kind) => kind == Kind::Go && loose.path.starts_with(&self.dir),
+        }
+    }
+
+    /// `command` as it is run: with the program that was found, where another of its name on PATH may
+    /// be the project's own.
+    pub(super) fn started(&self, command: &str) -> String {
+        match (self.shell(), &self.found) {
+            (Some(name), Some(found)) => command.replacen(&name, &quoted(found), 1),
+            _ => command.to_owned(),
         }
     }
 
@@ -120,8 +131,11 @@ impl Marks<'_> {
         self.root.join(dir).join(name).exists()
     }
 
-    fn on_path(&self, program: &str) -> bool {
-        yi_tools::host_command(program, self.root).is_ok()
+    /// Where `program` is on PATH, past any the project holds, whole: a command that named it would
+    /// start the first there is. With `alone`, only where that is the first.
+    fn found(&self, program: &str, alone: bool) -> Option<String> {
+        let found = yi_tools::host_path(program, self.root)?;
+        (found.first || !alone).then(|| found.path.to_string_lossy().into_owned())
     }
 
     /// The package a Rust file is in: its folder and its name.
@@ -240,14 +254,17 @@ impl Marks<'_> {
         let holds = |dir: &&str| self.text(dir, "Cargo.toml").is_some();
         let whole = over(path).find(|dir| self.workspace(dir));
         let dir = whole.or_else(|| over(path).find(holds))?;
-        let nextest = self.on_path("cargo-nextest");
+        // Cargo looks for it itself.
+        let nextest = self.found("cargo-nextest", true).is_some();
+        let found = self.found("cargo", false);
         Some(Unit {
             kind: if nextest { Kind::Nextest } else { Kind::Cargo },
             dir: dir.to_owned(),
-            program: match self.on_path("cargo") {
-                true => Ok(vec!["cargo".to_owned()]),
-                false => Err("curl https://sh.rustup.rs -sSf | sh".to_owned()),
+            program: match found {
+                Some(_) => Ok(vec!["cargo".to_owned()]),
+                None => Err("curl https://sh.rustup.rs -sSf | sh".to_owned()),
             },
+            found,
             module: String::new(),
         })
     }
@@ -258,13 +275,15 @@ impl Marks<'_> {
         let module = text
             .lines()
             .find_map(|line| line.trim().strip_prefix("module "));
+        let found = self.found("go", false);
         Some(Unit {
             kind: Kind::Go,
             dir: dir.to_owned(),
-            program: match self.on_path("go") {
-                true => Ok(vec!["go".to_owned()]),
-                false => Err("install Go from https://go.dev/dl".to_owned()),
+            program: match found {
+                Some(_) => Ok(vec!["go".to_owned()]),
+                None => Err("install Go from https://go.dev/dl".to_owned()),
             },
+            found,
             module: module.unwrap_or_default().trim().to_owned(),
         })
     }
@@ -273,33 +292,45 @@ impl Marks<'_> {
         let [_, _, _, marks @ ..] = MARKS;
         let marked = |dir: &&str| marks.iter().any(|name| self.text(dir, name).is_some());
         let dir = over(path).find(marked).unwrap_or_default();
-        // The project's own environment, in its folder or one over it, before anything on PATH.
-        let environments = ["bin", "Scripts"].into_iter().flat_map(|bin| {
-            over(path).flat_map(move |dir| [".venv", "venv"].map(|name| (dir, name, bin)))
+        // The project's own environment, in its folder or one over it, over the session's too.
+        let at = self.root.join(path);
+        let own = at.ancestors().skip(1).flat_map(|dir| {
+            let names = [".venv/bin", "venv/bin", ".venv/Scripts", "venv/Scripts"];
+            names.map(|name| dir.join(name))
         });
-        let mut own = environments
-            .filter(|(dir, name, bin)| self.there(dir, &[name, "/", bin].concat()))
-            .map(|(dir, name, bin)| join(dir, &[name, "/", bin].concat()));
-        let program = match own.next() {
-            Some(bin) if self.there(&bin, "pytest") || self.there(&bin, "pytest.exe") => Ok(vec![
-                self.root
-                    .join(&bin)
-                    .join("python")
-                    .to_string_lossy()
-                    .into_owned(),
-                "-m".to_owned(),
-                "pytest".to_owned(),
-            ]),
+        let own = own.into_iter().find(|bin| bin.is_dir());
+        let has = |bin: &Path| bin.join("pytest").exists() || bin.join("pytest.exe").exists();
+        // Then the one the person was in as they started Yi, which may be the project's under a name
+        // of its own; what stands on PATH from the project without that is passed over.
+        let active = || {
+            let active = std::path::PathBuf::from(std::env::var_os("VIRTUAL_ENV")?);
+            let mut bins = ["bin", "Scripts"].map(|bin| active.join(bin)).into_iter();
+            bins.find(|bin| active.is_absolute() && has(bin))
+        };
+        let within = |bin: &Path| {
+            let python = bin.join("python").to_string_lossy().into_owned();
+            vec![python, "-m".to_owned(), "pytest".to_owned()]
+        };
+        let own = own.or_else(active);
+        let found = own.is_none().then(|| self.found("pytest", false)).flatten();
+        let program = match own {
+            Some(bin) if has(&bin) => Ok(within(&bin)),
             Some(_) if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
-            Some(bin) => Err(format!("{bin}/python -m pip install pytest")),
-            None if self.on_path("pytest") => Ok(vec!["pytest".to_owned()]),
-            None if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
-            None => Err("python3 -m pip install pytest".to_owned()),
+            Some(bin) => {
+                let bin = bin.strip_prefix(self.root).unwrap_or(&bin);
+                Err(format!("{}/python -m pip install pytest", bin.display()))
+            }
+            None => match found {
+                Some(_) => Ok(vec!["pytest".to_owned()]),
+                None if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
+                None => Err("python3 -m pip install pytest".to_owned()),
+            },
         };
         Unit {
             kind: Kind::Pytest,
             dir: dir.to_owned(),
             program,
+            found,
             module: String::new(),
         }
     }
@@ -347,6 +378,7 @@ impl Marks<'_> {
                 .map(|bin| vec![bin.to_string_lossy().into_owned()])
                 .ok_or_else(|| install().to_owned()),
             dir,
+            found: None,
             module: String::new(),
         })
     }

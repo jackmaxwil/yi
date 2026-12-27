@@ -342,6 +342,50 @@ fn what_ran_beside_the_press_is_said() -> TestResult {
     Ok(())
 }
 
+/// Dies with the environment the person is in passed over for a pytest of the machine, or put before
+/// the project's own; or with the project's own not found where it lies above the chat's folder.
+#[test]
+fn pytest_is_of_the_projects_environment_then_of_the_active_one() -> TestResult {
+    // The environment is the whole process's.
+    let own = "testing::pytest_is_of_the_projects_environment_then_of_the_active_one";
+    if crate::commit::alone(own)? {
+        return Ok(());
+    }
+    let mut desk = Desk::new(&["py"])?;
+    let (tests, active) = ("py/tests/test_ok.py", desk.home.join("active"));
+    let ran_by = |desk: &Desk, python: &std::path::Path| {
+        let mark = desk.home.join("by");
+        let script = format!("echo '{}' > '{}'", python.display(), mark.display());
+        desk.play.stand_in(python, &script)
+    };
+    let by = |desk: &Desk| std::fs::read_to_string(desk.home.join("by"));
+    write(
+        &desk.play.root.join(tests),
+        "def test_adds(): ...
+",
+    )?;
+    write(&active.join("bin/pytest"), "")?;
+    ran_by(&desk, &active.join("bin/python"))?;
+    // SAFETY: `alone` left this test the only one of its process, and nothing has read it yet.
+    unsafe { std::env::set_var("VIRTUAL_ENV", &active) };
+    let own = desk.play.root.join("py/.venv/bin/python");
+    ran_by(&desk, &own)?;
+    desk.run(file(tests))?;
+    assert_eq!(by(&desk)?.trim(), own.display().to_string());
+    // The chat's folder is now under the environment's.
+    let whole = desk.play.root.clone();
+    desk.play.root = whole.join("py/tests");
+    desk.app = Bench::default();
+    std::fs::remove_file(desk.home.join("by"))?;
+    desk.run(file("test_ok.py"))?;
+    assert_eq!(by(&desk)?.trim(), own.display().to_string());
+    std::fs::remove_dir_all(whole.join("py/.venv"))?;
+    desk.run(file("test_ok.py"))?;
+    let python = active.join("bin/python").display().to_string();
+    assert_eq!(by(&desk)?.trim(), python);
+    Ok(())
+}
+
 /// Dies with jest, which prints no line a result, giving none.
 #[test]
 fn a_jest_run_reads_its_report() -> TestResult {

@@ -662,7 +662,7 @@ impl Bench {
             } else {
                 String::new()
             },
-            step.command,
+            unit.started(&step.command),
             quoted(&output)
         );
         let flag = Arc::clone(stop);
