@@ -169,9 +169,15 @@ impl App {
         }
     }
 
-    /// The chat a debugger opened now belongs to: the focused pane's, or the tab's first.
+    /// The chat a debugger opened now belongs to: the shown file's, the focused pane's, or the
+    /// tab's first.
     fn debug_session(&self) -> Option<SessionId> {
+        let file = match self.state.focused_pane().map(|pane| &pane.content) {
+            Some(PaneContent::Editor(tabs)) => tabs.draft.session.clone(),
+            _ => None,
+        };
         let pane = self.state.focused_pane_id();
+        let own = || pane.and_then(|pane| self.chat_of(pane));
         let ids = self.state.tab().map(|tab| tab.layout.pane_ids());
         let near = || {
             let mut panes = ids
@@ -180,7 +186,7 @@ impl App {
                 .filter_map(|id| self.state.panes.get(id));
             panes.find_map(|pane| pane.session().cloned())
         };
-        pane.and_then(|pane| self.chat_of(pane)).or_else(near)
+        file.or_else(own).or_else(near)
     }
 
     pub(super) fn toggle_debugger(&mut self, outbound: &Outbound) {
