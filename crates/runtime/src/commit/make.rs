@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use yi_tools::{HostRefused, LiveOutput, OUTPUT_CAP};
 use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing, FileState};
 
-use super::push::hidden;
+use super::push::{branch, hidden};
 use super::{
     FILE_CAP, Found, Look, OWN, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold,
     let_run, list, lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
@@ -466,14 +466,18 @@ fn fill(look: &Look, pieces: &[CommitPiece]) -> Result<(), String> {
 }
 
 /// What git runs between the hooks and the commit: it says which process git is, locks the
-/// folder's index, and stops on a branch that moved, where a commit made meanwhile would be undone.
-fn gate(repo: &Repo, scratch: &Scratch, head: Option<&str>) -> String {
+/// folder's index, and stops on a branch that moved, where a commit made meanwhile would be undone,
+/// or on another branch than `on`.
+fn gate(repo: &Repo, scratch: &Scratch, head: Option<&str>, on: Option<&str>) -> String {
     let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
     let (ours, lock) = (quoted(&scratch.at("lock")), quoted(&lock_of(repo)));
     let (git, head) = (quoted(&scratch.at("git")), head.unwrap_or_default());
+    let on = on.map_or_else(String::new, |on| {
+        yi_tools::quoted(&format!("refs/heads/{on}"))
+    });
     let started = yi_tools::STARTED;
     format!(
-        "{started}; yi_gate() {{ yi_started $PPID > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ]; }}; yi_gate"
+        "{started}; yi_gate() {{ yi_started $PPID > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ] && [ \"$(git symbolic-ref -q HEAD)\" = \"\"{on} ]; }}; yi_gate"
     )
 }
 
@@ -534,7 +538,7 @@ fn lock_of(repo: &Repo) -> PathBuf {
     PathBuf::from(lock)
 }
 
-fn inode(at: &Path) -> Option<(u64, u64)> {
+pub(super) fn inode(at: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::symlink_metadata(at).ok()?;
     Some((meta.dev(), meta.ino()))
 }
@@ -726,7 +730,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     if let Some(busy) = steady(|| look.repo.busy())? {
         return Err(busy);
     }
-    look.repo.still_on(ask.branch.as_deref())?;
+    let on = look.repo.still_on(ask.branch.as_deref())?;
     fill(&look, &ask.pieces)?;
     let repo = &look.repo;
     let (held, head) = (&look.scratch, look.head.as_deref());
@@ -738,7 +742,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     std::fs::hard_link(&ours, held.at("link")).map_err(|error| {
         format!("This disk cannot hold the link a commit from here locks the folder with ({error}). Nothing was committed; commit with git in a terminal.")
     })?;
-    let gate = gate(repo, held, head);
+    let gate = gate(repo, held, head, on.as_deref());
     let envs = [
         ("GIT_INDEX_FILE", look.base.as_os_str()),
         ("GIT_EDITOR", OsStr::new(&gate)),
@@ -806,6 +810,9 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     let moved = surely(|| repo.head())? != look.head;
     let why = if ran.stopped {
         "Stopped. Nothing was committed.".to_owned()
+    } else if surely(|| branch(repo))? != on {
+        "This folder is on another branch now. Nothing was committed; look again, then commit."
+            .to_owned()
     } else if moved {
         "Another commit was made here meanwhile. Nothing was committed; look again, then commit."
             .to_owned()

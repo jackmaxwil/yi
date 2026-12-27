@@ -39,8 +39,24 @@ fn clean(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Whether `path` is named as one of the key stores Yi keeps every tool out of.
+/// Whether `path` is named as one of the key stores Yi keeps every tool out of, or as a file that
+/// people keep keys in: a short password in one has no shape to know it by.
 fn holds_keys(path: &str) -> bool {
+    const ENDS: [&str; 8] = [
+        ".env",
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+    ];
+    const BEGINS: [&str; 5] = [".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
+    if ENDS.iter().any(|end| name.ends_with(end)) || BEGINS.iter().any(|at| name.starts_with(at)) {
+        return true;
+    }
     let path = format!("/{path}/");
     let named = |store: &PathBuf| path.contains(&format!("{}/", store.display()));
     yi_permission::credential_stores(Path::new("/"))
@@ -193,7 +209,8 @@ mod tests {
     }
 
     /// Dies when a key a person is about to commit is sent to the model that drafts the message:
-    /// one in a key store, one written into code, or one whose every line has a patch's sign.
+    /// one in a key store or a file that people keep keys in, however short, one written into code, or
+    /// one whose every line has a patch's sign.
     #[test]
     fn no_key_is_in_what_the_model_is_asked() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("yi-draft-keys-{}", std::process::id()));
@@ -207,6 +224,16 @@ mod tests {
         std::fs::write(root.join("süb/.npmrc"), "registry-word\n")?;
         std::fs::write(root.join("code.rs"), format!("let 日本 = \"{token}\";\n"))?;
         std::fs::write(root.join("deploy.txt"), key)?;
+        for name in [
+            ".env",
+            "süb/.env.local",
+            "Prod.ENV",
+            "süb/server.pem",
+            "tls.key",
+            "id_ed25519",
+        ] {
+            std::fs::write(root.join(name), "PASSWORT=kurz\n")?;
+        }
         let files = crate::commit::changes(&root, &root, &[], None).files;
         let piece = |file: &yi_types::commit::ChangedFile| super::CommitPiece {
             path: file.path.clone(),
@@ -215,13 +242,14 @@ mod tests {
         };
         let asked = super::request(&root, &files.iter().map(piece).collect::<Vec<_>>())?;
         std::fs::remove_dir_all(&root)?;
-        for hidden in [token.as_str(), line, "registry-word"] {
+        for hidden in [token.as_str(), line, "registry-word", "PASSWORT"] {
             assert!(!asked.contains(hidden), "{asked}");
         }
         for told in [
             "let 日本 = ",
             "deploy.txt",
             "süb/.npmrc (new file, not shown)",
+            "süb/.env.local (new file, not shown)",
         ] {
             assert!(asked.contains(told), "{told}: {asked}");
         }

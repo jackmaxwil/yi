@@ -891,6 +891,162 @@ fn a_piece_goes_back_to_the_last_commit_alone() -> TestResult {
     Ok(())
 }
 
+/// Dies when a file removed with `git rm` or renamed with `git mv` is put back on disk alone: it is
+/// still listed as deleted then, and the next commit deletes it. One too big for a patch goes back
+/// as well, and what a renamed file held is given for its timeline.
+#[test]
+fn what_git_rm_and_git_mv_staged_goes_back_too() -> TestResult {
+    let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+    let files = [
+        ("alt 日本.txt", &*numbered()),
+        ("bin", "\0one"),
+        ("f.txt", "f\n"),
+        ("groß.txt", &big),
+    ];
+    let repo = Repo::with("yi-commit-rm", &files)?;
+    repo.git(&["rm", "-q", "f.txt"])?;
+    let edited = numbered().replace("line 9\n", "line nine\n");
+    let moved = [
+        ("alt 日本.txt", "neu 日本.txt", edited),
+        ("bin", "bin 2", "\0one".to_owned()),
+        ("groß.txt", "größer.txt", format!("{big}more\n")),
+    ];
+    for (from, to, text) in &moved {
+        repo.git(&["mv", from, to])?;
+        repo.put(to, text)?;
+    }
+    let gone = repo.file("f.txt")?;
+    put_back(&repo.home, &repo.root, "f.txt", &gone.id)?.ok_or("no text")?;
+    for (from, to, text) in &moved {
+        let file = repo.file(to)?;
+        assert_eq!(
+            (&file.state, file.from.as_deref()),
+            (&FileState::Renamed, Some(*from))
+        );
+        let back = put_back(&repo.home, &repo.root, to, &file.id)?;
+        let (at, saved) = back.ok_or("nothing for the timeline")?;
+        assert_eq!(at.file_name(), Path::new(from).file_name());
+        assert_eq!(saved.was.as_deref(), Some(text.as_bytes()), "{to}");
+        assert_eq!(saved.now, std::fs::read(repo.root.join(from))?);
+        assert!(!repo.root.join(to).exists(), "{to}");
+    }
+    assert_eq!(repo.look().files, Vec::new());
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+    Ok(())
+}
+
+/// Dies when one changed file whose name is stored with loose accents, as a commit made on Linux
+/// may have it, refuses the whole list on a Mac; or cannot be committed or put back there.
+#[test]
+fn a_name_with_loose_accents_is_a_file_like_any_other() -> TestResult {
+    let path = "cafe\u{301} e\u{301}.txt";
+    let repo = Repo::with("yi-commit-loose", &[("a.txt", "a\n")])?;
+    repo.git(&["config", "core.precomposeunicode", "false"])?;
+    repo.put(path, numbered())?;
+    repo.git(&["add", "."])?;
+    repo.git(&["commit", "-qm", "loose"])?;
+    repo.git(&["config", "core.precomposeunicode", "true"])?;
+    let edited = numbered()
+        .replace("line 3\n", "drei\n")
+        .replace("line 27\n", "27\n");
+    repo.put(path, &edited)?;
+    repo.put("a.txt", "a\nb\n")?;
+    let look = repo.look();
+    let shown: Vec<_> = look
+        .files
+        .iter()
+        .map(|file| (&*file.path, file.hunks.len()))
+        .collect();
+    assert_eq!((look.refused, shown), (None, vec![("a.txt", 1), (path, 2)]));
+    let file = repo.file(path)?;
+    let first = file.hunks.first().ok_or("no hunk")?;
+    put_back(&repo.home, &repo.root, path, first)?;
+    made(&repo.commit(vec![whole(&repo.file(path)?)])?)?;
+    let want = numbered().replace("line 27\n", "27\n");
+    let as_named = ["-c", "core.precomposeunicode=false", "show"];
+    let shown = repo.git(&[&as_named[..], &[&format!("HEAD:{path}")]].concat())?;
+    assert_eq!(shown, want);
+    // Not even as a new file beside itself, by the name a Mac writes it with.
+    let left = repo.look().files;
+    assert_eq!(
+        left.iter().map(|file| &*file.path).collect::<Vec<_>>(),
+        ["a.txt"]
+    );
+    Ok(())
+}
+
+/// Dies when one file that cannot be read takes every other one off the list: here the text one
+/// had in the last commit is lost, which git ends its whole answer on.
+#[test]
+fn one_file_that_cannot_be_read_hides_no_other() -> TestResult {
+    let names: Vec<String> = (0..9).map(|n| format!("ä{n}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (&**name, &**name)).collect();
+    let repo = Repo::with("yi-commit-unread", &files)?;
+    for name in &names {
+        repo.put(name, "new\n")?;
+    }
+    std::fs::remove_file(repo.root.join("ä4.txt"))?;
+    let lost = repo.git(&["rev-parse", "HEAD:ä4.txt"])?;
+    let (at, rest) = lost.trim().split_at(2);
+    std::fs::remove_file(repo.root.join(".git/objects").join(at).join(rest))?;
+    let look = repo.look();
+    assert_eq!((look.refused, look.files.len()), (None, 9));
+    for file in &look.files {
+        let note = file.note.as_deref().unwrap_or_default();
+        let unread = note.starts_with("Its change could not be read (");
+        assert_eq!(
+            (unread, file.hunks.len()),
+            match &*file.path {
+                "ä4.txt" => (true, 0),
+                _ => (false, 1),
+            },
+            "{note}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies when more renames show in the answer over fewer names, and the list is refused for it.
+#[test]
+fn renames_past_gits_limit_refuse_nothing() -> TestResult {
+    let row = numbered().replace("line", "row");
+    // Too big for a patch, so the second question leaves it out and is within the limit.
+    let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+    let files = [("a1", &*numbered()), ("a2", &row), ("a3", &big)];
+    let repo = Repo::with("yi-commit-limit", &files)?;
+    repo.git(&["config", "diff.renameLimit", "2"])?;
+    for (from, to) in [("a1", "ü1"), ("a2", "ü2"), ("a3", "ü3")] {
+        let text = std::fs::read_to_string(repo.root.join(from))?;
+        std::fs::remove_file(repo.root.join(from))?;
+        repo.put(to, text.replace('9', "nine") + "more\n")?;
+    }
+    let look = repo.look();
+    assert_eq!((look.refused, look.files.len()), (None, 6));
+    let read = |file: &&ChangedFile| !file.patch.is_empty();
+    assert_eq!(look.files.iter().filter(read).count(), 4);
+    Ok(())
+}
+
+/// Dies when a commit lands on another branch than the one shown: a hook, or a terminal beside it,
+/// moved to one at the same commit while the hooks ran.
+#[test]
+fn a_branch_switched_to_as_the_hooks_run_gets_no_commit() -> TestResult {
+    let repo = Repo::with("yi-commit-switch", &[("a.txt", "a\n")])?;
+    repo.git(&["branch", "andere-日本"])?;
+    repo.put("a.txt", "a\nb\n")?;
+    let head = repo.head()?;
+    for to in ["refs/heads/andere-日本", "refs/heads/work"] {
+        repo.hook("pre-commit", &format!("git symbolic-ref HEAD '{to}'"))?;
+        let result = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+        let why =
+            "This folder is on another branch now. Nothing was committed; look again, then commit.";
+        assert_eq!(result.refused.as_deref(), Some(why));
+        assert_eq!((repo.head()?, repo.unlocked()), (head.clone(), true));
+    }
+    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+    Ok(())
+}
+
 /// Dies when a long list is cut in silence: the cap is met, then passed by one.
 #[test]
 fn a_cut_list_says_so() -> TestResult {
