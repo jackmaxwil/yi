@@ -517,6 +517,54 @@ fn asking_the_runner_adds_the_names_it_alone_knows() -> TestResult {
     Ok(())
 }
 
+/// Dies with a test failed by a list, which ran none, or with a test made up of half a name, where
+/// a name has a result's word in it; or with no names at all where the project's own settings ask
+/// pytest for few words.
+#[test]
+fn a_list_takes_names_and_no_results() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    let words = "py/tests/test_words.py";
+    let text = "import pytest\n\n\n@pytest.mark.parametrize(\"said\", [\"a FAILED b\", \"a - b\", \"b PASSED c\"])\n\
+                def test_says(said):\n    assert \"c\" not in said\n\n\n\
+                @pytest.mark.skip(reason=\"FAILED before\")\ndef test_skipped(): ...\n";
+    write(&desk.play.root.join(words), text)?;
+    let states = |desk: &Desk| {
+        let mut states = desk.states(words);
+        states.sort();
+        states
+    };
+    desk.play.replay("python", "pytest-words-list.txt", "", 0)?;
+    desk.press(TestsAsk::List);
+    desk.until(|app| app.run().is_some() && !app.going())?;
+    let ran = desk.play.ran();
+    assert!(ran.contains(" --collect-only --verbosity=-1 "), "{ran}");
+    let mut wanted = [
+        ("test_says", Idle),
+        ("test_says[a - b]", Idle),
+        ("test_says[a FAILED b]", Idle),
+        ("test_says[b PASSED c]", Idle),
+        ("test_skipped", Idle),
+    ];
+    assert_eq!(states(&desk), stated(&wanted));
+    desk.play
+        .replay("python", "pytest-quiet.txt", "pytest-quiet.xml", 1)?;
+    desk.run(file(words))?;
+    let ran = desk.play.ran();
+    assert!(ran.contains(" --verbosity=1 "), "{ran}");
+    for (row, state) in wanted
+        .iter_mut()
+        .zip([Failed, Passed, Passed, Failed, Skipped])
+    {
+        row.1 = state;
+    }
+    assert_eq!(states(&desk), stated(&wanted));
+    // The report alone would say as much: the lines are read as they come.
+    desk.play.replay("python", "pytest-quiet.txt", "", 1)?;
+    desk.run(file(words))?;
+    assert_eq!(states(&desk), stated(&wanted));
+    Ok(())
+}
+
 /// Dies with a process of the run left after Stop, one that ignores the first signal or left the
 /// shell's group included, or with a test the run never came to still waiting.
 #[test]

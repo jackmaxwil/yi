@@ -1,0 +1,6 @@
+tests/test_words.py::test_says[a FAILED b]
+tests/test_words.py::test_says[a - b]
+tests/test_words.py::test_says[b PASSED c]
+tests/test_words.py::test_skipped
+
+4 tests collected in 0.00s

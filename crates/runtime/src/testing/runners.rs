@@ -477,7 +477,7 @@ pub(super) fn run(
                 false => format!("{}::{}", file(pick), pick.name),
             });
             format!(
-                "{program} -v --color=no --continue-on-collection-errors -o junit_family=xunit1 -o junit_logging=all -o junit_log_passing_tests=false --junitxml={report}{}",
+                "{program} --verbosity=1 --color=no --continue-on-collection-errors -o junit_family=xunit1 -o junit_logging=all -o junit_log_passing_tests=false --junitxml={report}{}",
                 list(ids.collect())
             )
         }
@@ -545,7 +545,8 @@ pub(super) fn list(unit: &Unit, report: &Path) -> Option<String> {
             format!("{program} nextest list --color never --message-format json{WORKSPACE}")
         }
         Kind::Cargo => format!("{program} test --color never{WORKSPACE} -- --list --format terse"),
-        Kind::Pytest => format!("{program} --collect-only -q --color=no"),
+        // Not `-q`: with one more in the project's settings a count stands in place of the names.
+        Kind::Pytest => format!("{program} --collect-only --verbosity=-1 --color=no"),
         Kind::Vitest => format!(
             "{program} list --json={}",
             quoted(&report.to_string_lossy())

@@ -648,7 +648,9 @@ impl Bench {
                 return Some(Vec::new());
             }
         };
-        let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner);
+        let lists =
+            (locked(&self.book).run.as_ref()).is_some_and(|run| run.state == RunState::Listing);
+        let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner, lists);
         let mut behind = false;
         let ended = loop {
             if !behind {
@@ -776,7 +778,8 @@ impl Bench {
                 book.strange.insert(at.path.clone());
             }
             match (event, at) {
-                (Event::Found(_), Some(at)) if lists => {
+                // A list says no result, whatever a program prints that is asked for one.
+                (Event::Found(_) | Event::Done(_), Some(at)) if lists => {
                     book.results = book.results.saturating_add(1);
                     let _listed = book.put(at, None, None, id);
                 }

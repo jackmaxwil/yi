@@ -201,9 +201,7 @@ fn add(win: &mut Win, pane: PaneId) {
 /// The tab, with the counts of the last run as its meta.
 fn tab(pane: &PaneCx<'_>) -> Tabs {
     let bench = bench_of(pane.hub, pane.pane);
-    let meta = bench
-        .map(Bench::tally)
-        .unwrap_or_default();
+    let meta = bench.map(Bench::tally).unwrap_or_default();
     let tab = Tab {
         meta,
         ..Tab::of(PaneKind::Tests)
