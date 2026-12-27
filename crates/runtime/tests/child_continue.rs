@@ -491,7 +491,7 @@ async fn a_retry_that_cannot_reach_its_child_says_why() -> Fallible<()> {
     let delegation = json!({"spec": {"role": "worker", "isolation": "worktree"}, "accept": accept});
     let todo = json!({"label": "port", "delegation": delegation});
     run(json!({"op": "init", "goal": "port the panes", "todos": [todo]}));
-    assert!(says(&said, "plan: failed", 1).await, "{said:?}");
+    assert!(says(&said, "plan: refused", 1).await, "{said:?}");
     let first = spawned(&family)?.pop().ok_or("no child")?;
     // What a sweep that could not commit a dead child's files leaves: its checkout, still there.
     let parent = std::fs::read_to_string(rig.root.join("parent"))?;
@@ -499,7 +499,7 @@ async fn a_retry_that_cannot_reach_its_child_says_why() -> Fallible<()> {
     std::fs::create_dir_all(home.join(".yi/forks").join(&first))?;
 
     run(json!({"op": "retry", "label": "port"}));
-    assert!(says(&said, "plan: failed", 2).await, "{said:?}");
+    assert!(says(&said, "plan: refused", 2).await, "{said:?}");
     assert_eq!(spawned(&family)?.len(), 2, "a new child has the todo");
     let told = format!("{:?}", family.reports.lock().map_err(|_| "poisoned")?);
     assert!(
