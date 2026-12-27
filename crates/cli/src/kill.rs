@@ -40,7 +40,7 @@ pub(crate) fn run(args: &Args) -> i32 {
     }
 }
 
-fn stop_daemon(socket: &Path, force: bool) -> i32 {
+pub(crate) fn stop_daemon(socket: &Path, force: bool) -> i32 {
     if !crate::ps::reachable(socket) {
         println!("no yi daemon is running");
         if socket.exists() {
@@ -203,7 +203,7 @@ fn done(asked: Result<Value, String>, said: &str) -> i32 {
     }
 }
 
-fn describe(row: &Value) -> String {
+pub(crate) fn describe(row: &Value) -> String {
     let id = row
         .get("sessionId")
         .and_then(Value::as_str)

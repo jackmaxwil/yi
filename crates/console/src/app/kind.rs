@@ -37,6 +37,10 @@ pub enum RequestKind {
     Recap(SessionId, Option<u64>),
     Watch(PaneId),
     Handoff,
+    /// `_yi/folders` for the folder the palette's query names, as typed.
+    Folders(String),
+    /// `_yi/read` of the worker's log, for a lists pane.
+    Log(PaneId),
     Draft(DraftKind),
     /// The editor whose timeline it is, by its draft's id.
     History(u64),

@@ -577,11 +577,33 @@ fn skills_view(scanned: &Scan, window: &str, skipped: Option<String>, json_out: 
     if json_out {
         let mut output = scan_json(scanned, window);
         output["skills"] = scanned.skills.json();
+        output["skills"]["phrases"] = (scanned.skills.phrases().iter())
+            .map(|row| {
+                json!({"skill": row.skill, "phrase": row.phrase,
+                    "pointers": row.pointers, "followed": row.followed})
+            })
+            .collect();
         println!("{output}");
         return 0;
     }
     println!("{window}: {} session file(s)", scanned.files);
     println!("{}", scanned.skills.line());
+    let rows = scanned.skills.phrases();
+    if !rows.is_empty() {
+        println!("{:>8} {:>8}  {:<20} phrase", "pointed", "followed", "skill");
+    }
+    for row in rows.iter().take(ROW_CAP) {
+        println!(
+            "{:>8} {:>8}  {:<20} {}",
+            row.pointers, row.followed, row.skill, row.phrase
+        );
+    }
+    if rows.len() > ROW_CAP {
+        println!(
+            "[showing {ROW_CAP} of {} phrases (ROW_CAP), the most ignored first; `yi stats --by skills --json` lists all]",
+            rows.len()
+        );
+    }
     print_skipped(skipped.as_deref());
     0
 }

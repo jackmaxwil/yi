@@ -10,6 +10,7 @@ use yi_runtime::tarball;
 use yi_types::install::InstallReceipt;
 
 mod desktop;
+pub(crate) mod host_file;
 
 const FORGE: &str = "https://git.example.invalid";
 /// Invariant: spelled whole, so the mirror's replace rule makes a public build read GitHub's.
@@ -20,6 +21,7 @@ const SIGNERS: &str = include_str!("../../../allowed_signers");
 static TICK: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn early() {
+    host_file::early();
     if std::env::args().nth(1).as_deref() != Some("update") {
         return;
     }
@@ -323,16 +325,21 @@ fn read_receipt(home: &Path) -> Result<Option<InstallReceipt>, String> {
 }
 
 fn release_from(body: &serde_json::Value, target: &str) -> Result<Release, String> {
-    release_asset(body, "yi", target)
+    release_asset(body, "yi", target, ".tar.gz")
 }
 
-fn release_asset(body: &serde_json::Value, prefix: &str, target: &str) -> Result<Release, String> {
+fn release_asset(
+    body: &serde_json::Value,
+    prefix: &str,
+    target: &str,
+    ending: &str,
+) -> Result<Release, String> {
     let tag = body
         .get("tag_name")
         .and_then(|value| value.as_str())
         .ok_or("the release names no version")?;
     let version = tag.strip_prefix('v').unwrap_or(tag);
-    let name = format!("{prefix}-{version}-{target}.tar.gz");
+    let name = format!("{prefix}-{version}-{target}{ending}");
     let url = |suffix: &str| asset_url(body, &format!("{name}{suffix}"));
     Ok(Release {
         version: version.to_owned(),
@@ -983,6 +990,7 @@ mod tests {
         let file = dir.join("release.tar.gz");
         std::fs::write(&file, bytes)?;
         let signed = std::process::Command::new("ssh-keygen")
+            .env_remove("SSH_AUTH_SOCK")
             .args(["-Y", "sign", "-n", "yi-release", "-f"])
             .arg(&key)
             .arg(&file)

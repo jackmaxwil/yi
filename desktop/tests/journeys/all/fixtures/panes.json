@@ -1,6 +1,8 @@
 {
  "about": "Every pane kind the default layout does not hold is shown by its Show command, one of each place a run since panes of one place share a slot as tabs; each draws its live or its honest empty state, never a blank body. Containers, Daemons and Settings are in the in-process journeys, since the real binary would read this Mac's docker and launchd.",
- "empty": true,
+ "seed": [
+  "hello"
+ ],
  "runs": [
   {
    "steps": [
@@ -144,7 +146,7 @@
     {
      "t": 3.3,
      "type": "type",
-     "text": "Show Assets"
+     "text": "Show Hosts"
     },
     {
      "t": 3.9,
@@ -189,12 +191,12 @@
    ],
    "expect": {
     "keys": [
-     "assets-9.pane-frame",
+     "hosts-9.pane-frame",
      "lsp-10.pane-frame",
      "design-11.pane-frame"
     ],
     "bodies": [
-     "assets-9",
+     "hosts-9",
      "lsp-10",
      "design-11"
     ]
@@ -210,7 +212,7 @@
     {
      "t": 3.3,
      "type": "type",
-     "text": "Show VMs"
+     "text": "Show Plugins"
     },
     {
      "t": 3.9,
@@ -240,44 +242,12 @@
    ],
    "expect": {
     "keys": [
-     "vms-9.pane-frame",
+     "plugins-9.pane-frame",
      "script-10.pane-frame"
     ],
     "bodies": [
-     "vms-9",
+     "plugins-9",
      "script-10"
-    ]
-   }
-  },
-  {
-   "steps": [
-    {
-     "t": 3.0,
-     "type": "tap",
-     "key": "shell.command-box"
-    },
-    {
-     "t": 3.3,
-     "type": "type",
-     "text": "Show Plugins"
-    },
-    {
-     "t": 3.9,
-     "type": "key",
-     "name": "Enter"
-    },
-    {
-     "t": 5.6,
-     "type": "mark",
-     "name": "end"
-    }
-   ],
-   "expect": {
-    "keys": [
-     "plugins-9.pane-frame"
-    ],
-    "bodies": [
-     "plugins-9"
     ]
    }
   }

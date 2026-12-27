@@ -33,7 +33,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
 | `yi attach` | carry stdin and stdout to the daemon on this machine, for ssh |
-| `yi host` | pair with a host by its code, forget it, or connect to it |
+| `yi host` | pair with a host by its code, forget it, connect to it, or write its yi-host file |
 | `yi relay` | join paired hosts and laptops by rendezvous id; holds no keys |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
 | `yi bind` | bind this checkout to the machine its sessions live on |
@@ -85,6 +85,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--socket <path>` | daemon socket path |
 | `--on <host>` | console: join the daemon on this ssh host, or local; needs --cwd there |
 | `--relay` | with serve: wait at the relay so paired laptops reach this daemon |
+| `--for <target>` | with host file: the new machine's target triple |
 | `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
 | `--lanes` | claim a lane in a headless or cassette run |

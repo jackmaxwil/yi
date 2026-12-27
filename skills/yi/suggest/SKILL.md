@@ -4,6 +4,18 @@ description: >
   Next-prompt suggestion: a dimmed line in the empty composer after a turn
   ends and the person pauses. Use when asked to turn it on or off, to change
   the model behind it, or why a greyed line appeared in the box.
+match_phrases: |
+  ask: next prompt suggestion | turn off suggestions | turn on suggestions
+  ask: disable suggestions | enable suggestions | disable prompt suggestions
+  ask: stop suggesting prompts | suggestion model | change suggestion model
+  ask: greyed prompt | grey line in composer | greyed out line
+  ask: dimmed line composer | ghost text | suggestion not showing
+  ask: suggestion after turn ends
+near_miss: |
+  Suggest a name for this feature.
+  What do you suggest we do next?
+  Any suggestions for the plan?
+  Make the result rows grey.
 ---
 
 # suggest

@@ -5,7 +5,18 @@ description: >
   change, score each with the task's own verifier, keep the best, stop at the
   budget. Use when the user says "refine this", "keep improving until", or
   asks for the best of several attempts.
-trigger: refine this, keep improving
+match_phrases: |
+  ask: refine this | keep improving | refine this output | refine until passes
+  ask: keep improving until | keep iterating until | hill climb | hillclimb
+  ask: best of several attempts | best of three | try several variants
+  ask: make variants and score | improve the score | iterate against benchmark
+  ask: optimize against the check | get number down | get score up
+  ask: tune until passes
+near_miss: |
+  Write the output to a file.
+  Is there a benchmark for this model?
+  Show me several layout options.
+  What was the score of the game?
 ---
 
 # Refine a deliverable

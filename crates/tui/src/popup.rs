@@ -193,4 +193,4 @@ pub fn walk_files(root: &std::path::Path, cap: usize) -> Vec<String> {
 }
 
 /// One ignore engine, shared with the `glob` and `grep` tools.
-pub use yi_runtime::Ignore;
+pub use yi_runtime::{Ignore, git_dirs};

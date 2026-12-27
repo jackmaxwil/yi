@@ -10,6 +10,17 @@ description: >
   recovery from a failed call or cell. Do NOT use for one read, one edit,
   or what one shell command already does: that is a tool call.
 covers: tool:ipython
+match_phrases: |
+  ask: write ipython program | run in the kernel | python kernel broken
+  ask: use python for loop | run python cell | write one program
+  ask: notebook cell | kernel restart | kernel died | restart the kernel
+  ask: cell failed | cell timed out | batch the tool calls | parse the big log
+  ask: python tool call | compute with python | use ipython kernel
+near_miss: |
+  Is Python faster than Perl?
+  Which Linux kernel does the server run?
+  The notebook pane lags when I scroll.
+  Add a table cell for the totals.
 ---
 
 # ipython

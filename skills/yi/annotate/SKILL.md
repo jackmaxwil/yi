@@ -9,6 +9,18 @@ description: >
   need only this turn, and never as housekeeping after every call: Yi cuts on
   its own.
 covers: tool:annotate
+match_phrases: |
+  ask: pin this result | pin tool result | keep this in context
+  ask: keep result in context | discard this result | discard old results
+  ask: drop old output | drop old reads | free up context | context filling up
+  ask: context is full | reclaimed placeholder | get reclaimed result back
+  ask: result was reclaimed | trim your context | record a finding
+  ask: clean up context
+near_miss: |
+  Pin that key to the third picker.
+  Add the context the reader needs to this chart.
+  What is the model's context window size?
+  Drop the old column from the table.
 ---
 
 # annotate

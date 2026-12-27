@@ -7,17 +7,25 @@
   {
    "server": [
     {
-     "after": "connected",
-     "settle": 2,
+     "after": "mark:shown",
      "do": "stop"
     },
     {
-     "after": "stopped",
-     "settle": 8,
+     "after": "mark:pressed",
      "do": "start"
     }
    ],
    "steps": [
+    {
+     "t": 4,
+     "type": "mark",
+     "name": "shown"
+    },
+    {
+     "t": 4.2,
+     "type": "move",
+     "key": "chat-8.state.server.reconnect"
+    },
     {
      "t": 5,
      "type": "tap",
@@ -37,6 +45,11 @@
      "t": 8,
      "type": "tap",
      "key": "chat-8.state.server.reconnect"
+    },
+    {
+     "t": 8.5,
+     "type": "mark",
+     "name": "pressed"
     },
     {
      "t": 17,

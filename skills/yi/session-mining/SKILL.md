@@ -7,8 +7,21 @@ description: >
   human-gated proposals. Use when asked to mine sessions, find agent pain
   points, or analyze past runs. User-run only, never scheduled. Never applies
   fixes; it reports.
-trigger: mine sessions, session mining, pain points, extract.py
 within: skills/yi/session-mining/extract.py
+match_phrases: |
+  ask: mine sessions | session mining | extract.py | mine recent sessions
+  ask: analyze past sessions | analyze recent sessions
+  ask: investigate recent sessions | friction points | operational friction
+  ask: tool friction | tool errors in sessions
+  ask: tool call failures across sessions | pain points
+  ask: check subagent transcripts | check the transcripts
+  ask: why subagents took so long | wasted rereads | agent wasted time
+  ask: read past session logs
+near_miss: |
+  Start a new session for this task.
+  Which data mining library is best in Python?
+  What did the last session change?
+  Find the session where we set up the proxy.
 ---
 
 # Session mining

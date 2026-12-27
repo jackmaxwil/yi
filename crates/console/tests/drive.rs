@@ -18,6 +18,8 @@ use yi_types::todo::{PhaseName, TodoList, TodoPhase};
 
 use crate::scratch::Scratch;
 
+mod gaps;
+
 type TestResult = Result<(), Box<dyn Error>>;
 type Responder = fn(&Value) -> Vec<Value>;
 
@@ -733,7 +735,7 @@ fn run_console(
             autostart,
             auto_side: true,
             auto_watch: false,
-            sound: false,
+            sound: true,
             title: None,
             open_apps,
             sidebar,
@@ -1081,6 +1083,147 @@ fn resume_replays_and_prompt_streams() -> TestResult {
          wait-idle 5000\n\
          quit\n",
     )
+}
+
+/// An answer, a job's edit of its last line, and a worker's message with the reply to it, joined by
+/// a goal step answered through `answer`: three runs, their entries counted from `first`.
+fn answer_runs(first: u64, tag: &str) -> [Vec<AgentMessage>; 3] {
+    let done = format!("{tag} goal is done.");
+    let mut called = assistant("");
+    let mut appended = assistant(&done);
+    if let AgentMessage::Assistant { content, .. } = &mut called {
+        *content = vec![Content::ToolCall {
+            id: "a1".to_owned(),
+            name: "answer".to_owned(),
+            arguments: [("text".to_owned(), json!(done))].into_iter().collect(),
+            thought_signature: None,
+            namespace: None,
+        }];
+    }
+    if let AgentMessage::Assistant { usage, .. } = &mut appended {
+        usage.unknown = true;
+    }
+    let record = |target: u64, candidate: u64, outcome: &str| AgentMessage::Custom {
+        custom_type: "answer_projection".to_owned(),
+        content: UserContent::Text(String::new()),
+        display: false,
+        details: Some(json!({
+            "target": format!("e{}", first + target), "base": format!("e{}", first + target),
+            "candidate": format!("e{}", first + candidate), "outcome": outcome,
+            "edited": outcome == "revised",
+        })),
+        timestamp: 0,
+    };
+    let job = yi_types::message::HostSource::Job;
+    [
+        vec![
+            user_message("did it fail"),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan is still running.")),
+            record(1, 1, "candidate"),
+        ],
+        vec![
+            AgentMessage::host_text(job, "job 7 finished (exit 0): grep", 0),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan found nothing.")),
+            record(1, 4, "revised"),
+        ],
+        vec![
+            AgentMessage::host_note("agent_message", format!("{tag} worker says hi."), 0),
+            assistant(&format!("{tag} worker is fine.")),
+            record(7, 7, "candidate"),
+            AgentMessage::host_note("goal_prompt", format!("{tag} next goal step."), 0),
+            called,
+            AgentMessage::ToolResult {
+                tool_call_id: "a1".to_owned(),
+                tool_name: "answer".to_owned(),
+                content: Vec::new(),
+                details: None,
+                usage: None,
+                added_tool_names: None,
+                is_error: false,
+                timestamp: 0,
+            },
+            appended,
+            record(12, 12, "candidate"),
+        ],
+    ]
+}
+
+fn resume_answer_runs(frame: &Value) -> Vec<Value> {
+    let entries: Vec<Value> = (0u64..)
+        .zip(answer_runs(0, "Stored").iter().flatten())
+        .map(|(seq, message)| entry(&format!("e{seq}"), None, seq, message))
+        .collect();
+    vec![
+        replay("s-alpha", &entries, 0, None),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": entries.len()})),
+    ]
+}
+
+fn live_answer_runs(frame: &Value) -> Vec<Value> {
+    let mut events = Vec::new();
+    for run in answer_runs(14, "Live") {
+        events.push(AgentEvent::AgentStart);
+        for message in run {
+            if matches!(&message, AgentMessage::Assistant { usage, .. } if !usage.unknown) {
+                events.push(AgentEvent::TurnStart);
+            }
+            events.push(AgentEvent::MessageStart {
+                message: message.clone(),
+            });
+            events.push(AgentEvent::MessageEnd { message });
+        }
+        events.push(AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        });
+    }
+    let mut frames = vec![ok(frame, json!({}))];
+    frames.extend(
+        (10u64..)
+            .zip(&events)
+            .map(|(seq, sent)| event("s-alpha", seq, sent)),
+    );
+    frames
+}
+
+/// Dies with a console pane drawing the reply to a worker's message over the answer before it,
+/// or keeping the line a job's edit corrected, live or in a session it opens.
+#[test]
+fn only_an_edit_takes_a_delivered_answers_place_in_a_pane() -> TestResult {
+    let frame = run_frames(
+        "answers",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_answer_runs),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", live_answer_runs),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 Stored goal is done.\n\
+         type did it fail\n\
+         key enter\n\
+         wait-frame 5000 Live goal is done.\n\
+         wait-idle 5000\n\
+         quit\n",
+    )?;
+    for tag in ["Stored", "Live"] {
+        for (words, count) in [
+            ("was clean.", 1),
+            ("scan found nothing.", 1),
+            ("scan is still running.", 0),
+            ("worker says hi.", 1),
+            ("worker is fine.", 1),
+            ("next goal step.", 1),
+            ("goal is done.", 1),
+        ] {
+            let words = format!("{tag} {words}");
+            assert_eq!(frame.matches(&words).count(), count, "{words}: {frame}");
+        }
+    }
+    Ok(())
 }
 
 fn resume_alpha_mid_turn(frame: &Value) -> Vec<Value> {
@@ -2569,6 +2712,11 @@ fn landing_from_review_asks_for_a_second_press() -> TestResult {
          key x\n\
          wait-frame 3000 !l again to /land\n\
          key l\n\
+         wait-frame 3000 l again to /land\n\
+         mouse down 75 3\n\
+         mouse up 75 3\n\
+         wait-frame 3000 !l again to /land\n\
+         key l\n\
          key l\n\
          wait-frame 3000 landing: the gate's jobs\n\
          quit\n",
@@ -3108,7 +3256,7 @@ fn cmd_hints_name_alt_for_chords_the_terminal_takes() -> TestResult {
         false,
         SidebarMode::Full,
         Some(dir.to_path_buf()),
-        (160, 40),
+        (160, 48),
     )?;
     let frame = last_frame(&dir)?;
     let row = |what: &str| {
@@ -4577,7 +4725,7 @@ fn the_keys_key_opens_settings_on_the_keys_tab() -> TestResult {
          wait-frame 3000 ctrl+b q\n\
          quit\n",
         SidebarMode::Full,
-        (160, 34),
+        (160, 40),
     )?;
     assert!(
         frame.contains("Interface  Keys "),
@@ -5326,10 +5474,10 @@ fn a_press_on_a_hint_runs_its_key() -> TestResult {
             Step::Expect("session/list", two_session_list),
             Step::Expect("session/list", empty_list),
         ],
-        "wait-frame 5000 command palette\nmouse down 84 33\nmouse up 84 33\n\
+        "wait-frame 5000 command palette\nmouse down 84 39\nmouse up 84 39\n\
          wait-frame 3000 stop the daemon and quit\nquit\n",
         SidebarMode::Rail,
-        (100, 34),
+        (100, 40),
     )?;
     Ok(())
 }

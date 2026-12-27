@@ -116,6 +116,12 @@ pub fn source(custom_type: &str, details: Option<&Value>) -> String {
     }
 }
 
+/// Whether a custom message of this type is news that gets an answer of its own, even when a job's
+/// or a watcher's turn is running as it lands.
+pub fn is_news(custom_type: &str) -> bool {
+    matches!(custom_type, "agent_message" | "discovery" | "goal_prompt")
+}
+
 /// The wrapper a producer puts round a body (`agent_message`, `reaped_child`) is one element.
 fn is_element_row(row: &str) -> bool {
     row.strip_prefix('<')

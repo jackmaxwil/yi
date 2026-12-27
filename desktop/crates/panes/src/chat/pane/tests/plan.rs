@@ -1,17 +1,18 @@
 //! A plan drawn in process from a real server's recording: a `plan` call as a row a change, a
-//! run of one refusal folded, and the panel over the composer counting the open plan.
+//! run of one refusal folded, and the spec and the TODO list as tables that change in place.
 
 use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 
 use rune::{ElementInfo, Runtime};
-use yd_core::wire::replay::play;
+use yd_core::wire::replay::{play, play_line};
 use yd_ui::win::{Hub, Win};
 
+use super::super::View;
 use super::super::scenes::{
     LIFE, life_before, plan_dropped, plan_finished, plan_groups, plan_made, plan_needs_you,
-    plan_refused, plan_swamped,
+    plan_refused, plan_swamped, spec_met, spec_missing, spec_new,
 };
 use super::{draw, press, texts};
 
@@ -62,51 +63,162 @@ pub(super) fn sent(rt: &mut Runtime<Win>) -> Result<Rc<RefCell<Vec<String>>>, Bo
     Ok(sent)
 }
 
+fn reply(sent: &RefCell<Vec<String>>) -> Result<String, Box<dyn Error>> {
+    let lines = sent.borrow();
+    let reply = lines.iter().find(|line| line.contains("session/prompt"));
+    Ok(reply
+        .ok_or_else(|| format!("no reply sent: {lines:?}"))?
+        .clone())
+}
+
 #[test]
-fn a_made_plan_heads_its_steps_with_the_goal_and_each_says_what_it_follows() -> Check {
+fn a_made_plan_is_the_todo_table_with_a_ring_a_step() -> Check {
     let rt = draw(plan_made, READING)?;
     let tree = rt.elements();
-    let made = inside(&tree, "chat-0.step.call-1.made")?;
-    assert_eq!(made, "Plan made 5 steps Stop notebook and reader lag");
-    let last = inside(&tree, "chat-0.step.call-1.listed.5")?;
+    assert_eq!(inside(&tree, "chat-0.todo.title")?, "TODO 0/5");
     assert_eq!(
-        last,
-        "5 Land: full desktop gate, every budget, scene pictures, change file After 2, 3, 4"
+        inside(&tree, "chat-0.todo.row.5")?,
+        "5 Land: full desktop gate, every budget, scene pictures, change file"
     );
-    let block = inside(&tree, "chat-0.step.call-1")?;
     assert!(
-        !block.contains("Added"),
-        "a made plan lists its rows once, not each as added: {block:?}"
+        !shows(&tree, "chat-0.step.call-1.made"),
+        "the call that made it draws no second list"
+    );
+    Ok(())
+}
+
+/// The line of a folded run, which a press opens.
+fn folded(tree: &[ElementInfo]) -> Option<&str> {
+    let mut keys = tree.iter().filter_map(|e| e.key.as_deref());
+    keys.find(|k| k.contains(".work.") && !k.ends_with(".run"))
+}
+
+#[test]
+fn a_run_of_only_todo_calls_has_no_line_that_opens_to_nothing() -> Check {
+    fn asked(hub: &mut Hub) {
+        plan_needs_you(hub);
+        View::Collapsed.first(hub);
+    }
+    let tree = draw(asked, READING)?.elements();
+    assert_eq!(folded(&tree), None);
+    assert!(shows(&tree, "chat-0.todo"));
+    Ok(())
+}
+
+#[test]
+fn a_fold_keeps_both_tables_and_a_step_its_place_in_the_whole_list() -> Check {
+    fn collapsed(hub: &mut Hub) {
+        spec_missing(hub);
+        View::Collapsed.first(hub);
+    }
+    let tree = draw(collapsed, READING)?.elements();
+    assert!(folded(&tree).is_some(), "the run is one line");
+    assert!(shows(&tree, "chat-0.todo") && shows(&tree, "chat-0.spec"));
+    let tree = draw(spec_missing, READING)?.elements();
+    let said = texts(&tree);
+    assert!(
+        said.contains("7 of 10 · Hand back the four items"),
+        "{said}"
+    );
+    Ok(())
+}
+
+/// The recorded turn with its `todo set` sent again after the second step's first call.
+fn relisted(hub: &mut Hub) {
+    const PLAN: &str = include_str!("../../../../../../fixtures/wire/plan-steps.jsonl");
+    let ended = r#""type":"tool_execution_end","toolCallId":"p3""#;
+    let again = PLAN.lines().filter(|line| {
+        line.contains(r#""toolCallId":"p1""#) && line.contains(r#""type":"tool_execution_"#)
+    });
+    let again: Vec<String> = again
+        .map(|line| {
+            line.replace(r#""toolCallId":"p1""#, r#""toolCallId":"p9""#)
+                .replace(
+                    r"- [>] t1 Write the note\n- [ ] t2",
+                    r"- [x] t1 Write the note\n- [>] t2",
+                )
+        })
+        .collect();
+    // The stream refuses a gap, so the sent-again events take the next numbers.
+    let (mut shift, mut last) = (0_u64, 0_u64);
+    for line in PLAN.lines() {
+        let held = line.contains(ended).then_some(&again);
+        let sent = std::iter::once(line).chain(held.into_iter().flatten().map(String::as_str));
+        for (nth, line) in sent.enumerate() {
+            // The turn draws the calls its messages name.
+            let line = match line.contains(r#""type":"message_end""#) {
+                true if line.contains(r#""toolCall","id":"p3""#) => line.replacen(
+                    r#"}}],"api""#,
+                    r#"}},{"type":"toolCall","id":"p9","name":"todo","arguments":{}}],"api""#,
+                    1,
+                ),
+                _ => line.to_owned(),
+            };
+            let event = line.rsplit_once(r#""seq":"#);
+            let line = match event.filter(|_| line.contains(r#""_yi/event""#)) {
+                Some((head, tail)) => {
+                    let rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+                    let number: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                    let number: u64 = number.parse().unwrap_or(0);
+                    if nth > 0 {
+                        (shift, last) = (shift + 1, last + 1);
+                    } else {
+                        last = number + shift;
+                    }
+                    format!(r#"{head}"seq":{last}{rest}"#)
+                }
+                None => line,
+            };
+            let _ = play_line(&mut hub.model, &line);
+        }
+    }
+}
+
+#[test]
+fn a_list_set_during_a_step_stays_when_the_step_folds() -> Check {
+    let tree = draw(relisted, READING)?.elements();
+    assert!(shows(&tree, "chat-0.todo"), "{}", texts(&tree));
+    Ok(())
+}
+
+#[test]
+fn a_question_is_asked_once_in_its_row_and_its_options_send_the_reply() -> Check {
+    let mut rt = draw(plan_needs_you, READING)?;
+    let tree = rt.elements();
+    assert_eq!(
+        inside(&tree, "chat-0.todo.row.1.title")?,
+        "Go ahead and build with these limits: 500 lines, 2,000 characters, 64 KiB?"
+    );
+    assert!(
+        !shows(&tree, "chat-0.step.call-2.change.1"),
+        "the call that asked does not ask again under the table"
+    );
+    let sent = sent(&mut rt)?;
+    press(&mut rt, "chat-0.todo.row.1.option.2")?;
+    let reply = reply(&sent)?;
+    assert!(
+        reply.contains(r#""text":"Change the limits first""#),
+        "the option's own words go as the reply: {reply}"
     );
     Ok(())
 }
 
 #[test]
-fn a_question_is_a_chip_and_its_options_send_the_reply() -> Check {
+fn words_typed_in_a_questions_field_are_sent_and_the_field_is_emptied() -> Check {
     let mut rt = draw(plan_needs_you, READING)?;
-    let tree = rt.elements();
-    let row = inside(&tree, "chat-0.step.call-2.change.1")?;
-    assert_eq!(
-        row,
-        "Needs you 1 of 5 Add budget rows that measure the three lags, red today"
-    );
-    assert!(
-        shows(&tree, "chat-0.step.call-2.change.1.chip"),
-        "in a filled chip"
-    );
-    let question = inside(&tree, "chat-0.step.call-2.change.1.question")?;
-    assert_eq!(
-        question,
-        "Go ahead and build with these limits: 500 lines, 2,000 characters, 64 KiB?"
-    );
+    let pane = yd_core::ids::PaneId(0);
+    let field = yd_ui::win::field(pane, crate::chat::plan::ANSWER);
+    let typed = rune::TextEdit::new("Only the first two");
+    rt.state.edits.insert(field, typed);
     let sent = sent(&mut rt)?;
-    press(&mut rt, "chat-0.step.call-2.change.1.option.2")?;
-    let lines = sent.borrow();
-    let reply = lines.iter().find(|line| line.contains("session/prompt"));
-    let reply = reply.ok_or_else(|| format!("no reply sent: {lines:?}"))?;
+    press(&mut rt, "chat-0.todo.row.1.answer.send")?;
+    let reply = reply(&sent)?;
+    assert!(reply.contains(r#""text":"Only the first two""#), "{reply}");
     assert!(
-        reply.contains(r#""text":"Change the limits first""#),
-        "the option's own words go as the reply: {reply}"
+        rt.state
+            .edits
+            .get(&field)
+            .is_some_and(|edit| edit.text.is_empty())
     );
     Ok(())
 }
@@ -211,56 +323,30 @@ fn a_plan_call_with_no_record_keeps_the_generic_row() -> Check {
 }
 
 #[test]
-fn the_panel_shows_a_refusal_until_its_step_moves() -> Check {
+fn a_refused_step_says_why_until_it_moves() -> Check {
     let refused = draw(plan_refused, READING)?;
-    let panel = inside(&refused.elements(), "chat-0.plan-panel")?;
     assert_eq!(
-        panel,
-        "Plan 0 of 5 done Not finished Add budget rows that measure the three lags, red today \
-         Its checks were edited after it started. Start the step again to use the new checks."
+        inside(&refused.elements(), "chat-0.todo.row.1")?,
+        "Add budget rows that measure the three lags, red today 1 Its checks were edited after \
+         it started. Start the step again to use the new checks."
     );
     let finished = draw(plan_finished, READING)?;
-    let panel = inside(&finished.elements(), "chat-0.plan-panel")?;
-    assert_eq!(
-        panel, "Plan 1 of 5 done",
+    let tree = finished.elements();
+    assert!(shows(&tree, "chat-0.todo.row.1"));
+    assert!(
+        !shows(&tree, "chat-0.todo.row.1.why"),
         "the step moved on, so the refusal went with it"
     );
     Ok(())
 }
 
 #[test]
-fn the_panel_asks_the_question_with_buttons_that_reply() -> Check {
-    let mut rt = draw(plan_needs_you, READING)?;
-    let tree = rt.elements();
-    let panel = inside(&tree, "chat-0.plan-panel")?;
-    assert!(
-        panel.starts_with("Plan 0 of 5 done Needs you Add budget rows")
-            && panel.contains("Go ahead and build with these limits"),
-        "{panel:?}"
-    );
-    let sent = sent(&mut rt)?;
-    press(&mut rt, "chat-0.plan-panel.option.1")?;
-    let lines = sent.borrow();
-    let reply = lines.iter().find(|line| line.contains("session/prompt"));
-    let reply = reply.ok_or_else(|| format!("no reply sent: {lines:?}"))?;
-    assert!(
-        reply.contains(r#""text":"Build it with these limits""#),
-        "{reply}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_dropped_step_is_not_drawn_in_the_panel_and_is_not_counted() -> Check {
+fn a_dropped_step_is_not_drawn_and_is_not_counted() -> Check {
     let rt = draw(plan_dropped, READING)?;
     let tree = rt.elements();
-    let panel = inside(&tree, "chat-0.plan-panel")?;
-    assert!(
-        panel.starts_with("Plan 1 of 4 done"),
-        "the drop leaves four: {panel:?}"
-    );
-    assert!(!panel.contains("Land: full desktop gate"), "{panel:?}");
-    assert!(!shows(&tree, "chat-0.plan-panel.dropped.0"));
+    assert!(inside(&tree, "chat-0.todo.title")?.starts_with("TODO 1/4"));
+    let table = inside(&tree, "chat-0.todo.frame")?;
+    assert!(!table.contains("Land: full desktop gate"), "{table:?}");
     Ok(())
 }
 
@@ -268,48 +354,38 @@ fn a_dropped_step_is_not_drawn_in_the_panel_and_is_not_counted() -> Check {
 fn nine_dropped_steps_among_eleven_live_ones_leave_the_live_ones_alone() -> Check {
     let rt = draw(plan_swamped, WIDE)?;
     let tree = rt.elements();
-    let panel = inside(&tree, "chat-0.plan-panel")?;
-    assert!(panel.starts_with("Plan 6 of 11 done"), "{panel:?}");
-    for n in 0..9 {
-        assert!(!shows(&tree, &format!("chat-0.plan-panel.dropped.{n}")));
-    }
-    assert!(
-        !panel.contains("Dropped") && !panel.contains("Archive the plan"),
-        "{panel:?}"
-    );
-    let side = inside(&tree, "chat-0.environment.plan")?;
-    assert_eq!(side, "Plan 6 of 11 done");
-    let listed = |at: u8| shows(&tree, &format!("chat-0.environment.todo.{at}"));
-    assert!(
-        listed(10) && !listed(11),
-        "the side column lists the eleven live steps and no dropped one"
-    );
+    let line = inside(&tree, "chat-0.rest.todo.line")?;
+    assert!(line.starts_with("TODO 6/11"), "{line:?}");
+    assert_eq!(inside(&tree, "chat-0.environment.todo")?, "TODO 6/11");
+    assert!(!texts(&tree).contains("Archive the plan"));
     Ok(())
 }
 
 #[test]
-fn three_groups_fold_the_finished_and_count_only_the_plans_rows() -> Check {
-    let rt = draw(plan_groups, WIDE)?;
+fn finished_groups_are_a_row_each_and_a_press_lists_their_steps() -> Check {
+    let mut rt = draw(plan_groups, WIDE)?;
     let tree = rt.elements();
-    let panel = inside(&tree, "chat-0.plan-panel")?;
-    assert!(
-        panel.starts_with("Plan 1 of 5 done"),
-        "the list mirrors the plan, so its own six rows are not counted: {panel:?}"
-    );
-    let finished = inside(&tree, "chat-0.plan-panel.finished")?;
-    assert_eq!(finished, "Investigate · Report 5 finished");
-    let group = inside(&tree, "chat-0.plan-panel.group.0")?;
     assert_eq!(
-        group,
-        "Stop notebook and reader lag 1 of 5 Keep each notebook cell's input between redraws and cap it at 500 lines"
+        inside(&tree, "chat-0.todo.title")?,
+        "TODO 1/5",
+        "the list mirrors the plan, so its own six rows are not counted"
     );
-    let side = inside(&tree, "chat-0.environment.plan")?;
     assert_eq!(
-        side,
-        "Plan 1 of 5 done",
-        "the side column says the panel's count: {}",
-        texts(&tree)
+        inside(&tree, "chat-0.todo.group.0")?.trim(),
+        "Investigate 4"
     );
+    assert_eq!(
+        inside(&tree, "chat-0.todo.group.2")?.trim(),
+        "Stop notebook and reader lag 1/5"
+    );
+    assert_eq!(
+        inside(&tree, "chat-0.todo.row.8")?,
+        "8 Keep each notebook cell's input between redraws and cap it at 500 lines",
+        "the plan's second step, after the six of the list's own"
+    );
+    assert!(!shows(&tree, "chat-0.todo.row.1"));
+    press(&mut rt, "chat-0.todo.group.0")?;
+    assert!(shows(&rt.elements(), "chat-0.todo.row.1"));
     Ok(())
 }
 
@@ -339,43 +415,97 @@ fn gone_group(hub: &mut Hub) {
 fn a_group_of_only_dropped_steps_is_not_drawn() -> Check {
     let rt = draw(gone_group, READING)?;
     let tree = rt.elements();
-    let panel = inside(&tree, "chat-0.plan-panel")?;
-    assert!(
-        panel.starts_with("Plan 0 of 2 done") && !panel.contains("Old"),
-        "{panel:?}"
-    );
-    assert!(!shows(&tree, "chat-0.plan-panel.finished"));
+    assert_eq!(inside(&tree, "chat-0.todo.title")?, "TODO 0/2");
+    assert!(!inside(&tree, "chat-0.todo.frame")?.contains("Old"));
     Ok(())
 }
 
-/// Dies with a plan that takes a third of a phone's screen: it is one line that says a question
+/// Dies with a list that takes a third of a phone's screen: it is one line that says a question
 /// waits, and opened, every word of it stays inside the screen.
 #[test]
-fn a_phones_plan_is_one_line_until_it_is_opened() -> Check {
+fn a_phones_list_is_one_line_until_it_is_opened() -> Check {
     let phone = |hub: &mut Hub| {
         plan_needs_you(hub);
         hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
     };
     let mut rt = draw(phone, (320.0, 700.0))?;
-    let tree = rt.elements();
+    let line = "chat-0.rest.todo.line";
     assert_eq!(
-        inside(&tree, "chat-0.plan-fold")?,
-        "▸ Plan 0/5 Needs you Add budget rows that measure the three lags, red today"
+        inside(&rt.elements(), line)?,
+        "TODO 0/5 Go ahead and build with these limits: 500 lines, 2,000 characters, 64 KiB?"
     );
-    assert!(inside(&tree, "chat-0.plan-panel").is_err());
-    press(&mut rt, "chat-0.plan-fold")?;
+    assert!(!shows(&rt.elements(), "chat-0.rest.todo.sheet"));
+    press(&mut rt, line)?;
     let tree = rt.elements();
-    let panel = inside(&tree, "chat-0.plan-panel")?;
-    assert!(panel.contains("Build it with these limits"), "{panel:?}");
+    assert!(shows(&tree, "chat-0.rest.todo.row.1.option.1"));
     let under = |e: &&ElementInfo| {
         let key = e.key.as_deref();
-        key.is_some_and(|key| key.starts_with("chat-0.plan-panel"))
+        key.is_some_and(|key| key.starts_with("chat-0.rest.todo"))
     };
     for e in tree.iter().filter(under) {
         let [x, _, w, _] = e.rect;
         assert!(x + w <= 320.5, "{:?} runs to {}", e.key, x + w);
     }
-    press(&mut rt, "chat-0.plan-fold")?;
-    assert!(inside(&rt.elements(), "chat-0.plan-panel").is_err());
+    press(&mut rt, line)?;
+    assert!(!shows(&rt.elements(), "chat-0.rest.todo.sheet"));
+    Ok(())
+}
+
+#[test]
+fn a_spec_turned_down_says_why_and_the_one_made_after_it_is_a_table() -> Check {
+    let rt = draw(spec_new, WIDE)?;
+    let tree = rt.elements();
+    assert_eq!(inside(&tree, "chat-0.spec.title")?, "Spec 0/4");
+    assert_eq!(
+        inside(&tree, "chat-0.spec.row.R3")?,
+        "R3 What was still to do outstanding work itemised, including what was never started"
+    );
+    let refused = inside(&tree, "chat-0.spec.s1")?;
+    assert_eq!(refused, "Spec ../report.md is outside the project folder");
+    Ok(())
+}
+
+/// Dies with a second table a check: the reader was shown four requests again to learn of one.
+#[test]
+fn a_later_check_changes_the_table_where_it_stands() -> Check {
+    let rt = draw(spec_missing, WIDE)?;
+    let tree = rt.elements();
+    assert_eq!(inside(&tree, "chat-0.spec.title")?, "Spec 3/4");
+    assert_eq!(inside(&tree, "chat-0.spec.s3")?, "Spec 3/4", "one line");
+    assert_eq!(
+        inside(&tree, "chat-0.rest.spec.line")?,
+        "Spec 3/4 What was finished before that",
+        "the line over the composer names the request that is missing"
+    );
+    assert_eq!(inside(&tree, "chat-0.environment.spec")?, "Spec 3/4");
+    Ok(())
+}
+
+#[test]
+fn a_spec_whose_requests_are_all_met_is_one_line_that_opens() -> Check {
+    let mut rt = draw(spec_met, WIDE)?;
+    let tree = rt.elements();
+    assert_eq!(inside(&tree, "chat-0.spec")?, "Spec 4/4");
+    assert!(!shows(&tree, "chat-0.rest.spec.line"));
+    press(&mut rt, "chat-0.spec.title")?;
+    assert!(shows(&rt.elements(), "chat-0.spec.row.R1"));
+    Ok(())
+}
+
+#[test]
+fn a_phones_missing_request_opens_to_what_its_check_wants() -> Check {
+    let phone = |hub: &mut Hub| {
+        spec_missing(hub);
+        hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+    };
+    let mut rt = draw(phone, (390.0, 2400.0))?;
+    let row = "chat-0.spec.row.R2";
+    assert_eq!(
+        inside(&rt.elements(), row)?,
+        "What was finished before that R2"
+    );
+    press(&mut rt, row)?;
+    let opened = inside(&rt.elements(), row)?;
+    assert!(opened.contains("the shared-feeds head"), "{opened:?}");
     Ok(())
 }

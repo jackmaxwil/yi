@@ -61,6 +61,7 @@ mod daemon_words;
 mod draft_wire;
 mod health_cli;
 mod history_wire;
+mod host_file;
 mod host_pair;
 mod install_script;
 mod journeys;

@@ -7,6 +7,18 @@ description: >
   when the user asks about the pane, `browser.engine`, `yi browser install` or `yi plugin add
   chrome`. The pane itself only shows the user a page: drive pages through `yi.browser`.
 covers: plugin:chrome
+match_phrases: |
+  ask: moli | yi browser | moli browser | use moli | browser pane
+  ask: open browser pane | browser pane error | browser engine
+  ask: yi browser install | install chrome plugin | drive web page
+  ask: screenshot the page | screenshot the web page
+  ask: check web app in browser | open in browser | read page in browser
+  ask: browser not loading | test site in browser | page needs browser
+near_miss: |
+  Which browser do our users prefer?
+  Write a landing page for the browser game.
+  Search the web for the docs.
+  The file browser column is too narrow.
 ---
 
 # The browser pane's engine

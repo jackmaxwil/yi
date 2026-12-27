@@ -474,7 +474,7 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     let rows = review(&mut desk)?;
     row(&rows, "main clashes in 1 file · b settle the next · B stop")?;
     row(&rows, "  ● limit.rs · 1 to settle")?;
-    // A press of another program's shortcut is not an answer, and any key forgets the first `B`.
+    // A press of another program's shortcut is not an answer, and any key, paste or click forgets the first `B`.
     let before = desk.says();
     let who = "open a file to ask who wrote a line";
     for (held, said) in [("ctrl-s", &*before), ("ctrl-l", &before), ("alt-l", who)] {
@@ -495,6 +495,13 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     let asks = "B again: Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written.";
     assert_eq!(desk.says(), asks);
     let review_pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
+    for other in ["paste é", "mouse down 100 20\nmouse up 100 20"] {
+        desk.play(other)?;
+        focus(&mut desk, review_pane)?;
+        desk.play("type B")?;
+        desk.rest()?;
+        assert!(stands(&desk)?.active, "{other} left the first B standing");
+    }
     desk.play("type b")?;
     desk.rest()?;
     let rows = desk.rows()?;
