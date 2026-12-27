@@ -10,12 +10,12 @@ use tokio::task::JoinHandle;
 use yi_runtime::AgentSession;
 use yi_types::acp_method::AcpKernelExecuteParams;
 use yi_types::event::AgentEvent;
+use yi_types::search::BUSY;
 
 pub const MAX_CELL_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUED_CELLS: usize = 8;
 pub const MAX_TOKEN_BYTES: usize = 128;
 const INVALID_PARAMS: i64 = -32602;
-const BUSY: i64 = -32000;
 
 pub struct UserCell {
     pub id: String,

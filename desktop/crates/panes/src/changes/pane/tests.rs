@@ -6,12 +6,15 @@ use rune::{Cx, El, Env, Runtime, col};
 use yd_core::feed::{FILES, SourceCmd};
 use yd_core::ids::WindowId;
 use yd_core::msg::Effect;
+use yd_core::wire::request::{MergePlan, MergeResult};
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::FEED;
 use super::scenes::sample;
 use crate::test_support::{settle, tap};
+
+mod bring;
 
 type Sent = Rc<RefCell<Vec<Effect>>>;
 
@@ -162,9 +165,8 @@ fn a_diff_line_is_found_as_that_line_and_a_header_as_its_file() -> Result<(), Bo
     Ok(())
 }
 
-/// The sample's changes as a Yi checkout's, with the `git` source's `merge` row: what a merge
-/// would take, or `refused` with why.
-fn checkout(rt: &mut Runtime<Win>, merge: yd_core::row::Row) -> Result<(), Box<dyn Error>> {
+/// The sample's changes as a Yi checkout's, in a thread of a server that is there.
+fn checkout(rt: &mut Runtime<Win>) -> Result<(), Box<dyn Error>> {
     use yd_core::feed::FeedEvent;
     use yd_core::msg::{Msg, step};
     let repo = yd_core::row::Row::new("repo")
@@ -173,8 +175,9 @@ fn checkout(rt: &mut Runtime<Win>, merge: yd_core::row::Row) -> Result<(), Box<d
         .text("base", "main");
     {
         let mut hub = rt.state.hub.try_borrow_mut()?;
-        for row in [repo, merge] {
-            step(&mut hub.model, Msg::Feed(FEED, FeedEvent::Upsert(row)));
+        step(&mut hub.model, Msg::Feed(FEED, FeedEvent::Upsert(repo)));
+        if yd_ui::shown::of_pane(&hub, SCENE_PANE).is_none() {
+            crate::code_view::edit::scenes::listed(&mut hub);
         }
     }
     rt.invalidate();
@@ -182,14 +185,50 @@ fn checkout(rt: &mut Runtime<Win>, merge: yd_core::row::Row) -> Result<(), Box<d
     Ok(())
 }
 
-fn merge_row() -> yd_core::row::Row {
-    yd_core::row::Row::new("merge")
-        .text("branch", "yi/0f3e")
-        .text("base", "main")
-        .text("home", "/w/tally")
-        .text("commits", "2")
-        .text("files", "3")
-        .text("done", "0")
+fn plan(branch: &str, home: &str) -> MergeResult {
+    MergeResult {
+        plan: Some(MergePlan {
+            branch: branch.to_owned(),
+            base: "main".to_owned(),
+            home: home.to_owned(),
+            commits: 2,
+            files: 3,
+        }),
+        ..MergeResult::default()
+    }
+}
+
+/// The host's answer to the last ask of the merge.
+fn made(rt: &mut Runtime<Win>, stands: MergeResult) -> Result<(), Box<dyn Error>> {
+    let mut hub = rt.state.hub.try_borrow_mut()?;
+    let merges = &mut hub.model.wire.merges;
+    let merge = merges.values_mut().next().ok_or("the host was not asked")?;
+    let said = stands.said.clone().or_else(|| stands.refused.clone());
+    *merge = yd_core::reduce::drafts::Merge {
+        stands: Some(stands),
+        said,
+        ..Default::default()
+    };
+    drop(hub);
+    rt.invalidate();
+    // The line grows to its new words over some frames.
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    Ok(())
+}
+
+fn said(said: &str) -> MergeResult {
+    MergeResult {
+        said: Some(said.to_owned()),
+        ..MergeResult::default()
+    }
+}
+
+/// Merge pressed, and the host's word that it can be made.
+fn offered(rt: &mut Runtime<Win>, stands: MergeResult) -> Result<(), Box<dyn Error>> {
+    click(rt, "Merge into main")?;
+    made(rt, stands)
 }
 
 /// A press with a frame between each step: a kit button springs, and takes no press otherwise.
@@ -217,36 +256,62 @@ fn line_of(rt: &Runtime<Win>) -> String {
     words.join(" ")
 }
 
+/// Dies with a merge made before it is asked about, one of the app's own guess and not the
+/// host's plan, or one that cannot be stopped as it runs.
 #[test]
 fn merge_into_main_asks_first_naming_what_it_takes_then_merges() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = window()?;
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
+    let asks = |sent: &Sent| {
+        let mut sent = sent.borrow_mut();
+        let asks = sent.drain(..).filter_map(|effect| match effect {
+            Effect::Wire(request) if request.line.contains("_yi/merge") => Some(request.line),
+            _ => None,
+        });
+        asks.collect::<Vec<_>>().join(" ")
+    };
     click(&mut rt, "Merge into main")?;
-    assert!(sent.borrow().is_empty(), "nothing merges before the answer");
+    assert_eq!(line_of(&rt), "Looking…");
+    let ask = asks(&sent);
+    assert!(
+        ask.contains(r#""dry":true"#) && !ask.contains("false"),
+        "{ask}"
+    );
+    made(&mut rt, plan("yi/0f3e", "/w/tally"))?;
     assert_eq!(
         line_of(&rt),
         "Merge yi/0f3e into main in /w/tally? 2 commits, 3 files. A local merge: nothing is pushed. Merge Cancel"
     );
     press_text(&mut rt, "Merge")?;
-    let merge = yd_core::command::table::Run::new(yd_core::command::tools::changes::MERGE);
-    assert_eq!(
-        *sent.borrow(),
-        [Effect::Source(FEED, SourceCmd::Run(merge))]
-    );
-    let said = "Merged yi/0f3e into main in /w/tally: 3 files.";
-    checkout(&mut rt, merge_row().text("done", "1").text("said", said))?;
-    assert_eq!(line_of(&rt), [said, " OK"].concat());
+    let ask = asks(&sent);
+    assert!(ask.contains(r#""dry":false"#), "{ask}");
+    rt.frame(0.016);
+    assert_eq!(line_of(&rt), "Merging… Stop");
+    press_text(&mut rt, "Stop")?;
+    let ask = asks(&sent);
+    assert!(ask.contains(r#""stop":true"#), "{ask}");
+    let done = "Merged yi/0f3e into main in /w/tally: 3 files.";
+    made(&mut rt, said(done))?;
+    assert_eq!(line_of(&rt), [done, " OK"].concat());
     Ok(())
 }
 
+/// Dies with no word of why, or no way to end a merge that an app or a worker now gone began.
 #[test]
 fn a_merge_that_cannot_be_made_says_why_and_offers_none() -> Result<(), Box<dyn Error>> {
-    let (mut rt, sent) = window()?;
+    let (mut rt, _) = window()?;
+    checkout(&mut rt)?;
     let why = "The project folder has 2 uncommitted changes: commit or stash them first.";
-    checkout(&mut rt, merge_row().text("refused", why))?;
-    click(&mut rt, "Merge into main")?;
+    let refused = |why: &str, running| MergeResult {
+        refused: Some(why.to_owned()),
+        running,
+        ..MergeResult::default()
+    };
+    offered(&mut rt, refused(why, false))?;
     assert_eq!(line_of(&rt), [why, " OK"].concat());
-    assert!(sent.borrow().is_empty());
+    let why = "A merge is already running in the project folder.";
+    made(&mut rt, refused(why, true))?;
+    assert_eq!(line_of(&rt), [why, " Stop OK"].concat());
     Ok(())
 }
 
@@ -265,7 +330,7 @@ fn the_merge_button_stays_inside_a_narrow_pane() -> Result<(), Box<dyn Error>> {
         let event = yd_core::feed::FeedEvent::Upsert(repo);
         step(&mut hub.model, Msg::Feed(FEED, event));
     }
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
     rt.frame(0.016);
     let all = rt.elements();
     let button = all
@@ -379,14 +444,12 @@ fn a_narrow_changes_pane_wraps_its_lines_and_cuts_no_control() -> Result<(), Box
         assert!(apart(control, asked), "{words} lies over the question");
     }
     // The dogfood round's names: a session id for a branch and a deep project folder.
-    let long = merge_row()
-        .text("branch", "yi/01a1e3bf-507f-7a00-88ba-665daf1488d2")
-        .text(
-            "home",
-            "/Users/you/Development/dogfood/inst/r2a/projects/tally",
-        );
-    checkout(&mut rt, long)?;
-    click(&mut rt, "Merge into main")?;
+    let long = plan(
+        "yi/01a1e3bf-507f-7a00-88ba-665daf1488d2",
+        "/Users/you/Development/dogfood/inst/r2a/projects/tally",
+    );
+    checkout(&mut rt)?;
+    offered(&mut rt, long)?;
     let all = rt.elements();
     let asked = all.iter().find(|e| {
         !e.exiting
@@ -424,12 +487,10 @@ fn a_merges_result_shows_only_in_its_own_threads_changes() -> Result<(), Box<dyn
         let first = yd_core::ids::ThreadId::new("01a1de97-c166-7d2e-9ca8-5dee496589e1");
         yd_ui::shown::pick(&mut hub, WindowId(0), first);
     }
-    checkout(&mut rt, merge_row())?;
-    click(&mut rt, "Merge into main")?;
-    press_text(&mut rt, "Merge")?;
-    let said = "Merged yi/0f3e into main in /w/tally: 3 files.";
-    checkout(&mut rt, merge_row().text("done", "1").text("said", said))?;
-    assert_eq!(line_of(&rt), [said, " OK"].concat());
+    checkout(&mut rt)?;
+    let done = "Merged yi/0f3e into main in /w/tally: 3 files.";
+    offered(&mut rt, said(done))?;
+    assert_eq!(line_of(&rt), [done, " OK"].concat());
     let other = yd_core::ids::ThreadId::new("01a1de97-c223-744c-8afa-018c5c9ad664");
     {
         let mut hub = rt.state.hub.try_borrow_mut()?;
@@ -459,13 +520,12 @@ fn a_long_project_path_in_the_merge_line_stays_inside_its_box() -> Result<(), Bo
     let (mut rt, _) = window()?;
     rt.set_viewport((NARROW, 3000.0), 1.0);
     let home = "~/Development/yi-desktop-wt/dogfood/inst/r3/projects/invoices";
-    checkout(&mut rt, merge_row().text("home", home))?;
-    click(&mut rt, "Merge into main")?;
-    let said = format!("Merged yi/0f3e into main in {home}: 2 files.");
+    checkout(&mut rt)?;
+    offered(&mut rt, plan("yi/0f3e", home))?;
     for step in 0..2 {
         if step == 1 {
-            press_text(&mut rt, "Merge")?;
-            checkout(&mut rt, merge_row().text("done", "1").text("said", &said))?;
+            let done = format!("Merged yi/0f3e into main in {home}: 2 files.");
+            made(&mut rt, said(&done))?;
         }
         let (words, [_, _, w, h]) = merge_words(&rt)?;
         let options = rune::text::RichLayoutOptions::new().wrap_anywhere();
@@ -534,9 +594,13 @@ fn uncommitted_work_offers_to_ask_the_agent_to_commit() -> Result<(), Box<dyn Er
         yd_ui::shown::pick(&mut hub, WindowId(0), first);
     }
     let why = "The agent's changes are not committed yet. Ask it to commit, then merge.";
-    let row = merge_row().text("refused", why).text("uncommitted", "1");
-    checkout(&mut rt, row)?;
-    click(&mut rt, "Merge into main")?;
+    checkout(&mut rt)?;
+    let uncommitted = MergeResult {
+        refused: Some(why.to_owned()),
+        uncommitted: true,
+        ..MergeResult::default()
+    };
+    offered(&mut rt, uncommitted)?;
     assert_eq!(line_of(&rt), [why, " Ask it to commit OK"].concat());
     sent.borrow_mut().clear();
     click(&mut rt, "Ask it to commit")?;
@@ -1049,7 +1113,7 @@ fn a_redraw_with_nothing_changed_parses_no_patch_again() -> Result<(), Box<dyn E
     let (first, again) = (of(&rt)?, of(&rt)?);
     assert!(!first.is_empty());
     assert!(Rc::ptr_eq(&first, &again), "parsed again");
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
     assert!(!Rc::ptr_eq(&first, &of(&rt)?), "a new feed is read");
     Ok(())
 }
@@ -1082,7 +1146,7 @@ fn a_phones_merge_button_is_whole_inside_its_bar() -> Result<(), Box<dyn Error>>
         hub.model.tokens = yd_ui::theme::scale::phone(mac, 1.0);
     }
     rt.set_viewport((320.0, 700.0), 1.0);
-    checkout(&mut rt, merge_row())?;
+    checkout(&mut rt)?;
     // The bar grows to its new size over some frames.
     for _ in 0..60 {
         rt.frame(0.016);

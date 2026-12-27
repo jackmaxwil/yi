@@ -32,7 +32,7 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, past, refs};
+use super::{bars, edit, past, refs, settle};
 use crate::lsp::marks;
 use yd_ui::states::status::Status;
 
@@ -485,7 +485,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc))
     };
     let body = past::body(pane, &key, whole)
-        .or_else(|| bars::compare(pane, &key, whole))
+        .or_else(|| settle::view(pane, &key, whole))
         .or_else(typed)
         .or_else(|| surface(pane, &key, shown.as_ref()?, wide))
         .unwrap_or_else(|| {
@@ -509,7 +509,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .h_full()
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .children(crumb)
-        .children(bars::clash(pane, &key).or_else(|| bars::why_not(pane, &key)))
+        .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
         .children(past::wrote(pane, &key))
         .children(found)
         .children(cut)

@@ -42,6 +42,10 @@ pub enum FailClass {
     Deadline,
     /// The run stopped because it spent the token lease its parent drew for it.
     LeaseSpent,
+    /// The loop gave the run up after its replies kept being cut at the output limit.
+    OutputLimit,
+    /// The child's transcript stopped taking entries, which stops the run and every later one.
+    Unsaved,
     /// A class a newer host named; the ending it rides on still reads as a failure.
     #[serde(other)]
     Other,

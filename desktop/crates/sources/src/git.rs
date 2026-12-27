@@ -2,7 +2,6 @@
 
 pub mod commits;
 mod host;
-mod merge;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -13,7 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
-use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::FeedId;
 use yd_core::inbox::{Closed, FeedTx};
@@ -113,11 +112,10 @@ fn stop(child: &mut std::process::Child, why: GitError) -> GitError {
 pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let mut root: Option<PathBuf> = None;
     let mut mirror = Mirror::default();
-    let mut said = merge::Said::default();
     let mut commits = commits::Commits::default();
     loop {
         if let Some(root) = &root {
-            publish(&out, &mut mirror, root, (&said, &commits))?;
+            publish(&out, &mut mirror, root, &commits)?;
         }
         match cmds.recv_timeout(POLL) {
             Ok(SourceCmd::Root(folder)) => {
@@ -146,11 +144,6 @@ pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
                     out.send(FeedEvent::Status(FeedStatus::Error(why)))?;
                 }
             }
-            Ok(SourceCmd::Run(run)) if run.command == MERGE => {
-                if let Some(root) = &root {
-                    merge::merge(root, &mut said);
-                }
-            }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -161,11 +154,10 @@ fn publish(
     out: &FeedTx,
     mirror: &mut Mirror,
     root: &Path,
-    (said, commits): (&merge::Said, &commits::Commits),
+    commits: &commits::Commits,
 ) -> Result<(), Closed> {
     match snapshot(root) {
         Ok(mut rows) => {
-            rows.extend(merge::row(root, rows.first(), said));
             if let Some((listed, more)) = commits::log(root, commits.pages) {
                 rows.extend(commits.rows(&listed, more));
             }
@@ -175,8 +167,8 @@ fn publish(
     }
 }
 
-/// The `repo` row (`branch`, `commit`, `ahead`, `behind`, `project`, `base`, `host`, and `added`
-/// and `removed` over every change) and one `change:<path>` row per changed file, read from `root`.
+/// The `repo` row (`branch`, `commit`, `ahead`, `behind`, `project`, `base`, `moved`, `host`, and
+/// `added` and `removed` over every change) and one `change:<path>` row per changed file, read from `root`.
 pub fn snapshot(root: &Path) -> Result<Vec<Row>, GitError> {
     let status = git(
         root,
@@ -251,7 +243,11 @@ pub fn snapshot(root: &Path) -> Result<Vec<Row>, GitError> {
         .text("removed", total.1.to_string());
     rows.extend(checkouts(root, base.as_deref().unwrap_or("HEAD")));
     if let Some(base) = base {
-        repo = repo.text("base", base);
+        // The commits the base has and this branch lacks.
+        let range = ["HEAD..refs/heads/", &base].concat();
+        let moved = git(root, &["rev-list", "--count", &range], b"").unwrap_or_default();
+        let moved = String::from_utf8_lossy(&moved).trim().to_owned();
+        repo = repo.text("moved", moved).text("base", base);
     }
     if let Some(host) = host::name() {
         repo = repo.text("host", host);
@@ -695,8 +691,18 @@ mod tests {
             (Some("M"), Some("12"))
         );
         assert_eq!(change(&rows, "by.rs")?.words("status"), Some("A"));
-        let base = rows.first().and_then(|repo| repo.words("base"));
-        assert_eq!(base, Some("main"));
+        let cell = |at: &Path, name: &str| -> Result<Option<String>, Box<dyn Error>> {
+            let rows = snapshot(at)?;
+            let cell = rows.first().and_then(|repo| repo.words(name));
+            Ok(cell.map(str::to_owned))
+        };
+        assert_eq!(cell(&lane, "base")?.as_deref(), Some("main"));
+        // Main is offered to a checkout once it has a commit that lacks, never to itself.
+        assert_eq!(cell(&lane, "moved")?.as_deref(), Some("0"));
+        std::fs::write(at.join("a.rs"), "h\n")?;
+        sh(&at, &commit)?;
+        assert_eq!(cell(&lane, "moved")?.as_deref(), Some("1"));
+        assert_eq!(cell(&at, "moved")?.as_deref(), Some("0"), "main itself");
         Ok(())
     }
 
