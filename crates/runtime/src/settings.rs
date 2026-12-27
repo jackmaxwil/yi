@@ -201,7 +201,7 @@ pub fn write(home: &Path, edits: &[(Vec<&str>, Value)]) -> Result<PathBuf, Strin
     landed(home, edits, |_| Ok(()))
 }
 
-/// [`write`], once `check` lets the config as it stands under the lock be changed.
+/// [`write()`], once `check` lets the config as it stands under the lock be changed.
 fn landed(
     home: &Path,
     edits: &[(Vec<&str>, Value)],
