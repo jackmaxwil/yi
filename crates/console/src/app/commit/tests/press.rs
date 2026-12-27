@@ -234,8 +234,8 @@ fn a_question_is_answered_by_the_next_key_alone() -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-/// Dies when `y` does what a pane was too short to ask, or its keys push out of sight, or a pane
-/// one row taller asks nothing, or names keys beside the question that would only cancel it.
+/// Dies when `y` does what a pane is too short to ask, or was made too short to go on asking, or a
+/// pane one row taller asks nothing or names keys beside the question that would only cancel it.
 #[test]
 fn a_question_too_tall_for_its_pane_is_not_answered() -> Result<(), Box<dyn Error>> {
     let pushes = format!("The project's work lands there. y pushes{CANCELS}");
@@ -248,16 +248,22 @@ fn a_question_too_tall_for_its_pane_is_not_answered() -> Result<(), Box<dyn Erro
     };
     for (key, asks) in [("u", &backs), ("p", &pushes), ("B", &stops)] {
         let mut fits = Vec::new();
-        for (width, height) in (3..=24).flat_map(|high| [(40, high), (80, high)]) {
+        let sizes = (3..=24).flat_map(|high| [(40, high), (80, high)]);
+        let sizes = sizes.flat_map(|size| [(size, false), (size, true)]);
+        for ((width, height), shrunk) in sizes {
             let mut desk = Desk::on_main()?;
             desk.app.diff_mut(&desk.session).bring.stands = Some(stands.clone());
             desk.press("eMine⎋");
             desk.ahead(key);
+            if shrunk {
+                assert!(said(&desk.rows(), asks), "{key}: {:#?}", desk.rows());
+            }
             let rows = desk.rows_in(width, height);
             let asked = said(&rows, asks);
             desk.ahead("y");
             let done = given_up(&mut desk) || !desk.methods().is_empty();
-            assert_eq!(done, asked, "{key} at {width}x{height}: {rows:#?}");
+            let at = format!("{key} at {width}x{height}, shrunk {shrunk}");
+            assert_eq!(done, asked, "{at}: {rows:#?}");
             let short = "too short to ask here: make it taller";
             let told = rows.iter().any(|row| row == short);
             assert_ne!(asked, told, "{key} at {width}x{height}: {rows:#?}");
@@ -300,8 +306,8 @@ fn an_answer_typed_ahead_of_its_question_does_nothing() -> Result<(), Box<dyn Er
     Ok(())
 }
 
-/// Dies when the push a made commit still waits on is given up by a key pressed before its question
-/// came on screen.
+/// Dies when the push a made commit still waits on is given up, or made, by a key pressed while its
+/// question is not on screen.
 #[test]
 fn a_push_still_owed_is_asked_once_its_review_is_on_show() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::told()?;
@@ -313,6 +319,9 @@ fn a_push_still_owed_is_asked_once_its_review_is_on_show() -> Result<(), Box<dyn
     desk.answer(Ask::Push, &confirm);
     desk.press("↓sss");
     assert!(desk.shows("p pushes"), "{:#?}", desk.rows());
+    desk.rows_in(40, 3);
+    desk.ahead("↓p");
+    assert_eq!(desk.methods(), Vec::<&str>::new());
     desk.press("p");
     assert_eq!(desk.methods(), [PUSH_METHOD]);
     Ok(())

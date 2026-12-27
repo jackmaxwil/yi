@@ -112,7 +112,7 @@ pub struct Uncommitted {
     pub(crate) said: Option<(bool, String)>,
     pub(crate) output: String,
     pub(crate) armed: Option<Armed>,
-    /// Invariant: its question was drawn since it was asked. No key answers one that was not.
+    /// Invariant: the last frame drew its question. No key answers one that it did not.
     pub(crate) seen: bool,
     drawn: Drawn,
     /// The main branch's name, once a person has said yes to a push to it.

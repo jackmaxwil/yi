@@ -205,7 +205,8 @@ fn starting_over_takes_two_presses() -> TestResult {
     Ok(())
 }
 
-/// Dies with answers thrown away by a `y` that came in with the `0`, or in a pane too short to ask.
+/// Dies with answers thrown away by a `y` that came in with the `0`, or in a pane too short to ask
+/// or made so since.
 #[test]
 fn starting_over_is_asked_on_screen_before_a_y_counts() -> TestResult {
     let mut desk = clashing()?;
@@ -216,8 +217,12 @@ fn starting_over_is_asked_on_screen_before_a_y_counts() -> TestResult {
     assert_eq!(desk.says(), unseen);
     row(&review(&mut desk)?, "1 left before you can save")?;
     let mut asked = Vec::new();
-    for size in (7..=12).flat_map(|high| [(40, high), (120, high)]) {
+    let sizes = (7..=12).flat_map(|high| [(40, high), (120, high)]);
+    for (size, shrunk) in sizes.flat_map(|size| [(size, false), (size, true)]) {
         desk.play("type 0")?;
+        if shrunk {
+            row(&drawn(&mut desk, (120, 30))?, "any other key cancels")?;
+        }
         let rows = drawn(&mut desk, size)?;
         let asks = rows.iter().any(|row| row.ends_with("key cancels"));
         let short = rows.iter().any(|row| row.starts_with("too short to ask"));

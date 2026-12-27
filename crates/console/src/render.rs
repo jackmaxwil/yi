@@ -253,6 +253,9 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     let mut panes = Vec::new();
     let mut editor_cursor = None;
     app.settle_comments();
+    for diff in app.state.diffs.values_mut() {
+        diff.commit.seen = false;
+    }
     let notes = session_notes(app);
     for pane_rect in pane_rects {
         let content = app.state.panes.get(&pane_rect.id);
