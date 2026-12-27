@@ -93,9 +93,9 @@ impl SecretView {
     fn destination(&self) -> String {
         let goes = match (&self.host, &self.header) {
             (Some(host), Some(header)) => format!(
-                "Commands to {host} get it from Yi, in the {header} header; the model never sees it. Kept in the keychain."
+                "Commands to {host} get it from Yi, in the {header} header; Yi does not show it to the model. Kept in the keychain."
             ),
-            _ => "Box custody: the value is passed to a contained command, never to a model. Keep it only if the command needs it.".to_owned(),
+            _ => "Box custody: the value is passed to a contained command, and Yi does not show it to the model. Keep it only if the command needs it.".to_owned(),
         };
         format!("{goes} {}", yi_types::secret::KEYCHAIN_ASKS)
     }
@@ -362,7 +362,7 @@ mod tests {
         let (card, _rx) = view("jwt");
         let text = drawn(&card, &theme);
         assert!(text.contains("box custody"), "{text}");
-        assert!(text.contains("never to a model"), "{text}");
+        assert!(text.contains("does not show it to the model"), "{text}");
         assert!(text.contains("Any program you run can read it"), "{text}");
     }
 

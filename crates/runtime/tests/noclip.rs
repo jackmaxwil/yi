@@ -90,10 +90,10 @@ fn home() -> Result<String, Box<dyn Error>> {
     Ok(std::env::var("HOME")?)
 }
 
-/// Dies with an agent reading a secret Yi keeps through macOS's own tool, which a value given to
-/// the keychain without a question lets any program do, in the mode that runs everything too.
+/// Dies with an agent reading a secret Yi keeps through macOS's own tool outside yolo, or with
+/// yolo refusing it, or noclip judging a cell for more than it does with `~/.ssh`.
 #[tokio::test]
-async fn no_mode_lets_an_agent_ask_the_keychain_for_what_yi_keeps() -> TestResult {
+async fn yolo_alone_lets_an_agent_ask_the_keychain_for_what_yi_keeps() -> TestResult {
     let (asked, reached) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
     let inert = |name, arms| -> Arc<dyn yi_tools::Tool> {
         Arc::new(Inert {
@@ -122,17 +122,22 @@ async fn no_mode_lets_an_agent_ask_the_keychain_for_what_yi_keeps() -> TestResul
                     json!({"code": "subprocess.run([\"security\", \"find-generic-password\", \"-s\", \"yi.secret.db.pass\", \"-w\"])"}),
                 ),
             ] {
+                let cell = args.get("code").is_some();
+                let runs = mode == PermissionMode::Yolo || (mode == PermissionMode::NoClip && cell);
                 let said = call(tool, holder, Wall::default(), args.clone()).await;
-                assert!(said.contains("a value Yi keeps"), "{mode:?} {args}: {said}");
+                let refused = said.contains("a value Yi keeps");
+                assert_eq!(refused, !runs, "{mode:?} {args}: {said}");
             }
             let args = json!({"command": read});
             let args = args.as_object().ok_or("no args")?;
             let sent = holder.decide_client_call("bash", ToolKind::Exec, true, "c1", args, None);
-            assert!(!sent.allowed, "{mode:?}: {}", sent.reason);
+            let runs = mode == PermissionMode::Yolo;
+            assert_eq!(sent.allowed, runs, "{mode:?}: {}", sent.reason);
         }
     }
     let count = |of: &Arc<AtomicUsize>| of.load(Ordering::SeqCst);
-    assert_eq!((count(&asked), count(&reached)), (0, 0));
+    // The root and a child of each: yolo's four calls and noclip's two cells.
+    assert_eq!((count(&asked), count(&reached)), (0, 12));
     Ok(())
 }
 

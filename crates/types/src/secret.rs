@@ -53,7 +53,7 @@ impl fmt::Debug for SecretName {
 }
 
 /// What each card that keeps a secret says of who else can read it.
-pub const KEYCHAIN_ASKS: &str = "Any program you run can read it there through macOS's own keychain tool; Yi refuses an agent's command that asks. macOS may still ask you, as when the keychain is locked.";
+pub const KEYCHAIN_ASKS: &str = "Any program you run can read it there through macOS's own keychain tool, and so can an agent in yolo mode or with a script. macOS may ask you first, as when the keychain is locked.";
 
 /// The host a name's first part sends its value to, and the header it goes in; none is for a command.
 pub fn host_header(name: &str) -> (Option<String>, Option<String>) {

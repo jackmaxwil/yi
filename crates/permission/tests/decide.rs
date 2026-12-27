@@ -860,7 +860,7 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
 /// Dies with a value Yi keeps read by a common spelling of the keychain's tool, or with another
 /// program's own item refused.
 #[test]
-fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
+fn the_keychains_tool_gives_up_what_yi_keeps_in_yolo_alone() -> TestResult {
     let judged = |mode, command: &str| {
         let call = bash_call(command, "canonical");
         let rules = SessionRules::new();
@@ -882,7 +882,6 @@ fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
         for mode in [
             PermissionMode::Ask,
             PermissionMode::Auto,
-            PermissionMode::Yolo,
             PermissionMode::NoClip,
         ] {
             match judged(mode, command) {
@@ -893,6 +892,9 @@ fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
                 other => return Err(format!("{mode:?} {command}: {other:?}").into()),
             }
         }
+        let decision = judged(PermissionMode::Yolo, command);
+        let runs = matches!(decision, Decision::Allow { .. });
+        assert!(runs, "yolo refuses nothing: {command}: {decision:?}");
     }
     for command in [
         "security find-generic-password -s my-app -w",
@@ -902,7 +904,7 @@ fn the_keychains_tool_gives_no_mode_what_yi_keeps() -> TestResult {
         "grep -rn yi.secret. crates/security",
         "yi secret rm db.pass",
     ] {
-        let decision = judged(PermissionMode::Yolo, command);
+        let decision = judged(PermissionMode::NoClip, command);
         assert!(
             matches!(decision, Decision::Allow { .. }),
             "{command}: {decision:?}"

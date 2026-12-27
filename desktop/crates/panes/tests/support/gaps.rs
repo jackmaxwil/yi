@@ -363,7 +363,8 @@ pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
         Ok(())
     };
     say(&mut runtime, "/secret github.token")?;
-    let goes = "Commands to api.github.com get github.token from Yi, and the model never sees it.";
+    let goes =
+        "Commands to api.github.com get github.token from Yi, which does not show it to the model.";
     assert!(says(&runtime, goes));
     assert!(says(&runtime, yd_core::wire::request::KEYCHAIN_ASKS));
     // No press on the field: the keys must already be its own.
