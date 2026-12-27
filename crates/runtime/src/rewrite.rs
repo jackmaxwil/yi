@@ -116,14 +116,23 @@ fn folder_facts(cwd: &Path) -> String {
     format!("folder: {}{git}", cwd.display())
 }
 
+const VERBATIM: &str = "\n\nMy words, verbatim:\n";
+
 /// Invariant: the typed words ride under the rewrite line for line, typos included.
 pub fn with_original(rewrite: &str, draft: &str) -> String {
     let quoted: Vec<String> = draft.lines().map(|line| format!("> {line}")).collect();
-    format!(
-        "{}\n\nMy words, verbatim:\n{}",
-        rewrite.trim(),
-        quoted.join("\n")
-    )
+    format!("{}{VERBATIM}{}", rewrite.trim(), quoted.join("\n"))
+}
+
+/// The words under a rewrite [`with_original`] made; any other message whole.
+pub(crate) fn own_words(message: &str) -> String {
+    let Some((_, own)) = message.rsplit_once(VERBATIM) else {
+        return message.to_owned();
+    };
+    let lines = own
+        .lines()
+        .map(|line| line.strip_prefix("> ").unwrap_or(line));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 pub struct Rewriter {

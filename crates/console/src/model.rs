@@ -278,6 +278,7 @@ pub enum PaneContent {
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
+    Search(Box<crate::search_view::SearchPane>),
 }
 
 pub use crate::editor_model::{Editor, RowsKey};
@@ -417,7 +418,8 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Browser(_) => None,
+            | PaneContent::Browser(_)
+            | PaneContent::Search(_) => None,
         }
     }
 

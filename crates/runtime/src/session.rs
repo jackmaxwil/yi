@@ -556,6 +556,14 @@ impl AgentSession {
         }
     }
 
+    pub fn turn_coupling(&self) -> Option<TurnCoupling> {
+        self.shared
+            .coupling
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
     pub fn set_waits(&self, count: Arc<dyn Fn() -> u64 + Send + Sync>) {
         fill(&self.shared.waits, count);
     }

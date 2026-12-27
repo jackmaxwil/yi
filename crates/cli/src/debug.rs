@@ -192,113 +192,76 @@ fn show_config(args: &Args) -> i32 {
     0
 }
 
-fn route_skills(
-    args: &Args,
-    project: &[yi_runtime::skills::Skill],
-    global: &[yi_runtime::skills::Skill],
-    home: &std::path::Path,
-    named: &[String],
-) -> Option<i32> {
+/// What a session in this directory would put behind `text`, a loaded body cut to its first line.
+fn skill_notes(engine: &yi_runtime::rules::RuleEngine, text: &str) -> Vec<String> {
+    engine.rearm();
+    let notes = engine.observe_user(&yi_types::message::AgentMessage::user_input(
+        yi_types::message::UserContent::Text(text.to_owned()),
+        0,
+    ));
+    let first = |note: &yi_types::message::AgentMessage| match note {
+        yi_types::message::AgentMessage::Custom {
+            content: yi_types::message::UserContent::Text(text),
+            ..
+        } => text.lines().next().map(str::to_owned),
+        _ => None,
+    };
+    notes.iter().filter_map(first).collect()
+}
+
+fn route_skills(args: &Args, cwd: &Path, home: &Path) -> Option<i32> {
     let rest = args.prompt.trim_start_matches("skills").trim_start();
     let query = rest.strip_prefix("--match").map(str::trim);
     let replay = rest.strip_prefix("--replay").map(str::trim);
     if query.is_none() && replay.is_none() {
         return None;
     }
-    let skills: Vec<yi_runtime::skills::Skill> = (project.iter().cloned())
-        .chain(
-            (global.iter())
-                .filter(|skill| yi_runtime::ext::listed(skill, home, named))
-                .cloned(),
-        )
-        .collect();
-    let matcher = yi_runtime::skills::matching::Matcher::new(skills);
+    let rules = yi_runtime::rules::discover_armed(cwd, home).rules;
+    let engine = yi_runtime::rules::RuleEngine::new_with_skills(rules, cwd, home, Vec::new());
     if let Some(query) = query {
-        let proposals = matcher.proposals(query);
-        if args.json {
-            let rows: Vec<serde_json::Value> = proposals
-                .iter()
-                .map(|proposal| {
-                    serde_json::json!({
-                        "name": proposal.skill.name,
-                        "decision": format!("{:?}", proposal.decision).to_lowercase(),
-                        "reason": proposal.reason,
-                        "explicit": proposal.explicit,
-                        "path": proposal.skill.path,
-                    })
-                })
-                .collect();
-            println!("{}", serde_json::json!({"match": query, "proposals": rows}));
-        } else {
-            for proposal in &proposals {
-                println!(
-                    "{:?} {}: {}",
-                    proposal.decision, proposal.skill.name, proposal.reason
-                );
-            }
-            if proposals.is_empty() {
-                println!("silent");
-            }
+        let notes = skill_notes(&engine, query);
+        match (args.json, notes.is_empty()) {
+            (true, _) => println!("{}", json!({"match": query, "notes": notes})),
+            (false, true) => println!("silent"),
+            (false, false) => println!("{}", notes.join("\n")),
         }
         return Some(0);
     }
-
-    if let Some(path) = replay {
-        let raw = match std::fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(error) => {
-                eprintln!("error: {error}");
-                return Some(1);
-            }
+    let raw = match std::fs::read_to_string(replay?) {
+        Ok(raw) => raw,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Some(1);
+        }
+    };
+    let text_of = |line: &str| {
+        let row = serde_json::from_str::<Value>(line).ok();
+        let text = row.and_then(|row| row.get("text").and_then(Value::as_str).map(str::to_owned));
+        text.unwrap_or_else(|| line.to_owned())
+    };
+    let lines = raw.lines().filter(|line| !line.trim().is_empty());
+    let messages: std::collections::BTreeSet<String> = lines.map(text_of).collect();
+    let mut counts = BTreeMap::from([("load", 0_usize), ("silent", 0), ("suggest", 0)]);
+    let mut rows = Vec::new();
+    for text in &messages {
+        let notes = skill_notes(&engine, text);
+        let decision = match notes.first() {
+            None => "silent",
+            Some(note) if note.starts_with("Loaded skill:") => "load",
+            Some(_) => "suggest",
         };
-        let mut messages = std::collections::BTreeMap::new();
-        for line in raw.lines().filter(|line| !line.trim().is_empty()) {
-            let text = serde_json::from_str::<Value>(line)
-                .ok()
-                .and_then(|value| value.get("text").and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| line.to_owned());
-            let normalized = text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase();
-            messages.entry(normalized).or_insert(text);
+        if let Some(count) = counts.get_mut(decision) {
+            *count = count.saturating_add(1);
         }
-        let mut counts = std::collections::BTreeMap::new();
-        let mut loads = Vec::new();
-        for text in messages.values() {
-            let proposals = matcher.proposals(text);
-            let decision = if proposals
-                .iter()
-                .any(|p| p.decision == yi_runtime::skills::matching::Decision::Load)
-            {
-                "load"
-            } else if proposals.is_empty() {
-                "silent"
-            } else {
-                "suggest"
-            };
-            *counts.entry(decision).or_insert(0_usize) += 1;
-            for proposal in proposals
-                .into_iter()
-                .filter(|p| p.decision == yi_runtime::skills::matching::Decision::Load)
-            {
-                loads.push(serde_json::json!({"skill": proposal.skill.name, "reason": proposal.reason, "text": text}));
-            }
+        if !notes.is_empty() {
+            rows.push(json!({"text": text, "notes": notes}));
         }
-        println!(
-            "{}",
-            serde_json::json!({
-                "messages": messages.len(),
-                "decisions": counts,
-                "loads": loads,
-                "bodyDelivery": false,
-            })
-        );
-        return Some(0);
     }
-
-    None
+    println!(
+        "{}",
+        json!({"messages": messages.len(), "decisions": counts, "rows": rows})
+    );
+    Some(0)
 }
 
 fn skills(args: &Args) -> i32 {
@@ -308,10 +271,10 @@ fn skills(args: &Args) -> i32 {
         .as_ref()
         .and_then(|skills| skills.global.clone())
         .unwrap_or_default();
-    let (global, project) = yi_runtime::skills::discover_split(&cwd, home);
-    if let Some(code) = route_skills(args, &project, &global, home, &named) {
+    if let Some(code) = route_skills(args, &cwd, home) {
         return code;
     }
+    let (global, project) = yi_runtime::skills::discover_split(&cwd, home);
 
     let shown =
         |skill: &yi_runtime::skills::Skill| match yi_runtime::ext::listed(skill, home, &named) {
