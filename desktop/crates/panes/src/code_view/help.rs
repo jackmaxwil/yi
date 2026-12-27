@@ -24,7 +24,7 @@ use super::bars::key_of;
 use super::edit::{
     NO_CARET, draft_of, held, id_of, panes, panes_in, put, read, text_of, typed, types_in,
 };
-use super::refs;
+use super::{find, refs};
 
 mod change;
 pub(super) mod scenes;
@@ -616,6 +616,10 @@ pub(super) fn take_row(win: &mut Win, pane: PaneId, (row, word): (usize, &str), 
 
 /// Asks what the open field says.
 pub(super) fn fill(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    // Another chat or file may have come since the field was drawn.
+    if find::leave(win, pane) {
+        return;
+    }
     let words = win
         .edits
         .get(&filled(pane))

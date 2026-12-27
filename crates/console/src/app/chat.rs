@@ -12,10 +12,10 @@ use yi_tui::input::handle_terminal_event;
 use yi_tui::{Command, Reply, TuiOptions, UiEvent};
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, RunEnd};
-use yi_types::message::AgentMessage;
 use yi_types::subagent::{ChildId, ChildStatus, ChildUpdate};
 
 use super::port::{Config, Decoded, PortRequest, RemotePort, Replay, config_of, decode};
+use super::prompt::{prompt_images_params, steer_images_params};
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::keys::Action;
@@ -23,14 +23,6 @@ use crate::layout::PaneId;
 use crate::model::{Chat, PaneContent, SessionId};
 
 const CHILD_ROW_CAP: usize = 32;
-
-/// Invariant: the reducer only asks; the terminal loop plays, so a test makes no sound.
-#[derive(Default)]
-pub struct Chime {
-    pub due: bool,
-    /// Prompts and steers typed here and not yet answered, the only runs that chime.
-    waiting: Vec<(SessionId, String, bool)>,
-}
 
 /// A child first heard of at its end (retired before this console saw it run) gets no row;
 /// a full cache gives up its oldest finished row, never the new one.
@@ -250,10 +242,15 @@ impl App {
                 {
                     self.state.edged.insert(id.clone());
                 }
-                if child.is_none()
-                    && let AgentEvent::AgentEnd { messages, reason } = &*event
-                {
-                    self.chime_for(id, messages, *reason == Some(RunEnd::Aborted));
+                match &*event {
+                    AgentEvent::AgentStart if child.is_none() => self.news.started(id),
+                    AgentEvent::AgentEnd { messages, reason } if child.is_none() => {
+                        let aborted = *reason == Some(RunEnd::Aborted);
+                        let answered = self.chime_for(id, messages, aborted);
+                        let run = (messages.as_slice(), reason.as_ref());
+                        self.news.ended(id, run, answered, self.clock.now());
+                    }
+                    _ => {}
                 }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {
@@ -320,6 +317,9 @@ impl App {
                 }
             }
             Decoded::Child(child) => {
+                let rows = self.state.children.get(id).map_or(&[][..], Vec::as_slice);
+                let before = rows.iter().find(|row| row.id == child.id);
+                self.news.child(id, (before, &child), self.clock.now());
                 let evicted = self.state.children_evicted.entry(id.clone()).or_default();
                 keep_child_row(
                     self.state.children.entry(id.clone()).or_default(),
@@ -908,93 +908,11 @@ impl App {
     }
 }
 
-/// A prompt's params, kept to send again on the next link: its `requestId` makes that safe.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Resend(Value);
-
-impl std::fmt::Debug for Resend {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Resend")
-    }
-}
-
-impl App {
-    fn send_prompt(&mut self, outbound: &Outbound, mut params: Value) {
-        if params.pointer("/_meta/yi/requestId").is_none() {
-            let (pid, now) = (std::process::id(), yi_types::trace::now_us());
-            let id = format!("console-{pid}-{now}-{}", self.next_request);
-            params["_meta"] = json!({"yi": {"requestId": id}});
-            if let (Some(session), Some(text)) = (
-                params["sessionId"].as_str(),
-                params["prompt"][0]["text"].as_str(),
-            ) {
-                self.expect_chime(session, text);
-            }
-        }
-        let kind = RequestKind::Prompt(Resend(params.clone()));
-        self.send_request(outbound, kind, "session/prompt", params);
-    }
-
-    fn expect_chime(&mut self, session: &str, text: &str) {
-        let waiting = (SessionId(session.to_owned()), text.to_owned(), false);
-        self.chime.waiting.push(waiting);
-    }
-
-    /// Invariant: a wait outlives one run that did not carry it, since a steer the ending run
-    /// never read opens the next; an aborted run ends its waits without a chime.
-    fn chime_for(&mut self, ended: &SessionId, messages: &[AgentMessage], aborted: bool) {
-        let mut answered = false;
-        self.chime.waiting.retain_mut(|(session, text, missed)| {
-            if session != ended {
-                return true;
-            }
-            let carried = messages.iter().any(|message| {
-                matches!(message, AgentMessage::User { .. }) && message.plain_text() == *text
-            });
-            answered |= carried;
-            !carried && !std::mem::replace(missed, true)
-        });
-        self.chime.due |= self.state.sound && answered && !aborted;
-    }
-
-    pub(super) fn park_prompts(&mut self) {
-        self.lose_debug();
-        (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
-        self.lose_drafts();
-    }
-
-    /// The prompts a lost link left unanswered, in send order, each under its first request id.
-    pub(super) fn resend_prompts(&mut self, outbound: &Outbound) {
-        let lost =
-            (self.pending).extract_if(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
-        let mut lost: Vec<_> = lost.collect();
-        lost.sort_by_key(|(id, _)| id.0);
-        for (_, pending) in lost {
-            if let RequestKind::Prompt(Resend(params)) = pending.kind {
-                self.send_prompt(outbound, params);
-            }
-        }
-    }
-}
-
-fn prompt_images_params(id: &str, text: &str, images: &[yi_tui::clipboard::ClipImage]) -> Value {
-    let mut blocks = vec![json!({"type": "text", "text": text})];
-    blocks.extend(images.iter().map(image_block));
-    json!({"sessionId": id, "prompt": blocks})
-}
-
-fn steer_images_params(id: &str, text: &str, images: &[yi_tui::clipboard::ClipImage]) -> Value {
-    json!({"sessionId": id, "text": text, "prompt": images.iter().map(image_block).collect::<Vec<_>>()})
-}
-
-fn image_block(image: &yi_tui::clipboard::ClipImage) -> Value {
-    json!({"type": "image", "mimeType": image.mime_type, "data": image.data})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Zone;
+    use yi_types::message::AgentMessage;
     use yi_types::subagent::{ChildActivity, ChildId};
 
     /// Dies with a parent's resume missing its first chunk after a child's replay streamed
@@ -1135,7 +1053,7 @@ mod tests {
                 session: session.clone(),
                 scope: ReviewScope::Session,
                 drawn: None,
-                ui: crate::panes::ReviewUi::default(),
+                ui: Box::default(),
             };
         }
         let diff = app.state.diffs.entry(session.clone()).or_default();

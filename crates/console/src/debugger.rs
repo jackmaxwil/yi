@@ -597,6 +597,8 @@ impl Debugger {
         out.push(Line::default());
         let blank = DebugHeld::default();
         let view = &held.unwrap_or(&blank).view;
+        let typing = self.typing.take();
+        self.typing = typing.and_then(|(field, typed)| Some((field.now(view)?, typed)));
         let rows = lists(view, self.deep, theme);
         let picks = rows.iter().filter_map(|row| row.at.clone()).collect();
         let wrote = output(view, width, theme);
@@ -636,7 +638,13 @@ impl Debugger {
                 false => row,
             }));
         }
-        out.resize(height.saturating_sub(foot.len()), Line::default());
+        let above = height.saturating_sub(foot.len());
+        out.resize(above, Line::default());
+        // The keys stand over whatever does not fit above them, and nothing under them is pressed.
+        let low = area
+            .y
+            .saturating_add(u16::try_from(above).unwrap_or(u16::MAX));
+        self.drawn.retain(|(rect, _)| rect.y < low);
         out.extend(foot);
         let program = short_path(&view.state.program);
         (format!("◉ debugger {program}").trim_end().to_owned(), out)
@@ -720,6 +728,13 @@ pub(crate) fn offer(app: &mut crate::app::App) {
         }
     }
     crate::hit::offer(app, found);
+}
+
+#[cfg(test)]
+impl Debugger {
+    pub(crate) fn pressed(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.drawn.iter().map(|(rect, _)| *rect)
+    }
 }
 
 #[cfg(test)]

@@ -5,9 +5,12 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, Tx};
+use yd_core::address::uri::Address;
 use yd_core::command::table::Target;
 use yd_core::command::tools::debug;
-use yd_core::ids::{CommandId, WindowId};
+use yd_core::grid::{self, step::GridMsg};
+use yd_core::ids::{CommandId, ThreadId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{
@@ -15,15 +18,17 @@ use yd_core::reduce::debug::{
     stand_in,
 };
 use yd_core::reduce::drafts::DraftId;
+use yd_core::reduce::threads::Thread;
 use yd_core::row::{Tone, Value};
 use yd_ui::grid_view::view::alone;
 use yd_ui::menu::command_box;
-use yd_ui::pane::PaneDef;
+use yd_ui::pane::{PaneDef, SCENE_PANE};
+use yd_ui::shown;
 use yd_ui::win::{Hub, Win};
 
 use super::session::{Control, asks};
 use super::{DEF, scenes, why};
-use crate::debugger::{desc, rows, source};
+use crate::debugger::{desc, fields, rows, source};
 use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -561,6 +566,244 @@ fn a_line_typed_with_nothing_running_starts_it_and_a_bad_one_says_why() -> Check
         )
     );
     assert_eq!(launch.env.get("LEFT").map(String::as_str), Some("3"));
+    Ok(())
+}
+
+/// Dies with Start running another program than the one typed: a page that scrolls, a window made
+/// wider and a program another app ran each put the suggestion over a line left without Return.
+#[test]
+fn a_typed_line_stays_until_start_and_a_suggestion_follows_what_ran() -> Check {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let ran = |line: &'static str| {
+        move |state: &mut DebugState| {
+            state.status = DebugStatus::Exited;
+            state.launch = DebugLaunch::typed(line).ok();
+        }
+    };
+    let line = |rt: &Window| Ok::<_, String>(find(rt, &format!("{PANE}.start.input"))?.text);
+    for (name, size) in [
+        ("debugger/not-started", (900.0, 700.0)),
+        ("debugger/not-started-phone", (402.0, 874.0)),
+    ] {
+        let (mut rt, sent) = sized(name, size)?;
+        for program in ["one.py", "two.py --é"] {
+            tell(&mut rt, ran(program));
+            assert_eq!(
+                line(&rt)?.as_deref(),
+                Some(program),
+                "{name}: nobody typed yet"
+            );
+        }
+        tap(&mut rt, &format!("{PANE}.start.input"))?;
+        rt.update(|win, _| win.edits.values_mut().for_each(rune::TextEdit::clear));
+        press(&mut rt, Key::Text("mine.py --é".into()));
+        let [x, y, ..] = find(&rt, &format!("{PANE}.source.state"))?.rect;
+        tap_at(&mut rt, (x + 4.0, y + 4.0));
+        rt.touch(1, Started, x + 40.0, y + 4.0, 0.0);
+        for step in 1..=10_u8 {
+            let far = 8.0 * f32::from(step);
+            rt.touch(1, Moved, x + 40.0, y + 4.0 - far, 0.016 * f64::from(step));
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, Ended, x + 40.0, y - 76.0, 1.0);
+        rt.set_viewport((size.0 + 60.0, size.1 - 90.0), 1.0);
+        settle(&mut rt, 90, 1.0 / 60.0);
+        let typed = Some("mine.py --é");
+        assert_eq!(line(&rt)?.as_deref(), typed, "{name}: it moved");
+        tell(&mut rt, ran("three.py"));
+        assert_eq!(line(&rt)?.as_deref(), typed, "{name}: another ran");
+        let start = format!("{PANE}.source.state.start");
+        rt.update(|_, tx| tx.scroll_into_view(start.clone()));
+        settle(&mut rt, 90, 1.0 / 60.0);
+        tap(&mut rt, &start)?;
+        let asked = asked(&sent);
+        let [DebugAsk::Launch(launch)] = asked.as_slice() else {
+            return Err(format!("{name}: {asked:?}").into());
+        };
+        assert_eq!(launch.program, "mine.py", "{name}");
+    }
+    Ok(())
+}
+
+/// A second chat beside the scenes' own, whose debugger stands as `told` says.
+fn other_chat(hub: &mut Hub, told: DebugState) -> ThreadId {
+    let id = ThreadId::new("другой");
+    let threads = &mut hub.model.wire.threads;
+    threads.insert(id.clone(), Thread::new(id.clone()));
+    let told = AcpDebugChanged {
+        state: Some(Box::new(told)),
+        ..AcpDebugChanged::default()
+    };
+    stand_in::told(&mut hub.model, &id, &told);
+    id
+}
+
+/// Dies with a line typed for one chat offered, and run, in the next chat the window shows, or
+/// lost to its own chat once the person comes back.
+#[test]
+fn each_chat_keeps_its_own_typed_lines() -> Check {
+    let shows = |rt: &mut Window, thread: &ThreadId| {
+        let thread = thread.clone();
+        rt.update(move |win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                shown::pick(&mut hub, WindowId(0), thread);
+            }
+        });
+        settle(rt, 12, 1.0 / 60.0);
+    };
+    let line = |rt: &Window| Ok::<_, String>(find(rt, &format!("{PANE}.start.input"))?.text);
+    for (name, size) in [
+        ("debugger/not-started", (900.0, 700.0)),
+        ("debugger/not-started-phone", (402.0, 874.0)),
+    ] {
+        let (mut rt, sent) = sized(name, size)?;
+        shows(&mut rt, &scenes::thread());
+        let ran = DebugState {
+            launch: DebugLaunch::typed("b.py --é").ok(),
+            ..scenes::stands(DebugStatus::Exited)
+        };
+        let there = other_chat(&mut *rt.state.hub.try_borrow_mut()?, ran);
+        for (field, text) in [("start", "a.py --ü"), ("watch", "né"), ("eval", "ü + 1")] {
+            let input = format!("{PANE}.{field}.input");
+            rt.update(|_, tx| tx.scroll_into_view(input.clone()));
+            settle(&mut rt, 90, 1.0 / 60.0);
+            tap(&mut rt, &input)?;
+            press(&mut rt, Key::Text(text.into()));
+        }
+        fields::with(&rt.state, SCENE_PANE, |typing| typing.watch = Some(3));
+
+        shows(&mut rt, &there);
+        assert_eq!(line(&rt)?.as_deref(), Some("b.py --é"), "{name}: the next");
+        let left = rt.state.edits.values().map(|edit| edit.text.as_str());
+        let left: Vec<_> = left.filter(|text| !text.is_empty()).collect();
+        assert_eq!(left, ["b.py --é"], "{name}");
+        let watch = fields::with(&rt.state, SCENE_PANE, |typing| typing.watch);
+        assert_eq!(watch.flatten(), None, "{name}: another chat's watch");
+        let start = format!("{PANE}.source.state.start");
+        rt.update(|_, tx| tx.scroll_into_view(start.clone()));
+        settle(&mut rt, 90, 1.0 / 60.0);
+        tap(&mut rt, &start)?;
+        let asked = asked(&sent);
+        let [DebugAsk::Launch(launch)] = asked.as_slice() else {
+            return Err(format!("{name}: {asked:?}").into());
+        };
+        assert_eq!(launch.program, "b.py", "{name}");
+
+        shows(&mut rt, &scenes::thread());
+        assert_eq!(line(&rt)?.as_deref(), Some("a.py --ü"), "{name}: back");
+        let watch = fields::with(&rt.state, SCENE_PANE, |typing| typing.watch);
+        assert_eq!(watch.flatten(), Some(3), "{name}");
+        for (field, text) in [(fields::WATCH, "né"), (fields::EVAL, "ü + 1")] {
+            let edit = fields::field(&mut rt.state, SCENE_PANE, field);
+            assert_eq!(edit.text, text, "{name}: {field}");
+        }
+
+        // A command can name the next chat's pane before it was drawn for that chat.
+        let next = there.clone();
+        rt.update(move |win, tx| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                shown::pick(&mut hub, WindowId(0), next);
+            }
+            carried(win, tx, debug::ATTACH, &Target::App);
+        });
+        settle(&mut rt, 12, 1.0 / 60.0);
+        assert_eq!(line(&rt)?.as_deref(), Some("attach "), "{name}: asked for");
+        shows(&mut rt, &scenes::thread());
+        assert_eq!(line(&rt)?.as_deref(), Some("a.py --ü"), "{name}: kept");
+    }
+    Ok(())
+}
+
+/// Dies with the file of another chat's code pane offered as this chat's program.
+#[test]
+fn a_file_another_chat_reads_is_not_offered_to_run() -> Check {
+    let (rt, _) = scene("debugger/not-started")?;
+    let mut hub = rt.state.hub.try_borrow_mut()?;
+    let window = WindowId(0);
+    let there = other_chat(&mut hub, scenes::stands(DebugStatus::Idle));
+    let offered = |hub: &mut Hub, thread: &ThreadId, file: Option<&str>| {
+        shown::pick(hub, window, thread.clone());
+        let mut asks = vec![
+            GridMsg::Have {
+                window,
+                kinds: vec![PaneKind::Chat, PaneKind::Code, PaneKind::Debugger],
+                thread: Some(thread.clone()),
+            },
+            GridMsg::Open {
+                window,
+                kind: PaneKind::Debugger,
+            },
+        ];
+        if let Some(file) = file {
+            asks.push(GridMsg::About {
+                window,
+                kind: PaneKind::Code,
+                thing: Address::new(Kind::File, file)?,
+            });
+        }
+        for change in asks {
+            grid::step::step(&mut hub.model.grid, change);
+        }
+        let mut panes = hub.model.grid.panes.iter();
+        let pane = panes.find(|pane| pane.kind == PaneKind::Debugger);
+        let pane = pane.ok_or("no debugger")?.id;
+        Ok::<_, Box<dyn Error>>(fields::suggested(hub, pane))
+    };
+    let chat = GridMsg::Show {
+        window,
+        saved: "chat",
+    };
+    grid::step::step(&mut hub.model.grid, chat);
+    let own = offered(&mut hub, &there, Some("a.py"))?;
+    assert_eq!(own.as_deref(), Some("a.py"));
+    assert_eq!(offered(&mut hub, &scenes::thread(), None)?, None);
+    Ok(())
+}
+
+/// Dies with Return bringing back a breakpoint someone removed while its condition was typed, or
+/// with a condition another app set in the meantime taken off, or no way out of the field.
+#[test]
+fn a_breakpoints_field_goes_with_it_and_escape_leaves_it() -> Check {
+    let (mut rt, sent) = sized("debugger/mockup", (900.0, 1_400.0))?;
+    let bp = "breakpoints.row.bp:src/middleware/rate_limit.rs:14";
+    let print = "breakpoints.detail.bp:src/middleware/rate_limit.rs:14.debugger.print";
+    let (print, input) = (format!("{PANE}.{print}"), format!("{PANE}.mark.input"));
+    tap(&mut rt, &format!("{PANE}.{bp}"))?;
+    tap(&mut rt, &print)?;
+    find(&rt, &input)?;
+    press(&mut rt, Key::Text("né".into()));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt, 12, 1.0 / 60.0);
+    assert!(find(&rt, &input).is_err(), "Escape left the field open");
+
+    tap(&mut rt, &print)?;
+    tell(&mut rt, |state| {
+        let held = state.breakpoints.iter_mut().find(|held| held.line == 14);
+        if let Some(held) = held {
+            held.condition = Some("now > 3".to_owned());
+        }
+    });
+    press(&mut rt, Key::Text("né".into()));
+    press(&mut rt, Key::Enter);
+    let asks = asked(&sent);
+    let [DebugAsk::Break(now)] = asks.as_slice() else {
+        return Err(format!("{asks:?}").into());
+    };
+    assert_eq!(now.condition.as_deref(), Some("now > 3"));
+    assert_eq!(now.log.as_deref(), Some("né"));
+
+    settle(&mut rt, 12, 1.0 / 60.0);
+    tap(&mut rt, &print)?;
+    tell(&mut rt, |state| {
+        state.rev += 1;
+        state.breakpoints.retain(|held| held.line != 14);
+    });
+    press(&mut rt, Key::Enter);
+    assert_eq!(asked(&sent).len(), 1, "the removed breakpoint came back");
+    assert!(
+        find(&rt, &input).is_err(),
+        "the field outlived its breakpoint"
+    );
     Ok(())
 }
 

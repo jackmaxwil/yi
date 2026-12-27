@@ -16,6 +16,16 @@ pub const TODO_STATE: &str = "todo_state";
 pub const CHILD_STATE: &str = "child_state";
 pub const CHILD_RUNNING: &str = "child_state(running)";
 pub const CHILD_FINISHED: &str = "child_state(finished)";
+/// Why a child's run ended badly, as far as it decides the call that carries on from it.
+pub const CHILD_ENDED: &str = "child_ended";
+pub const CHILD_OPEN: &str = "child_ended(open)";
+pub const CHILD_STEER: &str = "child_ended(steer)";
+pub const CHILD_UNROUTED: &str = "child_ended(unrouted)";
+pub const CHILD_REFUSED: &str = "child_ended(refused)";
+pub const CHILD_CUT: &str = "child_ended(cut)";
+pub const CHILD_KERNEL: &str = "child_ended(kernel)";
+pub const CHILD_CLOSED: &str = "child_ended(closed)";
+pub const CHILD_SPENT: &str = "child_ended(spent)";
 pub const COROUTINE_UNAWAITED: &str = "coroutine_unawaited";
 pub const METHOD_AWAITED: &str = "method_awaited";
 pub const LISTING_NAME_MISSED: &str = "listing_name_missed";
@@ -37,6 +47,10 @@ pub const PREDICATES: &[(&str, &str)] = &[
     (
         CHILD_STATE,
         "queued running finished failed needs_you stuck repossession_pending",
+    ),
+    (
+        CHILD_ENDED,
+        "open steer unrouted refused cut kernel closed spent",
     ),
     ("blocked_on", "user child external"),
     ("done_refused", ""),

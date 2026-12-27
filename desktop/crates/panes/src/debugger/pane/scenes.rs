@@ -140,7 +140,10 @@ fn cut(hub: &mut Hub) {
 /// A server that predates the debugger answers the pane's first ask.
 fn older(hub: &mut Hub) {
     drop(opened(hub, ""));
-    let look = step(&mut hub.model, Msg::Debug(thread(), DebugAsk::Look));
+    let look = step(
+        &mut hub.model,
+        Msg::Debug(thread(), Box::new(DebugAsk::Look)),
+    );
     stand_in::answer(&mut hub.model, &look, Err(-32601));
 }
 

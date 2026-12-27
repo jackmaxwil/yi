@@ -106,7 +106,7 @@ fn typed(pane: &PaneCx<'_>, name: &'static str, label: &str, hint: &str) -> El {
 }
 
 /// What is typed in the foot of the list `name`.
-fn field(pane: &PaneCx<'_>, name: &str) -> Option<El> {
+fn field(pane: &PaneCx<'_>, view: &DebugView, name: &str) -> Option<El> {
     let typing = pane.state::<Typing>();
     match name {
         WATCH_PART if typing.is_some_and(|typing| typing.watch.is_some()) => {
@@ -114,7 +114,7 @@ fn field(pane: &PaneCx<'_>, name: &str) -> Option<El> {
         }
         WATCH_PART => Some(typed(pane, WATCH, "Add a watch", "Watch an expression")),
         BREAKPOINTS_PART => {
-            let (on, label, hint) = match typing?.mark.as_ref()? {
+            let (on, label, hint) = match typing?.mark.clone()?.now(view)? {
                 DebugField::Print(on) => (
                     on,
                     "What to print",
@@ -248,7 +248,7 @@ fn section(
         true => Vec::new(),
         false => cuts(view, at.name),
     };
-    let field = field(pane, at.name);
+    let field = field(pane, view, at.name);
     // The words of a cut take two lines at this width.
     let under = usize::from(none.is_some() || field.is_some());
     let lines = cuts.len().saturating_mul(2).saturating_add(under);

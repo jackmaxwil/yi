@@ -61,11 +61,9 @@ impl App {
     /// The session whose folder the focused pane is about.
     fn tested_session(&self) -> Option<SessionId> {
         let here = match &self.state.focused_pane()?.content {
-            PaneContent::SessionDiff { session, .. } | PaneContent::Child { session, .. } => {
-                Some(session.clone())
-            }
+            PaneContent::Child { session, .. } => Some(session.clone()),
             PaneContent::Editor(tabs) => tabs.draft.session.clone(),
-            _ => self.state.focused_session(),
+            _ => self.chat_of(self.state.focused_pane_id()?),
         };
         let beside = || {
             let panes = self.state.tab()?.layout.pane_ids();

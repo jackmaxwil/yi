@@ -9,7 +9,7 @@ use yi_types::acp_method::{
     AcpSettingsResult, AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult,
     AcpWorkerReplaceResult,
 };
-use yi_types::debug::{AcpDebugChanged, DebugParams};
+use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugParams};
 use yi_types::draft::{DraftParams, DraftResult};
 use yi_types::edits::{EditsParams, EditsResult};
 use yi_types::history::{HistoryParams, HistoryResult, HistoryRow};
@@ -138,6 +138,9 @@ fn a_recorded_debug_request_is_what_its_params_type_writes() -> Result<(), Box<d
             continue;
         };
         let typed: DebugParams = serde_json::from_value(params.clone())?;
+        if let DebugAsk::Break(mark) = &typed.ask {
+            assert!(mark.extra.is_empty(), "kept on disk: {:?}", mark.extra);
+        }
         assert_eq!(&serde_json::to_value(typed)?, params);
         asked.insert(params["do"].as_str().unwrap_or_default().to_owned());
     }

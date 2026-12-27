@@ -53,6 +53,7 @@ pub struct App {
     pub pointer: Option<(u16, u16)>,
     pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
+    born: Instant,
     next_list_poll: Instant,
     pub dirty: bool,
     /// Incident: a W1→W2→W1 flip inside one frame left ratatui's size unchanged, so it drew
@@ -75,9 +76,10 @@ pub struct App {
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
+    news: notices::News,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
-    pub chime: chat::Chime,
+    pub chime: prompt::Chime,
     pub hits: Option<crate::render::Hits>,
     /// The live drag over the frame, and the text the last draw read under it.
     pub selection: Option<crate::select::Drag>,
@@ -114,6 +116,7 @@ pub struct App {
     launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
+    places: elsewhere::Places,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -132,6 +135,7 @@ impl App {
             pointer: None,
             pending: HashMap::new(),
             next_request: 0,
+            born: Instant::now(),
             next_list_poll: Instant::now() + LIST_POLL,
             dirty: true,
             pending_clear: false,
@@ -149,9 +153,10 @@ impl App {
             pending_close: None,
             animate: false,
             notes: NoteQueue::default(),
+            news: notices::News::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
-            chime: chat::Chime::default(),
+            chime: prompt::Chime::default(),
             selection: None,
             selected: String::new(),
             flash: None,
@@ -175,6 +180,7 @@ impl App {
             launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
+            places: elsewhere::Places::default(),
         }
     }
 
@@ -267,13 +273,14 @@ impl App {
             self.dirty = true;
         }
         self.close_idle_notebooks(now);
-        self.tick_notes(now);
+        self.tick_notes(shown);
+        self.tick_places(outbound);
+        self.tick_records(outbound, now);
         self.pump_drafts(outbound, now);
         self.pump_code(outbound, now);
         self.pump_searches(outbound, now);
         self.pump_tests(outbound, now);
-        let wall = Duration::from_micros(yi_types::trace::now_us());
-        self.pump_debug(outbound, wall);
+        self.pump_debug(outbound, now.saturating_duration_since(self.born));
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -295,6 +302,30 @@ impl App {
         }
         self.send_request(outbound, RequestKind::Shutdown, "_yi/shutdown", json!({}));
         self.shutdown_at = Some(Instant::now());
+    }
+
+    fn tick_animations(&mut self, now: Instant) {
+        self.dirty |= self.state.tick_names(now);
+        let mut index = 0;
+        while index < self.animations.len() {
+            let Some(anim) = self.animations.get(index) else {
+                break;
+            };
+            let t =
+                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
+            let inverse = 1.0 - t.clamp(0.0, 1.0);
+            let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
+            let (tab, path) = (anim.tab, anim.path.clone());
+            if let Some(tab) = self.state.tabs.get_mut(tab) {
+                tab.layout.set_ratio_at(&path, ratio);
+            }
+            self.dirty = true;
+            if t >= 1.0 {
+                self.animations.remove(index);
+            } else {
+                index = index.saturating_add(1);
+            }
+        }
     }
 
     pub fn reduce_client(&mut self, outbound: &Outbound, event: ClientEvent) {
@@ -377,7 +408,7 @@ impl App {
                         self.state
                             .set_session_status(&session, SessionStatus::Blocked);
                         self.notes
-                            .arm(&session, SessionStatus::Blocked, Instant::now());
+                            .arm(&session, SessionStatus::Blocked, self.clock.now());
                         self.offer_ask(request_id, params);
                     }
                     _ => {
@@ -439,6 +470,8 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Recap(..)
             | RequestKind::Watch(_)
+            | RequestKind::Folders(_)
+            | RequestKind::Log(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
             | RequestKind::Tests(..)
@@ -557,7 +590,7 @@ impl App {
             }
             match status {
                 SessionStatus::Blocked => {
-                    self.notes.arm(&id, status, Instant::now());
+                    self.notes.arm(&id, status, self.clock.now());
                 }
                 _ => self.notes.disarm(&id),
             }
@@ -618,22 +651,6 @@ impl App {
         if !bound {
             self.new_session(outbound, (0, 0));
         }
-    }
-
-    pub(crate) fn new_session_into(&mut self, outbound: &Outbound, pane_id: PaneId, root: String) {
-        if !self.connected() {
-            self.note("not connected");
-            return;
-        }
-        self.state.focus_panes();
-        yi_types::trace::opened();
-        let params = self.new_session_params(&root);
-        self.send_request(
-            outbound,
-            RequestKind::NewSession(pane_id, root),
-            "session/new",
-            params,
-        );
     }
 
     pub(super) fn apply_action(&mut self, outbound: &Outbound, action: Action) {
@@ -714,6 +731,10 @@ impl App {
             Action::Timeline => self.toggle_timeline(),
             Action::WhoWrote => self.ask_who_wrote(outbound),
             Action::Code(ask) => self.code_ask(ask, Instant::now()),
+            Action::NewElsewhere => self.open_navigator(elsewhere::IN),
+            Action::Records => self.toggle_records(outbound),
+            Action::AttachChat => self.open_navigator(attach::ATTACH),
+            Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -773,6 +794,8 @@ impl App {
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
         match event {
+            CtEvent::FocusGained => self.news.away = false,
+            CtEvent::FocusLost => self.news.away = true,
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
                 yi_types::trace::key();
@@ -787,7 +810,6 @@ impl App {
             CtEvent::Resize(cols, rows) => self.resized(cols, rows),
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
             CtEvent::Paste(text) => self.paste(text),
-            _ => {}
         }
     }
 
@@ -888,6 +910,7 @@ impl App {
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
             Zone::Panes if self.on_search() => self.found_key(outbound, key),
             Zone::Panes if self.on_tests() => self.tests_key(key),
+            Zone::Panes if self.on_records() => self.records_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -909,16 +932,18 @@ impl App {
 }
 
 mod asks;
+mod attach;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
-mod clock;
 mod code;
+pub(crate) mod comment;
 mod commit;
 mod debug;
 mod diffs;
 pub(crate) mod draft;
 mod editor;
+mod elsewhere;
 mod files;
 mod handoff;
 mod hello;
@@ -927,11 +952,14 @@ mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod notices;
 mod past;
 pub mod port;
+mod prompt;
 mod recap;
+mod records;
 mod remote;
-mod review;
+pub(crate) mod review;
 mod rewrite;
 mod rows;
 mod search;

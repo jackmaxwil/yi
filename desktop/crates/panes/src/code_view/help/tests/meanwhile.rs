@@ -6,18 +6,21 @@ use yd_core::address::uri::Address;
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::feed::{FILES, FeedEvent};
-use yd_core::ids::Millis;
+use yd_core::ids::{Millis, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
+use yd_core::reduce::threads::Thread;
 use yd_core::row::Row;
 use yd_core::wire::event::WireEvent;
 use yd_ui::grid_view::view::open_here;
 use yd_ui::pane::SCENE_PANE;
+use yd_ui::shown;
 use yd_ui::theme::scale::{phone, wide, zoom};
 use yd_ui::win::Hub;
 
 use super::super::super::edit::tests::Desk;
-use super::super::super::edit::{CARET, carry, undo};
+use super::super::super::edit::{CARET, FIND, carry, undo};
+use super::super::super::find::{query_of, swap_of};
 use super::{Check, FILE, LINE, WORD, cols, press, span, warned};
 
 /// A desk on `text`, whose server has nothing against it.
@@ -46,6 +49,19 @@ impl Desk {
         text.clone_into(&mut self.host.text);
         let disk = self.host.disk.clone();
         self.yi_writes(&disk)
+    }
+
+    /// The window shows another chat, of the folder `cwd`.
+    fn next_chat(&mut self, cwd: &str) -> Check {
+        let id = ThreadId::new("другой");
+        let hub = self.rt.state.hub.clone();
+        let mut hub = hub.try_borrow_mut()?;
+        let mut thread = Thread::new(id.clone());
+        cwd.clone_into(&mut thread.cwd);
+        hub.model.wire.threads.insert(id.clone(), thread);
+        shown::pick(&mut hub, WindowId(0), id);
+        drop(hub);
+        self.pass(700)
     }
 
     fn opens(&mut self, path: &'static str) -> Check {
@@ -406,5 +422,59 @@ fn what_changes_a_covered_file_is_refused_in_words() -> Check {
     assert!(desk.rect("code-0.settle").is_none());
     assert!(!desk.says("Settle that first, then ask again."));
     assert!(!desk.says("Settle this file first, then ask again."));
+    Ok(())
+}
+
+/// Dies with a new name typed for a word of one file asked for in another, at the same byte.
+#[test]
+fn a_new_name_is_for_the_file_it_was_typed_over() -> Check {
+    for chat in [true, false] {
+        let mut desk = on(TWO, "[]")?;
+        let [x, y, _, h] = desk.rect("code-0.row.L3").ok_or("no line")?;
+        let wide = rune::text::advance("m", yd_ui::theme::look::CODE_LINE);
+        desk.press_at(x + wide * 9.2, y + h / 2.0)?;
+        desk.runs(lsp::RENAME)?;
+        desk.typed("total");
+        assert!(desk.rect("code-0.help.field").is_some());
+        match chat {
+            true => desk.next_chat("/work/atlas-api")?,
+            false => desk.opens("src/routes/upload.rs")?,
+        }
+        let open = desk.rect("code-0.help.field").is_some();
+        assert!(!open, "the other's, by chat: {chat}");
+        press(&mut desk.rt, Key::Enter, false);
+        desk.pass(100)?;
+        assert_eq!(desk.asked("rename"), 0, "{:?}", desk.host.code_asks);
+    }
+    Ok(())
+}
+
+/// Dies with words to find, or to put in their place, typed in one chat and still there in the
+/// next one the window shows.
+#[test]
+fn a_find_ends_with_the_chat_it_was_typed_in() -> Check {
+    let mut desk = on(TWO, "[]")?;
+    desk.rt
+        .update(|win, tx| _ = carry(win, tx, FIND, &Target::App));
+    desk.pass(200)?;
+    desk.typed("let");
+    desk.tap("code-0.find.swap")?;
+    let put = rune::TextEdit::new("был");
+    desk.rt.state.edits.insert(swap_of(SCENE_PANE), put);
+    desk.pass(50)?;
+    assert!(desk.says("1 of 2"));
+    for path in ["src/routes/upload.rs", FILE] {
+        desk.opens(path)?;
+        let find = desk.rt.state.edits.get(&query_of(SCENE_PANE));
+        assert!(find.is_some_and(|find| find.text == "let"), "{path}");
+    }
+    desk.next_chat("/work/atlas-api")?;
+    assert!(desk.rect("code-0.find").is_none(), "the other chat's");
+    desk.rt
+        .update(|win, tx| _ = carry(win, tx, FIND, &Target::App));
+    desk.pass(200)?;
+    assert!(!desk.says("1 of 2"), "its words");
+    let put = desk.rt.state.edits.get(&swap_of(SCENE_PANE));
+    assert!(put.is_none_or(|put| put.text.is_empty()), "what replaces");
     Ok(())
 }

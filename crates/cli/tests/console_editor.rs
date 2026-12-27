@@ -179,6 +179,7 @@ impl Desk {
                     };
                     json!({"sessions": [row("s-1"), row("s-2")]})
                 }
+                "session/new" => json!({"sessionId": "s-3"}),
                 _ => json!({}),
             };
             self.reply(&frame, json!({"result": result}));
@@ -900,6 +901,29 @@ fn a_refused_file_is_asked_of_the_next_session_in_its_folder() -> TestResult {
     desk.rest()?;
     let kept = answer(&desk.dir.join("home"), &desk.root(), FILE, DraftAsk::Open)?;
     assert_eq!(kept.text, Some(format!("xy{TEXT}")));
+    Ok(())
+}
+
+/// Dies with typed text lost to the lists, the folder list or the chat list opened over a file, or
+/// to the chat started in the file's place.
+#[test]
+fn the_lists_and_a_chat_started_elsewhere_lose_no_typed_text() -> TestResult {
+    let mut desk = Desk::open(TEXT)?;
+    desk.held = true;
+    desk.play("type é1\nkey alt-shift-f\ntype 2\nkey alt-shift-n\nkey esc\ntype 3")?;
+    desk.play("key alt-shift-a\nkey esc\ntype 4")?;
+    let typed = format!("é1234{TEXT}");
+    assert_eq!(desk.text()?, typed);
+    desk.play("key alt-/\ntype in repo\nkey enter")?;
+    desk.pump()?;
+    assert!(desk.editor().is_err(), "the chat is in the file's place");
+    desk.held = false;
+    desk.rest()?;
+    let kept = answer(&desk.dir.join("home"), &desk.root(), FILE, DraftAsk::Open)?;
+    assert_eq!(kept.text.as_deref(), Some(typed.as_str()));
+    desk.show(FILE)?;
+    desk.rest()?;
+    assert_eq!(desk.text()?, typed);
     Ok(())
 }
 

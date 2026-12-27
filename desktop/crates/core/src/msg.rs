@@ -42,7 +42,7 @@ pub enum Msg {
     /// What a person does to a session's tests.
     Tests(ThreadId, TestsAct),
     /// Something asked of a thread's debugger.
-    Debug(ThreadId, DebugAsk),
+    Debug(ThreadId, Box<DebugAsk>),
     /// What a person does to a file's timeline.
     Past(DraftId, PastAct),
     /// A file's language help: what to complete, look up, or change.
@@ -121,8 +121,8 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Debug(thread, ask) => {
             let mut out = Vec::new();
-            model.acted |= ask != DebugAsk::Look;
-            model.wire.debug(&thread, ask, &mut out);
+            model.acted |= *ask != DebugAsk::Look;
+            model.wire.debug(&thread, *ask, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Past(file, act) => {

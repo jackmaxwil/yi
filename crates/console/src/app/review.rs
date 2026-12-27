@@ -65,6 +65,7 @@ impl App {
                 ui.jump = Some(index);
                 self.diff_mut(&session).selected = index;
             }
+            ReviewPick::Line(file, line) => return self.comment_press(pane, file, line),
         }
         self.dirty = true;
     }
@@ -76,7 +77,8 @@ impl App {
         if key.code != KeyCode::Char('B') {
             self.diff_mut(&session).bring.armed = false;
         }
-        if self.commit_key(key) {
+        let armed = self.diff_mut(&session).land_armed.take();
+        if self.commit_key(key) || self.comment_key(&session, key) {
             return;
         }
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
@@ -100,7 +102,6 @@ impl App {
         }
         let scope = *scope;
         let diff = self.diff_mut(&session);
-        let armed = diff.land_armed.take();
         // Invariant: the list the selection indexes can shrink under it (a scope switch, a
         // refresh), so every use clamps, as the view that draws the `▸` does.
         let files = crate::render::review_files(diff, scope);

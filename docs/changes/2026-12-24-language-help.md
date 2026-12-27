@@ -6,24 +6,22 @@ shares: #3268 both add a module or a setting to the same test lists and a row to
 shares: #3267 both add a module or a setting to the same test lists and a row to the design
 shares: #3266 both add a module or a setting to the same test lists and a row to the design
 shares: #3265 both add a module or a setting to the same test lists and a row to the design
-shares: #3263 it draws the task list as a table, and this adds the scenes of language help; they meet in the lists of modules and scenes
-shares: #3262 it counts how a skill's phrases are followed, and this shows a skill for the language tool only where the tool is on
-shares: #3261 it gives every skill the phrases people type, and this shows a skill for the language tool only where the tool is on
 shares: #3247 it gives the console the Mac's chat tools, and this gives its editor language help; they meet where a key, a press or a row is passed on
 shares: #3219 both add settings to the one list of them and to its reference page
 shares: #3218 it changes how a finished answer is kept, and this gives a session its language tool; they meet in what a session is made of
 shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
 shares: #2823 both add a command to the one list of them, with its completions and reference page
-growth: +5785 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +5809 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate acp +172
 raise: crate lsp +132
 raise: crate cli +4
-raise: crate console +1982
+raise: crate console +2006
 raise: crate runtime +1747
 raise: crate tools +21
 raise: crate types +1796
-raise: comments +351
-raise: tests +4201
+raise: comments +353
+raise: tests +4202
+cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there

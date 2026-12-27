@@ -30,6 +30,7 @@ pub fn wire(
     tools.push(Arc::new(tool::SpecTool::new(store)));
 }
 pub mod refute;
+mod rows;
 pub mod run;
 pub mod tap;
 pub mod tool;

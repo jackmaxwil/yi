@@ -45,7 +45,7 @@ impl Desk {
                 session: session.clone(),
                 scope: ReviewScope::default(),
                 drawn: None,
-                ui: crate::panes::ReviewUi::default(),
+                ui: Box::default(),
             };
         }
         Self {
@@ -667,5 +667,46 @@ fn nothing_ticked_is_said_with_no_sum() -> Result<(), Box<dyn Error>> {
     desk.press("↓ ↓ ");
     let rows = desk.rows();
     assert!(desk.has("0 of 2 pieces · 0 files"), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies when the uncommitted view gives its keys or a paste to a comment it does not draw, or a
+/// comment asked for from the palette there opens on a line nobody can see.
+#[test]
+fn a_comment_is_typed_only_where_its_line_is_drawn() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    let session = desk.session.clone();
+    let file = || crate::model::FileDiff {
+        patch: "--- a/ü.rs\n+++ b/ü.rs\n@@ -0,0 +1,1 @@\n+let ü = 1;\n".to_owned(),
+        added: 1,
+        removed: 0,
+        tracked: true,
+        serving: None,
+        turn: 0,
+    };
+    let mut early = Desk::new();
+    for desk in [&mut desk, &mut early] {
+        let diff = desk.app.diff_mut(&session);
+        diff.insert("ü.rs".to_owned(), file());
+    }
+    desk.press("⏎");
+    assert!(desk.app.diff_mut(&session).comments.at.is_none());
+    desk.press("e");
+    desk.app.paste("Ändert\ndas".to_owned());
+    let kept = desk.app.diff_mut(&session).commit.message.text();
+    assert_eq!(kept, "Ändert\ndas");
+    desk.press("⎋");
+    let (outbound, _) = Outbound::capture();
+    desk.app.comment_on_review(&outbound);
+    let on = desk.app.diff_mut(&session).comments.at.clone();
+    let on = on.ok_or("no line was picked")?;
+    assert_eq!((on.path.as_str(), on.line), ("ü.rs", 1));
+    let rows = desk.rows();
+    assert!(said(&rows, "↵ comment on it"), "{rows:#?}");
+    // The work that turns up later does not take the view from under the comment.
+    early.press("⏎⏎why ü?");
+    early.answer(Ask::Changes, &recorded("changes")?);
+    let rows = early.rows();
+    assert!(said(&rows, "why ü?"), "{rows:#?}");
     Ok(())
 }

@@ -163,7 +163,7 @@ pub fn toggle(win: &mut Win, pane: PaneId, path: &str, line: LineNo) {
     let path = on.map_or(path, |on| &on.path);
     let ask = toggled(on, path, line);
     drop(hub);
-    dispatch(win, Msg::Debug(thread, ask));
+    dispatch(win, Msg::Debug(thread, Box::new(ask)));
 }
 
 /// The source area: the file on the code surface, or the plain words of why there is none.

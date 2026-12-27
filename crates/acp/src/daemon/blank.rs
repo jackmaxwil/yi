@@ -10,6 +10,8 @@ use yi_runtime::schedule::{jobs_path, schedules_root};
 use yi_runtime::session_store::session_directory_name;
 use yi_types::acp_method::AcpDaemonSessionList;
 use yi_types::checkpoint::{FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
+use yi_types::debug::DEBUG_METHOD;
+use yi_types::testing::TESTS_METHOD;
 
 use super::{SessionEntry, Supervisor};
 
@@ -49,12 +51,17 @@ impl Supervisor {
         list
     }
 
-    /// Invariant: a shell or a cell writes no session line, so asking for one keeps the session
-    /// listed until the daemon restarts.
+    /// Invariant: a shell, a cell, a test run or a debugged program writes no session line, so asking
+    /// for one keeps the session listed until the daemon restarts.
     pub(super) fn keep_worked(&mut self, method: &str, frame: &Value) {
-        if matches!(method, "_yi/pty_open" | "_yi/kernel_execute" | "_yi/host")
-            && let Some(id) = frame.pointer("/params/sessionId").and_then(Value::as_str)
-        {
+        let ask = frame.pointer("/params/do").and_then(Value::as_str);
+        let works = match method {
+            "_yi/pty_open" | "_yi/kernel_execute" | "_yi/host" => true,
+            DEBUG_METHOD => matches!(ask, Some("launch" | "attach")),
+            TESTS_METHOD => matches!(ask, Some("run" | "debug")),
+            _ => false,
+        };
+        if works && let Some(id) = frame.pointer("/params/sessionId").and_then(Value::as_str) {
             self.blank.rows.insert(id.to_owned(), Log::Kept);
         }
     }
@@ -191,7 +198,7 @@ mod tests {
     };
     use yi_types::message::{AgentMessage, UserContent};
 
-    use super::{BLANK_BYTES_MAX, FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
+    use super::{BLANK_BYTES_MAX, FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE, TESTS_METHOD};
     use crate::daemon::tests::supervisor_with_rows;
     use crate::daemon::{SessionEntry, Supervisor};
 
@@ -315,6 +322,20 @@ mod tests {
                 };
                 supervisor.keep_worked(method, &json!({"params": {"sessionId": id}}));
             }
+            "launch" | "attach" => {
+                for ask in ["look", "break", case] {
+                    assert_eq!(listed(supervisor), 0, "{ask}: nothing runs yet");
+                    let params = json!({"sessionId": id, "do": ask, "pid": 7, "program": "é"});
+                    supervisor.keep_worked("_yi/debug", &json!({"params": params}));
+                }
+            }
+            "tests-run" | "tests-debug" => {
+                for ask in ["open", case.trim_start_matches("tests-")] {
+                    assert_eq!(listed(supervisor), 0, "{ask}: nothing runs yet");
+                    let params = json!({"sessionId": id, "do": ask, "what": "all"});
+                    supervisor.keep_worked(TESTS_METHOD, &json!({"params": params}));
+                }
+            }
             "another-job-labelled-mail" => {
                 let other = json!({"jobs": [born("someone-else")]}).to_string();
                 write_jobs(supervisor, id, &other)?;
@@ -360,6 +381,10 @@ mod tests {
             "shell",
             "cell",
             "host-call",
+            "launch",
+            "attach",
+            "tests-run",
+            "tests-debug",
             "another-job-labelled-mail",
             "linked-jobs",
             "linked-log",

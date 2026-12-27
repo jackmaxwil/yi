@@ -104,6 +104,8 @@ type Changed = ((u64, Option<String>), Rc<Vec<Range<usize>>>);
 #[derive(Default)]
 pub struct Editor {
     on: Option<On>,
+    /// The file whose fields are open in the pane.
+    pub(super) of: Option<DraftId>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
     /// What this pane shows of the file's clashes.
@@ -507,7 +509,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
-        with(win, pane, |_| ());
+        changed |= find::leave(win, pane);
         let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
         if open.is_ok_and(|over| over.is_none()) {
             let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
