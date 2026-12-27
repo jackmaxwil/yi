@@ -323,6 +323,7 @@ mod tests {
             ("run just check", "run a security check"),
             ("why not working", "why this works"),
             ("change theme", "rename these files and change them"),
+            ("why not working", "why note working"),
             ("create a plan", "create a plane ticket"),
         ] {
             assert!(!said(phrase, message), "`{phrase}` fired on: {message}");
