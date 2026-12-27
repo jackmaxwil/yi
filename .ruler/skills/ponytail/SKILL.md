@@ -15,6 +15,17 @@ description: >
   summaries, recipes).
 argument-hint: "[lite|full|ultra]"
 license: MIT
+match_phrases: |
+  ask: ponytail | yagni | be lazy about code | lazy mode | simplest solution
+  ask: simplest fix | minimal solution | minimal change | smallest diff
+  ask: write less code | shortest path to done | overengineered
+  ask: over engineered | too much boilerplate | unnecessary dependency
+  ask: remove the bloat | keep it simple | stop ponytail
+near_miss: |
+  Make the image loader lazy so the page opens faster.
+  Find the quickest route between two nodes in this graph.
+  Which dependencies does this crate use?
+  Add a minimal theme to the settings list.
 ---
 
 # Ponytail

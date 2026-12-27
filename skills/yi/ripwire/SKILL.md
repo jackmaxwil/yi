@@ -3,6 +3,17 @@ name: ripwire
 description: Which ripwire skill fits this moment, each read on demand
 requires: ripwire
 covers: plugin:ripwire
+match_phrases: |
+  ask: ripwire | ripwire check | ripwire skill | use ripwire | code map
+  ask: map the codebase | map the subsystem | callers and callees
+  ask: blast radius | what breaks if change | impact of changing function
+  ask: trace the call path | find dead code | hotspots in code
+  ask: find existing helper | does helper already exist | orient in the repo
+near_miss: |
+  Trip the wire on the alarm.
+  Draw a map of the office.
+  Who called me yesterday?
+  Show the path to the screenshots.
 ---
 
 # Ripwire's skills

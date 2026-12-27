@@ -8,6 +8,17 @@ description: >
   to find a known symbol (grep), to read a file (read), or a second time in the
   same repository: a second packet rarely adds what grep or read cannot.
 covers: tool:get_context
+match_phrases: |
+  ask: get context | use get_context | context packet | orientation packet
+  ask: orient yourself | orient in repo | get oriented | learn the codebase
+  ask: explore the codebase | explore the repo | understand this repo
+  ask: familiarize with codebase | unfamiliar code | new to this repo
+  ask: where do i start in repo | overview of the code | build context first
+near_miss: |
+  How large is this model's context window?
+  In the context of sales, what does churn mean?
+  Get me the file you mentioned.
+  Explore other name ideas.
 ---
 
 # get_context

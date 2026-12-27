@@ -1,6 +1,17 @@
 ---
 name: yi-tui-look
 description: Iterate a Yi TUI change on how it looks, with the term recorder, and the rules the title animation taught
+match_phrases: |
+  ask: tui see | look at tui | how tui looks | show me tui
+  ask: screenshot the tui | tui screenshot | open ghostty window
+  ask: open in ghostty | show me in ghostty | new ghostty window
+  ask: before and after frames | record the terminal | terminal recording
+  ask: tui looks wrong | tui looks ugly | show me the pane | see it live
+near_miss: |
+  Look up the terminal docs online.
+  Stop opening windows on my screen.
+  Record the decision in the plan.
+  Look at this function and explain it.
 ---
 
 # Looking at a TUI change

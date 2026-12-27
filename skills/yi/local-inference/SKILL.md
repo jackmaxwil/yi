@@ -7,6 +7,18 @@ description: >
   local session is slow across turns. Do NOT use for hosted providers or a
   custom provider the person runs themselves (that is providers in config.json).
 covers: plugin:splash, plugin:llama-cpp, plugin:mlx
+match_phrases: |
+  ask: local inference | local inference engine | run model locally
+  ask: run local model | install llama cpp | start llama cpp | llama cpp
+  ask: install mlx engine | start mlx server | mlx model server
+  ask: local model fails | local model not starting | local model slow
+  ask: stop local model | remove local engine | use model on this mac
+  ask: splash engine | offline model
+near_miss: |
+  Set the default model to sonnet high.
+  Is the local time shown in the footer?
+  Which hosted model is cheapest?
+  What can we infer from these numbers?
 ---
 
 # Local inference

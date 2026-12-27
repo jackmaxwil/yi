@@ -2,6 +2,18 @@
 name: sessions
 description: Start or offer a full session, or find and open another session. Use when work belongs in a separate session, when the user asks to find a past session, or when the current session should let the user choose where a task runs; not for subagents.
 covers: tool:session_new, tool:session_search, tool:offer
+match_phrases: |
+  ask: old session | past session | previous session | recent session
+  ask: session from yesterday | session where we | find the session
+  ask: search sessions | search past sessions | read recent session
+  ask: read last session | last time we | while ago we | see where we left off
+  ask: open new session | start new session | start a separate session
+  ask: run in separate session | switch to session | resume the session
+near_miss: |
+  How many users does the server allow at once?
+  Why is the session cookie missing?
+  Schedule a grill session with the team.
+  The session list renders too slowly.
 ---
 
 # Sessions

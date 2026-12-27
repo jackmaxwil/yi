@@ -7,9 +7,20 @@ description: >
   refused or did something. Do NOT use for a theme (theme), a sign-in
   (login), an MCP server (mcp), a plugin (plugins) or a remembered fact
   (learn).
-trigger: configure yi, yi config, yi settings, stop asking me, change the default model, allow this command, .yi/config.json
 match_phrases: |
-  action.configure: change a setting | change my settings | allow this command | always allow
+  ask: configure yi | yi config | yi settings | stop asking me
+  ask: change the default model | allow this command | .yi/config.json
+  ask: change a setting | change my settings | always allow
+  ask: set default model | switch default model | remove from config
+  ask: change the config | update config | change permissions
+  ask: add to allow list | don't ask again | always do it this way
+  ask: raise the limit | why did yi refuse | turn off warning
+  ask: set reasoning level
+near_miss: |
+  Redesign the settings page.
+  Is the config file valid JSON?
+  Configure the router in my house.
+  Explain how the loader parses a file.
 ---
 
 # configure

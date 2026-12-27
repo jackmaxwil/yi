@@ -7,7 +7,17 @@ description: >
   says "plan this", "create a plan", "write a plan", or when a request spans
   several subsystems and several constraints. Do NOT use for a three-step
   task; the todo list is the list.
-trigger: plan this, create a plan, write a plan
+match_phrases: |
+  ask: plan this | create a plan | write a plan | make a plan | draft a plan
+  ask: plan this change | plan next stage | plan the fix | plan fixes
+  ask: implementation plan | technical plan | plan to implement | plan to fix
+  ask: plan to add | create plan to address | write final plan | finalize plan
+  ask: need a plan | come up with a plan | break into stages
+near_miss: |
+  Go implement the entire plan now.
+  Summarize the plan in two lines.
+  Is the plan finished yet?
+  Which pricing plan am I on?
 ---
 
 # plan

@@ -6,10 +6,18 @@ description: >
   "assess", "audit", "evaluate", "how good is", "comprehensive analysis",
   "review the codebase". Do NOT use for a diff or a pull request (that is
   the review skill) or for a bug ("why does X fail" is a diagnosis).
-trigger: rate it, assess, audit, evaluate, comprehensive analysis, how good is, review the codebase
 match_phrases: |
-  action.assess-system: evaluate the design | assess the architecture | analyze the repo | analyze the codebase | rate it out
-  scope.existing-system: existing subsystem | current architecture
+  ask: rate it | audit | comprehensive analysis | review the codebase
+  ask: evaluate the design | assess the architecture | analyze the repo
+  ask: analyze the codebase | rate it out | existing subsystem
+  ask: current architecture | rate codebase | rate repo | assess the codebase
+  ask: assess repo | evaluate the codebase | how good is the codebase
+  ask: review the whole repo | state of the codebase | score out of ten
+near_miss: |
+  Review my pull request.
+  What is the exchange rate today?
+  Analyze why this test fails.
+  Rate limit the login endpoint.
 ---
 
 # assess

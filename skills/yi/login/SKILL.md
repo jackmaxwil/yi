@@ -3,6 +3,18 @@ name: login
 description: >
   Sign in to a provider with `yi login`: Claude subscription, ChatGPT, Cursor, API keys.
   Use when a model call fails for want of a credential or the user asks to log in.
+match_phrases: |
+  ask: yi login | log in to provider | sign in to provider | login with claude
+  ask: login with codex | login codex | login chatgpt | login cursor
+  ask: add api key | set api key | paste api key | enter api key
+  ask: api key ready | api key missing | missing credential
+  ask: provider has no credentials | 401 unauthorized | token expired
+  ask: log out of provider | subscription login
+near_miss: |
+  Design the login page for the web app.
+  Fix the login bug in our signup flow.
+  Which key opens the picker?
+  Write the log to a file.
 ---
 
 Usage: `yi login <provider> [--no-browser] [--on <host>]`, `yi logout <provider>`. Console and desktop Settings → Providers lists the same store: paste a key there, or run `yi login`. The tab never shows the key.

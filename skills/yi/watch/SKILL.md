@@ -9,6 +9,18 @@ description: >
   multi-hour build, instead of asking the user to check back and type
   "resume".
 covers: tool:wait
+match_phrases: |
+  ask: set watcher | set watchers | arm a watcher | start a watcher
+  ask: watch the job | watch the build | watch ci | watch the pr | wait for ci
+  ask: wait until done | wait for build | poll until | keep polling
+  ask: check back in | check every minutes | wake me when
+  ask: tell me when finished | let me know when done | monitor the run
+  ask: remind me in minutes
+near_miss: |
+  I watched a film about compilers.
+  Is there a skill about watchers?
+  Wait, that is not what I meant.
+  Should watchers wake the final answer?
 ---
 
 # watch

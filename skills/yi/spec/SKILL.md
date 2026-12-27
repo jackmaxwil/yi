@@ -8,6 +8,17 @@ description: >
   read code (grep, read), to record steps (todo, plan), or to run one command
   you are already reading the output of (bash).
 covers: tool:spec
+match_phrases: |
+  ask: spec the requirements | write the spec | write a spec check | spec tool
+  ask: freeze the spec | run the spec | spec is red | spec is stale
+  ask: spec failing | tap check | numbered requirements
+  ask: check every requirement | meet all requirements | acceptance check
+  ask: requirements to checks | hold to requirements | update the spec
+near_miss: |
+  No spec, just answer me.
+  What are the specs of this Mac?
+  Can you be more specific about the error?
+  Read the HTTP spec and explain caching.
 ---
 
 # spec

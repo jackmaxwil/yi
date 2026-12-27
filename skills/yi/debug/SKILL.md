@@ -6,10 +6,18 @@ description: >
   a panic or a compiler error appears in a result, a command behaves
   differently from what the code says, or the user reports a bug. Do NOT
   use to prove a change works (that is the verify skill).
-trigger: panicked at, error[E, FAILED, thread ', test result: FAILED
 match_phrases: |
-  action.diagnose: figure out why | diagnose the failure | debug the failure
-  observation.failure: my build is failing | weird error | test failed
+  ask: panicked at | error[E | thread ' | test result: FAILED | figure out why
+  ask: diagnose the failure | debug the failure | my build is failing
+  ask: weird error | test failed | fix error | getting this error | same error
+  ask: find out why not working | stopped working | didn't work | still broken
+  ask: didn't fix | what broke | find root cause | investigate
+  ask: why does it keep failing | visual bug | isn't working
+near_miss: |
+  Add a debug flag to the CLI.
+  How many reports were filed last week?
+  Prove that the new picker works.
+  Turn on debug logging in the config.
 ---
 
 # debug

@@ -10,6 +10,17 @@ description: >
   something lives (that is grep) or to orient in an unread repository (that
   is get_context).
 covers: tool:read
+match_phrases: |
+  ask: read tool | read a large file | read big file | open pdf | read the pdf
+  ask: read docx | read xlsx | read spreadsheet | read word document
+  ask: read the directory | read was cut | read got truncated
+  ask: file too large to read | stale tag | edit complains about tag
+  ask: line not shown | open yi address
+near_miss: |
+  Read the room before you answer.
+  Did you read my last message?
+  Is this easy to read for a customer?
+  Find where the picker is defined.
 ---
 
 # read

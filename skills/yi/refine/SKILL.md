@@ -5,7 +5,18 @@ description: >
   change, score each with the task's own verifier, keep the best, stop at the
   budget. Use when the user says "refine this", "keep improving until", or
   asks for the best of several attempts.
-trigger: refine this, keep improving
+match_phrases: |
+  ask: refine this | keep improving | refine this output | refine until passes
+  ask: keep improving until | keep iterating until | hill climb | hillclimb
+  ask: best of several attempts | best of three | try several variants
+  ask: make variants and score | improve the score | iterate against benchmark
+  ask: optimize against the check | get number down | get score up
+  ask: tune until passes
+near_miss: |
+  Revise the plan after the critique.
+  What is a refinement type?
+  Show me several layout options.
+  The oil refinery project needs a logo.
 ---
 
 # Refine a deliverable

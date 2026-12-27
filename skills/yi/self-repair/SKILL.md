@@ -7,6 +7,17 @@ description: >
   tools that the task does not explain, and your prompt has a Yi source
   line. Do NOT use to loosen a safety check so a refused call goes through.
 needs: source
+match_phrases: |
+  ask: fix yi itself | yi bug | bug in yi | yi is broken | yi crashed
+  ask: yi tool crashed | yi refused | yi limit hit | yi killed my command
+  ask: fix yi source | patch yi source | yi config cannot load | no free lane
+  ask: root cause in yi code | yi tool failed | yi regression | yi hangs
+  ask: yi reporting error
+near_miss: |
+  Fix the bug in my web app.
+  How good is Yi as a coding agent?
+  Which version of yi is this?
+  Repair the broken link in the README.
 ---
 
 # self-repair

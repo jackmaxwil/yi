@@ -6,9 +6,20 @@ description: >
   subsystem, decide where a boundary goes, make code easier to test or
   change, or plan a large refactor. Do NOT use to rate a repository (that
   is assess), shrink one diff (simplify), or hunt bugs (code-review).
-trigger: improve the architecture, untangle, module boundaries, refactoring opportunities, too coupled, plan a refactor
 match_phrases: |
-  action.restructure: restructure this module | split this module | where should this live | plan a refactor
+  ask: improve the architecture | untangle | module boundaries
+  ask: refactoring opportunities | too coupled | plan a refactor
+  ask: restructure this module | split this module | where should this live
+  ask: rethink the architecture | architecture review | architectural proposal
+  ask: codebase architecture | refactor the subsystem | large refactor
+  ask: big refactor | restructure the code | where should boundary go
+  ask: tightly coupled | hard to test code | hard to change code
+  ask: propose design for system | rethink the system
+near_miss: |
+  Which CPU does this Mac have?
+  Rename this variable.
+  Who was the architect of the opera house?
+  Shrink this diff before it lands.
 ---
 
 # architecture

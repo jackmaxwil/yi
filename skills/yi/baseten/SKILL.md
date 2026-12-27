@@ -4,6 +4,16 @@ description: >
   Run a model deployed on Baseten as a Yi provider through a `providers.baseten` entry in
   `~/.yi/config.json`. Use when the user wants Baseten, gives a `model-<id>.api.baseten.co` URL,
   or a baseten/ model is refused, 401s or 404s.
+match_phrases: |
+  ask: baseten | baseten provider | add baseten | use baseten model
+  ask: baseten api key | baseten 401 | baseten 404 | baseten model refused
+  ask: model deployed on baseten | run baseten deployment | connect baseten
+  ask: set up baseten | baseten url | baseten endpoint | switch to baseten
+near_miss: |
+  Add fireworks as a provider.
+  Convert this number to base ten.
+  The endpoint returns 404, look at the routes.
+  Deploy the model on RunPod.
 ---
 
 # baseten

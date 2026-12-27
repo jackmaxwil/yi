@@ -4,6 +4,18 @@ description: >
   OpenRouter host choice: the `routing` config key, the hosts Yi skips or prefers on its own,
   and `yi stats --by upstream`. Use when a `[cache]` or `[route]` notice names a host, a model
   got slow, costly or failing on OpenRouter, or the user wants to pin, ban or compare hosts.
+match_phrases: |
+  ask: openrouter host | openrouter hosts | openrouter provider routing
+  ask: pin openrouter host | ban host | ban provider openrouter | pin upstream
+  ask: prefer host | skip host | which host served | compare hosts
+  ask: stats by upstream | route notice | cache notice host
+  ask: model slow on openrouter | openrouter provider slow | routing config
+  ask: cache hits dropped openrouter | provider failing on openrouter
+near_miss: |
+  Add a route for the new page in the web app.
+  My router keeps losing its wifi signal.
+  Set the subagent model to openrouter deepseek.
+  Ban this user from the forum.
 ---
 
 # routing

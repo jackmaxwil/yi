@@ -1,6 +1,18 @@
 ---
 name: yi-design
 description: Yi's design philosophy and visual language — what makes a Yi surface feel like Yi, the owner's taste rules for motion and form, and how to run a taste round. Load before designing or reviewing any Yi surface (TUI chrome, the orb, console panes, a new visual), before proposing a visual direction, and whenever a design "looks off" and nobody can say why.
+match_phrases: |
+  ask: yi design | design language | visual language | design philosophy
+  ask: taste round | looks off | feels off | design looks wrong
+  ask: propose a visual direction | redesign the page | redesign settings page
+  ask: propose redesign | design for tui | page is ugly | looks ugly
+  ask: redesign the picker | make it feel like yi | visually separate
+  ask: hover state design | make the panels distinct
+near_miss: |
+  Design a database schema.
+  Hire a designer for the logo.
+  Turn the light off in the hall.
+  Which design pattern is this class?
 ---
 
 # Yi design

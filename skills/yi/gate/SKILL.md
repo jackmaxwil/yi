@@ -7,8 +7,19 @@ description: >
   cargo nextest, cargo clippy or just check, and when a test fails with
   PermissionDenied. Do NOT use to decide whether to run the gate at all: an
   assessment quotes the record instead of running it.
-trigger: cargo nextest, cargo test, just check, cargo clippy, PermissionDenied
 within: scripts/guardrails/check_guardrails.sh
+match_phrases: |
+  ask: cargo nextest | cargo test | cargo clippy | PermissionDenied
+  ask: run just check | run the gate | run gate | run the tests
+  ask: run test suite | run cargo test | nextest filter | run clippy
+  ask: gate is red | gate failing | tests pass locally | fix failing test
+  ask: failing test | permissiondenied in test | run focused tests
+  ask: fix the tests
+near_miss: |
+  Which gate does my flight leave from?
+  Just check the spelling of this sentence.
+  Test the picker by hand in a window.
+  What is a unit test?
 ---
 
 # gate

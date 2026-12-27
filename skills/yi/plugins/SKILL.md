@@ -1,6 +1,17 @@
 ---
 name: plugins
 description: Install and manage pinned plugins: the Plugins tab, /plugins, yi plugin
+match_phrases: |
+  ask: install plugin | install the plugin | add plugin | remove plugin
+  ask: update plugin | update plugins | uninstall plugin | list plugins
+  ask: yi plugin | plugin add | plugins tab | manage plugins
+  ask: plugin out of date | plugin not installed | plugin fails to install
+  ask: which plugins installed | pin plugin
+near_miss: |
+  Critique the plugin system proposal.
+  Write a VS Code extension for this.
+  How does the plugin loader verify a hash in code?
+  Plug the numbers into the formula.
 ---
 
 # Plugins

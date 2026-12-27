@@ -6,11 +6,18 @@ description: >
   open a pull or merge request, fix failing CI, resolve a merge conflict,
   answer review comments, or merge. Do NOT commit, push or post anything
   the user did not ask for; a project with its own landing skill uses that.
-trigger: git push, gh pr, glab mr, commit and push, commit this, ship it, open a pull request, create a pull request, merge request, ci is failing, ci is red, checks are failing, merge conflict, review comments
 match_phrases: |
-  action.publish: ship it | ship this | commit and push | commit this | put up a pr
-  observation.ci: ci is red | ci is failing | checks are failing | pipeline failed
-  action.answer-review: answer the review comments | reviewer asked
+  ask: git push | gh pr | glab mr | commit and push | ship it
+  ask: open a pull request | create a pull request | ci is failing | ci is red
+  ask: checks are failing | review comments | ship this | put up a pr
+  ask: pipeline failed | commit and pr | open pr | create pr | ship pr
+  ask: fix and pr | land the pr | push the branch | fix failing ci
+  ask: get pr green | merge
+near_miss: |
+  What is CI and why do teams use it?
+  The postal address field is too narrow on the form.
+  Show me the git log for this file.
+  Do not commit anything yet, just show me the diff.
 ---
 
 # ship

@@ -6,6 +6,18 @@ description: >
   or phone app, CLI, HTTP service or agent. Use when the drive row starts, before
   claiming a goal, or when asked to check, try or prove that something works. Do
   NOT use to debug a failure (that is the debug skill).
+match_phrases: |
+  ask: dogfood | test it live | try it live | open ghostty window
+  ask: drive the app | prove it works | drive and prove | try all tools
+  ask: verify it works | check it works | does it actually work
+  ask: test the new feature | show it working | take a screenshot of app
+  ask: test it end to end | run it and see | confirm fix works
+  ask: make sure it works | open a window to test | build it and open
+near_miss: |
+  Verify the claim in paragraph two with a source.
+  Does Tuesday suit you for a call?
+  Why does the test fail on Linux?
+  Write a unit test for the parser.
 ---
 
 # verify

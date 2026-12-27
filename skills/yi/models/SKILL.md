@@ -6,7 +6,18 @@ description: >
   the catalog's prices. Use when the user asks which model to use, says a
   model is too slow, too costly or not smart enough, or asks to compare
   models. Suggestions only: never change config without the user's word.
-trigger: which model, recommend a model, cheaper model, model for the advisor
+match_phrases: |
+  ask: which model | recommend a model | cheaper model | model for the advisor
+  ask: which model should i use | best model for | pick a model
+  ask: compare models | suggest a model | faster model | smarter model
+  ask: model too slow | model too expensive | set default model
+  ask: change default model | switch model | set subagent model
+  ask: model per role | update to new model | point at new model
+near_miss: |
+  Model the data as three tables.
+  Overhaul the model picker so it is easier to navigate.
+  Why does the catalog list this model twice?
+  What is a language model?
 ---
 
 # models

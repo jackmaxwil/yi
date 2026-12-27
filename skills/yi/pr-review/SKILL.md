@@ -7,6 +7,18 @@ description: >
   review, re-review or sweep PRs. Do NOT merge anything, and do NOT edit the probe files
   under this skill to make a round pass.
 within: scripts/forge_pr.py
+match_phrases: |
+  ask: review the pr | review pr | review prs | review pull request
+  ask: check pr review | check the pr | fix pr findings | fix review findings
+  ask: review and fix | adversarially review pr | run reviews and fixes
+  ask: review open prs | review draft prs | sweep the prs | re-review
+  ask: another review round | intake prs | review every open pull request
+  ask: check my pull request | review our open prs
+near_miss: |
+  Merge that PR once it is green.
+  Open a PR for this change.
+  Summarize what the last 50 PRs did.
+  Write the PR body.
 ---
 
 # Reviewing drafts in rounds

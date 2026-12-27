@@ -7,9 +7,18 @@ description: >
   look before merging. Do NOT use to check finished work against its goal
   (review), to rate a whole repository (assess), or to shrink your own diff
   (simplify).
-trigger: code review, review this diff, review my change, review my diff, review this pull request, review the pull request, review this branch, review the branch
 match_phrases: |
-  action.review-code: look over my changes | check my diff | anything wrong with this change
+  ask: code review | review this diff | review my change | review my diff
+  ask: review this pull request | review the pull request | review this branch
+  ask: look over my changes | check my diff | review the pr | review prs
+  ask: check the pr | fix pr findings | fix review findings | review and fix
+  ask: run reviews and fixes | review the code | what is wrong with change
+  ask: second look before merging | review implementation
+near_miss: |
+  Rate the whole codebase out of ten.
+  Merge the branch now.
+  Is the review bot running?
+  Write a review of this laptop.
 ---
 
 # code-review

@@ -1,6 +1,17 @@
 ---
 name: yi-dogfood
 description: Dogfood a change to what the model reads about a Yi tool — the claims ledger, probes on real inputs, and the sections the tool-surface lock makes a PR owe
+match_phrases: |
+  ask: dogfood | dogfood the change | dogfood the tool | dogfood new tool
+  ask: dogfood and review | dogfood then ship | dogfood fix bugs
+  ask: dogfood skill | test the tool | test tooling | try the new tool
+  ask: try out all your tools | probe the tool | claims ledger
+  ask: tool description change | tool surface lock | does yi use tool
+near_miss: |
+  What do dogs eat?
+  Which tools do you have available?
+  Run the test suite.
+  Buy more dog food on the way home.
 ---
 
 # Dogfooding a tool

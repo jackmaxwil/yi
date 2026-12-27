@@ -5,12 +5,19 @@ description: >
   its own commit, the change file, push, open, wait, merge. Use
   when the user asks to commit, push, open a pull request, land, or merge.
   Do NOT commit, push or open anything the user did not ask for.
-trigger: git commit, git push, fgj pr, just land, open a pull request
-match_phrases: |
-  action.publish: ship it | ship this | commit and pr | commit and push
-  object.pull-request: pull request | pr
 auto-load: true
 within: scripts/forge_pr.py
+match_phrases: |
+  ask: git commit | git push | fgj pr | just land | open a pull request
+  ask: ship it | ship this | commit and pr | commit and push | open pr
+  ask: open the pull request | create a pr | put up pr | ship in pr
+  ask: fix and pr | land the pr | push the branch | ready to ship | merge
+  ask: pull request into main
+near_miss: |
+  What did the last fifty changes to this repo do?
+  Explain what a pull request template is for.
+  How many commits did we make last week?
+  Which PR broke the picker?
 ---
 
 # land

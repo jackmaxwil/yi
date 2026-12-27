@@ -6,6 +6,17 @@ description: >
   behaviour. Use when you are about to block a todo on the user, when a
   tool refuses you in every mode, or when a check you did not break is red.
   Do NOT use to get past a refusal; a refusal is evidence, not an obstacle.
+match_phrases: |
+  ask: work around blocker | what is blocking progress | figure out blocker
+  ask: todo is blocked | unblock yourself | clear blockers
+  ask: clear all blockers | get unstuck | you got stuck | tool refused
+  ask: keeps refusing | permission denied everywhere | red check not mine
+  ask: check you did not break | same error again | need my input
+near_miss: |
+  Block this user on the site.
+  Add a code block to the README.
+  The road is blocked, leave earlier.
+  Which issues carry the blocked label?
 ---
 
 # unblock

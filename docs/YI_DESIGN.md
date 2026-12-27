@@ -565,6 +565,11 @@ to the repository's skill, then Yi's own, then another bundle's. A message the r
 matched on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
 is missing, or whose file the session's wall covers, is never pointed at by a phrase.
 
+Every skill in this repository carries 12 to 24 phrases, three at most of one word, and in
+`near_miss:` four or more sentences that share its words and want something else, none of which may
+fire a phrase of its own skill (`request_budget`). Yi itself never reads `near_miss:`. The `har*`
+copies are exempt because their source is another repository.
+
 A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
 with the rest named, once a session per skill. `skills.routing` defaults to `pointers`; `preview`
 loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked

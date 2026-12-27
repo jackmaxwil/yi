@@ -21,6 +21,9 @@ representative description and compact info."
 - The content bar: a skill teaches what the tool description cannot — when to reach for this tool
   over another, how its calls combine, and how to recover from its failures. It never restates
   the schema or the description; the duplication gate refuses that.
+- A person's words reach a skill only through its phrases: `match_phrases:` holds 12 to 24, three at most of one
+  word, and `near_miss:` four sentences that must not fire them. `request_budget::every_skill_here_carries_phrases_that_fire_only_when_they_should`
+  holds both; the `har*` copies are exempt, their source being elsewhere.
 - A feature with no tool schema carries its shape in the skill's opening lines: a subcommand's usage
   line and output shape, a config key's type and default, a marker's grammar. A tool's own schema is
   already visible to the model, so its skill points at it.

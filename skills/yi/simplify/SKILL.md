@@ -7,7 +7,18 @@ description: >
   there a smaller way", or before landing a change over a hundred lines.
   Do NOT use to hunt bugs (that is a review) or on someone else's diff
   without being asked.
-trigger: simplify, shrink this, smaller diff, subtract first
+match_phrases: |
+  ask: shrink this | smaller diff | subtract first | simplify
+  ask: simplify this function | simplify the diff | simplify the code
+  ask: make it simpler | even simpler | reduce the code | shrink the diff
+  ask: shrink this change | smaller way | cut the code down
+  ask: delete unused code | remove duplication | code bloat | overcomplicated
+  ask: too much code | trim the change
+near_miss: |
+  Explain this in simple terms.
+  Reduce the font size in the header.
+  Is there a simple way to get to the airport?
+  Make the logo smaller.
 ---
 
 # simplify
