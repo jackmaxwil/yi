@@ -9,11 +9,13 @@ description: >
 A new host with no SSH: `yi host file --for <target>` on the laptop writes `./yi-host` (the
 release executable for that target triple, e.g. `x86_64-unknown-linux-musl`, checked against its
 digest and the release key; an unknown target lists the ones the release has). Run `./yi-host` on
-the new machine: it installs to `~/.local/bin/yi`, stops a daemon already running there, starts
+the new machine: it installs to `~/.local/bin/yi` (keeping a newer yi already there), stops a
+daemon already running there (while a turn runs it changes nothing and names the session), starts
 `yi serve --relay` as the user service `yi daemon send` writes (detached, with a notice, when that
 does not work), and prints the relay row and a pairing code. For another code later run
-`yi daemon pair code`: running yi-host again restarts the daemon. Reach: a new machine dials the built-in relay, which answers only on the home
-network, so elsewhere set `relay.url` in its `~/.yi/config.json` before running it. Getting the
+`yi daemon pair code`: running yi-host again restarts the daemon. It needs a relay both machines
+reach, and the built-in one answers only on the home network: elsewhere set `relay.url` in its
+`~/.yi/config.json` before running it. The public release carries no yi-host. Getting the
 file there: email services often refuse executables (zip it, or use AirDrop, USB or a download); a
 copy that lost its executable bit needs `chmod +x yi-host`; macOS checks a downloaded or
 AirDropped copy with Apple on its first run, so that run needs the internet.

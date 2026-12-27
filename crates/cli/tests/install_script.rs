@@ -71,6 +71,7 @@ fn package(
         .arg(&binary)
         .env("YI_SIGNING_KEY", &key.0)
         .env("YI_ALLOWED_SIGNERS", &key.1)
+        .env_remove("SSH_AUTH_SOCK")
         .output()?)
 }
 

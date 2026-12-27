@@ -946,6 +946,7 @@ mod tests {
         let file = dir.join("release.tar.gz");
         std::fs::write(&file, bytes)?;
         let signed = std::process::Command::new("ssh-keygen")
+            .env_remove("SSH_AUTH_SOCK")
             .args(["-Y", "sign", "-n", "yi-release", "-f"])
             .arg(&key)
             .arg(&file)

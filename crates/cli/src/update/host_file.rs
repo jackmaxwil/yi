@@ -15,7 +15,7 @@ pub(crate) fn early() {
     if named.is_some_and(|name| name.to_string_lossy().starts_with("yi-host"))
         && argv.next().is_none()
     {
-        std::process::exit(install());
+        std::process::exit(report(install()));
     }
 }
 
@@ -32,39 +32,49 @@ fn report(done: Result<String, String>) -> i32 {
     }
 }
 
-fn install() -> i32 {
-    let home = crate::home();
+fn install() -> Result<String, String> {
+    let home = super::absolute_home()?;
     // `early` runs before the one config load, which would also offer a new machine the setup page.
     crate::user_config::reload_config();
+    let socket = home.join(".yi/daemon.sock");
+    let busy = running(&socket);
+    if !busy.is_empty() {
+        return Err(format!(
+            "nothing was changed: installing restarts the daemon, which would cut the turn running in {}; \
+             run yi-host again once it is done, or end it with `yi kill --turn <session>`",
+            busy.join(" and in ")
+        ));
+    }
     let installed = home.join(".local/bin/yi");
     // Incident: on a new machine `yi serve` could not bind its socket with no ~/.yi to hold it.
-    let made = std::fs::create_dir_all(home.join(".yi"));
-    if let Err(error) = made.and_then(|()| copy_self(&installed)) {
-        eprintln!("error: cannot install to {}: {error}", installed.display());
-        return 1;
-    }
-    println!("Installed to {}", installed.display());
-    let socket = home.join(".yi/daemon.sock");
+    let landed = std::fs::create_dir_all(home.join(".yi"))
+        .map_err(|error| error.to_string())
+        .and_then(|()| copy_self(&installed))
+        .map_err(|error| format!("cannot install to {}: {error}", installed.display()))?;
+    println!("{landed}");
     match crate::host::restart_here(&socket) {
         Ok(state) => println!("Daemon {state}"),
-        Err(why) if crate::ps::reachable(&socket) => {
-            eprintln!("error: {why}");
-            return 1;
+        Err(why) if crate::ps::reachable(&socket) => return Err(why),
+        Err(why) => {
+            detached(&installed).map_err(|error| {
+                format!("no user service ({why}) and no detached daemon: {error}")
+            })?;
+            println!("Daemon running detached; it stops when you log out ({why})");
         }
-        Err(why) => match detached(&installed) {
-            Ok(()) => println!("Daemon running detached; it stops when you log out ({why})"),
-            Err(error) => {
-                eprintln!("error: no user service ({why}) and no detached daemon: {error}");
-                return 1;
-            }
-        },
     }
     print!("{}", reach(&crate::shells::hosts::relay_url()));
-    let shown = woken(&socket).and_then(|row| {
-        println!("relay: {row}\n");
-        crate::shells::hosts::code_at(&socket)
-    });
-    report(shown)
+    println!("relay: {}\n", woken(&socket)?);
+    crate::shells::hosts::code_at(&socket)
+}
+
+/// The sessions with a turn running in the daemon at `socket`; none when it does not answer.
+fn running(socket: &Path) -> Vec<String> {
+    let inventory = crate::ps::query(socket, crate::ps::ANSWER).unwrap_or_default();
+    let sessions = inventory.get("sessions").and_then(|rows| rows.as_array());
+    (sessions.into_iter().flatten())
+        .filter(|row| row.get("running").and_then(serde_json::Value::as_bool) == Some(true))
+        .map(crate::kill::describe)
+        .collect()
 }
 
 /// The daemon's relay row once it answers and has tried the relay, waiting up to [`WAKE`].
@@ -134,7 +144,7 @@ where
     let release = super::release_asset(&latest, "yi-host", target, "")
         .map_err(|why| format!("{why}; it has yi-host for: {}", carried(&latest)))?;
     let file = super::fetched(&release, get, home, signers)?;
-    super::write_exec(dest, &file)?;
+    land(dest, &file)?;
     Ok(format!(
         "Wrote {} (yi {} for {target}), checked against its digest and the release key.\n{TRAVEL}{}",
         dest.display(),
@@ -159,19 +169,33 @@ fn carried(latest: &serde_json::Value) -> String {
     }
 }
 
-/// Invariant: the copy lands by rename, so a daemon running the old file keeps its inode.
-fn copy_self(to: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let me = std::env::current_exe()?;
-    if std::fs::canonicalize(&me).ok() == std::fs::canonicalize(to).ok() {
-        return Ok(());
+/// Installs this file at `to`, unless a newer yi is there: a yi-host on a USB stick goes stale.
+fn copy_self(to: &Path) -> Result<String, String> {
+    let mine = env!("ARCHITECTURE_VERSION");
+    let said = yi_runtime::image::version(to).unwrap_or_default();
+    let there = said.strip_prefix("yi ").unwrap_or_default();
+    if super::older(mine, there) == Ok(true) {
+        return Ok(format!(
+            "Kept yi {there} at {}: this yi-host is older ({mine})",
+            to.display()
+        ));
     }
-    let dir = to.parent().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(dir)?;
-    let staging = dir.join(format!(".yi.{}", std::process::id()));
-    std::fs::copy(&me, &staging)?;
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::rename(&staging, to)
+    let me = std::env::current_exe().map_err(|error| error.to_string())?;
+    if std::fs::canonicalize(&me).ok() != std::fs::canonicalize(to).ok() {
+        let dir = to.parent().ok_or("it has no folder")?;
+        std::fs::create_dir_all(dir).map_err(super::io(dir))?;
+        land(to, &std::fs::read(&me).map_err(super::io(&me))?)?;
+    }
+    Ok(format!("Installed yi {mine} to {}", to.display()))
+}
+
+/// Invariant: a file lands whole, by rename, so a daemon running the old one keeps its inode.
+/// It is written, not copied: macOS copies the download's quarantine mark with a file.
+fn land(to: &Path, bytes: &[u8]) -> Result<(), String> {
+    let staging = to.with_file_name(format!(".yi.{}", std::process::id()));
+    super::write_exec(&staging, bytes)
+        .and_then(|()| std::fs::rename(&staging, to).map_err(super::io(to)))
+        .inspect_err(|_| drop(std::fs::remove_file(&staging)))
 }
 
 #[expect(
@@ -217,6 +241,7 @@ mod tests {
         let _ = std::fs::remove_file(dir.join("blob.sig"));
         let sign = ["-Y", "sign", "-n", "yi-release", "-f"];
         let done = std::process::Command::new("ssh-keygen")
+            .env_remove("SSH_AUTH_SOCK")
             .args(sign)
             .arg(&key)
             .arg(&blob)

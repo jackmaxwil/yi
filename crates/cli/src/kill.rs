@@ -203,7 +203,7 @@ fn done(asked: Result<Value, String>, said: &str) -> i32 {
     }
 }
 
-fn describe(row: &Value) -> String {
+pub(crate) fn describe(row: &Value) -> String {
     let id = row
         .get("sessionId")
         .and_then(Value::as_str)
