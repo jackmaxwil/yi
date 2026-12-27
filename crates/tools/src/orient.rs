@@ -46,7 +46,7 @@ const DECL_HEADS: [&str; 15] = [
     "export ",
 ];
 
-const GATES: [(&str, &str); 6] = [
+pub const GATES: [(&str, &str); 6] = [
     ("justfile", "just check"),
     ("Justfile", "just check"),
     ("Makefile", "make"),

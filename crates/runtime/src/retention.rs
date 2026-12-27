@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ORPHAN_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
-const SNAPSHOTS_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+pub(crate) const SNAPSHOTS_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 const DONE: &str = "done";
 const STAMP: &str = ".yi/retention.stamp";

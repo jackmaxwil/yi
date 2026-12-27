@@ -84,6 +84,12 @@ pub fn pressed(hub: &Hub, window: WindowId) -> Option<&str> {
     menus.1.get(&window).map(String::as_str)
 }
 
+/// Whether the menu was opened on a row of a `kind` pane.
+pub fn pressed_in(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    let rest = pressed(hub, window).and_then(|key| key.strip_prefix(kind.slug()));
+    rest.is_some_and(|rest| rest.starts_with('-'))
+}
+
 /// Why a child agent's Stop asks first, said wherever it can be pressed.
 pub const LOST: &str = "What it has not finished is lost. Press again to stop it.";
 
@@ -229,6 +235,8 @@ fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
             let chosen = by_kind::keeps(grid, item.command, pane).or_else(said)?;
             chosen.then(|| "✓".to_owned())
         }
+        // A line of a file's own text is asked about by itself: its file's last turn may not be its.
+        Hint::Turn if pressed_in(hub, win.window, PaneKind::Code) => None,
         Hint::Turn => {
             let thread = shown::thread(hub, win.window)?;
             let turn = turn_of(thread, thing.address.id())?;

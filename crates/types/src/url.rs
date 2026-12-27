@@ -73,6 +73,25 @@ impl Scheme {
     }
 }
 
+/// The scheme that names a commit's version of a file, `git://<commit>/<path in the repository>`.
+pub const GIT: &str = "git";
+
+/// A path as a `checkpoint://` or `git://` address spells it, so any name git holds has one.
+#[must_use]
+pub fn version_text(path: &str) -> String {
+    path.replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('#', "%23")
+}
+
+/// The path [`version_text`] spelled.
+#[must_use]
+pub fn version_path(text: &str) -> String {
+    text.replace("%23", "#")
+        .replace("%20", " ")
+        .replace("%25", "%")
+}
+
 impl std::fmt::Display for Scheme {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
@@ -231,6 +250,8 @@ impl std::str::FromStr for Url {
         // ponytail: `%20` alone decodes, so a literal `%20` in a file name has no spelling.
         let path = match scheme {
             Scheme::Local => path.replace("%20", " "),
+            Scheme::Checkpoint => version_path(path),
+            Scheme::External(ref scheme) if scheme == GIT => version_path(path),
             _ => path.to_owned(),
         };
         Ok(Self {
@@ -245,6 +266,10 @@ impl std::fmt::Display for Url {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let path = match self.scheme {
             Scheme::Local => std::borrow::Cow::Owned(self.path.replace(' ', "%20")),
+            Scheme::Checkpoint => std::borrow::Cow::Owned(version_text(&self.path)),
+            Scheme::External(ref scheme) if scheme == GIT => {
+                std::borrow::Cow::Owned(version_text(&self.path))
+            }
             _ => std::borrow::Cow::Borrowed(self.path.as_str()),
         };
         write!(formatter, "{}://{path}", self.scheme)?;

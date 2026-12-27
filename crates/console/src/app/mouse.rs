@@ -192,14 +192,16 @@ impl App {
         let Some(pane_id) = self.hits.as_ref().and_then(|hits| hits.pane_at(x, y)) else {
             return;
         };
-        if self.settings_wheel(pane_id, delta) {
+        if self.settings_wheel(pane_id, delta) || self.search_wheel(pane_id, delta) {
             return;
         }
         if let Some(pane) = self.state.panes.get_mut(&pane_id) {
             if let PaneContent::Editor(editor) = &mut pane.content {
-                let top = match &mut editor.draft.compare {
-                    Some(compare) => &mut compare.top,
-                    None => &mut editor.scroll_top,
+                let editor: &mut Editor = editor;
+                let top = match (&mut editor.past, &mut editor.draft.compare) {
+                    (Some(past), _) => &mut past.top,
+                    (None, Some(compare)) => &mut compare.top,
+                    (None, None) => &mut editor.scroll_top,
                 };
                 *top = if delta >= 0 {
                     top.saturating_sub(delta.unsigned_abs())
@@ -221,7 +223,7 @@ impl App {
             return None;
         };
         let under = y.checked_sub(editor.room.y)?;
-        if under >= editor.room.height || editor.draft.compare.is_some() {
+        if under >= editor.room.height || editor.draft.compare.is_some() || editor.past.is_some() {
             return None;
         }
         let row = usize::from(under).saturating_add(editor.scroll_top);
@@ -282,9 +284,13 @@ impl App {
             Some((_, crate::render::Hit::EditorClose(pane, index))) => {
                 self.close_tab(outbound, pane, index);
             }
+            Some((_, crate::render::Hit::Finder(pane, spot))) => {
+                self.search_press(pane, spot);
+            }
             Some((_, crate::render::Hit::Review(pane, pick))) => {
                 self.review_pick(pane, pick);
             }
+            Some((_, crate::render::Hit::Past(pane, row))) => self.past_pick(pane, row),
             _ => self.press_more(outbound, x, y),
         }
     }
