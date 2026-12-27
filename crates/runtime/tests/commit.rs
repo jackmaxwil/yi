@@ -924,7 +924,8 @@ fn what_git_rm_and_git_mv_staged_goes_back_too() -> TestResult {
             (&FileState::Renamed, Some(*from))
         );
         let back = put_back(&repo.home, &repo.root, to, &file.id)?;
-        let (at, saved) = back.ok_or("nothing for the timeline")?;
+        let back = back.ok_or("nothing for the timeline")?;
+        let (at, saved) = (PathBuf::from(back.path), back.saved);
         assert_eq!(at.file_name(), Path::new(from).file_name());
         assert_eq!(saved.was.as_deref(), Some(text.as_bytes()), "{to}");
         assert_eq!(saved.now, std::fs::read(repo.root.join(from))?);

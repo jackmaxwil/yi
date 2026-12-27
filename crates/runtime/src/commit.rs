@@ -19,7 +19,8 @@ mod push;
 
 use ask::{OWN, asked, common, git, git_upto, own_reason, own_words};
 pub(crate) use ask::{let_run, steady, surely};
-pub use back::put_back;
+pub use back::{Back, put_back};
+pub(crate) use back::{held, keeping, not_kept};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
 pub(crate) use make::{changed_since, let_write, put_right};
 use make::{inode, kept, real, repo_of, running_in, sweep};
