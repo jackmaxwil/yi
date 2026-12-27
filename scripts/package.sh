@@ -35,4 +35,10 @@ chmod +x "$stage/install.sh"
 mkdir -p target/package
 tar -C target/package -czf "target/package/${name}.tar.gz" "$name"
 scripts/seal_archive.sh "target/package/${name}.tar.gz"
+# Invariant: the host file is the archive's own executable byte for byte; appending to a signed
+# Mac binary breaks its signature, and a secret in it would leak with every copy.
+host="target/package/yi-host-${version}-${target}"
+cp "$stage/bin/yi" "$host"
+cmp "$stage/bin/yi" "$host"
+scripts/seal_archive.sh "$host"
 echo "target/package/${name}.tar.gz"

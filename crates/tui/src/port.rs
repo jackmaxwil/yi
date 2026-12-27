@@ -611,16 +611,12 @@ impl App {
                     attribution,
                     ..
                 } => {
-                    if typed {
-                        self.open_user_turn();
-                    } else if matches!(attribution, Attribution::Host(HostSource::Job)) {
-                        self.answer.reconcile();
-                        continue;
-                    } else {
-                        self.answer.seal();
-                    }
-                    let cell = user_cell(&self.history, user_text(content), typed, attribution);
-                    self.commit_cell(&cell);
+                    crate::app::projection::replay_user(
+                        self,
+                        attribution,
+                        user_text(content),
+                        typed,
+                    );
                 }
                 AgentMessage::Custom {
                     custom_type,
@@ -671,7 +667,9 @@ impl App {
                     tool_name,
                     is_error,
                     ..
-                } if tool_name == crate::transcript::ANSWER_TOOL => self.answer.refused(*is_error),
+                } if tool_name == crate::transcript::ANSWER_TOOL => {
+                    self.answer.called(*is_error, *terminate)
+                }
                 AgentMessage::ToolResult {
                     tool_call_id,
                     tool_name,
@@ -705,6 +703,7 @@ impl App {
                 _ => {}
             }
         }
+        self.settle_wake();
         self.resume_quiet = false;
         self.saved_at(None, false);
     }
