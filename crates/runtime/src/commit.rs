@@ -172,7 +172,7 @@ impl Repo {
     fn clean_index(&self, head: Option<&str>, at: &Path) -> Result<(), String> {
         if let Some(head) = head {
             if self.index.exists() {
-                std::fs::copy(&self.index, at).map_err(|error| error.to_string())?;
+                yi_tools::copy_index(&self.index, at).map_err(|error| error.to_string())?;
             }
             git(&self.top, Some(at), &["read-tree", "--reset", head], None)?;
         }
@@ -364,7 +364,7 @@ impl Look {
         let (base, seen) = (scratch.at("base"), scratch.at("seen"));
         repo.clean_index(head.as_deref(), &base)?;
         if base.exists() {
-            std::fs::copy(&base, &seen).map_err(|error| error.to_string())?;
+            yi_tools::copy_index(&base, &seen).map_err(|error| error.to_string())?;
         }
         let top = &repo.top;
         let others = ["ls-files", "-z", "--others", "--exclude-standard"];

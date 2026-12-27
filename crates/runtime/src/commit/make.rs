@@ -542,7 +542,7 @@ fn settle(repo: &Repo, scratch: &Path, old: Option<&str>, new: &str) -> Result<(
     let (at, next) = (scratch.join("paths"), scratch.join("next"));
     write(&at, &git(&repo.top, None, &holds(old, new), None)?)?;
     if repo.index.exists() {
-        std::fs::copy(&repo.index, &next).map_err(|error| error.to_string())?;
+        yi_tools::copy_index(&repo.index, &next).map_err(|error| error.to_string())?;
     }
     let reset = [
         "reset",

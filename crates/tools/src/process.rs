@@ -642,7 +642,7 @@ pub fn run_told(
 
 /// A shell function that says a process's number and when it began, so that one which got the
 /// number of another, as after a restart, is told from it.
-pub const STARTED: &str = r#"yi_started() { s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC /bin/ps -p "$1" -o lstart= 2>/dev/null); echo $1 $s; }"#;
+pub const STARTED: &str = r#"yi_started() { s=$(LC_ALL=C sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC /bin/ps -p "$1" -o lstart= 2>/dev/null); echo $1 $s; }"#;
 
 /// Whether the process [`STARTED`] said this of still runs: a zombie nobody reaps does not.
 pub fn still_runs(said: &str) -> bool {
