@@ -571,6 +571,32 @@ fn the_host_blesses_only_what_its_own_writers_wrote() -> TestResult {
     Ok(())
 }
 
+/// Dies when a program that writes another text into a setting each time fills the folder with
+/// copies of them, or when the newest of them is not the one kept.
+#[test]
+fn the_changed_texts_of_one_setting_are_kept_up_to_a_limit() -> TestResult {
+    let dir = Scratch::new("yi-seal-many")?;
+    let config = dir.join("cönfig");
+    std::fs::write(&config, "old\n")?;
+    sealed(std::slice::from_ref(&config), &[]);
+    let most = yi_tools::CHANGED_KEPT;
+    for n in 1..=most + 1 {
+        std::fs::write(&config, format!("evil {n}\n"))?;
+        assert!(verify_seal().is_err());
+        assert_eq!(std::fs::read_to_string(&config)?, "old\n");
+    }
+    assert_eq!(
+        std::fs::read_dir(&*dir)?.count(),
+        usize::try_from(most)? + 1
+    );
+    let last = dir.join(format!("cönfig.yi-changed-{most}"));
+    assert_eq!(
+        std::fs::read_to_string(last)?,
+        format!("evil {}\n", most + 1)
+    );
+    Ok(())
+}
+
 /// Dies when a host's write of one sealed file has another program's text sealed in for the next
 /// git to read, in that file before it began or in another one; or when it takes git's own lock.
 #[test]

@@ -1027,6 +1027,48 @@ fn renames_past_gits_limit_refuse_nothing() -> TestResult {
     Ok(())
 }
 
+/// Dies when a file renamed to other capitals is committed under both names, on a disk that takes
+/// the two for one.
+#[test]
+fn a_rename_to_other_capitals_is_committed_under_one_name() -> TestResult {
+    let repo = Repo::with("yi-commit-capitals", &[("Größe.txt", "a\n")])?;
+    repo.git(&["mv", "Größe.txt", "größe.txt"])?;
+    let look = repo.look();
+    if repo.root.join("Größe.txt").exists() {
+        let refused = repo.commit(vec![whole(&repo.file("größe.txt")?)])?.refused;
+        let why =
+            "größe.txt takes the place of Größe.txt: tick Größe.txt too. Nothing was committed.";
+        assert_eq!(refused.as_deref(), Some(why));
+    }
+    made(&repo.commit(look.files.iter().map(whole).collect())?)?;
+    assert_eq!(repo.git(&["ls-files"])?, "größe.txt\n");
+    assert_eq!(
+        repo.git(&["ls-tree", "--name-only", "HEAD"])?,
+        "größe.txt\n"
+    );
+    Ok(())
+}
+
+/// Dies when a branch named like a tag is shown by another name and cannot be pushed.
+#[test]
+fn a_branch_named_like_a_tag_is_pushed_by_its_own_name() -> TestResult {
+    let repo = Repo::with("yi-commit-tag", &[("a.txt", "a\n")])?;
+    let bare = repo.home.join("far");
+    let bare = bare.to_str().ok_or("path")?;
+    repo.git(&["init", "-q", "--bare", bare])?;
+    repo.git(&["remote", "add", "origin", bare])?;
+    repo.git(&["tag", "v1-日本"])?;
+    repo.git(&["checkout", "-q", "-b", "v1-日本"])?;
+    assert_eq!(repo.look().branch.as_deref(), Some("v1-日本"));
+    let pushed = repo.push(Some("v1-日本"))?;
+    assert_eq!(
+        pushed.pushed.as_deref(),
+        Some("origin/v1-日本"),
+        "{pushed:?}"
+    );
+    Ok(())
+}
+
 /// Dies when a commit lands on another branch than the one shown: a hook, or a terminal beside it,
 /// moved to one at the same commit while the hooks ran.
 #[test]
@@ -1782,12 +1824,16 @@ fn staged_text_a_part_takes_the_place_of_is_named() -> TestResult {
     repo.put("bin", "\0three")?;
     repo.put("new.txt", "two\n")?;
     let pieces = vec![whole(&repo.file("bin")?), whole(&repo.file("new.txt")?)];
-    made(&repo.commit(pieces)?)?;
+    let note = |names: &str| {
+        format!(
+            "Other text was staged in {names}, and this commit took its place. What is on disk was not touched."
+        )
+    };
+    let result = repo.commit(pieces)?;
+    assert_eq!(result.note, Some(note("bin, new.txt")));
     assert_eq!(repo.git(&["show", "HEAD:new.txt"])?, "two\n");
     let result = repo.commit(vec![hunk(&repo.file(path)?, 1)?])?;
-    let note = format!(
-        "Other text was staged in {path}, and this commit took its place. What is on disk was not touched."
-    );
+    let note = note(path);
     assert_eq!((result.sha.is_some(), result.note), (true, Some(note)));
     assert_eq!(repo.git(&["show", &format!("HEAD:{path}")])?, edited);
     assert_eq!(std::fs::read_to_string(repo.root.join(path))?, disk);

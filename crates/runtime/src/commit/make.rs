@@ -233,7 +233,7 @@ pub(super) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// How many copies the note of [`kept`] names.
+/// How many copies the notes of [`kept`] and [`Unticked`] name.
 const KEPT_NAMED: usize = 3;
 
 /// Where settings of this repository that Yi put back are kept, for as long as they are: the git
@@ -262,7 +262,17 @@ pub(super) fn kept(repo: &Repo) -> Option<String> {
             named.join(", ")
         )
     });
-    both(said, more)
+    let last = format!(".yi-changed-{}", yi_tools::CHANGED_KEPT);
+    let full = copies
+        .iter()
+        .any(|copy| lossy(copy.as_os_str().as_bytes()).ends_with(&last));
+    let full = full.then(|| {
+        format!(
+            "[… {0} changed texts of one setting are kept: CHANGED_KEPT is {0}; a newer one takes the place of the last. Move them away to keep more]",
+            yi_tools::CHANGED_KEPT
+        )
+    });
+    both(both(said, more), full)
 }
 
 /// Runs git as the person would, its output told as it comes and Stop heard.
@@ -399,7 +409,13 @@ fn takes_a_place(look: &Look, picked: &[&Found]) -> Result<(), String> {
         let was = &left.file.path;
         let clash = |found: &&&Found| {
             let is = &found.file.path;
-            !gone(found) && (is_in(is, was) || is_in(was, is))
+            // On a disk that takes `Foo` and `foo` for one, a commit of the new one had both.
+            let place = |name: &str| inode(&look.repo.top.join(name));
+            let same = || {
+                let one = is.to_lowercase() == was.to_lowercase();
+                one && is != was && place(is).is_some_and(|at| Some(at) == place(was))
+            };
+            !gone(found) && (is_in(is, was) || is_in(was, is) || same())
         };
         if let Some(found) = picked.iter().find(clash) {
             let is = &found.file.path;
@@ -477,7 +493,7 @@ fn gate(repo: &Repo, scratch: &Scratch, head: Option<&str>, on: Option<&str>) ->
     });
     let started = yi_tools::STARTED;
     format!(
-        "{started}; yi_gate() {{ yi_started $PPID > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ] && [ \"$(git symbolic-ref -q HEAD)\" = \"\"{on} ]; }}; yi_gate"
+        "{started}; yi_gate() {{ p=$PATH; PATH=/usr/bin:/bin:$PATH; yi_started $PPID > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; PATH=$p; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ] && [ \"$(git symbolic-ref -q HEAD)\" = \"\"{on} ]; }}; yi_gate"
     )
 }
 
@@ -559,23 +575,42 @@ fn is_ours(repo: &Repo, base: &Path, old: Option<&str>) -> bool {
     parent.as_deref() == old && tree.is_some_and(|tree| tree == lossy(&held).trim())
 }
 
-/// Says which files ticked in part had staged text that neither the disk nor the commit `new`
+/// Says which ticked files had staged text that neither the disk nor the commit `new`
 /// has: once the index follows the commit, that text is staged no longer.
 fn unstaged(look: &Look, pieces: &[CommitPiece], new: &str) -> Option<String> {
-    let parts = pieces.iter().filter(|piece| !piece.hunks.is_empty());
-    let mut parts: Vec<&Found> = parts.filter_map(|piece| look.file(&piece.path)).collect();
-    for than in [
-        &["--cached", look.head.as_deref()?][..],
-        &["--cached", new],
-        &[],
-    ] {
+    let parts = pieces.iter().filter_map(|piece| look.file(&piece.path));
+    let mut parts: Vec<&Found> = parts.collect();
+    let top = &look.repo.top;
+    for than in [look.head.as_deref()?, new] {
         if parts.is_empty() {
             return None;
         }
-        let diff = ["diff", "--name-only", "-z", "--no-renames"];
-        let other = git(&look.repo.top, None, &[&diff[..], than].concat(), None).ok()?;
+        let diff = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--cached",
+            than,
+        ];
+        let other = git(top, None, &diff, None).ok()?;
         parts.retain(|found| names(&other).any(|name| name == found.raw.to));
     }
+    // Text that only grew on disk since it was staged is all there.
+    let gone = git(
+        top,
+        None,
+        &["diff", "--numstat", "-z", "--no-renames"],
+        None,
+    )
+    .ok()?;
+    let gone = |found: &&Found| {
+        names(&gone).any(|row| {
+            let row: Vec<&[u8]> = row.splitn(3, |byte| *byte == b'\t').collect();
+            matches!(row[..], [_, removed, name] if removed != b"0" && name == found.raw.to)
+        })
+    };
+    parts.retain(gone);
     let paths: Vec<&str> = parts.iter().map(|found| found.file.path.as_str()).collect();
     (!paths.is_empty()).then(|| {
         format!(

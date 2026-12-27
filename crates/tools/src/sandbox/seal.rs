@@ -165,8 +165,12 @@ fn names(dir: &Path) -> BTreeSet<OsString> {
     read.map(|entry| entry.file_name()).collect()
 }
 
-/// Moves what `path` has become to a name beside it that nothing had. Incident: a person's own
-/// alias and hook, written while a commit ran, were removed with no copy.
+/// How many changed texts of one setting are kept beside it. Incident: a program that wrote another
+/// one each time filled `.git` with them.
+pub const CHANGED_KEPT: u32 = 20;
+
+/// Moves what `path` has become to a name beside it that nothing had, or past [`CHANGED_KEPT`] to the
+/// last one. Incident: a person's alias and hook, written as a commit ran, were removed with no copy.
 fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Ok(None);
@@ -182,8 +186,11 @@ fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
         name.push(format!(".yi-changed-{n}"));
         PathBuf::from(name)
     };
-    for n in 1_u32.. {
+    for n in 1..=CHANGED_KEPT {
         let aside = name(n);
+        if n == CHANGED_KEPT && std::fs::symlink_metadata(&aside).is_ok() {
+            discard(&aside)?;
+        }
         let made = match meta.is_dir() {
             true => std::fs::create_dir(&aside),
             false => std::fs::File::create_new(&aside).map(drop),
@@ -207,13 +214,17 @@ fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
         let Some(twin) = twin.filter(|_| kept != Saved::TooLarge) else {
             return Ok(Some(aside));
         };
-        match meta.is_dir() {
-            true => std::fs::remove_dir_all(&aside)?,
-            false => std::fs::remove_file(&aside)?,
-        }
+        discard(&aside)?;
         return Ok(Some(twin));
     }
     Ok(None)
+}
+
+fn discard(at: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(at)?.is_dir() {
+        true => std::fs::remove_dir_all(at),
+        false => std::fs::remove_file(at),
+    }
 }
 
 fn put_back(path: &Path, saved: &Saved) -> std::io::Result<()> {
