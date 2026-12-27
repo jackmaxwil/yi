@@ -236,19 +236,6 @@ impl Marks<'_> {
         }
     }
 
-    /// Whether there is a library in `dir`, or in a package of the workspace there: cargo refuses to
-    /// look for doc tests where there is none.
-    fn library(&self, dir: &str) -> bool {
-        self.texts.iter().any(|(path, text)| {
-            let Some(at) = path.strip_suffix("Cargo.toml") else {
-                return false;
-            };
-            let at = at.trim_end_matches('/');
-            let below = self.workspace(dir) && (dir.is_empty() || under(dir, at) != at);
-            (at == dir || below) && (text.contains("[lib]") || self.there(at, "src/lib.rs"))
-        })
-    }
-
     fn rust(&self, path: &str) -> Option<Unit> {
         let holds = |dir: &&str| self.text(dir, "Cargo.toml").is_some();
         let whole = over(path).find(|dir| self.workspace(dir));
@@ -648,8 +635,7 @@ pub(super) fn names(marks: &Marks<'_>, unit: &Unit, picks: &[Pick]) -> Option<St
 /// The command that runs the doc tests of `unit`, or `lists` them: nextest leaves them out, and
 /// plain cargo does not.
 pub(super) fn docs(marks: &Marks<'_>, unit: &Unit, lists: bool) -> Option<String> {
-    let there = unit.kind == Kind::Nextest && marks.library(&unit.dir);
-    let program = there.then(|| unit.shell())??;
+    let program = (unit.kind == Kind::Nextest).then(|| unit.shell())??;
     let every = marks.every(&unit.dir);
     let lists = if lists {
         " -- --list --format terse"
@@ -660,6 +646,9 @@ pub(super) fn docs(marks: &Marks<'_>, unit: &Unit, lists: bool) -> Option<String
         "{program} test --doc --no-fail-fast --color never{every}{lists}"
     ))
 }
+
+/// What cargo says and ends with where no package has a library, and so none has a doc test.
+pub(super) const NO_LIBRARY: &str = "error: no library targets found";
 
 /// The command that asks `unit` for its own names, none for a runner that has none to give.
 pub(super) fn list(marks: &Marks<'_>, unit: &Unit, report: &Path) -> Option<String> {

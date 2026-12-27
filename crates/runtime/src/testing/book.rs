@@ -103,7 +103,7 @@ pub(super) struct Book {
     pub gone: Moved,
     unbegun: BTreeSet<String>,
     /// A compiler gave a place where the tests do not build.
-    pub unbuilt: bool,
+    pub unbuilt: BTreeSet<usize>,
     /// Files the runner out now named tests in, and the reading does not know.
     pub strange: BTreeSet<String>,
     /// A test the runner out now was not asked for failed, which its exit code tells too.
@@ -165,7 +165,7 @@ impl Book {
         (self.before, self.skipped) = (HashMap::new(), Moved::default());
         (self.gone, self.unbegun) = (Moved::default(), BTreeSet::new());
         (self.strange, self.beside) = (BTreeSet::new(), BTreeMap::new());
-        self.unbuilt = false;
+        self.unbuilt.clear();
         let mut runs = BTreeSet::from([id]);
         for (path, file) in &mut self.files {
             for test in &mut file.tests {

@@ -1487,6 +1487,37 @@ fn a_failed_doc_test_runs_again_beside_nextest() -> TestResult {
     Ok(())
 }
 
+/// Dies with a good run of a project with no library told of as a fault, or with one build script
+/// that failed told of twice and the doc tests of another project left out with it.
+#[test]
+fn doc_tests_are_looked_for_where_there_can_be_some() -> TestResult {
+    let library = "echo 'error: no library targets found in package `alpha-one`' >&2\nexit 101";
+    let mut desk = beside_nextest(library)?;
+    desk.play
+        .replay("cargo-nextest", "nextest-ignored.txt", "", 100)?;
+    let docs = |desk: &Desk| desk.play.ran().matches("cargo test --doc").count();
+    desk.run(TestsOf::All)?;
+    let run = desk.app.run().ok_or("no run")?;
+    assert_eq!((docs(&desk), run.problems.len()), (1, 0), "{run:?}");
+    assert!(!run.log.contains("no library"), "{}", run.log);
+
+    let other = desk.play.root.join("zeta");
+    write(&other.join("Cargo.toml"), "[package]\nname = \"zeta\"\n")?;
+    write(&other.join("src/lib.rs"), "#[test]\nfn holds() {}\n")?;
+    let broken = "case \"$PWD\" in */zeta) exit 0;; esac\n\
+                  echo 'error: failed to run custom build command for `alpha-one v0.1.0`'\nexit 101";
+    let nextest = desk.play.bin.join("cargo-nextest");
+    desk.play.stand_in(&nextest, broken)?;
+    desk.run(TestsOf::All)?;
+    assert_eq!(docs(&desk), 2, "{}", desk.play.ran());
+    let rows = problems(&desk);
+    let broke = rows.iter().filter(|row| row.contains("exit code 101"));
+    assert_eq!(broke.count(), 1, "{rows:?}");
+    let said = desk.app.headline();
+    assert!(said.contains("The tests did not build"), "{said}");
+    Ok(())
+}
+
 /// Dies with a green file whose own clean-up threw or whose process was killed: no test of it
 /// failed, and only the file is said to have.
 #[test]
@@ -1892,6 +1923,30 @@ fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
         assert!(said.contains("1 passed; 0 failed"), "{said}");
         desk.until(|app| !app.going())?;
     }
+    Ok(())
+}
+
+/// Dies with the words read above for "there is no library", or the code for a build that failed,
+/// not those of the machine's own cargo and nextest.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn the_machines_own_cargo_says_there_is_no_library() -> TestResult {
+    let mut desk = Desk::new(&[])?;
+    let root = desk.play.root.clone();
+    let manifest = "[package]\nname = \"ext\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                    [lib]\ncrate-type = [\"cdylib\"]\n";
+    write(&root.join("Cargo.toml"), manifest)?;
+    write(&root.join("src/lib.rs"), "#[test]\nfn holds() {}\n")?;
+    desk.run(TestsOf::All)?;
+    assert_eq!(desk.test("src/lib.rs", "holds")?.state, Passed);
+    assert_eq!(problems(&desk), Vec::<&str>::new());
+    write(&root.join("build.rs"), "fn main() { panic!(\"no\") }\n")?;
+    desk.run(TestsOf::All)?;
+    let rows = problems(&desk);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("exit code 101"), "{rows:?}");
+    let said = desk.app.headline();
+    assert!(said.contains("The tests did not build"), "{said}");
     Ok(())
 }
 

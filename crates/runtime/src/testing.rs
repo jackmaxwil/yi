@@ -537,7 +537,7 @@ impl Bench {
                 ..unit.clone()
             };
             // What did not build before does not now, and that is said.
-            if step.docs && locked(&self.book).unbuilt {
+            if step.docs && locked(&self.book).unbuilt.contains(&step.unit) {
                 continue;
             }
             let mut step = step.clone();
@@ -566,7 +566,7 @@ impl Bench {
         let mut book = locked(&self.book);
         book.settle();
         book.say_beside();
-        let (results, unbuilt) = (book.results, book.unbuilt);
+        let (results, unbuilt) = (book.results, !book.unbuilt.is_empty());
         if let Some(run) = &mut book.run {
             let lists = run.state == RunState::Listing;
             run.state = if stopped {
@@ -688,7 +688,7 @@ impl Bench {
             (locked(&self.book).run.as_ref()).is_some_and(|run| run.state == RunState::Listing);
         let lists = lists || step.names;
         let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner, lists);
-        let mut behind = false;
+        let (mut behind, mut none) = (false, false);
         let ended = loop {
             if !behind {
                 registry().wait_settled(Some(job), TICK);
@@ -715,7 +715,9 @@ impl Bench {
             {
                 read = read.saturating_add(line.len()).saturating_add(1);
                 let line = yi_tools::reduce::strip_ansi(&line);
-                if !reader.line(&line, gone, &mut events) {
+                if step.docs && step.picks.is_empty() && line.starts_with(runners::NO_LIBRARY) {
+                    none = true;
+                } else if !reader.line(&line, gone, &mut events) {
                     raw.push((line, gone));
                 }
             }
@@ -736,6 +738,13 @@ impl Bench {
             }
             _ => return None,
         };
+        if none {
+            return Some(Vec::new());
+        }
+        // A build that failed: nextest has a code of its own for tests that did.
+        if unit.kind == Kind::Nextest && code == Some(101) {
+            locked(&self.book).unbuilt.insert(places.at);
+        }
         let mut events = Vec::new();
         let rest = tail.left();
         if !rest.is_empty() && !reader.line(&rest, 0, &mut events) {
@@ -859,7 +868,9 @@ impl Bench {
                         Some(TestPlace { path, ..at })
                     });
                     let compiles = [Kind::Nextest, Kind::Cargo, Kind::Go];
-                    book.unbuilt |= problem.at.is_some() && compiles.contains(&places.unit.kind);
+                    if problem.at.is_some() && compiles.contains(&places.unit.kind) {
+                        book.unbuilt.insert(places.at);
+                    }
                     told |= book.problem(problem);
                 }
                 _ => {}

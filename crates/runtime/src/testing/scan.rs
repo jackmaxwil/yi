@@ -207,6 +207,8 @@ impl Scan {
 /// Where the tests of one unit are in the files, looked up by the last of their names.
 pub(super) struct Places {
     pub(super) unit: Unit,
+    /// Which of the scan's units it is.
+    pub(super) at: usize,
     packages: Vec<String>,
     places: Vec<Place>,
     by_name: HashMap<String, Vec<usize>>,
@@ -286,6 +288,7 @@ impl Places {
         }
         Self {
             unit: unit.clone(),
+            at,
             packages: packages.into_iter().collect(),
             places,
             by_name,
