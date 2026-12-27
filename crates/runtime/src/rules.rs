@@ -360,6 +360,9 @@ impl SkillLoader {
         }
         let skill = (crate::skills::discover(&self.cwd, &self.home).into_iter())
             .find(|skill| skill.name == name)?;
+        if yi_tools::walled(&self.deny_read, &skill.path) {
+            return None;
+        }
         let says = |key: &str| skill.frontmatter.get(key).is_some_and(|v| v == "true");
         let reviewed = says("auto-load") && !says("disable-model-invocation");
         if !(asked || self.routing == SkillRouting::Auto && reviewed) {
@@ -716,12 +719,13 @@ impl RuleEngine {
         let Some(text) = typed_text(message) else {
             return Vec::new();
         };
+        let text = crate::rewrite::own_words(&text);
         let folded = text.to_ascii_lowercase();
         let rules = self.snapshot();
         let skills = || rules.iter().filter(|rule| skill_name(rule).is_some());
         let named =
             |rule: &RuleDoc| mentions(&folded, &format!("${}", rule.name).to_ascii_lowercase());
-        let hits = self.matcher().hits(&crate::rewrite::own_words(&text));
+        let hits = self.matcher().hits(&text);
         let alone = hits.iter().filter(|hit| hit.whole).count() == 1;
         let matched = hits.iter().filter_map(|hit| {
             let rule = skills().find(|rule| rule.name == hit.skill && !named(rule))?;
@@ -766,6 +770,15 @@ impl RuleEngine {
             state.mark(&evidence);
             let shown = hit.map_or_else(|| format!("${name}"), |hit| hit.phrase.clone());
             pointers.push(self.render_reminder(rule, &shown));
+        }
+        for name in &asked {
+            if skills().all(|rule| rule.name != *name)
+                && !state.loaded.contains(name)
+                && let Some(body) = loader.and_then(|loader| loader.body(name, true))
+            {
+                state.loaded.insert(name.clone());
+                notes.push(AgentMessage::host_note("skill", body, yi_session::now_ms()));
+            }
         }
         drop(state);
         if let Some(last) = pointers.last_mut()

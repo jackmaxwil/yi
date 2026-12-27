@@ -557,12 +557,13 @@ is sent neither.
 Frontmatter is read at discovery. A skill carries phrases in `match_phrases:` (rows of
 `label: phrase | phrase`) and in the older `trigger:` list, and one matcher reads both, for every
 `skills.routing` mode and for `yi debug skills`. A phrase matches a line of a typed message when its
-words appear in order with at most two others between them; filler words (`memory::rank`'s list) are
-not counted, word endings are ignored, and a word of five letters or more may be one letter off. A
-phrase with one meaningful word, such as `ship it`, matches only as written, and one with
-punctuation, such as `error[E`, is searched as text. The fullest match comes first; an even one goes
+words appear in order with at most two others between them; filler words (`memory::rank`'s list,
+less `not`, `no` and `just`) are not counted, word endings are ignored, and a typed word of five
+letters or more may be one letter off. A phrase with one meaningful word, such as `ship it`, needs
+its filler beside it, and one with punctuation, such as `error[E`, or in a script that puts no
+spaces between words is searched as text. The fullest match comes first; an even one goes
 to the repository's skill, then Yi's own, then another bundle's. A message the rewriter polished is
-matched on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
+matched, `$name` included, on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
 is missing, or whose file the session's wall covers, is never pointed at by a phrase.
 
 A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
@@ -570,8 +571,8 @@ with the rest named, once a session per skill. `skills.routing` defaults to `poi
 loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked
 `auto-load: true` when a line of the message is one of its phrases and nothing else, and no rival's.
 Bodies fit within 8192 bytes including their envelope, and authority is checked again at delivery.
-`yi debug skills --match` prints what a session here would add behind a message, and `--replay` does
-it for each distinct message of a file.
+`yi debug skills --match` prints what an unwalled session here would add behind a message, and
+`--replay` does it for each distinct message of a file.
 
 The catalog clips each description at 60 chars, `read("yi://skills")` serves every listed skill
 with its whole description (32 KiB, then names past a cut row), and `read("yi://skills/<name>")`

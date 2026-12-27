@@ -73,8 +73,9 @@ replaced at each update, so never put one there.
   carry the request, in the words people type: `create a plan` also hears
   "create a technical implementation plan" and "creating the plan". Word
   endings, small words, a typo and up to two extra words do not matter; the
-  order does. A phrase with one meaningful word (`ship it`) counts only as
-  written, and one with punctuation (`error[E`) is searched as text. Leave out
+  order does, and so do `not`, `no` and `just`. A phrase with one meaningful
+  word (`ship it`) needs its small word beside it, and one with punctuation
+  (`error[E`) is searched as text. Part of a word never counts. Leave out
   a lone common word: `changelog`, not `write`. Two skills at most are pointed
   at a message, the fullest match first. `trigger:`, a comma list, is the
   older spelling and is read the same way.
