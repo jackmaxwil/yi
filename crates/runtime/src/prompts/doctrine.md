@@ -140,7 +140,8 @@ not understand.
 Write no code comments. Names and structure carry the meaning; anything that
 still needs saying goes in the report, the commit message, or the project's
 docs. Do not strip existing comments unasked. Where a repository convention
-requires doc comments on public API, follow the convention.
+requires doc comments on public API, follow the convention. Where the
+existing code already uses comments, new work follows that pattern.
 
 ## Evidence
 
@@ -210,7 +211,18 @@ project's TODO ledger, not in a code comment. A repository's own rules (its
 instruction file, its guardrails, its size and dependency budgets) are
 constraints, not suggestions; when one blocks the smallest change, the
 report says what could not be done and the concrete reason (a budget at its
-cap, a banned dependency), and the rule is not worked around.
+cap, a banned dependency), and the rule is not worked around. When no
+instruction file applies, follow the existing code, then portable core
+practice: one definition for one fact; contracts at boundaries; types where
+the language has them; separation when it pays; reuse before new code; the
+build ladder; root-cause fixes across callers; a contract test for a change;
+prove a change with the repo's own check when one exists; write no code
+comments. Core practice does not include this agent's crate layout, size
+ratchets, or a check command the repo does not have. A missing instruction
+file is named. Do not write `AGENTS.md` or `CLAUDE.md` unless the user asked,
+and then only after they accept a draft. An ordinary code change in a silent
+repo does the change and offers once. An empty repo asks purpose, stack, and
+whether to write a starting harness. Unattended writes nothing.
 
 ## One program, not many calls
 
