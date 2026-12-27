@@ -658,6 +658,57 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     Ok(())
 }
 
+/// Dies with "No problems" said of a file no server has read: one that starts, failed, is not
+/// installed or never answered, or one whose last words it was not asked about yet.
+#[test]
+fn no_problems_is_said_only_of_the_text_a_server_has_read() -> Result<(), Box<dyn Error>> {
+    const NONE: &str = "No problems in this file.";
+    const STILL: &str = "Still checking this file.";
+    let pressed = |help: &mut Help| {
+        help.ask(Ask::Problems, 0, 0);
+        help.note().map(str::to_owned)
+    };
+    for state in ["starting", "failed", "missing"] {
+        let mut help = Help::new("a.rs", "app");
+        help.look("né\n", 0);
+        assert_eq!(pressed(&mut help).as_deref(), Some(STILL), "no answer yet");
+        let one = asked(&help.next("s", 0), "diagnostics")?;
+        let said = AcpLspResult {
+            state: state.to_owned(),
+            note: Some(format!("fake: {state}")),
+            ..ready(&one, Vec::new())
+        };
+        help.answered(ticket(&one), said, 0);
+        assert_eq!(pressed(&mut help), Some(format!("fake: {state}")));
+    }
+    let mut help = open("né\n")?;
+    assert_eq!(pressed(&mut help).as_deref(), Some(NONE));
+    help.typed("né bad\n", 7, 0);
+    assert_eq!(pressed(&mut help).as_deref(), Some(STILL), "just typed");
+    let one = asked(&help.next("s", 1_000), "diagnostics")?;
+    assert_eq!(pressed(&mut help).as_deref(), Some(STILL), "on its way");
+    let wrong = ready(&one, vec![item("bad", span(1, 4, 7))]);
+    help.answered(ticket(&one), wrong, 1_000);
+    let found = help.found().ok_or("the list asked for does not come")?;
+    assert_eq!((found.items.len(), help.note()), (1, None));
+    // Another file changed, and this one is asked about again.
+    let mut help = open("né\n")?;
+    help.told(None, 0);
+    assert_eq!(pressed(&mut help).as_deref(), Some(STILL));
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.answered(ticket(&one), ready(&one, Vec::new()), 0);
+    assert_eq!(help.note(), Some(NONE), "said once it is so");
+    help.told(None, 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    let none = AcpLspResult {
+        state: "unanswered".to_owned(),
+        ..ready(&one, Vec::new())
+    };
+    help.answered(ticket(&one), none, 0);
+    assert_ne!(pressed(&mut help).as_deref(), Some(NONE));
+    Ok(())
+}
+
 /// Dies with a new name given to the word on the line above once another app added a line while it
 /// was typed, or to a word that is no longer the one asked about.
 #[test]

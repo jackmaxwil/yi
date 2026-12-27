@@ -657,6 +657,17 @@ fn the_files_problems_are_a_list_to_go_through() -> Check {
     Ok(())
 }
 
+/// Dies with a file said to have no problems by a server that never answered about it.
+#[test]
+fn a_file_no_server_has_answered_about_is_still_being_checked() -> Check {
+    let mut desk = Desk::open(|_, host| _ = host.finds.remove("diagnostics"))?;
+    desk.press_line(3)?;
+    desk.runs(lsp::PROBLEMS)?;
+    assert!(desk.says("Still checking this file."));
+    assert!(!desk.says("No problems in this file."));
+    Ok(())
+}
+
 /// Dies with a trust question that does not say what this machine cannot hold back, or gives a
 /// word on something else as such a limit.
 #[test]

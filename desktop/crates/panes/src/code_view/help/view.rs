@@ -301,10 +301,10 @@ fn called(tokens: &Tokens, key: &str, item: &Item) -> El {
 /// What help says of itself after a question found nothing, or while it lacks something.
 pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let help = help_of(pane.hub, pane.pane)?;
-    // What is slow to start or has no answer says so here; a server that is not there says why
-    // beside its name.
-    let help =
-        Some(help).filter(|help| help.ready() || help.older() || help.state() == "starting")?;
+    // What was asked, is slow to start or has no answer says so here; a server that is not there
+    // says why beside its name.
+    let here = help.ready() || help.older() || help.state() == "starting";
+    let help = Some(help).filter(|help| here || help.refusal().is_some())?;
     let said = text(help.note()?).key(format!("{key}.help.note"));
     let said = said.font(META).color(colour(pane.tokens().faint));
     Some(said.truncate().min_w(0.0).shrink())

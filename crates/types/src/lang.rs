@@ -28,6 +28,8 @@ const CATCH_UP: u64 = 150;
 const SLOWEST: u64 = 10_000;
 /// A server that has said nothing but "starting" for this long is called slow.
 const PATIENT: u64 = 30_000;
+const CHECKING: &str = "Still checking this file.";
+const UNCHECKED: &str = "This file was not checked.";
 pub const MOVED: &str = "The text changed meanwhile. Ask again.";
 
 /// The one question about a folder, in every app's words.
@@ -103,6 +105,8 @@ pub struct Help {
     problems: Vec<(Range<usize>, LspItem)>,
     /// How many problems there are, when the host sent fewer.
     all_problems: Option<u64>,
+    /// The text the last answer about problems was about; none once a server had no answer.
+    checked: Option<Arc<str>>,
     hints: Vec<(usize, String)>,
     /// The app draws hints: they are asked again whenever the problems are.
     draws_hints: bool,
@@ -151,6 +155,7 @@ impl Help {
             caret: 0,
             problems: Vec::new(),
             all_problems: None,
+            checked: None,
             hints: Vec::new(),
             draws_hints: false,
             offer: None,
@@ -274,7 +279,8 @@ impl Help {
     }
 
     pub fn waiting(&self) -> bool {
-        self.out.iter().any(|out| out.ask.by_hand())
+        self.checking()
+            || self.out.iter().any(|out| out.ask.by_hand())
             || self.wants.iter().any(|(_, ask, _)| ask.by_hand())
     }
 
@@ -296,8 +302,9 @@ impl Help {
             }
         };
         let items: Vec<_> = self.problems.iter().map(place).collect();
+        let none = self.no_problems().map(str::to_owned);
         self.close();
-        self.refusal = (items.is_empty()).then(|| Ask::Problems.none().to_owned());
+        self.refusal = none.filter(|_| items.is_empty());
         self.found = Some(items)
             .filter(|items| !items.is_empty())
             .map(|items| Found {
@@ -305,6 +312,28 @@ impl Help {
                 items,
                 total: self.all_problems,
             });
+    }
+
+    /// Incident: "No problems" was said by a server that was starting, missing or had failed, or
+    /// had yet to read what was just typed. Nothing here: the note says why.
+    fn no_problems(&self) -> Option<&'static str> {
+        let mut asked =
+            (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|want| &want.1));
+        let still = asked.any(|ask| *ask == Ask::Problems);
+        let ready = self.state == "ready";
+        match still {
+            true if ready || self.note.is_none() => Some(CHECKING),
+            false if ready && self.checked.as_ref() == Some(&self.text) => {
+                Some(Ask::Problems.none())
+            }
+            false if self.note.is_none() => Some(UNCHECKED),
+            _ => None,
+        }
+    }
+
+    /// The person asked for the problems, and did nothing since, before they were known.
+    fn checking(&self) -> bool {
+        self.refusal.as_deref() == Some(CHECKING)
     }
 
     /// What a question by hand found, left for whoever takes it.
@@ -545,6 +574,9 @@ impl Help {
         };
         *says = why.or_else(|| says.take());
         self.renamed(&out.ask);
+        // The note says why; the list is not waited for.
+        self.refusal
+            .take_if(|said| out.ask == Ask::Problems && said == CHECKING);
         if self.older {
             self.wants.clear();
         } else if !for_good && matches!(out.ask, Ask::Problems) {
@@ -560,6 +592,9 @@ impl Help {
         let ask = out.ask.clone();
         let shows = self.read(out, result, now);
         self.renamed(&ask);
+        if ask == Ask::Problems && self.checking() {
+            self.list_problems();
+        }
         shows
     }
 
@@ -597,6 +632,7 @@ impl Help {
                 let problems = out.ask == Ask::Problems;
                 if problems {
                     "ready".clone_into(&mut self.state);
+                    self.checked = None;
                 }
                 if out.ask.by_hand() {
                     self.refusal = result.note;
@@ -637,6 +673,10 @@ impl Help {
         }
         self.behind = CATCH_UP;
         let total = result.total;
+        if out.ask == Ask::Problems {
+            let same = result.hash.is_none_or(|hash| hash == about);
+            self.checked = same.then(|| Arc::clone(&out.over));
+        }
         if out.ask == Ask::Problems && self.draws_hints {
             self.want(Ask::Hints, 0, now);
         }

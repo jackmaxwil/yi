@@ -295,10 +295,12 @@ impl App {
             Code::Restart => Ask::Restart,
             Code::Problems => {
                 help.ask(Ask::Problems, 0, ms);
-                let why = help.note().map(str::to_owned);
-                return match help.finding() {
-                    Some(_) => self.code_box(id, What::Found, String::new()),
-                    None => self.note(&why.unwrap_or_default()),
+                // One still being checked is said under the text, where its answer comes.
+                let why = help.note().filter(|_| !help.waiting()).map(str::to_owned);
+                return match (help.finding(), why) {
+                    (Some(_), _) => self.code_box(id, What::Found, String::new()),
+                    (None, Some(why)) => self.note(&why),
+                    (None, None) => {}
                 };
             }
             Code::Format => {
@@ -714,6 +716,23 @@ mod tests {
         })?;
         app.code_box_key(&outbound, &enter);
         assert_eq!(app.pending.len(), 1);
+        Ok(())
+    }
+
+    /// Dies with "No problems" said of words no server has read yet, or with the problems asked for
+    /// not coming once they are known.
+    #[test]
+    fn the_problems_of_words_just_typed_open_once_they_are_known() -> TestResult {
+        let mut app = open("é")?;
+        press(&mut app, KeyCode::Char('x'));
+        app.code_ask(Code::Problems, Instant::now());
+        assert_eq!(app.state.banner, None);
+        let note = editor(&mut app)?.code.help.as_ref().and_then(Help::note);
+        assert_eq!(note, Some("Still checking this file."));
+        let wrong = json!([{"path": "a.rs", "at": span(1, 1, 2), "text": "no ü",
+            "kind": "error"}]);
+        answer(&mut app, "diagnostics", &wrong)?;
+        assert!(matches!(app.state.mode, Mode::Code(_)), "the list opens");
         Ok(())
     }
 
