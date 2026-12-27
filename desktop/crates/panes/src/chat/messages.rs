@@ -245,7 +245,7 @@ pub struct Frame<'a> {
     /// The field an asking child's row answers from.
     pub asked: crate::chat::pane::agents::Asked<'a>,
     /// Every plan call of the transcript, read once a frame however many turns hold one.
-    pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
+    pub plan_calls: crate::chat::plan::Plans,
     /// A finger's window with changes to show: the count of files a turn changed opens them.
     pub changes: bool,
     /// Where the pane's reader is, which each turn and its rows report to.
@@ -367,7 +367,7 @@ impl Frame<'_> {
             // streamed answer drew its whole height on its first frame.
             self.turn("open", rows).growth(GrowthSpec::default())
         };
-        match self.edition() {
+        match self.edition(shown) {
             Some(version) => memo(format!("{}.messages", self.key), version, build),
             None => build(),
         }
@@ -392,7 +392,7 @@ impl Frame<'_> {
 
     /// What the kept rows were built from, hashed; none while a row holds a field or a clock.
     /// Incident: the open turn's messages were read again on every keystroke.
-    fn edition(&self) -> Option<u64> {
+    fn edition(&self, shown: &[Message]) -> Option<u64> {
         let agents = &self.thread.agents;
         let asking = agents
             .iter()
@@ -401,6 +401,7 @@ impl Frame<'_> {
             return None;
         }
         let mut hasher = DefaultHasher::new();
+        plan::stamp(self, shown.iter().flat_map(Message::calls))?.hash(&mut hasher);
         self.transcript.fresh.hash(&mut hasher);
         (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
         (self.running, self.orb, self.copied, self.busy).hash(&mut hasher);
@@ -477,6 +478,10 @@ impl Frame<'_> {
             return None;
         }
         let mut hasher = std::hash::DefaultHasher::new();
+        // A table in this turn is changed by calls of any later one.
+        if let Some(tables) = plan::stamp(self, messages.iter().flat_map(Message::calls))? {
+            (tables, self.transcript.fresh).hash(&mut hasher);
+        }
         let what = (
             turn.number,
             turn.first,

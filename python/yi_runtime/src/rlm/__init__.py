@@ -1201,11 +1201,12 @@ async def status(name: str | None = None) -> "list[Reply] | Reply":
     Each entry is ``{name, state, note, tools, tokens, cost, idle_s, worktree}`` (``cost`` the
     USD its turns' usage records sum to) with ``state``
     one of ``queued`` (admitted, not yet started), ``running``, ``finished``, ``failed``
-    (its run ended badly, or it sent you a ``failure`` of its own while still running),
+    (its run ended badly, ``note`` ending in the call that carries it on; or it sent you a
+    ``failure`` of its own while still running),
     ``needs_you`` (it waits on your answer, ``note`` reading ``asks <id>: <question>``:
     reply with ``send(name, text, reply_to=id)``; or it blocked a todo on you),
     ``stuck`` (a repeat break, a length re-drive at rung two or more, a let-go
-    intercept, or five idle minutes; ``note`` names which) and ``repossession_pending``
+    intercept, or 16 idle minutes; ``note`` names which) and ``repossession_pending``
     (``revoke`` took its lease back but the stop, settle or record failed; everything it
     held is kept and the host retries). An entry reads by key or attribute. With
     ``name`` (a plan child's todo label names it too) it returns that one child's entry,

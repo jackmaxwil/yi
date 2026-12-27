@@ -573,6 +573,11 @@ to the repository's skill, then Yi's own, then another bundle's. A message the r
 matched, `$name` included, on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
 is missing, or whose file the session's wall covers, is never pointed at by a phrase.
 
+Every skill in this repository carries 12 to 24 phrases, three at most of one word and no two that
+match the same words, and in `near_miss:` four or more sentences that share a word with them and
+want something else, none of which may fire a phrase of its own skill (`request_budget`). Yi itself never reads `near_miss:`. The `har*`
+copies are exempt because their source is another repository.
+
 A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
 with the rest named, once a session per skill. `skills.routing` defaults to `pointers`; `preview`
 loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked
@@ -990,13 +995,23 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   exit. `retire` is the only exit from the roster: it refuses a worktree child with no
   disposition, aborts a live run, disposes the kernel, settles the lane, returns the lease and
   publishes one final `ChildUpdate`. A `worktree` lane goes back by `rlm.merge_worktree` (§14).
+- A run ends as its own last reply left it: a reply carries its run's number, so a run that ends
+  with none never reads as the run before it. A bad ending names one next call, from the class of
+  its cause, as hint-graph edges out of `rlm.wait` on `child_ended(<fact>)`: the finish notice,
+  `result`'s error and the member's `note` in `rlm.status` and `rlm.wait` end in the same line.
+  Most name `rlm.send(name, …, followup=True)`, which starts the kept child's next run and lifts a
+  cancel; a refused request, a spent limit, a transcript that stopped saving and a child on
+  another host name a new child. A child on another host takes no message after its brief.
+- A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
+  reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail
   adds `role` and `task`, and the end trail adds `elapsedMs`, `cost`, and `answerPreview`. Admission
   keeps the child session id, role, capped task and start instant; one terminal snapshot supplies
   both the update and trail. Fresh reap, repossession and parent close journal one end, never a
   duplicate after conclusion, and `parent closed` outranks generic interrupted or revoked text.
 - State: `ChildExit { Completed, Failed { class }, Interrupted, Reaped, Repossessed }`,
-  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline }`, `ChildStatus`,
+  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline, LeaseSpent, OutputLimit,
+  Unsaved }`, `ChildStatus`,
   `ChildActivity`, `ChildFlag { NeedsYou, Stuck }`; `family.rs` holds `Cause` and
   `MemberState { Queued, Running, Finished, Failed, NeedsYou, Stuck, RepossessionPending }`.
 - Owner: [`runtime/src/subagent.rs`](../crates/runtime/src/subagent.rs),

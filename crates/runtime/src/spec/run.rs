@@ -116,6 +116,7 @@ pub fn run_check(
                         exit,
                         status: parsed.status,
                         diag: parsed.diag,
+                        said: parsed.said,
                         metrics: parsed.metrics,
                         unbound: parsed.unbound,
                     },

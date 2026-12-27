@@ -26,6 +26,7 @@ PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kerne
 PRO += ["narrow-work-trail", "narrow-work-trail-thinking"]
 PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
 PRO += ["narrow-again", "narrow-menu", "narrow-list-setting", "narrow-servers", "narrow-settings", "narrow-secret", "narrow-limits", "narrow-skills", "narrow-asked", "narrow-projects", "narrow-update", "narrow-watching"]
+PRO += ["narrow-spec-missing", "narrow-plan-needs-you", "narrow-plan-groups"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 # An iPad's window a point under the grid's floor, and at its full width.

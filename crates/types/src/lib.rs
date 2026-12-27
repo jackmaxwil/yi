@@ -143,6 +143,7 @@ pub mod settings;
 pub mod settle;
 pub mod settle_screen;
 pub mod spec;
+pub mod spec_row;
 pub mod status_mark;
 pub mod steps;
 pub mod subagent;

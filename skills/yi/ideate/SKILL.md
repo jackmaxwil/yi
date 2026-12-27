@@ -6,10 +6,19 @@ description: >
   proposal, be grilled on a plan, or decide what to build before anyone
   builds it. Do NOT use for a small clear request (do it), or to break
   settled work into steps (that is the plan or tickets skill).
-trigger: brainstorm, ideate, pressure test, pressure-test, grill me, poke holes, help me design, think through this, what should we build
 match_phrases: |
-  action.ideate: think through this idea | help me design | explore options | what should we build
-  action.challenge: challenge this plan | find the holes | stress test this design
+  ask: brainstorm | ideate | pressure test | grill me | poke holes
+  ask: think through this | what should we build | explore options
+  ask: challenge this plan | find the holes | stress test this design
+  ask: propose a design | propose options | multiple options | steelman
+  ask: what other ideas | adversarially review | adversarial review
+  ask: critique the plan | critique the proposal | critique this design
+  ask: review the plan | review design | help me design
+near_miss: |
+  Implement the option we picked.
+  Any idea what time it is?
+  Turn this design into an implementation plan.
+  Fix the typo in the design doc.
 ---
 
 # ideate

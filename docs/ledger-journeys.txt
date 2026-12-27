@@ -747,6 +747,7 @@ TUI | `tui_unit::status_labels_the_worktree_branch_and_session_and_keeps_a_lane_
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::the_index_serves_every_bundled_skill_whole_and_only_where_it_applies`
 skills: catalog ladder, `$name`, Yi's triggered skills | `reader_e2e::a_child_that_can_read_is_pointed_at_the_catalog_and_the_skills_its_parent_loaded`
 cross-session stats, observed prices and plan-op counters | `cli_surfaces::stats_counts_a_followed_skill_pointer_in_one_session_and_the_fold`
+cross-session stats, observed prices and plan-op counters | `rollup::a_phrase_reports_how_often_its_pointer_was_followed`
 cache marks and TTL from the session ledger | `family_cache::two_upstream_switches_put_the_reading_host_first_in_the_next_request` (T1)
 pure loop + event enum | `loop_events::a_message_stops_at_its_first_failed_write_or_command`
 pure loop + event enum | `journeys::a_failed_edit_leaves_its_test_unrun` (T2)
@@ -1059,3 +1060,7 @@ console away recap | `recap::an_automatic_recap_needs_new_tool_work_and_the_sett
 pure loop + event enum | `loop_events::a_read_still_runs_after_a_failed_write_and_an_answer_does_not`
 todo tool + loop coupling | `todo_coupling::a_blocked_row_does_not_end_the_turn_over_one_that_can_move`
 final answer (`answer`) | `todo_coupling::a_number_measured_before_continue_is_still_sourced`
+spec (harness-run requirements check) | `spec_rows::a_later_check_prints_only_what_it_found`
+kernel + ipython + rlm() subagents | `child_ending::the_call_a_bad_ending_prints_runs_the_child_again`
+kernel + ipython + rlm() subagents | `child_ending::a_woken_run_that_cannot_save_reports_its_own_cause`
+kernel + ipython + rlm() subagents | `child_ending::a_failed_childs_replies_are_billed_once`

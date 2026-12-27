@@ -9,6 +9,17 @@ description: >
   search or change files: read, grep, edit and write do that, and the
   kernel (the ipython skill) holds anything with state.
 covers: tool:bash
+match_phrases: |
+  ask: run this command | run shell command | run in background
+  ask: background job | command timed out | command timeout | bash timeout
+  ask: command was refused | exit code | long running command
+  ask: start dev server | start the server | output was cut | kill the process
+  ask: job still running | shell script | bash call failed
+near_miss: |
+  Give me the command to run it myself.
+  Who is in command of the project?
+  The output of this function is wrong.
+  What is the background colour of the pane?
 ---
 
 # bash

@@ -1,6 +1,8 @@
 {
  "about": "The real rust-analyzer, found past rustup's proxy in the toolchains the Mac has: opening src/lib.rs of a Cargo project in the Code layout (Changes waiting, so the code has its room too) starts it, and resting on x shows the server's own hover card. HOME is the journey's folder under target/; only RUSTUP_HOME points at the installed toolchains, read and never written.",
- "empty": true,
+ "seed": [
+  "hello"
+ ],
  "project": {
   "Cargo.toml": "[package]\nname = \"journey\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n# Its own workspace: the journey's folder sits under this repository's.\n[workspace]\n",
   "src/lib.rs": "// the library\npub fn add(first: i32,   x: i32) -> i32 {\n    first + x\n}\n"
@@ -15,6 +17,13 @@
    "toolchain": true,
    "steps": [
     {
+     "t": 4.5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
      "t": 6,
      "type": "tap",
      "key": "files-1.row.src"
@@ -23,13 +32,6 @@
      "t": 7.5,
      "type": "tap",
      "key": "files-1.row.src/lib.rs"
-    },
-    {
-     "t": 9,
-     "type": "key",
-     "name": "4",
-     "cmd": true,
-     "alt": true
     },
     {
      "t": 20,

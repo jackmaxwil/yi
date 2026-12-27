@@ -32,6 +32,7 @@ PREDICATES = {
     "result_error": "denied not_found invalid_args aborted stale_tag noop_loop stale verdict tool_error not_run",
     "todo_state": "running pending blocked",
     "child_state": "queued running finished failed needs_you stuck repossession_pending",
+    "child_ended": "open steer unrouted refused cut kernel closed spent",
     "blocked_on": "user child external", "done_refused": "",
     "coroutine_unawaited": "", "method_awaited": "",
     "listing_name_missed": "", "large_print": "", "repeated_calls": "", "session_on_disk": "",

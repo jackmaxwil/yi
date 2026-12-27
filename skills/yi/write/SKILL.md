@@ -8,6 +8,17 @@ description: >
   existing file (that is edit), to change many files by pattern (grep with
   replace), or to change a document, which nothing here writes into.
 covers: tool:write
+match_phrases: |
+  ask: create a new file | create the file | write new file
+  ask: write the whole file | rewrite whole file | rewrite entire file
+  ask: replace the file | replace whole file | overwrite file
+  ask: write was refused | write tool failed | file already exists
+  ask: save to new file | write landed wrong | line too wide to edit
+near_miss: |
+  Write a haiku about the forge.
+  Change one line in the config loader.
+  Replace every use of the old name across the repo.
+  Show me the files you changed.
 ---
 
 # write

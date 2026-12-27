@@ -12,6 +12,7 @@ const DIAG_CHARS: usize = 200;
 pub struct Parsed {
     pub status: BTreeMap<ReqId, Status>,
     pub diag: BTreeMap<ReqId, String>,
+    pub said: BTreeMap<ReqId, String>,
     pub metrics: BTreeMap<String, Finite>,
     pub unbound: u32,
     /// Whether any TAP test line appeared at all.
@@ -104,6 +105,10 @@ pub fn parse(output: &str) -> Parsed {
                 parsed.unbound = parsed.unbound.saturating_add(1);
             }
             for id in &ids {
+                if !description.is_empty() {
+                    let words = parsed.said.entry(id.clone());
+                    words.or_insert_with(|| cut(&description));
+                }
                 let status = parsed.status.entry(id.clone()).or_insert(Status::Green);
                 if !ok {
                     *status = Status::Red;

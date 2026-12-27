@@ -5,6 +5,18 @@ description: >
   `yi.boxlite`: starting one, running commands in it, reaching it from this machine and it reaching
   back. Use before the first `yi.boxlite` call, or when a box is refused, will not start, a copy
   fails, or a published port does not answer.
+match_phrases: |
+  ask: boxlite | boxlite vm | start a box | start boxlite | run in a box
+  ask: run in microvm | microvm | kali linux | throwaway linux | throwaway vm
+  ask: disposable vm | run untrusted code | isolated linux
+  ask: box will not start | copy into box | box published port
+  ask: linux vm on mac
+near_miss: |
+  Start the timer when the page opens.
+  Put the output in a box with a border.
+  Ship the box to the customer.
+  Is this code to be trusted?
+  Make the box start at zero.
 ---
 
 # BoxLite microVMs from a cell

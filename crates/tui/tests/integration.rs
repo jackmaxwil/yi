@@ -48,6 +48,7 @@ mod roster;
 mod run_chip;
 mod secret_field;
 mod settled;
+mod spec_rows;
 mod streaming;
 mod suggest;
 mod theme_list;
