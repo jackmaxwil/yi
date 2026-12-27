@@ -6,9 +6,21 @@ description: >
   subsystem, decide where a boundary goes, make code easier to test or
   change, or plan a large refactor. Do NOT use to rate a repository (that
   is assess), shrink one diff (simplify), or hunt bugs (code-review).
-trigger: improve the architecture, untangle, module boundaries, refactoring opportunities, too coupled, plan a refactor
 match_phrases: |
-  action.restructure: restructure this module | split this module | where should this live | plan a refactor
+  ask: improve the architecture | untangle | module boundaries
+  ask: refactoring opportunities | too coupled | plan a refactor
+  ask: restructure this module | split this module | rethink the architecture
+  ask: architecture review | architectural proposal | codebase architecture
+  ask: refactor the subsystem | large refactor | big refactor
+  ask: restructure the code | where should boundary go | tightly coupled
+  ask: hard to test code | hard to change code | propose design for system
+  ask: rethink the system | where should this module live
+near_miss: |
+  Which module defines the picker?
+  Split this string on commas.
+  Who did the architecture of the opera house?
+  Is the test file too long?
+  Where do penguins live?
 ---
 
 # architecture

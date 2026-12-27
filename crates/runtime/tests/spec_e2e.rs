@@ -443,6 +443,18 @@ fn a_person_is_shown_each_request_with_what_its_check_looks_at() -> TestResult {
         "{ran:?}"
     );
     assert_eq!(ran.count(), (2, 3));
+    let metric = "echo 'ok 9 - R4 report is small'; echo '# metric bytes=7'; echo 'ok 8 - extra'";
+    let script = std::fs::read_to_string(rig.cwd.join("check.sh"))?;
+    std::fs::write(rig.cwd.join("check.sh"), format!("{script}\n{metric}\n"))?;
+    let ran = shown(&tool, json!({"op": "run"}))?;
+    assert!(
+        marks(&ran).contains(&("R4", Mark::Metric, Some("bytes 7"))),
+        "a check that names the metric must not hide its number: {ran:?}"
+    );
+    assert_eq!(
+        ran.note.as_deref(),
+        Some("1 line of the check names no request")
+    );
     store.note_write();
     let grown = shown(
         &tool,

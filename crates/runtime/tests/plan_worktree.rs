@@ -5,7 +5,7 @@ use std::error::Error;
 
 use yi_types::plan::doc::TodoState;
 
-use crate::worktree::{Shape, bench};
+use crate::worktree::{Shape, bench, git};
 
 /// How many times the contract's check ran for one child's submit and done.
 fn runs(name: &str, shape: Shape) -> Result<usize, Box<dyn Error>> {
@@ -48,5 +48,29 @@ fn a_check_reading_outside_the_snapshot_runs_again() -> Result<(), Box<dyn Error
 #[test]
 fn an_integration_reading_another_product_runs_again() -> Result<(), Box<dyn Error>> {
     assert_eq!(runs("unserved", Shape::Unserved)?, 2);
+    Ok(())
+}
+
+/// Dies with a child's work landed on the parent and its todo never accepted: the reap refuses a
+/// child whose branch holds commits its head lacks, and it ran only after the parent had moved.
+#[test]
+fn a_child_whose_branch_parted_is_refused_before_the_parent_moves() -> Result<(), Box<dyn Error>> {
+    let bench = bench("parted", &["only"], 4, "true", Shape::Unmoved)?;
+    bench.submit("only")?;
+    let at = |name: &str| git(&bench.parent, &["rev-parse", name]);
+    let (head, work) = (at("HEAD")?, at("yi/child-only")?);
+    let mut other = vec!["commit-tree", "-p", &head, "-m", "another"];
+    let tree = format!("{head}^{{tree}}");
+    other.push(&tree);
+    let other = git(&bench.parent, &other)?;
+    git(&bench.parent, &["branch", "-qf", "yi/child-only", &other])?;
+    let refused = bench.done("only").err().ok_or("accepted")?.to_string();
+    assert!(refused.contains("merge yi/child-only"), "{refused}");
+    assert_eq!(at("HEAD")?, head, "the parent's checkout moved");
+    assert!(matches!(bench.state("only")?, TodoState::Running { .. }));
+
+    git(&bench.parent, &["branch", "-qf", "yi/child-only", &work])?;
+    bench.done("only")?;
+    assert!(matches!(bench.state("only")?, TodoState::Done { .. }));
     Ok(())
 }

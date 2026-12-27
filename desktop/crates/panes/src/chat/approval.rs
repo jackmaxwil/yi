@@ -1,11 +1,13 @@
 //! The approval card: three rows, a queue of one of N, and its keys (record 3.5).
 
 use rune::{
-    Cursor, El, Key, KeyEvent, ScrollSpec, Span, TextCase, TextStyle, col, rich, row, text,
+    Cursor, El, Key, KeyEvent, ScrollSpec, Span, TextCase, TextStyle, Tx, col, rich, row, text,
 };
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::ids::{ApprovalId, CommandId, Millis, PaneId};
+use yd_core::ids::{ApprovalId, CommandId, Millis, PaneId, ThreadId};
+use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::approvals::{Ask, Change, Offer, OptionKind};
 use yd_core::reduce::step::commands::{ALLOW, ALWAYS, ANSWER, DENY};
 use yd_core::reduce::threads::Thread;
@@ -17,19 +19,22 @@ use yd_ui::code::paint::{Read, paint};
 use yd_ui::kit::button::{Button, wrapping};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::theme::look::{META, colour};
-use yd_ui::theme::scale::{RADIUS_CARD, RADIUS_CHIP, SEMIBOLD, SOFT, WELL};
+use yd_ui::theme::scale::{RADIUS_CARD, RADIUS_CHIP, SEMIBOLD, SOFT, WELL, touch};
 use yd_ui::win::{Win, dispatch};
 
+use crate::acts::Show;
 use crate::chat::messages::{clean, line};
+use crate::chat::pane::acts::chat;
 use crate::chat::pane::{Chat, shown};
-use crate::chat::tools::{waited, whole};
+use crate::chat::read;
+use crate::chat::tools::{Whole, waited, whole};
 
 const MAX_LINE: usize = 300;
 /// Characters of a command the card draws, wrapped; the rest is named where it is cut.
 const MAX_COMMAND: usize = 2_000;
 /// Lines of a call the card's well stands, as an open step's do; past them it scrolls.
 const COMMAND_LINES: usize = 12;
-/// The command's well never squeezes below this: buttons that leave it less wrap under it.
+/// Buttons that leave the command's well less than this wrap under it.
 const COMMAND_MIN: f32 = 150.0;
 
 /// The card's sizes, which the record measures twice (3.5.3).
@@ -133,9 +138,7 @@ fn own_key(offer: &Offer<'_>) -> String {
 }
 
 fn run(win: &mut Win, ask: &ApprovalId, command: CommandId, text: Option<String>) {
-    let Ok(address) =
-        yd_core::address::uri::Address::new(yd_core::kind::Kind::Approval, ask.as_str())
-    else {
+    let Ok(address) = yd_core::address::uri::Address::new(Kind::Approval, ask.as_str()) else {
         return;
     };
     let run = Run {
@@ -168,8 +171,28 @@ pub(crate) fn showing(win: &Win, pane: PaneId) -> Option<ApprovalId> {
     waiting.get(pick).map(|ask| ask.id.clone())
 }
 
-/// Return runs the shown ask, cmd+Return always allows it, Esc denies it (plan default 10).
-pub fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
+/// [`read::may_answer`] by the button `command` presses, or by the first where none does: an ask
+/// that offers no rule or no refusal is still answered by those keys.
+fn may(
+    win: &mut Win,
+    tx: &mut Tx,
+    pane: PaneId,
+    id: &ApprovalId,
+    command: CommandId,
+) -> Option<bool> {
+    let button = win.hub.try_borrow().ok().and_then(|hub| {
+        let ask = hub.model.wire.asks.iter().find(|ask| ask.id == *id)?;
+        let parts: Vec<String> = ask.offers().map(|offer| drawn(&offer).3).collect();
+        let own = parts.iter().any(|part| part == command.0);
+        parts.into_iter().next().filter(|_| !own)
+    });
+    let button = button.as_deref().unwrap_or(command.0);
+    read::may_answer(win, tx, pane, id.as_str(), button, command == DENY)
+}
+
+/// Return runs the shown ask, cmd+Return always allows it, Esc denies it (plan default 10). One
+/// that was not read yet is brought into view instead: [`read::may_answer`].
+pub fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, event: &KeyEvent) -> bool {
     let command = match (&event.key, event.mods.cmd) {
         (Key::Enter, false) => ALLOW,
         (Key::Enter, true) => ALWAYS,
@@ -179,7 +202,40 @@ pub fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
     let Some(ask) = showing(win, pane) else {
         return false;
     };
-    answer(win, &ask, command);
+    if may(win, tx, pane, &ask, command) == Some(true) {
+        answer(win, &ask, command);
+    }
+    true
+}
+
+/// The same for Allow, Always and Deny aimed at the thread shown rather than at an ask, as a
+/// chord with nothing focused and the command box aim them. An ask with no card on screen gets one.
+pub(crate) fn carry(
+    win: &mut Win,
+    tx: &mut Tx,
+    command: CommandId,
+    target: &Target,
+    show: Show,
+) -> bool {
+    let thread = match target {
+        Target::Thing(address) if address.kind() == Kind::Thread => ThreadId::new(address.id()),
+        _ => return false,
+    };
+    if ![ALLOW, ALWAYS, DENY].contains(&command) {
+        return false;
+    }
+    let pane = match win.hub.try_borrow() {
+        Ok(hub) => chat(&hub, win.window, &thread),
+        Err(_) => return true,
+    };
+    let Some(ask) = showing(win, pane) else {
+        return true;
+    };
+    match may(win, tx, pane, &ask, command) {
+        Some(true) => answer(win, &ask, command),
+        Some(false) => {}
+        None => show(win, tx, PaneKind::Chat),
+    }
     true
 }
 
@@ -217,6 +273,8 @@ impl Card<'_> {
         let command = label == "Run a command";
         let card = format!("{}.asks.row.{}", self.key, ask.id.as_str());
         let sizes = self.sizes();
+        let shown = self.shown(ask, call, command);
+        let told = shown.is_none();
         Some(
             col()
                 .key(card.clone())
@@ -230,13 +288,18 @@ impl Card<'_> {
                 .border_sides([0.0, 0.0, 0.0, 3.0], colour(tokens.need))
                 .focusable(true)
                 .on_key({
-                    let pane = self.pane;
-                    move |win: &mut Win, event: &KeyEvent, _tx: &mut rune::Tx| key(win, pane, event)
+                    let (pane, card) = (self.pane, card.clone());
+                    move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
+                        // A button of the card that has the focus takes Return itself.
+                        let own = tx.focused() != Some(card.as_str());
+                        let own = own && event.key == Key::Enter && !event.mods.cmd;
+                        !own && key(win, tx, pane, event)
+                    }
                 })
                 .child(self.who(&card, ask, call, &label, waiting.len(), pick))
-                .child(self.what(&card, ask, call, command))
+                .child(self.what(&card, ask, shown, command))
                 .child(
-                    text(self.scope(ask))
+                    text(self.scope(ask, told))
                         .font(sizes.meta)
                         .color(colour(tokens.faint))
                         .wrap_anywhere(),
@@ -317,20 +380,29 @@ impl Card<'_> {
             }))
     }
 
-    fn what(&self, card: &str, ask: &Ask, call: Option<&ToolCall>, command: bool) -> El {
-        let tokens = self.tokens;
+    /// The files or the call an ask is about; none when neither can be shown.
+    fn shown(&self, ask: &Ask, call: Option<&ToolCall>, command: bool) -> Option<Whole> {
         let changes = ask.changes();
         let workdir = self.thread.workdir.as_ref().map(|w| w.cwd.as_str());
         let folder = workdir.unwrap_or(self.thread.cwd.as_str());
-        let title = || (line(&ask.title, MAX_LINE), Read::Code(Lang::PLAIN), None);
-        let (said, read, others) = match call {
-            Some(call) if command || changes.is_empty() => {
-                whole(call, folder).unwrap_or_else(title)
-            }
-            _ if !changes.is_empty() => (self.files(&changes), Read::Code(Lang::PLAIN), None),
-            _ => title(),
-        };
+        match call {
+            Some(call) if command || changes.is_empty() => whole(call, folder),
+            _ if changes.is_empty() => None,
+            _ => Some((self.files(&changes), Read::Code(Lang::PLAIN), None)),
+        }
+    }
+
+    fn what(&self, card: &str, ask: &Ask, shown: Option<Whole>, command: bool) -> El {
+        let tokens = self.tokens;
+        // With no call to show, the server's words are all there is to say what it is.
+        let (said, read, others) = shown.unwrap_or_else(|| {
+            let why = ask.description.clone();
+            (ask.title.clone(), Read::Code(Lang::PLAIN), why)
+        });
+        let others = others.unwrap_or_default();
         let (shown, total) = clean(&said, MAX_COMMAND);
+        let (more, also) = clean(&others, MAX_COMMAND);
+        let cut = total.max(also) > MAX_COMMAND;
         let painted = paint(&shown, read);
         let prompt = if command { "$ " } else { "" };
         let words = format!("{prompt}{}", painted.text());
@@ -343,21 +415,24 @@ impl Card<'_> {
         let mut spans = vec![Span::new(0, prompt.len()).color(colour(tokens.faint))];
         spans.extend(coloured);
         let lines = painted.text().trim_end().lines().count();
+        let lines = lines.saturating_add(more.lines().count());
+        let kept = total.min(MAX_COMMAND).saturating_add(also.min(MAX_COMMAND));
+        let kept = (kept, total.saturating_add(also));
+        // A finger that starts on a scroller moves that one alone, so the card has none for it.
+        let fingers = touch(tokens);
         let notices = [
-            (total > MAX_COMMAND).then(|| format!("[…] {MAX_COMMAND} of {total} characters shown")),
-            (lines > COMMAND_LINES)
+            (lines > COMMAND_LINES && !fingers)
                 .then(|| format!("[…] {COMMAND_LINES} of {lines} lines in view; the rest scrolls")),
             painted.notice(),
         ];
-        let below = others
-            .into_iter()
-            .chain(notices.into_iter().flatten())
-            .map(|words| {
-                text(words)
-                    .font(META)
-                    .color(colour(tokens.faint))
-                    .wrap_anywhere()
-            });
+        let faint = |words: String| {
+            text(words)
+                .font(META)
+                .color(colour(tokens.faint))
+                .wrap_anywhere()
+        };
+        let notices = notices.into_iter().flatten().map(faint);
+        let more = (!more.is_empty()).then(|| faint(more).color(colour(tokens.dim)));
         let marked = ask.always();
         let buttons = ask.offers().map(|offer| {
             let (look, fixed, mut hint, mut part) = drawn(&offer);
@@ -374,44 +449,66 @@ impl Card<'_> {
                 _ => line(offer.name, 40),
             };
             let (id, option) = (ask.id.clone(), offer.id.0.to_owned());
-            wrapping(tokens, look, &word, hint)
+            let button = wrapping(tokens, look, &word, hint)
                 .key(format!("{card}.{part}"))
-                .on_press(move |win: &mut Win| answer_with(win, &id, &option))
+                .on_press(move |win: &mut Win| answer_with(win, &id, &option));
+            read::button(button, self.pane, ask.id.as_str(), &part)
         });
         let sizes = self.sizes();
+        let most = match fingers {
+            true => f32::MAX,
+            false => sizes.command.line_height * COMMAND_LINES as f32,
+        };
+        let (id, high) = (ask.id.as_str(), (sizes.command.line_height, most));
+        let words = col().grow(1.0).min_w(0.0).child(read::words(
+            col()
+                .w_full()
+                .child(
+                    rich(words, spans)
+                        .font(sizes.command)
+                        .color(colour(tokens.fg))
+                        .wrap_anywhere(),
+                )
+                .children(more),
+            self.pane,
+            card,
+            id,
+            ((said, others), cut),
+        ));
+        let words = match fingers {
+            true => words,
+            false => words.max_h(most).scroll(ScrollSpec {
+                stick_bottom: false,
+            }),
+        };
         let well = row()
             .key(format!("{card}.command"))
-            .grow(1.0)
-            .min_w(COMMAND_MIN)
+            .w_full()
             .min_h(sizes.well.0)
             .px(sizes.well.1)
             .py((sizes.well.0 - sizes.command.line_height) / 2.0)
             .center_y()
             .radius(RADIUS_CHIP.of(tokens))
             .fill(colour(WELL.of(tokens)))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .max_h(sizes.command.line_height * COMMAND_LINES as f32)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(
-                        rich(words, spans)
-                            .font(sizes.command)
-                            .color(colour(tokens.fg))
-                            .wrap_anywhere(),
-                    ),
-            );
+            .child(read::first(self.pane, card, id, high))
+            .child(words);
+        // What is cut is said over the buttons, which a person who presses one passes.
+        let asked = col()
+            .grow(1.0)
+            .flex_basis(COMMAND_MIN)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(well)
+            .children(cut.then(|| read::notice(tokens, card, kept)))
+            .children(notices);
         // The mockup's rule: the buttons sit beside the command while both fit, else under it.
-        let answer = row()
+        row()
             .w_full()
             .min_w(0.0)
             .flex_wrap()
             .gaps(4.0, 6.0)
             .center_y()
-            .child(well)
+            .child(asked)
             .child(
                 row()
                     .shrink()
@@ -420,8 +517,7 @@ impl Card<'_> {
                     .gaps(4.0, 4.0)
                     .center_y()
                     .children(buttons),
-            );
-        col().w_full().gap(2.0).child(answer).children(below)
+            )
     }
 
     /// The files an edit would change, each under the folder the thread works in.
@@ -438,7 +534,7 @@ impl Card<'_> {
                     Some(rest.split_once('/')?.1)
                 });
             let inside = lane.unwrap_or_else(|| yd_core::address::in_folder(path, folder));
-            let mut words = line(inside, MAX_LINE);
+            let mut words = inside.to_owned();
             words.push_str(&format!(" +{}", change.added));
             if change.removed > 0 {
                 words.push_str(&format!(" −{}", change.removed));
@@ -448,8 +544,8 @@ impl Card<'_> {
         each.collect::<Vec<_>>().join(", ")
     }
 
-    /// Where it runs and what the server says it may touch.
-    fn scope(&self, ask: &Ask) -> String {
+    /// Where it runs and what the server says it may touch, unless that is `told` in the well.
+    fn scope(&self, ask: &Ask, told: bool) -> String {
         let workdir = self.thread.workdir.as_ref().map(|w| w.cwd.as_str());
         let cwd = workdir.unwrap_or(self.thread.cwd.as_str());
         let mut words = if cwd.is_empty() {
@@ -457,7 +553,7 @@ impl Card<'_> {
         } else {
             format!("in {}", line(cwd, 120))
         };
-        if let Some(said) = ask.description.as_deref() {
+        if let Some(said) = ask.description.as_deref().filter(|_| !told) {
             if !words.is_empty() {
                 words.push_str(" · ");
             }

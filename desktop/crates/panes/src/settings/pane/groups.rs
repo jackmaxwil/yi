@@ -10,7 +10,7 @@ use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::chrome::tabs as icons;
 use yd_ui::kit::bars::footer;
-use yd_ui::kit::icons::{SEARCH, glyph};
+use yd_ui::kit::icons::{LOWER, SEARCH, glyph};
 use yd_ui::kit::key_hint::key_hint;
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, LABEL, META, NONE, colour};
@@ -121,8 +121,11 @@ fn icon_of(group: &str) -> &'static rune::Icon {
         "Terminal" => &icons::TERM,
         "Machines" | "Local" => &icons::MONITOR,
         "Daemons" => &icons::PLAY,
-        "Plugins" => &icons::PLUS,
+        "Plugins" | "Extensions" => &icons::PLUS,
+        "MCP" => &icons::GLOBE,
+        "Providers" => &icons::TARGET,
         "Projects" => &icons::FOLDER,
+        "Update" => &LOWER,
         "Models" => &icons::TARGET,
         "Permissions" => &icons::SHIELD,
         "Security" => &LOCK,
@@ -143,12 +146,69 @@ pub(super) fn says(rows: &[Setting], group: &str, models: &[(String, String)]) -
     named.next().unwrap_or_default()
 }
 
-/// One group as a phone lists it: its icon, its name, what it holds, and the way in.
+/// One group as a phone lists it.
 fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
-    let (tokens, pane) = (d.tokens, d.pane);
+    let (pane, named) = (d.pane, name.to_owned());
     let key = format!("{}.group.{name}", d.key);
     let said = says(d.rows, name, d.models);
-    let named = name.to_owned();
+    way(d.tokens, key, name, said, first)
+        .on_press(move |win: &mut Win| act::group(win, pane, &named))
+}
+
+/// What the Mac has as tabs, a phone lists as a card of their own.
+const WAYS: [Tab; 4] = [Tab::Plugins, Tab::Mcp, Tab::Providers, Tab::Update];
+
+/// Whether `words` name the page `tab`, by its title or by what is done on it.
+fn names(tab: Tab, words: &str) -> bool {
+    let also = match tab {
+        Tab::Plugins => "yi plugins install",
+        Tab::Mcp => "servers tools log in",
+        Tab::Providers => "model api key log in models",
+        Tab::Update => "yi version release upgrade",
+        Tab::Group | Tab::All | Tab::Changed => "",
+    };
+    let text = format!("{} {also}", tab.title()).to_lowercase();
+    words
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+/// The pages a search finds beside the settings, which the wide pane has as tabs.
+pub(super) fn pages(d: &Drawn<'_>, words: &str) -> Vec<El> {
+    let found = WAYS.into_iter().filter(|tab| names(*tab, words));
+    let rows = found.enumerate();
+    rows.map(|(n, tab)| tab_row(d, tab, n == 0)).collect()
+}
+
+/// The way back to the list of groups, where no top row has one.
+pub(super) fn back(d: &Drawn<'_>) -> El {
+    let (tokens, pane) = (d.tokens, d.pane);
+    row()
+        .key(format!("{}.back", d.key))
+        .role("button")
+        .label("All settings")
+        .h(HIT.of(tokens).max(24.0))
+        .px(tokens.gutter)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .child(
+            text("‹ All settings")
+                .font(BODY)
+                .color(colour(tokens.accent)),
+        )
+        .on_press(move |win: &mut Win| act::groups(win, pane))
+}
+
+fn tab_row(d: &Drawn<'_>, tab: Tab, first: bool) -> El {
+    let (pane, name) = (d.pane, tab.title());
+    let key = format!("{}.way.{}", d.key, tab.id().0);
+    way(d.tokens, key, name, String::new(), first)
+        .on_press(move |win: &mut Win| act::tab(win, pane, tab.id()))
+}
+
+/// A way in on a phone's list: its icon, its name, what it holds, and a chevron.
+fn way(tokens: &Tokens, key: String, name: &str, said: String, first: bool) -> El {
     let tile = row()
         .key(format!("{key}.icon"))
         .size(26.0, 26.0)
@@ -197,7 +257,6 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
         .cursor(Cursor::Pointer)
         .child(tile)
         .child(words)
-        .on_press(move |win: &mut Win| act::group(win, pane, &named))
 }
 
 /// A phone's cards, each of a few groups that go together; a group named in none is in the last.
@@ -222,9 +281,15 @@ fn listed(d: &Drawn<'_>) -> Vec<El> {
     let cards = cards
         .chain([rest])
         .filter(|card: &Vec<&str>| !card.is_empty());
-    let drawn = cards.enumerate().map(|(at, names)| {
-        let rows = names.iter().enumerate();
-        let rows = rows.map(|(n, name)| listed_row(d, name, n == 0));
+    let mut cards: Vec<Vec<El>> = cards
+        .map(|names| {
+            let rows = names.iter().enumerate();
+            rows.map(|(n, name)| listed_row(d, name, n == 0)).collect()
+        })
+        .collect();
+    let ways = WAYS.iter().enumerate();
+    cards.push(ways.map(|(n, tab)| tab_row(d, *tab, n == 0)).collect());
+    let drawn = cards.into_iter().enumerate().map(|(at, rows)| {
         // A quiet step above the window, as an iPhone's grouped list is.
         col()
             .key(format!("{}.cards.{at}", d.key))

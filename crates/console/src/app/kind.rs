@@ -3,7 +3,7 @@ use yi_types::settle::BringAsk;
 use crate::layout::PaneId;
 use crate::model::SessionId;
 
-use super::settings::Ask;
+pub use super::settings::Ask;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestKind {
@@ -27,7 +27,7 @@ pub enum RequestKind {
     SetConfig(SessionId),
     Settings(PaneId, Ask),
     Manage(PaneId),
-    Sidebar,
+    Sidebar(Ask),
     Fork(PaneId),
     Open(String),
     Steer(Option<(SessionId, String)>),

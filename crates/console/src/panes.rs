@@ -274,12 +274,6 @@ pub fn review_parts(
     };
     let (chips, scopes) = crate::commit::chips(diff, scope, (added, removed), width, theme);
     let mut head: Vec<Line<'static>> = vec![chips, Line::styled(base, theme.dim_style())];
-    if let Some(title) = diff.and_then(|diff| diff.land_armed.as_deref()) {
-        head.push(Line::styled(
-            format!("l again to /land {title} · any other key cancels"),
-            Style::default().fg(theme.warning),
-        ));
-    }
     head.extend(crate::commit::bringing(diff, width, theme));
     let selected = diff.map_or(0, |diff| diff.selected.min(patches.len().saturating_sub(1)));
     let shown = room.clamp(1, FILE_ROWS).min(patches.len().max(1));
@@ -555,7 +549,7 @@ fn looks_markdown(text: &str) -> bool {
     (fence || table || bold) && marks.into_iter().filter(|mark| *mark).count() >= 2
 }
 
-fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
+pub(crate) fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
     Line::styled(
         format!("  {CUT} {what} · {cap} · {next}"),
         theme.muted_style(),

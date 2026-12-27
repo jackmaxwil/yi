@@ -117,6 +117,13 @@ impl Desk {
             .any(|e| !e.exiting && e.key.as_deref() == Some(&key))
     }
 
+    fn says(&self, key: &str) -> Option<String> {
+        let key = format!("changes-0.{key}");
+        let all = self.rt.elements();
+        let mut live = all.iter().filter(|e| !e.exiting);
+        live.find(|e| e.key.as_deref() == Some(&key))?.text.clone()
+    }
+
     /// The words drawn, one string.
     fn words(&self) -> String {
         let all = self.rt.elements();
@@ -398,9 +405,10 @@ fn a_phone_commits_from_the_sheet() -> Check {
     assert!(!desk.has("foot.sheet"), "the sheet came up by itself");
     desk.tap("foot.open")?;
     let words = desk.words();
-    for said in ["Commit 2 pieces", "rate-limit-uploads", "routes/upload.rs"] {
+    for said in ["rate-limit-uploads", "routes/upload.rs"] {
         assert!(words.contains(said), "{said} is not in {words}");
     }
+    assert_eq!(desk.says("foot.title").as_deref(), Some("Commit"));
     desk.tap("foot.commit")?;
     let (_, asked) = desk.asked("_yi/commit")?;
     desk.answer(
@@ -440,11 +448,7 @@ fn a_long_message_and_list_keep_commit_in_the_window() -> Check {
     let long = CommitAct::Write("One more line of a long message.\n".repeat(200));
     desk.model(|model| _ = step(model, Msg::Commit(id, long)))?;
     desk.tap("foot.open")?;
-    assert!(
-        desk.words().contains("Commit 60 pieces"),
-        "{}",
-        desk.words()
-    );
+    assert!(desk.words().contains("59.rs"), "{}", desk.words());
     let all = desk.rt.elements();
     let at = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
     let sheet = at("changes-0.foot.sheet").ok_or("no sheet")?.rect;
@@ -653,5 +657,24 @@ fn a_draft_is_stopped_from_its_own_button() -> Check {
     assert!(desk.words().contains("Stop drafting"), "{}", desk.words());
     desk.tap("foot.draft")?;
     desk.asked("_yi/commit_stop")?;
+    Ok(())
+}
+
+/// Dies when Yi's draft is offered over words the person wrote, on a Mac or a phone.
+#[test]
+fn no_draft_is_offered_over_a_persons_words() -> Check {
+    for mut desk in [Desk::mac()?, Desk::phone()?] {
+        let id = desk.thread()?;
+        if desk.has("foot.open") {
+            desk.tap("foot.open")?;
+        }
+        assert!(desk.words().contains("Draft again"), "{}", desk.words());
+        for (words, offered) in [("Größe", false), ("", true)] {
+            let write = CommitAct::Write(words.to_owned());
+            let id = id.clone();
+            desk.model(|model| _ = step(model, Msg::Commit(id, write)))?;
+            assert_eq!(desk.has("foot.draft"), offered, "{words}");
+        }
+    }
     Ok(())
 }

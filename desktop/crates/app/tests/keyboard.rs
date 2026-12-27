@@ -50,14 +50,37 @@ fn named(tree: &[ElementInfo], at: usize) -> bool {
     below.iter().any(words)
 }
 
+/// Whether a reader's tree names the field at `rect` that hides what is typed: the elements keep its
+/// name out. Bounds there are the parent's own, so it is known by size, and none may share it nameless.
+fn hidden_named(runtime: &Runtime<Win>, rect: [f32; 4]) -> bool {
+    use rune::rune_a11y::Role::{MultilineTextInput, PasswordInput, TextInput};
+    let tree = runtime.accessibility_tree();
+    let [_, _, wide, high] = rect.map(f64::from);
+    let same = |at: rune::rune_a11y::Rect| {
+        (at.width() - wide).abs() < 0.1 && (at.height() - high).abs() < 0.1
+    };
+    let fields = tree.nodes.iter().map(|(_, node)| node);
+    let fields = fields.filter(|node| {
+        matches!(node.role(), MultilineTextInput | PasswordInput | TextInput)
+            && node.bounds().is_some_and(same)
+    });
+    let fields: Vec<_> = fields.collect();
+    let word = |label: Option<&str>| label.is_some_and(|label| !label.trim().is_empty());
+    fields.iter().any(|node| node.role() == PasswordInput)
+        && fields.iter().all(|node| word(node.label()))
+}
+
 #[test]
 fn every_pressable_or_typed_into_element_of_every_scene_has_a_name() -> Check {
     let mut nameless = Vec::new();
     for def in scenes::all() {
-        let tree = scene::elements(def.name)?;
+        let runtime = scene::runtime(def.name, scene::WINDOW)?;
+        let tree = runtime.elements();
         for (at, element) in tree.iter().enumerate() {
             let pressable = PRESSABLE.contains(&element.role) && element.focusable;
-            if pressable && !element.exiting && !named(&tree, at) {
+            let hides = || element.role == "textbox" && hidden_named(&runtime, element.rect);
+            let named = || named(&tree, at) || hides();
+            if pressable && !element.exiting && !named() {
                 let key = element.key.as_deref().unwrap_or(element.path.as_str());
                 nameless.push(format!("{}: {} ({})", def.name, key, element.role));
             }

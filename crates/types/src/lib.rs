@@ -79,6 +79,7 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 pub mod acp;
+pub mod acp_app;
 pub mod acp_feed;
 pub mod acp_method;
 pub mod acp_page;
@@ -110,6 +111,7 @@ pub mod exa;
 pub mod fetch;
 pub mod goal;
 pub mod graph;
+pub mod health;
 pub mod history;
 pub mod host_verb;
 pub mod image;

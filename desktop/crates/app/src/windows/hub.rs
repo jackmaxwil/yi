@@ -158,6 +158,10 @@ impl Registry {
         self.find(id).is_some_and(|open| open.state == State::Up)
     }
 
+    pub fn headless(&self) -> bool {
+        self.headless
+    }
+
     /// Where `id` is on the desktop, in points.
     pub fn frame(&self, id: WindowId) -> Option<Frame> {
         self.find(id).and_then(|open| open.frame(self.headless))

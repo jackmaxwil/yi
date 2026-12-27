@@ -10,6 +10,7 @@ use yi_types::settle::{
 use yi_types::settle_screen::{CHAT_FULL, STOP};
 
 use super::{App, DraftKind, Outbound, RequestKind};
+use crate::app::commit::OFFLINE;
 use crate::model::{Editor, SessionId};
 use crate::settle::Asked;
 
@@ -34,11 +35,15 @@ pub struct Bring {
     out: Option<BringAsk>,
     /// `b` was pressed, so what stands in the way is said.
     pub asked: bool,
-    /// `B` was pressed once; the second gives the merge up, and any other key forgets the first.
+    /// `B` was pressed; `y` gives the merge up, and any other key forgets it.
     pub(in crate::app) armed: bool,
 }
 
 impl Bring {
+    pub(in crate::app) fn stop(&mut self) {
+        self.due = Some(BringAsk::Abandon);
+    }
+
     /// An ask whose answer never comes may have been carried out, so how it stands is asked.
     pub(in crate::app) fn lost(&mut self) {
         if self.out.take().is_some() {
@@ -120,9 +125,11 @@ impl App {
 
     /// `b` in the review: the next step of bringing main in, each only when asked.
     pub(in crate::app) fn bring_key(&mut self, session: &SessionId, abandon: bool) {
+        if !self.connected() {
+            return self.note(OFFLINE);
+        }
         let bring = &mut self.diff_mut(session).bring;
         bring.asked = true;
-        let armed = std::mem::take(&mut bring.armed);
         let active = bring.stands.as_ref().filter(|stands| stands.active);
         let open = active.and_then(|stands| stands.files.iter().find(|file| file.left > 0));
         if abandon && bring.out == Some(BringAsk::Finish) {
@@ -131,13 +138,9 @@ impl App {
             return;
         }
         if abandon {
-            match (active.is_some(), armed) {
-                (true, true) => bring.due = Some(BringAsk::Abandon),
-                (true, false) => {
-                    bring.armed = true;
-                    self.note(&format!("B again: {STOP}"));
-                }
-                (false, _) => {}
+            if active.is_some() {
+                bring.armed = true;
+                self.note(&format!("y for yes: {STOP}"));
             }
             return;
         }

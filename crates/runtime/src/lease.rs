@@ -227,6 +227,37 @@ impl SubagentHost {
         self.journal_settled(self.settle_lease(record));
     }
 
+    /// What of its reservation a record hands back; `None` keeps all of it.
+    fn unspent(record: &ChildRecord) -> Option<u64> {
+        let reserved = record.lease.tokens.filter(|tokens| *tokens > 0)?;
+        let unknown = record.billable(&record.session.messages()).iter().any(
+            |message| matches!(message, AgentMessage::Assistant { usage, .. } if usage.total_tokens == 0),
+        );
+        (!unknown).then(|| reserved.saturating_sub(record.token_count()))
+    }
+
+    /// A child's next lease in place of the one it holds. A refused ask changes nothing: the
+    /// tokens it would hand back are only lent to the draw until that is made.
+    pub(crate) fn redraw(
+        &self,
+        children: &mut Children,
+        key: &str,
+        ask: &Ask,
+    ) -> Result<(Lease, Option<LeaseRecord>), String> {
+        let gone = "the child is gone";
+        let record = children.get_mut(key).ok_or(gone)?;
+        let (held, name) = (record.lease.tokens, record.session_name.clone());
+        let unspent = Self::unspent(record).unwrap_or(0);
+        record.lease.tokens = held.map(|held| held.saturating_sub(unspent));
+        let drawn = self.draw(children, &name, ask);
+        let record = children.get_mut(key).ok_or(gone)?;
+        record.lease.tokens = held;
+        let lease = drawn?;
+        let settled = self.settle_lease(record);
+        record.lease = lease.clone();
+        Ok((lease, settled))
+    }
+
     /// The accounting half of [`Self::return_lease`], and all of it a caller may run under the
     /// roster lock: the line it hands back is journaled once that lock is down.
     pub(crate) fn settle_lease(&self, record: &ChildRecord) -> Option<LeaseRecord> {
@@ -235,10 +266,7 @@ impl SubagentHost {
         }
         let reserved = record.lease.tokens.unwrap_or(0);
         let spent = record.token_count();
-        let unknown = record.billable(&record.session.messages()).iter().any(
-            |message| matches!(message, AgentMessage::Assistant { usage, .. } if usage.total_tokens == 0),
-        );
-        let unspent = (!unknown && reserved > 0).then(|| reserved.saturating_sub(spent));
+        let unspent = Self::unspent(record);
         if let Ok(mut grant) = self.grant.lock() {
             grant.spent = grant
                 .spent

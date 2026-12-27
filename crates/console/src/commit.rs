@@ -35,12 +35,13 @@ pub enum Ask {
 /// The branch a push to the main branch is confirmed by; `None` for any other.
 pub type Push = Option<String>;
 
-/// What the next press of the same key does, said before it is done; a push by its question.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What is asked about before it is done, a push by where it goes. The next key answers: `y`,
+/// which no key held down since the question can be.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Armed {
-    Push(String),
-    /// The commit is made, and only its push waits.
-    Owed(String),
+    Push(PushTo),
+    /// The commit is made and only its push waits, for a `p`: the `y` may still be held.
+    Owed(PushTo),
     PutBack(String),
 }
 
@@ -62,10 +63,12 @@ pub enum ReviewScope {
 }
 
 impl ReviewScope {
-    pub fn next(self) -> Self {
+    /// The next chip; uncommitted work is one once the host has `told` of it.
+    pub fn next(self, told: bool) -> Self {
         match self {
             Self::Branch => Self::Turn,
             Self::Turn => Self::Session,
+            Self::Session if told => Self::Uncommitted,
             Self::Session | Self::Uncommitted => Self::Branch,
         }
     }
@@ -101,7 +104,7 @@ pub struct Uncommitted {
     pub(crate) output: String,
     pub(crate) armed: Option<Armed>,
     drawn: Drawn,
-    /// The main branch's name, once a person has pressed twice for a push to it.
+    /// The main branch's name, once a person has said yes to a push to it.
     pub(crate) confirm: Push,
     /// The host answers no `_yi/changes`: it is an older Yi.
     pub(crate) older: bool,
@@ -117,6 +120,11 @@ impl Uncommitted {
 
     pub(crate) fn push(&self) -> Option<&PushTo> {
         self.shown.as_ref()?.push.as_ref()
+    }
+
+    /// Whether a draft can go into the message: it is empty, or Yi's own as drafted.
+    pub(crate) fn draftable(&self) -> bool {
+        self.drafted.is_some() || self.message.text().trim().is_empty()
     }
 
     pub(crate) fn running(&self) -> Option<&CommitRun> {
@@ -154,13 +162,11 @@ impl Uncommitted {
     }
 
     pub(crate) fn toggle(&mut self) {
-        let Some((path, hunk)) = self.stop().and_then(|stop| {
-            let file = self.files().get(stop.file)?;
-            let hunk = stop.hunk.and_then(|hunk| file.hunks.get(hunk).cloned());
-            Some((file.path.clone(), hunk))
-        }) else {
+        let Some((file, id)) = self.here() else {
             return;
         };
+        let hunk = (id != file.id).then(|| id.to_owned());
+        let path = file.path.clone();
         let files = self.shown.as_ref().map_or(&[][..], |shown| &shown.files);
         match hunk {
             Some(id) => self.picks.toggle_hunk(files, &path, &id),
@@ -390,21 +396,19 @@ pub(crate) fn foot(
     visible: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    if commit.shown.is_none() || commit.files().is_empty() && commit.push().is_none() {
+    let clean = commit.files().is_empty();
+    if !commit.typing && (commit.shown.is_none() || clean && commit.push().is_none()) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if !commit.files().is_empty() {
+    if commit.typing || !clean {
         out.extend(message(commit, width, visible, theme));
     }
     let tally = commit.picks.tally(commit.files());
-    let mut spans = Vec::new();
-    if !commit.files().is_empty() {
+    if !clean {
         let said = format!("{} · {} ", tally.pieces_line(), tally.files_line());
-        spans.push(Span::styled(said, theme.muted_style()));
+        let mut spans = vec![Span::styled(said, theme.muted_style())];
         spans.extend(sums(tally.added, tally.removed, Style::default(), theme));
-    }
-    if !spans.is_empty() {
         out.push(Line::from(spans));
     }
     if let Some(run) = commit.running() {
@@ -412,7 +416,7 @@ pub(crate) fn foot(
             Doing::Push => "Pushing",
             _ => "Committing",
         };
-        out.extend(tail(&run.output, theme));
+        out.extend(tail(&run.output, width, theme));
         out.push(Line::from(vec![
             Span::styled(format!("{what}…  "), Style::default().fg(theme.warning)),
             key("x", theme),
@@ -422,17 +426,16 @@ pub(crate) fn foot(
     }
     if let Some((well, said)) = &commit.said {
         if !well {
-            out.extend(tail(&commit.output, theme));
+            out.extend(tail(&commit.output, width, theme));
         }
         let color = if *well { theme.success } else { theme.error };
         out.extend(wrapped(said, "", width, Style::default().fg(color)));
     }
     if let Some(armed) = &commit.armed {
         let said = match armed {
-            Armed::Push(question) | Armed::Owed(question) => {
-                format!("{question} p again pushes")
-            }
-            Armed::PutBack(_) => "u again puts it back as the last commit has it".to_owned(),
+            Armed::Push(to) => format!("{} y pushes", to.question()),
+            Armed::Owed(to) => format!("{} p pushes", to.question()),
+            Armed::PutBack(_) => "y puts it back as the last commit has it".to_owned(),
         };
         let said = format!("{said} · any other key cancels");
         let warning = Style::default().fg(theme.warning);
@@ -442,20 +445,47 @@ pub(crate) fn foot(
     out
 }
 
+/// `foot` in `room` rows: its end, where the keys are, or its message while that is typed.
+pub(crate) fn fitted(
+    mut foot: Vec<Line<'static>>,
+    typing: bool,
+    room: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let total = foot.len();
+    if total <= room || room == 0 {
+        foot.truncate(room);
+        return foot;
+    }
+    let kept = room.saturating_sub(1);
+    let next = "make it taller to see the rest";
+    let said = |end: &str, cap: &str| {
+        let what = format!("the {end} {kept} of {total} rows");
+        crate::panes::cap_row(&what, cap, next, theme)
+    };
+    if typing {
+        foot.truncate(kept);
+        foot.push(said("first", "the pane is short"));
+    } else {
+        foot.drain(..total.saturating_sub(kept));
+        foot.insert(0, said("last", "half the pane"));
+    }
+    foot
+}
+
 /// The last rows a hook printed, and how many came before them.
-fn tail(output: &str, theme: &Theme) -> Vec<Line<'static>> {
+fn tail(output: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let lines: Vec<&str> = output.lines().collect();
     let cut = lines.len().saturating_sub(OUTPUT_ROWS);
     let mut out = Vec::new();
     if cut > 0 {
-        let said = format!("  the last {OUTPUT_ROWS} of {} lines", lines.len());
-        out.push(Line::styled(said, theme.dim_style()));
+        let what = format!("the last {OUTPUT_ROWS} of {} lines", lines.len());
+        let cap = format!("{OUTPUT_ROWS} at most");
+        let next = "commit in a terminal to read them all";
+        out.push(crate::panes::cap_row(&what, &cap, next, theme));
     }
     let shown = lines.into_iter().skip(cut);
-    out.extend(shown.map(|line| {
-        let line = yi_tui::transcript::show_controls(line);
-        Line::styled(format!("  {line}"), theme.muted_style())
-    }));
+    out.extend(shown.flat_map(|line| wrapped(line, "  ", width, theme.muted_style())));
     out
 }
 
@@ -467,11 +497,11 @@ fn key(name: &'static str, theme: &Theme) -> Span<'static> {
 /// The keys of the moment, on as many rows as the pane needs to name every one.
 fn keys(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let ahead = commit.push().map_or(0, |push| push.ahead);
-    let words: &[(&'static str, &'static str)] = match (commit.typing, commit.files().is_empty()) {
-        (true, _) => &[("esc", "done"), ("enter", "new line")],
-        (false, true) if ahead > 0 => &[("p", "push"), ("s", "scope")],
-        (false, true) => &[("s", "scope")],
-        (false, false) => &[
+    let mut words = match (commit.typing, commit.files().is_empty()) {
+        (true, _) => vec![("esc", "done"), ("enter", "new line")],
+        (false, true) if ahead > 0 => vec![("p", "push"), ("s", "scope")],
+        (false, true) => vec![("s", "scope")],
+        (false, false) => vec![
             ("space", "pick"),
             ("a", "all"),
             ("e", "edit message"),
@@ -485,6 +515,7 @@ fn keys(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>>
             ("u", "put back"),
         ],
     };
+    words.retain(|(name, _)| *name != "d" || commit.draftable());
     let mut rows = vec![Line::default()];
     for (name, does) in words {
         let words = [
@@ -587,14 +618,20 @@ fn place(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>
     rows
 }
 
-/// Main on its way in: over every scope, since what is uncommitted is what holds it back.
+/// A landing that waits for its `y`, and main on its way in: over every scope, since `l` and `b`
+/// are pressed in each.
 pub(crate) fn bringing(
     diff: Option<&SessionDiff>,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let rows = diff.map(|diff| crate::app::draft::settle::bring_rows(&diff.bring));
-    let rows = rows.into_iter().flatten().enumerate();
+    let Some(diff) = diff else {
+        return Vec::new();
+    };
+    let land = diff.land_armed.iter();
+    let land = land.map(|title| (0, format!("y sends /land {title} · any other key cancels")));
+    let rows = crate::app::draft::settle::bring_rows(&diff.bring);
+    let rows = land.chain(rows.into_iter().enumerate());
     rows.flat_map(|(at, row)| {
         let color = if at == 0 { theme.warning } else { theme.text };
         wrapped(&row, "", width, Style::default().fg(color))

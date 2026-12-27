@@ -1,18 +1,9 @@
 ---
 issue: Closes #3210
-shares: #3272 it brings the terminal's missing features to both apps, and this brings language help to all three; each adds its own arm, screen and rows in the same lists
-shares: #3270 it reports Yi's own failures with a command and a setting of its own, and this has a command and settings for language servers; they meet in those lists, their completions and their reference pages
-shares: #3268 both add a module or a setting to the same test lists and a row to the design
-shares: #3267 both add a module or a setting to the same test lists and a row to the design
-shares: #3266 both add a module or a setting to the same test lists and a row to the design
-shares: #3265 both add a module or a setting to the same test lists and a row to the design
-shares: #3247 it gives the console the Mac's chat tools, and this gives its editor language help; they meet where a key, a press or a row is passed on
 shares: #3219 both add settings to the one list of them and to its reference page
-shares: #3218 it changes how a finished answer is kept, and this gives a session its language tool; they meet in what a session is made of
 shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
-shares: #2823 both add a command to the one list of them, with its completions and reference page
-growth: +5809 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
-raise: crate acp +172
+growth: +5782 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate acp +174
 raise: crate lsp +132
 raise: crate cli +4
 raise: crate console +2006

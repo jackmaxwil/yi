@@ -17,14 +17,14 @@ pub use browser::{VERSION as BROWSER_VERSION, WEB as BROWSER_WEB, boxed as brows
 pub use catastrophic::{
     CatastrophicContext, Links, OpenHold, ReadGate, Roots, beneath, cd_target, cell_destroys_home,
     command_destroys_home, command_reads_above_store, command_reads_alias,
-    command_reads_credentials, credential_stores, denied_file, file_id, git_dirs, identities,
-    is_catastrophic, judge_command_paths, lexical_normalize, lexically_beneath, links,
-    read_is_catastrophic, resolve_links, resolve_target, trunk_of, wraps,
+    command_reads_credentials, command_reads_kept, credential_stores, denied_file, file_id,
+    git_dirs, identities, is_catastrophic, judge_command_paths, lexical_normalize,
+    lexically_beneath, links, read_is_catastrophic, resolve_links, resolve_target, trunk_of, wraps,
 };
 pub use copies::{same_place, worktrees};
 pub use decide::{
     Decision, Hold, HoldPattern, HoldSource, NetworkPolicy, PermissionMode, RecoverableBy,
-    ToolCall, decide, home_denial, mode_fragment, network_policy, public_address,
+    ToolCall, decide, home_denial, keychain_denial, mode_fragment, network_policy, public_address,
 };
 pub use desktop::{drives, source};
 pub use rules::{

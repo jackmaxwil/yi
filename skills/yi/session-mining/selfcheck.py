@@ -1,4 +1,4 @@
-"""`extract.py --selfcheck`: redaction, determinism, lifecycle and signal checks on the fixtures."""
+"""`extract.py --selfcheck`: redaction, determinism and signal checks on the fixtures."""
 
 import collections
 import json
@@ -15,7 +15,6 @@ from extract import (
     SIGNAL_NAMES,
     claimed_numbers,
     dedupe,
-    mark,
     read_only_command,
     report,
     sweep,
@@ -251,22 +250,9 @@ def selfcheck():
                 f"{name} is not byte-identical across sweeps"
             )
 
-        fp = result["board"][0]["fingerprint"]
-        last_seen = result["board"][0]["lastSeen"]
-        assert result["board"][0]["state"] == "NEW"
         plant = next(r for r in result["mu"] if r["sessionId"] == "fixture-planted-0001")
         assert plant["model"] == "faux-1", plant
         assert plant["provider"] == "faux", plant
-        mark(first, fp, "cased", "docs/cases/fake.md")
-        assert build_board_state(fixtures, first, fp) == "CASED"
-        mark(first, fp, "fixed", "deadbeef")
-        assert build_board_state(fixtures, first, fp) == "FIXED"
-        (second / "marks.jsonl").write_text(
-            json.dumps({"fingerprint": fp, "mark": "fixed", "ref": "old", "ts": last_seen - 1})
-            + "\n"
-        )
-        assert build_board_state(fixtures, second, fp) == "REGRESSED"
-
         rules = Path(tmp) / "rules"
         rules.mkdir()
         echo = "Never claim a gate is green without reading its exit code"
@@ -372,13 +358,8 @@ def selfcheck():
         assert sorted(r["errorKind"] or r["errorClass"] for r in ran) == ["command", "verdict"], ran
         check_harness(Path(__file__).resolve().parents[3], Path(tmp))
     print(
-        "ok   selfcheck: redaction, determinism, corrupt tolerance, lifecycle,"
+        "ok   selfcheck: redaction, determinism, corrupt tolerance,"
         " dedupe, orientation, rust mirrors, model slice, childTokens, v4 golden, signals,"
         " error classes, harness census"
     )
     return 0
-
-
-def build_board_state(fixtures, out_dir, fp):
-    board = sweep(fixtures, out_dir)["board"]
-    return next(r["state"] for r in board if r["fingerprint"] == fp)

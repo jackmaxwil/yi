@@ -284,6 +284,7 @@ impl Running {
                     self.fail(feed, FAR.to_owned());
                 }
             }
+            Effect::Finished(notice) => crate::push::finished(&notice),
             Effect::Window(_) | Effect::Notify(_) => {}
         }
     }

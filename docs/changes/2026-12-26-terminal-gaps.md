@@ -1,4 +1,6 @@
 ---
+version: 0.1621.0
+decisions: D946, D947
 issue: Refs #3224
 growth: +3494 four things the Mac app does with a chat had no way in the console; weighed for deletion: the composer's marks, the palette, the review's drawing and `_yi/read` are reused, no verb is added, and what stays is the line cursor, the places list, the three lists' readers and one pane that draws them all
 decision: the console shows a chat's findings, its last turn's trace and its logs as three lists in one pane, a row opening in place, with no bars or charts, and a turn is timed from the entries the session stored instead of from when frames arrived | the owner: "TUI, IOS, and Desktop need full parity."; stored times read the same after a resume, where the desktop's own clock starts over, and one pane costs one key where three would cost three | delete `records.rs`, its three readers and `app/records.rs`; nothing on the wire or on disk names them

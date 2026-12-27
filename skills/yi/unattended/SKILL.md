@@ -6,6 +6,18 @@ description: >
   or FAIL per requirement. Use when no person is attached to the run, when a
   task says it will be tested or graded, or before reporting a task done.
   Do NOT use to pick what to build; the task text decides that.
+match_phrases: |
+  ask: unattended run | run unattended | finish alone | work without me
+  ask: hidden tests | hidden checks | work will be graded
+  ask: tested by hidden tests | autograded | no one watching
+  ask: don't ask me anything | no questions just finish | work overnight
+  ask: run overnight | i'll be away | complete on your own | benchmark task
+near_miss: |
+  Never leave your bag unattended.
+  Ask me questions before you start.
+  Grade this essay from one to ten.
+  Which tests are hidden behind the flag in CI?
+  One watch costs 200 dollars.
 ---
 
 # Finishing alone

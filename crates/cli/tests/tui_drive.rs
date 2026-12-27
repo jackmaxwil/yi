@@ -1380,6 +1380,76 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     Ok(())
 }
 
+/// Incident: a note after a watcher ended took the answer's place, and the draft Yi was to edit was
+/// never written, since no tool writes in `~/.yi/sessions`; so this runs on the default store.
+#[test]
+fn a_job_after_the_answer_edits_the_answer_on_screen() -> TestResult {
+    let dir = Scratch::new("yi-tui-answer-wake")?;
+    let home = dir.home()?;
+    let job = "until grep -rqs --include='*.jsonl' 'Answer [d]elivered' \"$HOME/.yi/sessions\"; do sleep 0.2; done; sleep 1; echo ended";
+    let text =
+        "The first run failed twice.\n\nThe second run was clean.\n\nThe scan is still running.";
+    let calls = [
+        ("bash", serde_json::json!({"command": job, "wait": 1})),
+        (
+            "answer",
+            serde_json::json!({"summary": "Done: no error.", "text": text}),
+        ),
+        ("bash", serde_json::json!({"command": "echo late-card"})),
+        (
+            "answer",
+            serde_json::json!({
+                "summary": "Done: the scan ended.",
+                "patch": "PUT 7.=7:\n+The scan found nothing more."
+            }),
+        ),
+    ];
+    let cassette = dir.join("cassette.jsonl");
+    let call = r#"[{"type":"toolCall","id":"call-2""#;
+    let beside = r#"[{"type":"text","text":"Reading it now."},{"type":"toolCall","id":"call-2""#;
+    let lines = cassette_lines(&calls, "Nobody asked for this.");
+    assert!(lines.contains(call), "{lines}");
+    std::fs::write(&cassette, lines.replace(call, beside))?;
+    let keys = dir.join("keys");
+    std::fs::write(
+        &keys,
+        "wait-frame 20000 faux-1\ntype did it fail\nkey enter\n\
+         wait-frame 60000 The scan is still running.\n\
+         wait-frame 60000 The scan found nothing more.\nwait-idle 20000\nquit\n",
+    )?;
+    let frames = dir.join("frames");
+    let mut command = yi_command(&home);
+    command.args(["tui", "--headless", "--model", "faux/faux-1", "--yolo"]);
+    command.args(["--size", "90x40", "--deadline", "200", "--faux"]);
+    command.arg(&cassette).arg("--cwd").arg(&dir);
+    command
+        .arg("--keys")
+        .arg(&keys)
+        .arg("--frames")
+        .arg(&frames);
+    let output = command.output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    for (row, count) in [
+        ("The first run failed twice.", 1),
+        ("The second run was clean.", 1),
+        ("The scan found nothing more.", 1),
+        ("The scan is still running.", 0),
+        ("the scan ended", 0),
+        ("Reading it now.", 0),
+        ("late-card", 0),
+        ("Nobody asked for this.", 0),
+    ] {
+        assert_eq!(last.matches(row).count(), count, "{row:?} in: {last}");
+    }
+    Ok(())
+}
+
 /// A typo'd command and `/pr` (routed, but missing from the popup's table) each answer on the
 /// spot. Both took a model turn before: the box held `/plna`, the first word named no command
 /// the table knew, and the line went out as a prompt.

@@ -767,22 +767,16 @@ impl PlanEngine {
             Integration::<Verified>::from_records(&txn.records, id, label, attempt)
                 .ok_or_else(|| verification(label, "the integration records do not reduce"))?;
         check_terminal(label, output)?;
-        // Invariant: the child's quiescence is read before the parent's ref moves, so a busy
-        // child never turns a published integration into a `done` with no acceptance record.
+        // Invariant: what the reap would refuse is refused before the parent's ref moves, so a
+        // published integration never becomes a `done` with no acceptance record.
         if let Some(by) = &by
             && let Some(held) = self
                 .delegate
                 .candidate(by)
                 .map_err(|reason| verification(label, reason))?
-            && !held.quiescence.is_quiet()
         {
-            return Err(verification(
-                label,
-                format!(
-                    "the child {by} still runs {} command(s) in its lane; done waits for it",
-                    held.quiescence.running_commands()
-                ),
-            ));
+            held.settles(by, self.pool(label)?)
+                .map_err(|reason| verification(label, reason))?;
         }
         // Section 6.3 step 5 at the accept phase: the token for the output this call names, or
         // the submitted one, must be the token the integration verified; else stale, uncharged.

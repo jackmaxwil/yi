@@ -4,6 +4,16 @@ description: >
   Recap: a dim "Recap: … Next: …" row under a finished answer. Use when
   asked to turn it on or off, why one appeared or did not, or what its
   text rests on.
+match_phrases: |
+  ask: yi recap | recap row | recap line | turn on recap | turn off recap
+  ask: disable recap | stop the recaps | automatic recap
+  ask: recap did not appear | why did recap appear | recap is wrong
+  ask: recap setting | no recap | nothing to recap | recap model
+near_miss: |
+  Recap what we did today.
+  Is the last line of this file blank?
+  Give me a recap of that meeting.
+  Turn on the lights.
 ---
 
 # recap

@@ -6,9 +6,18 @@ description: >
   side, or test whether a data model, algorithm or library holds up before
   committing to it. Do NOT use to build the feature itself, or when reading
   the code would answer the question.
-trigger: prototype this, build a prototype, throwaway version, proof of concept, mock this up, a few versions of
 match_phrases: |
-  action.prototype: mock this up | try it out first | show me a few versions | sketch the ui
+  ask: throwaway version | proof of concept | mock this up | sketch the ui
+  ask: prototype | static mock | make a mock | show me a mock | mockup
+  ask: show multiple options | show options side by side | try a few looks
+  ask: try some variations | throwaway code | spike it out first
+  ask: quick experiment | does this library hold up | try the idea first
+  ask: show a few options
+near_miss: |
+  Mock the HTTP client in the unit test.
+  Show me the parse options struct.
+  Is there a quick way to the station?
+  What are my options for lunch?
 ---
 
 # prototype

@@ -369,13 +369,13 @@ fn a_comment_typed_between_takes_the_first_press_of_land_back() -> TestResult {
         reviewed(Vec::new()),
         &format!(
             "{IN_REVIEW}key l\n\
-             wait-frame 3000 l again to /land s-alpha\n\
+             wait-frame 3000 y sends /land s-alpha\n\
              key enter\n\
-             wait-frame 3000 !l again to /land\n\
+             wait-frame 3000 !y sends /land\n\
              key l\n\
-             wait-frame 3000 l again to /land s-alpha\n\
+             wait-frame 3000 y sends /land s-alpha\n\
              key alt-left\n\
-             wait-frame 3000 !l again to /land\n\
+             wait-frame 3000 !y sends /land\n\
              key alt-right\n\
              key enter\n\
              key enter\n\
@@ -383,7 +383,7 @@ fn a_comment_typed_between_takes_the_first_press_of_land_back() -> TestResult {
              key enter\n\
              wait-frame 3000 You · late\n\
              key l\n\
-             wait-frame 3000 l again to /land s-alpha\n\
+             wait-frame 3000 y sends /land s-alpha\n\
              quit\n"
         ),
     )?;

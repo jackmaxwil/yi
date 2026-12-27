@@ -52,7 +52,29 @@ impl fmt::Debug for SecretName {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What each card that keeps a secret says of who else can read it.
+pub const KEYCHAIN_ASKS: &str = "Any program you run can read it there through macOS's own keychain tool, and so can an agent in yolo mode or with a script. macOS may ask you first, as when the keychain is locked.";
+
+/// The host a name's first part sends its value to, and the header it goes in; none is for a command.
+pub fn host_header(name: &str) -> (Option<String>, Option<String>) {
+    match name.split('.').next().unwrap_or_default() {
+        "github" => (
+            Some("api.github.com".to_owned()),
+            Some("Authorization: token {}".to_owned()),
+        ),
+        "slack" => (
+            Some("slack.com".to_owned()),
+            Some("Authorization: Bearer {}".to_owned()),
+        ),
+        "google" => (
+            Some("generativelanguage.googleapis.com".to_owned()),
+            Some("x-goog-api-key: {}".to_owned()),
+        ),
+        _ => (None, None),
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretValue(pub String);
 
@@ -130,12 +152,6 @@ pub enum BrokerRequest {
         method: Option<String>,
         #[serde(default)]
         path_prefix: Option<String>,
-    },
-    Keep {
-        name: SecretName,
-    },
-    SetSecurityCli {
-        path: std::path::PathBuf,
     },
     Mask {
         text: String,

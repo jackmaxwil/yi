@@ -21,8 +21,10 @@ mod check_probe;
 #[path = "support/checker.rs"]
 mod checker;
 mod checkpoint_turns;
+mod child_continue;
 mod child_ending;
 mod child_forks;
+mod child_shape;
 mod child_trail;
 mod child_transcript;
 mod claims;
@@ -50,6 +52,7 @@ mod gate_battery;
 mod git_lane;
 mod goal_e2e;
 mod harness;
+mod health_fold;
 mod host_facts;
 mod hosts;
 mod image_update;

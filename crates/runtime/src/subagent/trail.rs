@@ -1,9 +1,16 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use yi_types::subagent::{CHILD_ENTRY, ChildEnded, ChildId, ChildSpawned, ChildTrail};
+use serde_json::{Map, Value};
+
+use yi_types::subagent::{
+    CHILD_ENTRY, ChildContract, ChildEnded, ChildId, ChildSpawned, ChildTrail,
+};
 
 use crate::session::AgentSession;
+
+/// How many ended children a refusal names.
+const ENDED_NAMES: usize = 12;
 
 impl super::SubagentHost {
     /// The kernel whose running cell a spawn records as the cell that spawned the child.
@@ -35,7 +42,7 @@ impl super::SubagentHost {
         (file.extension().is_some_and(|ext| ext == "jsonl")).then(|| file.with_extension(""))
     }
 
-    fn parent_file(&self) -> Option<PathBuf> {
+    pub(super) fn parent_file(&self) -> Option<PathBuf> {
         let store = (self.options.store)()?;
         yi_session::lock_session(&store).file_path().cloned()
     }
@@ -47,12 +54,10 @@ impl super::SubagentHost {
 
     pub(super) fn trail_admission(
         &self,
-        name: &str,
-        id: &str,
-        child: &AgentSession,
-        brief: &str,
-        role: Option<super::reader::Role>,
-        standing: &super::Standing,
+        (name, id, child): (&str, &str, &AgentSession),
+        (brief, description): (&str, Option<&str>),
+        (role, standing): (Option<super::reader::Role>, &super::Standing),
+        contract: &ChildContract,
     ) -> (Option<PathBuf>, super::record::ChildRows) {
         let session_id = child.store().and_then(|store| {
             let store = yi_session::lock_session(&store);
@@ -68,18 +73,32 @@ impl super::SubagentHost {
             (_, Some(super::reader::Role::Supervisor)) => "supervisor",
             _ => "root",
         };
-        let task = super::record::preview(brief, name);
-        let trail = self.trail_spawned(name, id, child, brief, role, &task);
+        let task = super::record::preview(description.unwrap_or(brief), name);
+        let trail = self.trail_spawned((name, id, child), brief, (role, &task), contract);
         (trail, super::record::ChildRows::new(session_id, role, task))
     }
-    pub(super) fn trail_spawned(
+
+    pub(super) fn contract(
         &self,
-        name: &str,
-        id: &str,
-        child: &AgentSession,
+        kwargs: &Map<String, Value>,
+        (model, effort, ..): &super::build::Cast,
+    ) -> ChildContract {
+        let mut kwargs = kwargs.clone();
+        kwargs.retain(|key, _| !matches!(key.as_str(), "context" | "context_chars" | "readers"));
+        ChildContract {
+            kwargs,
+            model: super::models::selector_of(model),
+            thinking: effort.to_string(),
+            cwd: self.options.cwd.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn trail_spawned(
+        &self,
+        (name, id, child): (&str, &str, &AgentSession),
         brief: &str,
-        role: &str,
-        task: &str,
+        (role, task): (&str, &str),
+        contract: &ChildContract,
     ) -> Option<PathBuf> {
         let parent = (self.options.store)()?;
         let parent_file = yi_session::lock_session(&parent).file_path().cloned()?;
@@ -100,6 +119,7 @@ impl super::SubagentHost {
                 spawned_by: self.spawning_cell(),
                 role: Some(role.to_owned()),
                 task: Some(task.to_owned()),
+                contract: Some(contract.clone()),
             }),
         );
         Some(parent_file)
@@ -116,37 +136,87 @@ impl super::SubagentHost {
     }
 
     pub fn trail(&self, name: &str) -> Option<PathBuf> {
+        Some(self.last_spawned(name)?.1)
+    }
+
+    /// The names a refusal adds to the roster's: children a follow-up builds again. Takes no roster
+    /// lock, since its caller holds it.
+    pub(crate) fn ended_names(&self, held: &[&str]) -> String {
+        let base = self
+            .parent_file()
+            .and_then(|file| Some(file.parent()?.to_path_buf()));
+        let (Some(store), Some(base)) = ((self.options.store)(), base) else {
+            return String::new();
+        };
+        let rows = lines(&yi_session::lock_session(&store));
+        let mut seen: Vec<&str> = held.to_vec();
+        let mut names: Vec<&str> = Vec::new();
+        for row in &rows {
+            if let ChildTrail::Spawned(line) = row
+                && !seen.contains(&line.name.as_str())
+            {
+                seen.push(&line.name);
+                if self.continuable(line, &base.join(&line.path)).is_ok() {
+                    names.push(&line.name);
+                }
+            }
+        }
+        let all = names.len();
+        let cut = match all > ENDED_NAMES {
+            true => format!(
+                " [{ENDED_NAMES} of {all}, ENDED_NAMES={ENDED_NAMES}: grep \"spawned\" with path=history://self]"
+            ),
+            false => String::new(),
+        };
+        names.truncate(ENDED_NAMES);
+        match all {
+            0 => String::new(),
+            _ => format!(
+                "; ended, and a follow-up starts them again: {}{cut}",
+                names.join(", ")
+            ),
+        }
+    }
+
+    /// The newest spawn line of a child of this session, by name or id, and its transcript.
+    pub(super) fn last_spawned(&self, name: &str) -> Option<(ChildSpawned, PathBuf)> {
         let base = self.parent_file()?.parent()?.to_path_buf();
         let store = (self.options.store)()?;
-        let store = yi_session::lock_session(&store);
-        spawned_path(&store, &base, name)
+        let line = spawned(&yi_session::lock_session(&store), name)?;
+        let path = base.join(&line.path);
+        Some((line, path))
     }
 }
 
-/// The file of the child `name` (or id) that `store`'s trail records as spawned, under `base`.
-pub(crate) fn spawned_path(
-    store: &yi_session::SessionStore,
-    base: &std::path::Path,
-    name: &str,
-) -> Option<PathBuf> {
+/// The last child `name` (or id) that `store`'s trail records as spawned: a name is free again
+/// once its child is deleted, so an earlier line may name another child.
+pub(crate) fn spawned(store: &yi_session::SessionStore, name: &str) -> Option<ChildSpawned> {
+    lines(store).into_iter().find_map(|line| match line {
+        ChildTrail::Spawned(line) if line.name == name || line.id.as_str() == name => Some(line),
+        _ => None,
+    })
+}
+
+/// How each session of the child `id` ended, the newest first.
+pub(super) fn endings(store: &yi_session::SessionStore, id: &ChildId) -> Vec<ChildEnded> {
+    let ended = lines(store).into_iter().filter_map(|line| match line {
+        ChildTrail::Ended(line) if line.id == *id => Some(line),
+        _ => None,
+    });
+    ended.collect()
+}
+
+fn lines(store: &yi_session::SessionStore) -> Vec<ChildTrail> {
     let query = yi_session::EntryQuery {
         custom_type: Some(CHILD_ENTRY.to_owned()),
         ..Default::default()
     };
-    store.find_entries(&query).ok()?.iter().find_map(|entry| {
-        let yi_types::entry::Entry::Custom {
-            data: Some(data), ..
-        } = entry
-        else {
-            return None;
-        };
-        match serde_json::from_value(data.clone()).ok()? {
-            ChildTrail::Spawned(line) if line.name == name || line.id.as_str() == name => {
-                Some(base.join(line.path))
-            }
-            _ => None,
-        }
-    })
+    let entries = store.find_entries(&query).unwrap_or_default();
+    let read = |entry| match entry {
+        yi_types::entry::Entry::Custom { data, .. } => serde_json::from_value(data?).ok(),
+        _ => None,
+    };
+    entries.into_iter().filter_map(read).collect()
 }
 
 fn journal(store: &yi_session::SharedSession, line: &ChildTrail) {

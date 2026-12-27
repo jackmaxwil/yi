@@ -1,13 +1,19 @@
 //! Daemon-handled config, local engine and app-launch requests (`_yi/settings`,
-//! `_yi/set_default`, `_yi/local`, `_yi/open`, `_yi/workspaces`, `_yi/folders`).
+//! `_yi/set_default`, `_yi/local`, `_yi/open`, `_yi/workspaces`, `_yi/folders`,
+//! `_yi/skills`).
+use std::path::Path;
 use std::process::Stdio;
 
 use serde_json::{Value, json};
+use yi_types::acp_app::{AcpSkillsParams, SKILLS_METHOD};
 use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
 use yi_types::settings::SettingKind;
-use yi_types::workspace::{FoldersParams, WorkspacesParams, WorkspacesResult};
+use yi_types::workspace::{FOLDERS_METHOD, FoldersParams, WorkspacesParams, WorkspacesResult};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
+
+/// The verbs that list what a folder holds.
+pub(super) const LISTS: [&str; 2] = [FOLDERS_METHOD, SKILLS_METHOD];
 
 impl Supervisor {
     /// The daemon answers for the config, not a worker: a worker holds the copy it started on.
@@ -23,7 +29,7 @@ impl Supervisor {
         let home = self.options.home.clone();
         let save = method == "_yi/set_default";
         let asked: AcpSetDefaultParams = crate::method::parse(crate::method::params_of(frame));
-        let (setting, value) = (asked.id, asked.value);
+        let (setting, value, was) = (asked.id, asked.value, asked.was);
         let input = self.input.clone();
         // Incident: saves ran side by side, so a press could overwrite the newer one it raced.
         let before = self.settings_tail.take();
@@ -35,7 +41,7 @@ impl Supervisor {
                 let answer = match (save, setting, value) {
                     (false, _, _) => yi_runtime::settings::current(&home),
                     (true, Some(setting), Some(value)) => {
-                        yi_runtime::settings::save(&home, &setting, value)
+                        yi_runtime::settings::save_over(&home, &setting, value, was)
                     }
                     (true, _, _) => Err("a save names an id and a value; null unsets".to_owned()),
                 };
@@ -116,18 +122,36 @@ impl Supervisor {
         });
     }
 
-    /// `_yi/folders`: the folders in one folder of this machine, its home when none is named,
-    /// for a client choosing where a session starts before it has one.
-    pub(super) fn folders(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+    /// What one folder of this machine holds: the folders in it, its home's when none is named, or
+    /// the skills a `$` may name there. Off the routing loop, since both walk the disk.
+    pub(super) fn lists(
+        &mut self,
+        client: ClientId,
+        id: Option<Value>,
+        method: &str,
+        frame: &Value,
+    ) {
         let Some(id) = id else { return };
-        let params: FoldersParams = crate::method::parse(crate::method::params_of(frame));
-        let at = params
-            .path
-            .map_or_else(|| self.options.home.clone(), Into::into);
-        let input = self.input.clone();
+        let params = crate::method::params_of(frame);
+        let (home, input) = (self.options.home.clone(), self.input.clone());
+        let folders = method == FOLDERS_METHOD;
+        let asked: FoldersParams = crate::method::parse(params);
+        let within: AcpSkillsParams = crate::method::parse(params);
         tokio::task::spawn_blocking(move || {
-            let line = match yi_runtime::workspace::folders(&at) {
-                Ok(listed) => result_frame(id, serde_json::to_value(listed).unwrap_or_default()),
+            let read = if folders {
+                let at = asked.path.map_or(home, Into::into);
+                yi_runtime::workspace::folders(&at)
+                    .map(|listed| serde_json::to_value(listed).unwrap_or_default())
+            } else if Path::new(&within.cwd).is_absolute() {
+                let found = yi_runtime::skills::discover(Path::new(&within.cwd), &home);
+                let found = found.into_iter().map(|it| (it.name, it.description));
+                Ok(crate::method::skills(found))
+            } else {
+                let cwd = within.cwd;
+                Err(format!("{cwd}: a folder is named by its absolute path"))
+            };
+            let line = match read {
+                Ok(listed) => result_frame(id, listed),
                 Err(why) => error_frame(id, -32602, &why),
             };
             let _ = input.send(Input::Answer(client, line));

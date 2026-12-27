@@ -269,12 +269,16 @@ pub enum Prepared {
     Conflict { base: Sha, conflicts: Vec<Conflict> },
 }
 
+pub(super) fn unmerged(tree: &Path, deadline: Option<Instant>) -> Result<String, LaneError> {
+    git_by(tree, &["diff", "--name-only", "--diff-filter=U"], deadline)
+}
+
 fn conflicts_of(
     lane: &Path,
     base: &Sha,
     deadline: Option<Instant>,
 ) -> Result<Vec<Conflict>, LaneError> {
-    let unmerged = git_by(lane, &["diff", "--name-only", "--diff-filter=U"], deadline)?;
+    let unmerged = unmerged(lane, deadline)?;
     let mut out = Vec::new();
     for path in unmerged
         .lines()

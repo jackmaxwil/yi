@@ -845,3 +845,16 @@ fn daemon_workspaces_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     );
     Ok(())
 }
+
+/// Dies when a session or a state file a later Yi wrote loses the fields this one does not know.
+#[test]
+fn a_build_stamp_and_the_health_state_round_trip_byte_identical()
+-> Result<(), Box<dyn std::error::Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("yi-build-v1.json"))?;
+    let build: yi_types::health::BuildRecord = serde_json::from_str(&stored)?;
+    assert_eq!(serde_json::to_string(&build)?, stored.trim_end());
+    let stored = fs::read_to_string(fixtures()?.join("health-state-v1.json"))?;
+    let state: yi_types::health::HealthState = serde_json::from_str(&stored)?;
+    assert_eq!(serde_json::to_string(&state)?, stored.trim_end());
+    Ok(())
+}

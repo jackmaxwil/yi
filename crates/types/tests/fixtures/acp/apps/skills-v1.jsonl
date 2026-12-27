@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"r1","method":"_yi/skills","params":{"cwd":"/Users/me/repo"}}
+{"jsonrpc":"2.0","id":"r1","result":{"skills":[{"name":"deploy","description":"Ship the API to staging, then to production."},{"name":"pre-deploy-check","description":"What must be green before a deploy."},{"name":"réviser","description":"Relire un texte avant de l'envoyer."}]}}
+{"jsonrpc":"2.0","id":"r2","method":"_yi/skills","params":{"cwd":"repo"}}
+{"jsonrpc":"2.0","id":"r2","error":{"code":-32602,"message":"repo: a folder is named by its absolute path"}}

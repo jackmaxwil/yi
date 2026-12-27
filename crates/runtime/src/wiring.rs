@@ -640,7 +640,7 @@ fn wire_attached_tools(
     }
     let annotate = crate::annotate::AnnotateTool::new(session.store_handle(), session.reclaimed());
     tools.push(Arc::new(annotate));
-    tools.push(crate::answer::tool(session.answer_handle(), &*tools));
+    tools.push(crate::answer::tool(session.answer_handle()));
     tools.extend(session.shower().map(crate::show::tool));
     crate::reload::wire(wiring, tools);
     crate::ask_user::wire(wiring, tools);

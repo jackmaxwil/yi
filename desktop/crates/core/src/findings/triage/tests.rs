@@ -39,7 +39,7 @@ fn folder(name: &str) -> Result<PathBuf, Box<dyn Error>> {
 fn sent(effects: &[Effect]) -> Result<Vec<Value>, Box<dyn Error>> {
     let lines = effects.iter().filter_map(|effect| match effect {
         Effect::Wire(request) => Some(request.line.as_str()),
-        Effect::Source(..) | Effect::Window(_) | Effect::Notify(_) => None,
+        Effect::Source(..) | Effect::Window(_) | Effect::Notify(_) | Effect::Finished(_) => None,
     });
     lines
         .map(|line| serde_json::from_str(line).map_err(Into::into))
