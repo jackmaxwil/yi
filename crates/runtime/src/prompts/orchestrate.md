@@ -135,9 +135,10 @@ Context reaches a child four ways: `context_keys` for what you computed
 (the brief), `kernel://main/<var>` for what is live (a child reads it only while you are idle: during an `rlm.wait` it answers busy, so `rlm.put` the value first), `family://<name>`
 for what was `put` (a member with a kernel reads it with `rlm.get`; a reader or worker sees only its sidecar and a partition refuses it, so pass a computed value through `context_keys`), `tree://<name>/<path>` for a file in a worktree.
 
-When a child fails or `rlm.status()` says `stuck`, read its tail
-(`history://<name>/tail/20`), fix the brief, and respawn; never repair
-inside a child's tree by hand. A failed child keeps its slot until
+A child that failed still has all it read: make the `next:` call its notice
+ends in. When `rlm.status()` says `stuck`, read `history://<name>/tail/20`,
+`interrupt`, and follow up with your correction (`yi://skills/subagents`);
+never repair inside a child's tree by hand. A failed child keeps its slot until
 `rlm.delete_subagent(name)`; a `tree=` child is folded first with
 `rlm.tree().merge(h.tree)`, or `rlm.discard_worktree(name)` if it never
 changed its fork. A cold reviewer is a reader whose brief is
@@ -171,8 +172,6 @@ its partition, no kernel. Every pattern here but map-reduce spawns
   each other's before starting a shard; `status()` says who still runs.
 - Verifier isolation: the reviewer gets `deny_read` on your `history://`
   and `deny_write` everywhere.
-- Resume a stuck child: `interrupt`, then respawn with `fork` of its tail
-  plus your one-line correction.
 - Long-running probe: `check=` watches an external system; `needs_you`
   fires when it asks; your todo sits `blocked on child`.
 - Cost-shaped fan-out: `find_models` cost informs a reader's model,

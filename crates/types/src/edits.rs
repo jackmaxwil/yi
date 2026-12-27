@@ -77,6 +77,7 @@ pub struct EditedFile {
     pub unsaved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// Why it was not made, or which part was not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -101,6 +102,12 @@ pub enum EditState {
     Other(String),
 }
 
+impl EditState {
+    fn stops(&self) -> bool {
+        !matches!(self, Self::Ready | Self::Made | Self::Untouched)
+    }
+}
+
 impl FileEdits {
     /// `text` with the edits made; none where they do not fit it.
     #[must_use]
@@ -119,12 +126,12 @@ impl FileEdits {
 impl EditsResult {
     /// The files that stopped the whole, none when all of it was made.
     pub fn stopped(&self) -> impl Iterator<Item = &EditedFile> {
-        self.files.iter().filter(|file| {
-            !matches!(
-                file.state,
-                EditState::Ready | EditState::Made | EditState::Untouched
-            )
-        })
+        self.files.iter().filter(|file| file.state.stops())
+    }
+
+    /// Those files, and the ones a part of the change was left out of.
+    pub fn told(&self) -> impl Iterator<Item = &EditedFile> {
+        (self.files.iter()).filter(|file| file.why.is_some() || file.state.stops())
     }
 
     /// Edits made, and the files they were made in.
