@@ -613,10 +613,12 @@ impl Actor {
         for waiting in std::mem::take(&mut self.waiting) {
             self.answer(&waiting.job, Err(Refusal::Failed(said.clone())));
         }
+        let checks = checks(&mut self.server.child);
         match failed {
             Some(_) => kill(&mut self.server.child),
             None => close(self.server, inbox),
         }
+        checks.iter().for_each(yi_tools::Program::end);
         drop(self.permit);
         for event in inbox.try_iter() {
             if let Event::Cmd(Cmd::Ask(job)) = event {
@@ -624,6 +626,19 @@ impl Actor {
             }
         }
     }
+}
+
+/// What a server that still runs has started: rust-analyzer gives each check a group of its own,
+/// which the end of the server's group leaves running.
+fn checks(server: &mut std::process::Child) -> Vec<yi_tools::Program> {
+    // One that is over has given its number back.
+    let below = match server.try_wait() {
+        Ok(None) => yi_tools::descendants(server.id()).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    (below.into_iter())
+        .filter_map(yi_tools::Program::of)
+        .collect()
 }
 
 type Answered = Result<Value, Refusal>;

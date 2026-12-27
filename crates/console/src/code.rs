@@ -70,6 +70,8 @@ pub struct Asked {
     pub what: What,
     pub words: String,
     pub selected: usize,
+    /// Invariant: no key makes a change over several files that was not on screen yet.
+    pub(crate) seen: std::cell::Cell<bool>,
 }
 
 impl Asked {
@@ -524,6 +526,7 @@ pub(crate) fn asked(
             let change = help.and_then(Help::change);
             let shown = change.map(|it| changes(it, asked.selected, inner, tall, theme));
             lines.extend(shown.into_iter().flatten());
+            asked.seen.set(true);
         }
         (_, Some(found)) => lines.extend(rows(found, asked.selected, inner, tall, theme)),
         (_, None) => {

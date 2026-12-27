@@ -201,6 +201,7 @@ impl App {
             what,
             words,
             selected: 0,
+            seen: false.into(),
         });
         self.dirty = true;
     }
@@ -455,6 +456,7 @@ impl App {
     fn code_change_key(&mut self, outbound: &Outbound, key: &KeyEvent, asked: &Asked) -> bool {
         let id = asked.editor;
         match key.code {
+            KeyCode::Enter if !asked.seen.get() => {}
             KeyCode::Enter => self.code_make(outbound, id, false),
             KeyCode::Char('u') => self.code_make(outbound, id, true),
             KeyCode::Char(' ') => {
@@ -685,6 +687,33 @@ mod tests {
             let note = help.and_then(Help::note).unwrap_or_default();
             assert_eq!(note.contains("changed meanwhile"), line.is_none(), "{note}");
         }
+        Ok(())
+    }
+
+    /// Dies with a change over several files made by an Enter typed before its list was drawn.
+    #[test]
+    fn a_change_over_files_takes_enter_only_once_it_was_on_screen() -> TestResult {
+        let mut app = open("é")?;
+        app.state.link = crate::model::Link::Connected;
+        let there = json!({"path": "a.rs", "text": "Rename é", "files": [
+            {"path": "b.rs", "hash": "h", "hits": [{"line": 1, "at": 0, "text": "é",
+                "ranges": [{"at": 0, "cut": 1, "put": "e"}]}]}]});
+        let id = editor(&mut app)?.draft.id;
+        let now = Instant::now();
+        assert!(editor(&mut app)?.code_fix(&serde_json::from_value(there)?, 10, now));
+        app.code_box(id, What::Change, String::new());
+        let (outbound, _sent) = Outbound::capture();
+        let enter = KeyEvent::from(KeyCode::Enter);
+        app.code_box_key(&outbound, &enter);
+        assert_eq!(app.pending.len(), 0, "made unseen");
+        let theme = app.theme;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
+        terminal.draw(|frame| {
+            let mut view = crate::render::compute_view(&mut app, frame.area(), &theme);
+            crate::render::render(&mut app, frame, &mut view, &theme);
+        })?;
+        app.code_box_key(&outbound, &enter);
+        assert_eq!(app.pending.len(), 1);
         Ok(())
     }
 

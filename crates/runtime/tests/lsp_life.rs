@@ -483,6 +483,20 @@ fn an_idle_server_ends_and_leaves_no_helper_behind() -> Done {
     Ok(())
 }
 
+/// Dies with a check left running that a server had started in a group of its own.
+#[test]
+fn a_server_ends_with_what_it_started_in_another_group() -> Done {
+    let folder = Folder::new("apart")?;
+    let script = json!({"helper": "apart", "textDocument/hover": [{"echo": true}]});
+    let service = folder.service(script)?;
+    let service = service.limited(Admission::local(1), Duration::from_millis(300), false);
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    let read = |name: &str| std::fs::read_to_string(folder.root.join(name));
+    let (server, helper) = (read(".fake.pid")?.parse()?, read(".fake.helper")?.parse()?);
+    until("the server is ended", || !alive(server))?;
+    until("its check ends with it", || !alive(helper))
+}
+
 #[test]
 fn one_folder_past_the_limit_is_told_the_limit_while_every_server_works() -> Done {
     let (one, two) = (Folder::new("limit-one")?, Folder::new("limit-two")?);
