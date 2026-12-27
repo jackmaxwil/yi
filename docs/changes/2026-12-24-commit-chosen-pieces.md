@@ -8,7 +8,7 @@ raise: crate runtime +3245
 raise: crate tools +448
 raise: crate types +747
 raise: comments +388
-raise: tests +5458
+raise: tests +5443
 cut: none crates/console/src/app/diffs.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
@@ -28,6 +28,8 @@ cut: desktop/crates/panes/src/code_view/edit/tests.rs | assert_eq!(steps.0 + ste
 cut: none crates/types/src/draft.rs
 cut: none crates/types/src/steps.rs
 cut: none desktop/crates/app/src/shell/view/scenes.rs
+cut: none crates/console/src/app/past.rs
+cut: none crates/tools/src/objects.rs
 decision: a person's commit is made by the host from the pieces they ticked, in an index of its own, with the repository's hooks and signing as if typed by hand, and only the committed paths are reset in the real index; it never forces a push, and a push to the main branch is asked for twice by its name | the owner, 2026-12-23, of the approved screens: "Approve, start building"; committing from each app's own git would be written three times, and could take what an agent or another terminal had staged | delete `_yi/changes`, `_yi/commit`, `_yi/push` and `runtime/src/commit.rs`, and commit from a terminal
 ledger+: console editor and viewers | a review opens on the folder's uncommitted work, where space ticks a piece, `e` writes the message, `d` has Yi draft it, `c` commits, `p` commits and pushes and `u` puts a piece back, with a running hook's words and its Stop on show (`commit_console::the_keys_alone_commit_a_ticked_piece_and_push_it`, T2)
 ledger+: desktop app | Changes opens on the folder's uncommitted work with a box on every file and piece, the message under it typed or drafted by Yi, Commit and Commit and push, a running hook's words and its Stop, and Put back by piece, asked first; a phone ticks the same rows and commits from a sheet that stays up on a refusal (`a_phone_commits_one_piece_of_two_past_a_hook_that_first_refuses`, `tests/journeys/daily/fixtures/commit.json`, T2)

@@ -14,11 +14,16 @@ const FILE: &str = "limit.rs";
 const ONE: &str = "fn limit() {\n    // 日本\n}\n";
 
 fn commit(desk: &Desk, text: Option<&str>, says: &str) -> TestResult {
-    let (root, file) = (desk.root(), desk.root().join(FILE));
+    let file = desk.root().join(FILE);
     match text {
         Some(text) => std::fs::write(file, text)?,
         None => std::fs::remove_file(file)?,
     }
+    commit_all(desk, says)
+}
+
+fn commit_all(desk: &Desk, says: &str) -> TestResult {
+    let root = desk.root();
     git_in(&root, &["add", "-A"])?;
     let who = [
         "-c",
@@ -112,23 +117,10 @@ fn a_version_picked_in_the_timeline_goes_back_into_the_editor() -> TestResult {
 fn a_commit_that_renamed_the_file_names_what_it_was() -> TestResult {
     let mut desk = desk(&[Some(ONE)])?;
     let old = "旧 limits of every caller.rs";
-    let says = |words| {
-        let who = [
-            "-c",
-            "user.name=Ada",
-            "-c",
-            "user.email=ada@example.invalid",
-        ];
-        git_in(&desk.root(), &["add", "-A"])?;
-        git_in(
-            &desk.root(),
-            &[&who[..], &["commit", "-qm", words]].concat(),
-        )
-    };
     std::fs::rename(desk.root().join(FILE), desk.root().join(old))?;
-    says("Name it for its callers")?;
+    commit_all(&desk, "Name it for its callers")?;
     std::fs::rename(desk.root().join(old), desk.root().join(FILE))?;
-    says("Name it back")?;
+    commit_all(&desk, "Name it back")?;
     desk.show(FILE)?;
     desk.rest()?;
     desk.play("key alt-z\nkey alt-h")?;
