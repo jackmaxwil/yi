@@ -135,6 +135,53 @@ impl Marks<'_> {
         })
     }
 
+    /// The program cargo builds of the test file `path` alone, `tests/x.rs` or `tests/x/main.rs`; none
+    /// where the manifest names its own.
+    fn binary(&self, path: &str) -> Option<String> {
+        let (dir, _) = self.package(path)?;
+        if self.text(&dir, "Cargo.toml")?.contains("[[test]]") {
+            return None;
+        }
+        let own = under(&dir, path).strip_prefix("tests/")?;
+        let name = match own.split_once('/') {
+            None => own.strip_suffix(".rs"),
+            Some((name, _)) => {
+                let main = ["tests/", name, "/main.rs"].concat();
+                Some(name).filter(|_| self.there(&dir, &main))
+            }
+        };
+        name.map(str::to_owned)
+    }
+
+    /// The package of `pick`. A doc test says its crate's name, in which each `-` is a `_`.
+    fn package_of(&self, pick: &Pick) -> Option<String> {
+        let named = |name: &String| self.named(name).unwrap_or_else(|| name.clone());
+        let own = || Some(self.package(&pick.path)?.1);
+        pick.package.as_ref().map(named).or_else(own)
+    }
+
+    /// The options that keep cargo to the packages of `picks`.
+    fn packages(&self, picks: &[Pick]) -> String {
+        let names: BTreeSet<String> = picks
+            .iter()
+            .filter_map(|pick| self.package_of(pick))
+            .collect();
+        let names = names.iter().map(|name| format!(" -p {}", quoted(name)));
+        names.collect()
+    }
+
+    /// Those that keep `cargo test` to the programs of `picks` too, as far as their files say which.
+    fn programs(&self, picks: &[Pick]) -> String {
+        let own = picks.iter().map(|pick| self.binary(&pick.path));
+        let own: Option<BTreeSet<String>> = own.collect();
+        let own = own.map(|own| {
+            own.iter()
+                .map(|name| format!(" --test {}", quoted(name)))
+                .collect()
+        });
+        self.packages(picks) + &own.unwrap_or_else(|| " --tests".to_owned())
+    }
+
     /// The package whose crate is called `name`.
     fn named(&self, name: &str) -> Option<String> {
         let mut names = self.texts.values().filter_map(|text| package_name(text));
@@ -344,10 +391,17 @@ fn escaped(text: &str) -> String {
     regex::escape(text)
 }
 
-/// The pattern that finds a Rust test by its place in the files, before its runner named it.
+/// The pattern that finds a Rust test, by its place in the files before its runner named it. One
+/// name may be in more than one package and program.
 fn rust_pattern(marks: &Marks<'_>, pick: &Pick) -> String {
+    let within = |of: &str, name: Option<String>| {
+        let name = name.map(|name| format!("{of}(={name}) & "));
+        name.unwrap_or_default()
+    };
+    let package = within("package", marks.package_of(pick));
+    let within = package + &within("binary", marks.binary(&pick.path));
     if let Some(full) = &pick.full {
-        return format!("test(={full})");
+        return format!("({within}test(={full}))");
     }
     let dir = marks
         .package(&pick.path)
@@ -361,7 +415,10 @@ fn rust_pattern(marks: &Marks<'_>, pick: &Pick) -> String {
         })
         .collect();
     // A test with cases (`rstest`) is a module of them to its runner.
-    format!("test(/^{modules}{}(::.*)?$/)", escaped(&pick.name))
+    format!(
+        "({within}test(/^{modules}{}(::.*)?$/))",
+        escaped(&pick.name)
+    )
 }
 
 /// A title with `%i` or `$name` in it, as a pattern of what each case is called.
@@ -428,20 +485,9 @@ pub(super) fn run(
     };
     Some(match unit.kind {
         Kind::Nextest | Kind::Cargo => {
-            let package = |pick: &Pick| {
-                // A doc test says its crate's name, in which each `-` is a `_`.
-                let named = |name: &String| marks.named(name).unwrap_or_else(|| name.clone());
-                let own = || Some(marks.package(&pick.path)?.1);
-                pick.package.as_ref().map(named).or_else(own)
-            };
-            let of = |picks: &[Pick]| -> String {
-                let names: BTreeSet<String> = picks.iter().filter_map(package).collect();
-                let names = names.iter().map(|name| format!(" -p {}", quoted(name)));
-                names.collect()
-            };
             let packages = match picks.is_empty() {
                 true => WORKSPACE.to_owned(),
-                false => of(picks),
+                false => marks.packages(picks),
             };
             if picks.first().is_some_and(Pick::doc) {
                 return Some(format!(
@@ -458,17 +504,14 @@ pub(super) fn run(
                     "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 {program} nextest run --no-fail-fast --color never --status-level none --final-status-level none --failure-output never --message-format libtest-json-plus{packages}{filter}"
                 )
             } else {
-                let exact = picks.iter().all(|pick| pick.full.is_some());
-                let names = picks
-                    .iter()
-                    .map(|pick| pick.full.clone().unwrap_or_else(|| pick.name.clone()));
-                let names = list(names.collect());
-                let filter = match (picks.is_empty() || !named, exact) {
-                    (true, _) => String::new(),
-                    (false, true) => format!(" -- --exact{names}"),
-                    (false, false) => format!(" --{names}"),
+                // One its runner never named has no name to be found by, which is then said.
+                let names = (picks.iter()).map(|pick| pick.full.as_ref().unwrap_or(&pick.name));
+                let names = list(names.cloned().collect());
+                let of = match picks.is_empty() || !named {
+                    true => packages,
+                    false => format!("{} -- --exact{names}", marks.programs(picks)),
                 };
-                format!("{program} test --no-fail-fast --color never{packages}{filter}")
+                format!("{program} test --no-fail-fast --color never{of}")
             }
         }
         Kind::Pytest => {
@@ -535,6 +578,17 @@ pub(super) fn run(
             format!("{program} test -json{filter}{folders}")
         }
     })
+}
+
+/// The command that asks `cargo test` for the whole names of `picks`, where one has none yet: it
+/// runs every test whose name holds the words it is given, but for one that is named whole.
+pub(super) fn names(marks: &Marks<'_>, unit: &Unit, picks: &[Pick]) -> Option<String> {
+    let unnamed = picks.iter().any(|pick| pick.full.is_none()) && picks.len() <= NAMED;
+    let program = (unit.kind == Kind::Cargo && unnamed).then(|| unit.shell())??;
+    let of = marks.programs(picks);
+    Some(format!(
+        "{program} test --color never{of} -- --list --format terse"
+    ))
 }
 
 /// The command that asks `unit` for its own names, none for a runner that has none to give.

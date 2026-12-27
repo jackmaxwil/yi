@@ -321,6 +321,27 @@ fn a_vitest_run_puts_each_result_on_its_test() -> TestResult {
     Ok(())
 }
 
+/// Dies with a file that ran beside the one pressed said nowhere: vitest takes every file whose
+/// path holds the words it is given.
+#[test]
+fn what_ran_beside_the_press_is_said() -> TestResult {
+    let mut desk = Desk::new(&["js"])?;
+    let other = "js/src/broken.test.ts";
+    desk.run(file(other))?;
+    let said = problems(&desk);
+    let beside = said.iter().filter(|text| text.contains("not asked for"));
+    let beside: Vec<_> = beside.collect();
+    assert_eq!(beside.len(), 1, "{said:?}");
+    let named = "sums (all) > is off by one in js/src/calc.test.ts (failed)";
+    assert!(beside[0].contains(named), "{said:?}");
+    assert!(
+        desk.states("js/src/calc.test.ts")
+            .iter()
+            .all(|(_, state)| *state == Idle)
+    );
+    Ok(())
+}
+
 /// Dies with jest, which prints no line a result, giving none.
 #[test]
 fn a_jest_run_reads_its_report() -> TestResult {
@@ -1707,6 +1728,7 @@ fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
     };
     desk.run(one)?;
     assert_eq!(desk.app.counts().words(), "1 passed");
+    assert_eq!(problems(&desk), Vec::<&str>::new());
     for (path, name) in [
         ("rs/crates/a/src/deep/mod.rs", "tests::adds"),
         ("rs/crates/a/tests/whole.rs", "from_outside"),
@@ -1722,6 +1744,35 @@ fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
         assert!(said.contains(&format!("{name} ... ok")), "{said}");
         assert!(said.contains("1 passed; 0 failed"), "{said}");
         desk.until(|app| !app.going())?;
+    }
+    Ok(())
+}
+
+/// Dies with the machine's own cargo, with no nextest beside it, running more than the test that was
+/// pressed, or taking none for it before any run named it.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn the_machines_own_cargo_runs_one_test_alone() -> TestResult {
+    let mut desk = Desk::new(&["rs"])?;
+    let path = std::env::var_os("PATH").ok_or("no PATH")?;
+    let mut dirs = std::env::split_paths(&path).map(|dir| dir.join("cargo"));
+    let cargo = dirs.find(|path| path.is_file()).ok_or("no cargo")?;
+    let bin = desk.home.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    std::os::unix::fs::symlink(cargo, bin.join("cargo"))?;
+    let words = format!("{}:/usr/bin:/bin", bin.display());
+    // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
+    unsafe { std::env::set_var("PATH", words) };
+    for (path, name) in [
+        ("rs/crates/a/src/lib.rs", "tests::adds"),
+        ("rs/crates/a/src/deep/mod.rs", "tests::adds"),
+        ("rs/crates/a/tests/whole.rs", "from_outside"),
+    ] {
+        desk.run(one(path, name))?;
+        assert_eq!(desk.test(path, name)?.state, Passed);
+        assert_eq!(problems(&desk), Vec::<&str>::new());
+        let ran = desk.app.headline();
+        assert!(ran.starts_with("1 passed in "), "{ran}");
     }
     Ok(())
 }

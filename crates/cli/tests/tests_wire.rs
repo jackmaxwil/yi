@@ -661,6 +661,56 @@ fn rust_and_go_results_land_on_their_own_tests() -> TestResult {
     Ok(())
 }
 
+/// Dies with the press of one Rust test run beside those whose names hold its own: cargo takes a
+/// part of a name for all that have it, and nextest one name in every package.
+#[test]
+fn one_rust_test_pressed_is_the_only_one_that_runs() -> TestResult {
+    let ids = ["rs/crates/a/tests/whole.rs", "rs/crates/a/src/deep/mod.rs"];
+    for (nextest, wanted) in [
+        (
+            true,
+            [
+                "'(package(=alpha-one) & binary(=whole) & test(/^(whole::)?from_outside(::.*)?$/))'",
+                "'(package(=alpha-one) & test(=deep::tests::adds))'",
+            ],
+        ),
+        (
+            false,
+            [
+                " -p alpha-one --test whole -- --exact from_outside",
+                " -p alpha-one --tests -- --exact deep::tests::adds",
+            ],
+        ),
+    ] {
+        let dir = Scratch::new("yi-tests-only")?;
+        let play = Play::new(&dir, &["rs"])?;
+        if !nextest {
+            std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+        }
+        let (_daemon, socket) = serve(&dir, &play)?;
+        let mut app = App::new(&socket, &play.root)?;
+        for (path, wanted) in ids.into_iter().zip(wanted) {
+            let last = app.bench.run().map(|run| run.id);
+            let name = match path.ends_with("whole.rs") {
+                true => "from_outside",
+                false => "tests::adds",
+            };
+            app.press(TestsAsk::Run(TestsOf::One {
+                path: path.to_owned(),
+                name: name.to_owned(),
+            }))?;
+            app.until(|bench| {
+                let over = |run: &TestRun| Some(run.id) != last && !run.going();
+                bench.run().is_some_and(over)
+            })?;
+            let ran = play.ran();
+            let pressed = ran.lines().last().unwrap_or_default();
+            assert!(pressed.ends_with(&wanted.replace('\'', "")), "{pressed}");
+        }
+    }
+    Ok(())
+}
+
 /// Dies with a test debugged beside others or from the folder cargo does not run it in, or with
 /// only the app that pressed told of its debugger.
 #[test]
@@ -896,7 +946,9 @@ fn a_doc_test_runs_again_and_a_build_tag_is_no_failure() -> TestResult {
     play.stand_in(&cargo, "echo 'error: could not compile'\nexit 101")?;
     let bench = run(TestsOf::Failed)?;
     assert_eq!(state(&bench, DOC), Some(Failed));
-    assert_eq!(rows(&bench).len(), 1, "{:?}", rows(&bench));
+    let broke = |row: &&String| row.starts_with("cargo test ended ");
+    let said = rows(&bench);
+    assert_eq!(said.iter().filter(broke).count(), 1, "{said:?}");
     // Its line is in its name: moved, it is another, and the one of before is no more.
     let gone = "echo '   Doc-tests beta'; echo 'running 0 tests'; echo 'test result: ok. 0 passed'";
     play.stand_in(&cargo, gone)?;

@@ -108,6 +108,8 @@ pub(super) struct Book {
     pub strange: BTreeSet<String>,
     /// A test the runner out now was not asked for failed, which its exit code tells too.
     pub aside: bool,
+    /// Tests that ran and were not asked for, by their file and name, and whether they failed.
+    beside: BTreeMap<(String, String), bool>,
     /// Rows went away since the apps were told.
     pub dropped: bool,
 }
@@ -160,7 +162,7 @@ impl Book {
     ) {
         (self.before, self.skipped) = (HashMap::new(), Moved::default());
         (self.gone, self.unbegun) = (Moved::default(), BTreeSet::new());
-        self.strange.clear();
+        (self.strange, self.beside) = (BTreeSet::new(), BTreeMap::new());
         self.unbuilt = false;
         let mut runs = BTreeSet::from([id]);
         for (path, file) in &mut self.files {
@@ -456,6 +458,70 @@ impl Book {
             }
         }
         picks
+    }
+
+    /// `picks` by the whole names their runner has said, a test with cases by each of them.
+    pub(super) fn fulls(&self, picks: &[Pick]) -> Vec<Pick> {
+        let full = |pick: &Pick| {
+            let tests = self.files.get(&pick.path).into_iter();
+            let own = tests
+                .flat_map(|file| &file.tests)
+                .filter(|test| test.name == pick.name || test.of.as_ref() == Some(&pick.name));
+            let said = own.filter_map(|test| self.one(&pick.path, &test.name));
+            let said: Vec<Pick> = said.filter(|pick| pick.full.is_some()).collect();
+            if said.is_empty() {
+                vec![pick.clone()]
+            } else {
+                said
+            }
+        };
+        picks.iter().flat_map(full).collect()
+    }
+
+    /// Says which tests ran beside those asked for: vitest takes a file by a part of its name.
+    pub(super) fn say_beside(&mut self) {
+        const SAID: usize = 5;
+        let beside = std::mem::take(&mut self.beside);
+        let all = beside.len();
+        let said = beside.into_iter().take(SAID).map(|((path, name), failed)| {
+            let failed = if failed { " (failed)" } else { "" };
+            format!("{name} in {path}{failed}")
+        });
+        let said = said.collect::<Vec<_>>().join(", ");
+        let more = match all.saturating_sub(SAID) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let text = match all {
+            0 => return,
+            1 => format!("1 test ran that was not asked for, and its result is not kept: {said}."),
+            _ => format!(
+                "{all} tests ran that were not asked for, and their results are not kept: {said}{more}."
+            ),
+        };
+        self.problem(TestProblem { text, at: None });
+    }
+
+    /// Takes note of a result of `at`, which the run is not of. One of a test over a case that was
+    /// asked for, or under or beside one, comes with it.
+    pub(super) fn beside(&mut self, at: &Placed, state: &TestState) {
+        self.aside |= *state == TestState::Failed;
+        let kin = |a: &str, b: &str| {
+            a.strip_prefix(b)
+                .is_some_and(|rest| rest.starts_with(['/', '[', ':']))
+        };
+        let own = &at.test.name;
+        let mut named = self.named.0.get(&at.path).into_iter().flatten();
+        let of = at.test.of.as_ref().unwrap_or(own);
+        let mut kin = |name: &String| name == of || kin(name, of) || kin(own, name);
+        if *state == TestState::Skipped || named.any(&mut kin) {
+            return;
+        }
+        let failed = self
+            .beside
+            .entry((at.path.clone(), own.clone()))
+            .or_default();
+        *failed |= *state == TestState::Failed;
     }
 
     /// The one test `path` and `name` are of, as a command takes it.

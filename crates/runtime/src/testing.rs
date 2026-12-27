@@ -122,6 +122,8 @@ struct Step {
     picks: Vec<Pick>,
     /// Whose words its output is read as.
     reads: Kind,
+    /// It asks only for the names of its tests, which a command of their own then runs.
+    names: bool,
     command: String,
 }
 
@@ -206,6 +208,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
         unit: at,
         picks: Vec::new(),
         reads: Kind::Cargo,
+        names: false,
         command: one::listed(&package),
     };
     Ok(Plan {
@@ -277,8 +280,11 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             problems.push(TestProblem { text, at: None });
         }
         let report = report(dir, at);
+        let picks = book.fulls(&picks);
+        let names = runners::names(&marks, unit, &picks);
+        let asks = names.is_some();
         let command = match of {
-            Some(_) => runners::run(&marks, unit, &picks, file, &report),
+            Some(_) => names.or_else(|| runners::run(&marks, unit, &picks, file, &report)),
             None => runners::list(unit, &report),
         };
         if let Some(command) = command {
@@ -287,6 +293,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
                 unit: at,
                 picks,
                 reads: unit.kind,
+                names: asks,
                 command,
             });
         }
@@ -519,7 +526,7 @@ impl Bench {
                 let Some(command) = again else {
                     break;
                 };
-                (step.command, step.picks) = (command, left);
+                (step.command, step.picks, step.names) = (command, left, false);
             }
         }
         !stop.load(Ordering::SeqCst)
@@ -530,6 +537,7 @@ impl Bench {
         let stopped = !whole;
         let mut book = locked(&self.book);
         book.settle();
+        book.say_beside();
         let (results, unbuilt) = (book.results, book.unbuilt);
         if let Some(run) = &mut book.run {
             let lists = run.state == RunState::Listing;
@@ -596,8 +604,8 @@ impl Bench {
         true
     }
 
-    /// One runner from its start to its end, and the tests to run after all, where it ran none
-    /// for one it does not know; none when something else ended it.
+    /// One runner from its start to its end, and the tests to run after all, where it ran none for
+    /// one it does not know or was asked for their names; none when something else ended it.
     fn step(
         &self,
         marks: &Marks<'_>,
@@ -650,6 +658,7 @@ impl Bench {
         };
         let lists =
             (locked(&self.book).run.as_ref()).is_some_and(|run| run.state == RunState::Listing);
+        let lists = lists || step.names;
         let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner, lists);
         let mut behind = false;
         let ended = loop {
@@ -683,7 +692,7 @@ impl Bench {
                 }
             }
             reader.partial(&tail.left(), &mut events);
-            self.heard(root, places, events, &raw, begun);
+            self.heard(root, places, lists, events, &raw, begun);
             behind = read >= PASS;
             // Of what a stopped run printed no more than this is read.
             if state != Some(JobState::Running) && (!behind || stop.load(Ordering::SeqCst)) {
@@ -717,7 +726,13 @@ impl Bench {
         let report = report::read(unit.kind, &report, &root.join(&unit.dir));
         let wrote = report.is_some();
         events.extend(report.into_iter().flatten());
-        self.heard(root, places, events, &[], begun);
+        self.heard(root, places, lists, events, &[], begun);
+        if step.names && code == Some(0) {
+            let mut book = locked(&self.book);
+            // A name is no result.
+            book.results = before.0;
+            return Some(book.fulls(&step.picks));
+        }
         // pytest ran nothing at all.
         if code == Some(4)
             && let Some(left) = locked(&self.book).left(&step.picks)
@@ -740,11 +755,13 @@ impl Bench {
         locked(&self.book).problem(TestProblem { text, at: None });
     }
 
-    /// Takes what a runner said into the book and tells the apps, when anything was said.
+    /// Takes what a runner said into the book and tells the apps, when anything was said. One that
+    /// `lists` says names.
     fn heard(
         &self,
         root: &Path,
         places: &Places,
+        lists: bool,
         events: Vec<Event>,
         raw: &[(String, usize)],
         begun: Instant,
@@ -768,10 +785,7 @@ impl Bench {
         let mut book = locked(&self.book);
         raw.iter().for_each(|(line, gone)| book.say(line, *gone));
         let mut told = !raw.is_empty();
-        let (id, lists) = book
-            .run
-            .as_ref()
-            .map_or((0, false), |run| (run.id, run.state == RunState::Listing));
+        let id = book.run.as_ref().map_or(0, |run| run.id);
         for (event, at) in placed {
             let strange = |at: &&Placed| !at.loose && !places.holds(&at.path);
             if let Some(at) = at.as_ref().filter(strange) {
@@ -788,7 +802,7 @@ impl Bench {
                 }
                 (Event::Done(mut done), Some(at)) => {
                     if !book.asked(&at) || !places.asks(&at.path) {
-                        book.aside |= done.state == TestState::Failed;
+                        book.beside(&at, &done.state);
                         continue;
                     }
                     if done.output.is_some() {
