@@ -213,11 +213,61 @@ impl SubagentHost {
                 let ended = outcome
                     .err()
                     .map(|error| failed(FailClass::RefusedSpawn, error));
-                let family = self.family_of(&child_id);
-                complete(&session, ended, start, family).await
+                self.run_out(&child_id, &session, ended, start).await
             }
         };
         self.conclude(&child_id, &session_name, &session, exit, error);
+    }
+
+    /// A run to its ending. One the connection cut off after it had worked is no ending yet: it
+    /// goes on from its transcript, on what is left of its lease.
+    async fn run_out(
+        self: &Arc<Self>,
+        key: &str,
+        session: &AgentSession,
+        mut ended: Option<(ChildExit, Option<String>)>,
+        start: usize,
+    ) -> (ChildExit, Option<String>) {
+        loop {
+            let requested = session.abort_epoch();
+            let ending = complete(session, ended.take(), start, self.family_of(key)).await;
+            let Some(notice) = self.carries_on(key, &ending) else {
+                return ending;
+            };
+            let word = "[The connection to your model dropped and your last reply was lost. Carry on from where you were.]";
+            // Invariant: a stop asked for since the run began holds, so the next run ends at once.
+            if session
+                .prompt_requested(crate::session::task(word), Some(requested))
+                .is_err()
+            {
+                return ending;
+            }
+            // Queued, not woken: the parent has nothing to do, so the line is not worth a turn.
+            let source = yi_types::message::HostSource::Lifecycle;
+            (self.options.report)(crate::session::host_text(source, &notice), false);
+        }
+    }
+
+    /// The line the parent reads when a run goes on by itself: only a dropped or timed-out
+    /// connection or a provider's 5xx, after a tool call, and once in the restart window.
+    fn carries_on(&self, key: &str, (exit, error): &(ChildExit, Option<String>)) -> Option<String> {
+        let class = FailClass::Provider;
+        let cause = error.as_deref().unwrap_or_default();
+        if *exit != (ChildExit::Failed { class }) || !super::ending::dropped(cause) {
+            return None;
+        }
+        let mut children = self.children.lock().ok()?;
+        let now = self.lease_now();
+        let record = children.get_mut(key)?;
+        let worked = record.tool_use_count > 0 && !record.exhausted(now);
+        if !worked || matches!(record.standing, Standing::Service(_)) {
+            return None;
+        }
+        super::service::spend_restart(&mut record.carried_on, 1, now).ok()?;
+        let (name, calls) = (&record.session_name, record.tool_use_count);
+        Some(format!(
+            "[subagent {name} carried on by itself: its connection dropped after {calls} tool calls ({cause}). Nothing to do; a second drop within 10 minutes ends it.]"
+        ))
     }
 
     /// A run's ending, unless it is a service's crash and the record was respawned instead.
@@ -454,7 +504,7 @@ impl SubagentHost {
         let (host, key) = (Arc::clone(self), key.to_owned());
         let start = session.messages().len();
         tokio::spawn(async move {
-            let (exit, error) = complete(&session, None, start, host.family_of(&key)).await;
+            let (exit, error) = host.run_out(&key, &session, None, start).await;
             host.conclude(&key, &name, &session, exit, error);
         });
     }

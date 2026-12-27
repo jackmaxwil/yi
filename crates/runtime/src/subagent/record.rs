@@ -179,6 +179,7 @@ impl ChildRecord {
             seen: 0,
             concluding: true,
             concluded_runs: 0,
+            carried_on: Vec::new(),
             session: std::sync::Arc::clone(session),
         }
     }

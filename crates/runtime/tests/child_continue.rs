@@ -366,3 +366,78 @@ async fn a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_o
     assert_eq!(ids.len(), 2, "the third attempt is a new child: {ids:?}");
     Ok(())
 }
+
+fn cut_off(cause: &str) -> AgentMessage {
+    let mut message = support::hung_up("half an answer");
+    if let AgentMessage::Assistant { error_message, .. } = &mut message {
+        *error_message = Some(cause.to_owned());
+    }
+    message
+}
+
+/// Dies with a dropped connection throwing away a child's work until its parent notices, and with
+/// a child that is never let go: the second drop within the window ends it.
+#[tokio::test]
+async fn a_child_whose_connection_drops_after_it_worked_carries_on_once() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-dropped")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let asked = json!({"name": "porter", "role": "root"});
+    let reset = "connection reset by peer (os error 54)";
+    family.queue(vec![call("true"), cut_off(reset), done("ported")])?;
+    family
+        .host
+        .spawn("port the panes".to_owned(), object(asked))?;
+    assert!(family.reaches("porter", "finished").await);
+    assert_eq!(family.host.result("porter", None)?["text"], "ported");
+    let told = family.reports.lock().map_err(|_| "poisoned")?.clone();
+    let went_on = told
+        .iter()
+        .find(|(line, _)| format!("{line:?}").contains("carried on by itself"));
+    let (line, wakes) = went_on.ok_or("the parent heard nothing")?;
+    assert!(!wakes && format!("{line:?}").contains(reset), "{told:?}");
+    let told = family.notices.lock().map_err(|_| "poisoned")?.clone();
+    assert!(!told.iter().any(|line| line.contains("failed")), "{told:?}");
+
+    let asked = json!({"name": "twice", "role": "root"});
+    family.queue(vec![
+        call("true"),
+        cut_off("HTTP 503: overloaded"),
+        cut_off(reset),
+        done("no"),
+    ])?;
+    family
+        .host
+        .spawn("port the panes".to_owned(), object(asked))?;
+    assert!(family.reaches("twice", "failed").await);
+    Ok(())
+}
+
+/// Dies with a retry that can only fail again, or that undoes a stop: what a second try would not
+/// change is left to the parent.
+#[tokio::test]
+async fn only_a_dropped_connection_after_work_is_carried_on_from() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-not")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let worked = |cause: &str| vec![call("true"), cut_off(cause), done("no")];
+    for (name, script) in [
+        (
+            "idle",
+            vec![
+                cut_off("connection reset by peer (os error 54)"),
+                done("no"),
+            ],
+        ),
+        ("limited", worked("HTTP 429: slow down")),
+        ("quota", worked("HTTP 429 quota exhausted: buy more")),
+        ("unkeyed", worked("HTTP 401: bad key")),
+        ("refused", worked("HTTP 400: prompt is too long")),
+    ] {
+        family.queue(script)?;
+        let asked = json!({"name": name, "role": "root"});
+        family
+            .host
+            .spawn("port the panes".to_owned(), object(asked))?;
+        assert!(family.reaches(name, "failed").await, "{name}");
+    }
+    Ok(())
+}

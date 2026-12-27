@@ -996,6 +996,10 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   only when named (`tokens`, `deadline_s` on `rlm.send`, which need `followup`). Its worktree is
   cut from the parent's HEAD under the same branch, with work HEAD lacks laid over it uncommitted
   and conflicts marked. One rebuild runs at a time, and a service's respawn is the same rebuild.
+- A child goes on by itself in one case: its connection dropped or timed out, or the provider's
+  server failed, after it had made a tool call. That happens once in 10 minutes, on what is left of
+  its lease, and queues one line to its parent without waking it. A quota, a key, a refused request
+  and a stop are never carried on from.
   Refused by name: a line with no contract, a service, a child in a forked `tree`, on another host,
   or of a session that worked in another directory. Nothing runs again unasked after a restart.
 - A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped

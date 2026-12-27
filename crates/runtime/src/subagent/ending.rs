@@ -90,6 +90,13 @@ fn fact(exit: ChildExit, error: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether the wire or the provider's server failed, rather than the request, its route or a
+/// limit on it: asking again is then the whole remedy.
+pub(super) fn dropped(error: &str) -> bool {
+    let class = ErrorClass::from_provider_text(error);
+    class.is_transport() && !matches!(class, ErrorClass::TransportHttp(409 | 429))
+}
+
 /// Whether the same transcript would only be refused again.
 pub(super) fn refuses(exit: ChildExit, error: Option<&str>) -> bool {
     let fact = fact(exit, error.unwrap_or_default());
