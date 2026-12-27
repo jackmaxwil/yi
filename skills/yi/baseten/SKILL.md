@@ -11,7 +11,7 @@ match_phrases: |
   ask: set up baseten | baseten url | baseten endpoint | switch to baseten
 near_miss: |
   Add fireworks as a provider.
-  Convert this number to base ten.
+  Which deployment is live right now?
   The endpoint returns 404, look at the routes.
   Deploy the model on RunPod.
 ---

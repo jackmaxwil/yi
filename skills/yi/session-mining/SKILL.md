@@ -20,7 +20,7 @@ match_phrases: |
 near_miss: |
   Start a new session for this task.
   Which data mining library is best in Python?
-  The settings page is slow to open.
+  What did the last session change?
   Find the session where we set up the proxy.
 ---
 

@@ -3,7 +3,7 @@ name: recipes
 description: Whole pieces of work in one kernel call, proven in a fork
 covers: tool:ipython
 match_phrases: |
-  ask: use a recipe | run a recipe | run recipe | kernel recipe | yi recipe
+  ask: use a recipe | run a recipe | kernel recipe | yi recipe
   ask: list the recipes | which recipes exist | fix until tests pass in fork
   ask: proven in a fork | whole task in one call | same change many files
   ask: sweep the repo and fix | fan out over files | migrate every file

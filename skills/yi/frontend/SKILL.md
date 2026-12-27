@@ -15,8 +15,8 @@ match_phrases: |
   ask: improve the ui
 near_miss: |
   What is on page 12 of the PDF?
-  Add an index to the users table.
-  The front end of the car is damaged.
+  Build the project and run it.
+  Which page of the manual covers this?
   Which framework does this page use?
 ---
 

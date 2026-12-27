@@ -18,7 +18,7 @@ near_miss: |
   Set the default model to sonnet high.
   Is the local time shown in the footer?
   Which hosted model is cheapest?
-  What can we infer from these numbers?
+  Run the server on this port.
 ---
 
 # Local inference

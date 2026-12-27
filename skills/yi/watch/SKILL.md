@@ -10,17 +10,18 @@ description: >
   "resume".
 covers: tool:wait
 match_phrases: |
-  ask: set watcher | set watchers | arm a watcher | start a watcher
-  ask: watch the job | watch the build | watch ci | watch the pr | wait for ci
+  ask: set watcher | arm a watcher | start a watcher | watch the job
+  ask: watch the build | watch ci | watch the pr | wait for ci
   ask: wait until done | wait for build | poll until | keep polling
-  ask: check back in | check every minutes | wake me when
-  ask: tell me when finished | let me know when done | monitor the run
-  ask: remind me in minutes
+  ask: check every minutes | wake me when | tell me when finished
+  ask: let me know when done | monitor the run | remind me in minutes
+  ask: check back later | check back in an hour
 near_miss: |
   I watched a film about compilers.
   Is there a skill about watchers?
   Wait, that is not what I meant.
   Should watchers wake the final answer?
+  Check the back button on the settings page.
 ---
 
 # watch

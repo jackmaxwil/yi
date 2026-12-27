@@ -1044,16 +1044,15 @@ fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
         skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
         1
     );
-    let unreviewed = source.replace("auto-load: true\n", "");
-    write_skill(&home.join(".agents/skills"), "land", &unreviewed)?;
-    yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", &unreviewed)?;
-    let engine = routed(
-        &cwd,
-        &home,
-        yi_types::config::SkillRouting::Auto,
-        Vec::new(),
-    );
-    assert!(skill_notes(&engine.observe_user(&typed("commit and pr"))).is_empty());
+    for marker in ["", "auto-load: true\ndisable-model-invocation: true\n"] {
+        let unreviewed = source.replace("auto-load: true\n", marker);
+        write_skill(&home.join(".agents/skills"), "land", &unreviewed)?;
+        yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", &unreviewed)?;
+        let auto = yi_types::config::SkillRouting::Auto;
+        let engine = routed(&cwd, &home, auto, Vec::new());
+        let told = engine.observe_user(&typed("commit and pr"));
+        assert!(skill_notes(&told).is_empty(), "loaded with {marker:?}");
+    }
     Ok(())
 }
 
@@ -1094,6 +1093,15 @@ fn an_inferred_phrase_needs_whole_words_and_a_named_skill_loads_once() -> TestRe
     );
     let named = engine.observe_user(&typed("use $debug: the build is failing, figure out why"));
     assert_eq!(skill_notes(&named).len(), 1);
+    std::fs::create_dir_all(cwd.join(".yi/rules"))?;
+    std::fs::write(
+        cwd.join(".yi/rules/land.md"),
+        "---\nname: land\ntrigger: zzz\n---\nMine.\n",
+    )?;
+    let auto = yi_types::config::SkillRouting::Auto;
+    let engine = routed(&cwd, &home, auto, Vec::new());
+    let named = engine.observe_user(&typed("$land"));
+    assert_eq!(skill_notes(&named).len(), 1, "a rule took the skill's name");
     Ok(())
 }
 
@@ -1129,6 +1137,13 @@ fn a_walled_skill_does_not_load_even_when_trusted_and_named() -> TestResult {
     );
     let engine = routed(&cwd, &home, preview, vec![home.join(".agents/skills")]);
     assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
+    let engine = routed(&cwd, &home, preview, vec![cwd.join(".yi/skills")]);
+    write_skill(&cwd.join(".yi/skills"), "guided", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&cwd, "guided", source)?;
+    assert!(
+        skill_notes(&engine.observe_user(&typed("$guided"))).is_empty(),
+        "a file that took the name mid-session is behind the wall too"
+    );
     Ok(())
 }
 
@@ -1158,7 +1173,7 @@ fn a_polished_message_is_matched_on_the_persons_own_words() -> TestResult {
         skill("debug", "find the crash", RuleScope::Text, RuleGap::Once),
     ]);
     let sent = yi_runtime::rewrite::with_original(
-        "Create a plan, then locate the fault.",
+        "Create a $plan, then locate the fault.",
         "find the carsh\nthx",
     );
     assert_eq!(

@@ -7,16 +7,18 @@ description: >
   reloads that do not change the binary.
 covers: tool:reload
 match_phrases: |
-  ask: /reload | reload yi | hot reload | reload the session | reload binary
+  ask: reload yi | hot reload | reload the session | reload binary
   ask: reload onto new binary | pick up new binary | use the new binary
-  ask: switch to new build | running old binary | binary is stale
-  ask: stale server | still on old version | restart onto new version
+  ask: running old binary | binary is stale | stale server
+  ask: still on old version | restart onto new version
   ask: load installed version | after yi update | move session to new build
+  ask: switch to new yi build
 near_miss: |
-  Refresh the web page and take a screenshot.
-  Does the config get read again when saved?
+  Which version is the server running?
+  Which session is this?
   What version is this binary?
   Load the CSV into a table.
+  Fix the import in src/reload.rs.
 ---
 
 # reload

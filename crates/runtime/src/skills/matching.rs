@@ -62,13 +62,22 @@ fn stems(words: &[String]) -> Vec<String> {
 }
 
 fn content(words: &[String]) -> Vec<String> {
-    let kept = words.iter().filter(|word| !rank::is_filler(word));
+    let kept = (words.iter())
+        .filter(|word| !rank::is_filler(word) || matches!(word.as_str(), "not" | "no" | "just"));
     kept.map(|word| stem(word)).collect()
 }
 
 fn stem(word: &str) -> String {
     if !word.is_ascii() || word.len() < 5 {
-        return word.to_owned();
+        let one = word
+            .strip_suffix('s')
+            .filter(|one| word.is_ascii() && one.len() >= 2);
+        let one = one.filter(|one| !one.ends_with('s')).unwrap_or(word);
+        return (one
+            .strip_suffix('e')
+            .filter(|base| one.is_ascii() && base.len() > 2))
+        .unwrap_or(one)
+        .to_owned();
     }
     let endings = [
         ("ies", "y"),
@@ -88,7 +97,7 @@ fn stem(word: &str) -> String {
     if stem.len() > 3 && last == before && !matches!(last, Some('s' | 'l' | 'e')) {
         stem.pop();
     }
-    if stem.len() > 4 && stem.ends_with('e') {
+    if stem.len() > 3 && stem.ends_with('e') {
         stem.pop();
     }
     stem
@@ -102,7 +111,8 @@ fn near(one: &str, other: &str) -> bool {
 fn form(text: &str) -> Option<Form> {
     let plain =
         |c: char| rank::word(c) || c.is_whitespace() || matches!(c, '-' | '\'' | '\u{2019}');
-    if !text.chars().all(plain) || text.ends_with('\'') {
+    let unspaced = |c: char| ('\u{e00}'..='\u{eff}').contains(&c) || c >= '\u{2e80}';
+    if !text.chars().all(plain) || text.ends_with('\'') || text.chars().any(unspaced) {
         return Some(Form::Text(text.to_lowercase()));
     }
     let raw = words(text);
@@ -286,6 +296,13 @@ mod tests {
                 "R\u{e9}sum\u{e9} rapide du plan",
             ),
             ("pressure-test", "pressure test this idea"),
+            ("make a plan", "making a plan"),
+            ("open pr", "open prs"),
+            ("fix the build", "that fixes the build"),
+            (
+                "\u{4fee}\u{590d}\u{9519}\u{8bef}",
+                "\u{8bf7}\u{4fee}\u{590d}\u{9519}\u{8bef}\u{5427}",
+            ),
         ] {
             assert!(said(phrase, message), "`{phrase}` missed: {message}");
         }
@@ -303,6 +320,8 @@ mod tests {
             ("create a plan", "create a file\nplan nothing"),
             ("ship pr", "shop pr"),
             ("review plan", "preview the plan"),
+            ("run just check", "run a security check"),
+            ("why not working", "why this works"),
         ] {
             assert!(!said(phrase, message), "`{phrase}` fired on: {message}");
         }

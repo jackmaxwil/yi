@@ -12,7 +12,7 @@ match_phrases: |
   ask: cut the fluff | compress your replies | stop caveman | too wordy
   ask: too verbose | keep replies brief
 near_miss: |
-  Make the landing page copy sound prehistoric.
+  Cut the header from the landing page copy.
   How many tokens did that session use?
   Write the brief for the subagent.
   The log output is compressed with gzip, unpack it.

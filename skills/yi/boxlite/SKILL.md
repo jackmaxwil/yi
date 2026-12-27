@@ -12,10 +12,11 @@ match_phrases: |
   ask: box will not start | copy into box | box published port
   ask: linux vm on mac
 near_miss: |
-  Add a checkbox to the form.
+  Start the timer when the page opens.
   Put the output in a box with a border.
   Ship the box to the customer.
   Is this code to be trusted?
+  Make the box start at zero.
 ---
 
 # BoxLite microVMs from a cell

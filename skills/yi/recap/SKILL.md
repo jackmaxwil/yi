@@ -11,9 +11,9 @@ match_phrases: |
   ask: recap setting | no recap | nothing to recap | recap model
 near_miss: |
   Recap what we did today.
-  Summarise the session for the team.
+  Is the last line of this file blank?
   Give me a recap of that meeting.
-  What is the next step?
+  Turn on the lights.
 ---
 
 # recap

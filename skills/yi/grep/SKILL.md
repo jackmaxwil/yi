@@ -12,10 +12,10 @@ covers: tool:grep
 match_phrases: |
   ask: grep | grep for pattern | grep the repo | search the code
   ask: search codebase for | search the repo | find in code
-  ask: where is it defined | where is defined | find definition
-  ask: find all uses | find usages | find every caller | who calls
-  ask: replace across files | rename everywhere | grep pattern error
-  ask: grep results cut | find function
+  ask: where is it defined | find definition | find all uses | find usages
+  ask: find every caller | who calls | replace across files
+  ask: rename everywhere | grep pattern error | grep results cut
+  ask: find function
 near_miss: |
   Search the web for this error.
   Find the session about the proxy.

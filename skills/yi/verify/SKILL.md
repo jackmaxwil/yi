@@ -15,7 +15,7 @@ match_phrases: |
   ask: make sure it works | open a window to test | build it and open
 near_miss: |
   Verify the claim in paragraph two with a source.
-  Does Tuesday suit you for a call?
+  Does the test cover this branch?
   Why does the test fail on Linux?
   Write a unit test for the parser.
 ---

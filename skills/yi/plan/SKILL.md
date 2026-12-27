@@ -9,10 +9,10 @@ description: >
   task; the todo list is the list.
 match_phrases: |
   ask: plan this | create a plan | write a plan | make a plan | draft a plan
-  ask: plan this change | plan next stage | plan the fix | plan fixes
-  ask: implementation plan | technical plan | plan to implement | plan to fix
-  ask: plan to add | create plan to address | write final plan | finalize plan
-  ask: need a plan | come up with a plan | break into stages
+  ask: plan this change | plan next stage | plan the fix | implementation plan
+  ask: technical plan | plan to implement | plan to add
+  ask: create plan to address | write final plan | finalize plan | need a plan
+  ask: come up with a plan | break into stages
 near_miss: |
   Go implement the entire plan now.
   Summarize the plan in two lines.

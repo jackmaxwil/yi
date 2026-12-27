@@ -4,11 +4,10 @@ description: >
   Bind a checkout to the machine its sessions live on with `yi bind`; read it with --show.
   Use when bare `yi` refuses a checkout bound elsewhere, or two clones should share sessions.
 match_phrases: |
-  ask: yi bind | bind checkout | bind the checkout | bind this repo
-  ask: bind repo to host | unbind checkout | bound elsewhere
-  ask: checkout bound to another machine | yi refuses checkout
-  ask: share sessions between clones | two clones share sessions
-  ask: move sessions home | change checkout home
+  ask: yi bind | bind checkout | bind this repo | bind repo to host
+  ask: unbind checkout | bound elsewhere | checkout bound to another machine
+  ask: yi refuses checkout | share sessions between clones
+  ask: two clones share sessions | move sessions home | change checkout home
   ask: which machine is checkout bound | bind show | bind local
 near_miss: |
   Bind this key to the picker.

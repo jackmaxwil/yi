@@ -4,6 +4,16 @@ description: >
   Drive Yi itself in this repository: the agent loop offline, the TUI and console as frames and
   stills, the ACP server, a session's JSONL. Use when the drive row starts on a change to Yi, or
   to reproduce a Yi failure. The verify skill covers every other program.
+match_phrases: |
+  ask: drive yi | drive yi offline | run yi headless | headless frames
+  ask: dump the frames | faux model | faux provider | reproduce a yi failure
+  ask: reproduce the yi bug | read session jsonl | drive the acp server
+  ask: scripted keys | see the event stream | proof that yi works | drive row
+near_miss: |
+  Drive the change through review.
+  Which provider serves this model?
+  What is in the last frame of the film?
+  Is Yi open source?
 ---
 
 # Driving Yi in its own repository

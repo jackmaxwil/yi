@@ -10,9 +10,9 @@ match_phrases: |
   ask: file an issue | open an issue | create issues | write tickets
   ask: triage the issues | triage the backlog | open a ticket
   ask: turn this into issues | log this as an issue | triage these issues
-  ask: file issue | file issues | create issue | add issue | make a ticket
-  ask: break into tickets | break into issues | acceptance criteria
-  ask: register follow ups | file follow ups
+  ask: make a ticket | break into tickets | break into issues
+  ask: acceptance criteria | register follow ups | file follow ups
+  ask: register this as an issue
 near_miss: |
   Buy two tickets to the concert.
   What is the issue here?

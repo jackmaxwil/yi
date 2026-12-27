@@ -15,9 +15,10 @@ match_phrases: |
   ask: why does it keep failing | visual bug | isn't working
 near_miss: |
   Add a debug flag to the CLI.
-  How many reports were filed last week?
+  How many weird words are in this list?
   Prove that the new picker works.
   Turn on debug logging in the config.
+  Find out how this works.
 ---
 
 # debug

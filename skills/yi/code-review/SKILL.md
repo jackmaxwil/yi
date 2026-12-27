@@ -8,14 +8,14 @@ description: >
   (review), to rate a whole repository (assess), or to shrink your own diff
   (simplify).
 match_phrases: |
-  ask: code review | review this diff | review my change | review my diff
-  ask: review this pull request | review the pull request | review this branch
-  ask: look over my changes | check my diff | review the pr | review prs
-  ask: check the pr | fix pr findings | fix review findings | review and fix
-  ask: run reviews and fixes | review the code | what is wrong with change
+  ask: code review | review this diff | review my change
+  ask: review this pull request | review this branch | look over my changes
+  ask: check my diff | review the pr | check the pr | fix pr findings
+  ask: fix review findings | review and fix | run reviews and fixes
+  ask: review the code | what is wrong with change
   ask: second look before merging | review implementation
 near_miss: |
-  Rate the whole codebase out of ten.
+  Which branch is checked out?
   Merge the branch now.
   Is the review bot running?
   Write a review of this laptop.

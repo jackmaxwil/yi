@@ -23,7 +23,7 @@ match_phrases: |
   ask: remove the bloat | keep it simple | stop ponytail
 near_miss: |
   Make the image loader lazy so the page opens faster.
-  Find the quickest route between two nodes in this graph.
+  Find the shortest route between two nodes in this graph.
   Which dependencies does this crate use?
   Add a minimal theme to the settings list.
 ---

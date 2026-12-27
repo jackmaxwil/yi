@@ -17,7 +17,7 @@ match_phrases: |
   ask: cell failed | cell timed out | batch the tool calls | parse the big log
   ask: python tool call | compute with python | use ipython kernel
 near_miss: |
-  Is Ruby faster than Perl?
+  Is Python faster than Perl?
   Which Linux kernel does the server run?
   The notebook pane lags when I scroll.
   Add a table cell for the totals.

@@ -1665,7 +1665,7 @@ fn every_skill_here_carries_phrases_that_fire_only_when_they_should() -> TestRes
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut wrong = Vec::new();
     let mut read = 0_usize;
-    for dir in ["skills/yi", ".ruler/skills"] {
+    for dir in ["skills/yi", ".ruler/skills", ".yi/skills"] {
         for entry in std::fs::read_dir(repo.join(dir))? {
             let path = entry?.path().join("SKILL.md");
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -1711,8 +1711,24 @@ fn phrase_faults(fields: &std::collections::BTreeMap<String, String>) -> Vec<Str
     if near.len() < 4 {
         faults.push(format!("{} near misses, not 4 at least", near.len()));
     }
-    let matcher = Matcher::new([("own", own)]);
+    let hears = |phrase: &str, line: &str| {
+        !Matcher::new([("own", vec![phrase.to_owned()])])
+            .hits(line)
+            .is_empty()
+    };
+    for (at, one) in own.iter().enumerate() {
+        for other in own.iter().skip(at + 1) {
+            if hears(one, other) && hears(other, one) {
+                faults.push(format!("`{one}` and `{other}` are one phrase"));
+            }
+        }
+    }
+    let words: Vec<&str> = (own.iter()).flat_map(|text| text.split(' ')).collect();
+    let matcher = Matcher::new([("own", own.clone())]);
     for line in near {
+        if !words.iter().any(|word| hears(word, line)) {
+            faults.push(format!("near miss shares no word with a phrase: {line}"));
+        }
         for hit in matcher.hits(line) {
             faults.push(format!("`{}` fires on its near miss: {line}", hit.phrase));
         }
@@ -1740,7 +1756,7 @@ fn a_skill_with_too_few_phrases_or_a_firing_near_miss_is_named() {
             ("near_miss".to_owned(), near.join("\n")),
         ]))
     };
-    let quiet = ["one", "two", "three", "four"];
+    let quiet = ["polish one", "polish two", "polish three", "polish four"];
     for count in [12, 24] {
         assert_eq!(faults(count, 3, &quiet), Vec::<String>::new());
     }
@@ -1755,7 +1771,39 @@ fn a_skill_with_too_few_phrases_or_a_firing_near_miss_is_named() {
         ["3 near misses, not 4 at least"]
     );
     assert_eq!(
-        faults(12, 0, &["one", "two", "three", "polish the llll now"]),
+        faults(
+            12,
+            0,
+            &[
+                "polish one",
+                "polish two",
+                "polish three",
+                "polish the llll now"
+            ]
+        ),
         ["`polish llll` fires on its near miss: polish the llll now"]
+    );
+    assert_eq!(
+        faults(
+            12,
+            0,
+            &["polish one", "polish two", "polish three", "unrelated"]
+        ),
+        ["near miss shares no word with a phrase: unrelated"]
+    );
+    let twice = "ask: file issue | file an issue | open ticket";
+    let twice = phrase_faults(&std::collections::BTreeMap::from([
+        ("match_phrases".to_owned(), twice.to_owned()),
+        (
+            "near_miss".to_owned(),
+            "file it\nopen it\nan issue\na ticket".to_owned(),
+        ),
+    ]));
+    assert_eq!(
+        twice,
+        [
+            "3 phrases, not 12 to 24",
+            "`file issue` and `file an issue` are one phrase"
+        ]
     );
 }

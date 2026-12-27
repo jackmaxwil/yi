@@ -9,17 +9,18 @@ description: >
 match_phrases: |
   ask: improve the architecture | untangle | module boundaries
   ask: refactoring opportunities | too coupled | plan a refactor
-  ask: restructure this module | split this module | where should this live
-  ask: rethink the architecture | architecture review | architectural proposal
-  ask: codebase architecture | refactor the subsystem | large refactor
-  ask: big refactor | restructure the code | where should boundary go
-  ask: tightly coupled | hard to test code | hard to change code
-  ask: propose design for system | rethink the system
+  ask: restructure this module | split this module | rethink the architecture
+  ask: architecture review | architectural proposal | codebase architecture
+  ask: refactor the subsystem | large refactor | big refactor
+  ask: restructure the code | where should boundary go | tightly coupled
+  ask: hard to test code | hard to change code | propose design for system
+  ask: rethink the system | where should this module live
 near_miss: |
-  Which CPU does this Mac have?
-  Rename this variable.
-  Who was the architect of the opera house?
-  Shrink this diff before it lands.
+  Which module defines the picker?
+  Split this string on commas.
+  Who did the architecture of the opera house?
+  Is the test file too long?
+  Where do penguins live?
 ---
 
 # architecture

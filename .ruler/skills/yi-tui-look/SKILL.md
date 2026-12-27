@@ -6,7 +6,8 @@ match_phrases: |
   ask: screenshot the tui | tui screenshot | open ghostty window
   ask: open in ghostty | show me in ghostty | new ghostty window
   ask: before and after frames | record the terminal | terminal recording
-  ask: tui looks wrong | tui looks ugly | show me the pane | see it live
+  ask: tui looks wrong | tui looks ugly | show me the pane
+  ask: see it running live
 near_miss: |
   Look up the terminal docs online.
   Stop opening windows on my screen.

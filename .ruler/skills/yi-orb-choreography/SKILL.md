@@ -7,7 +7,7 @@ match_phrases: |
   ask: animate the orb | orb looks wrong | orb jumps | orb seam | orb gallery
   ask: orb morph | change orb movement
 near_miss: |
-  Absorb the cost into the budget.
+  What is the state of the build?
   Animate the button on the web page.
   The state of the project is good.
   Loop over the rows and sum them.

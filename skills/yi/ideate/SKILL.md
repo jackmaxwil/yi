@@ -10,10 +10,10 @@ match_phrases: |
   ask: brainstorm | ideate | pressure test | grill me | poke holes
   ask: think through this | what should we build | explore options
   ask: challenge this plan | find the holes | stress test this design
-  ask: propose a design | propose redesign | propose options
-  ask: multiple options | steelman | what other ideas | adversarially review
-  ask: adversarial review | critique the plan | critique the proposal
-  ask: critique this design | review the plan | review design
+  ask: propose a design | propose options | multiple options | steelman
+  ask: what other ideas | adversarially review | adversarial review
+  ask: critique the plan | critique the proposal | critique this design
+  ask: review the plan | review design | help me design
 near_miss: |
   Implement the option we picked.
   Any idea what time it is?

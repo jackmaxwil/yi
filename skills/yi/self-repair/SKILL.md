@@ -16,7 +16,7 @@ match_phrases: |
 near_miss: |
   Fix the bug in my web app.
   How good is Yi as a coding agent?
-  Which version of yi is this?
+  Is the web tool broken again?
   Repair the broken link in the README.
 ---
 
