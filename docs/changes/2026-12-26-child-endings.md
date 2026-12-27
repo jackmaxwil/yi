@@ -9,6 +9,14 @@ cut: none skills/yi/ipython/SKILL.md
 cut: none crates/runtime/src/mailbox.rs
 decision: A child that ended badly is continued by default and replaced by exception: every bad ending names one call on the notice, `result()`, `rlm.status` and `rlm.wait`, chosen from its cause by the hint graph | 35 of 36 children that ended badly in 300 recorded sessions were replaced, each new child reading again what the old one had read, because nothing said the old one was still there | delete the `child_ended` predicate, its edges and `subagent/ending.rs`
 ledger~: kernel + ipython + rlm() subagents | one terminal update per exit; | one terminal update per exit; a bad ending names the one call that carries the work on, the same line in the finish notice, `result()`, `rlm.status` and `rlm.wait`, and that call as printed starts the kept child's next run (`child_ending::the_call_a_bad_ending_prints_runs_the_child_again`, T1); every reply is billed to the parent as it ends, a failed or interrupted child's included;
+shares: #3262 its own paragraph of the design and of two skills
+shares: #3261 its own paragraph of the design and of two skills
+shares: #3260 its own paragraph of the design
+shares: #3259 a new line in the test list, a new field in the shared test rig, its own paragraph of the design
+shares: #3252 a new line in the test list, its own paragraph of the design
+shares: #3247 its own paragraph of the design
+shares: #3218 a separate function of the session file
+shares: #3141 separate functions of the session file and its tests, its own paragraph of the design
 ---
 A child whose run ends badly now tells its parent why and what to do next. The finish notice, the error from `result()` and the child's note in `rlm.status()` and `rlm.wait()` end in the same `next:` line. For a dropped connection, a stop, an output limit or a missing credential that line is `rlm.send(name, …, followup=True)`: the child keeps its transcript, so it carries on from what it has read. For a request the provider refused, a spent limit, a transcript that stopped saving or a child on another machine it is a new child with the old one's findings.
 
