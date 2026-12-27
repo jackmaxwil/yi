@@ -377,11 +377,7 @@ pub(crate) fn aside(pane: &SearchPane) -> String {
     if finder.searching() && found.matches == 0 {
         return "searching…".to_owned();
     }
-    let matches = if found.matches == 1 {
-        "match"
-    } else {
-        "matches"
-    };
+    let matches = plural(found.matches, "match");
     let files = plural(found.files, "file");
     let took = match finder.searching() {
         true => "searching…".to_owned(),

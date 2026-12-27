@@ -691,6 +691,9 @@ host-written memory (one file per fact, hook index) | `history::tests::eight_thr
 pure loop + event enum | `loop_events::a_read_re_drive_quotes_nothing_while_an_unread_one_quotes_its_tail`
 goals + autonomous | `goal_e2e::three_idle_continuations_reach_the_next_request_as_one_newest_copy`
 extension system + yard + native voice/method | `ext_e2e::one_instruction_file_attaches_for_two_ruler_renders`
+extension system + yard + native voice/method | `harness::nested_instruction`
+extension system + yard + native voice/method | `harness::clear_skip`
+extension system + yard + native voice/method | `harness::repo_gate_stop`
 GitHub-to-forge intake | `scripts/intake/journey.py` (T2)
 model recommender | `cli_surfaces::models_recommend_prints_three_tagged_picks_from_the_offline_snapshot` (T0)
 model recommender | `recommend::popularity_cannot_flip_a_clearly_better_ratio` (T0)
