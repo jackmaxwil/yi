@@ -169,14 +169,9 @@ impl App {
         }
     }
 
-    /// The chat a debugger opened now belongs to: the focused pane's, the shown file's, or the
-    /// tab's first.
+    /// The chat a debugger opened now belongs to: the focused pane's, or the tab's first.
     fn debug_session(&self) -> Option<SessionId> {
-        let file = match self.state.focused_pane().map(|pane| &pane.content) {
-            Some(PaneContent::Editor(tabs)) => tabs.draft.session.clone(),
-            Some(PaneContent::Debugger(pane)) => Some(pane.session.clone()),
-            _ => None,
-        };
+        let pane = self.state.focused_pane_id();
         let ids = self.state.tab().map(|tab| tab.layout.pane_ids());
         let near = || {
             let mut panes = ids
@@ -185,7 +180,7 @@ impl App {
                 .filter_map(|id| self.state.panes.get(id));
             panes.find_map(|pane| pane.session().cloned())
         };
-        file.or_else(|| self.state.focused_session()).or_else(near)
+        pane.and_then(|pane| self.chat_of(pane)).or_else(near)
     }
 
     pub(super) fn toggle_debugger(&mut self, outbound: &Outbound) {
@@ -989,6 +984,33 @@ mod tests {
         let busy = json!({"error": {"code": BUSY, "message": "busy"}});
         app.debug_answered(&session, false, &busy);
         assert_eq!(refused(&app).as_deref(), Some(RESTARTING));
+        Ok(())
+    }
+
+    /// Dies with ⌥d or ⌥⇧F opening another chat's program or lists, or asking for a chat, from a pane
+    /// that shows one chat's work.
+    #[test]
+    fn a_pane_of_one_chats_work_opens_that_chats_others() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut app, outbound, _sent) = beside("of-chat")?;
+        let other = SessionId("s-é".to_owned());
+        let lists = Box::new(crate::records::Records::new(other.clone()));
+        let review = PaneContent::SessionDiff {
+            session: other.clone(),
+            scope: crate::model::ReviewScope::Session,
+            drawn: None,
+            ui: Box::default(),
+        };
+        let home = app.state.focused_pane_id().ok_or("a pane")?;
+        for content in [review, PaneContent::Records(lists)] {
+            app.focus_pane(home);
+            app.state.focused_pane_mut().ok_or("a pane")?.content = content;
+            app.toggle_debugger(&outbound);
+            let of = app.debugger_mut().map(|pane| pane.session.clone());
+            assert_eq!(of.as_ref(), Some(&other), "{:?}", app.state.banner);
+        }
+        app.toggle_records(&outbound);
+        assert_eq!(app.state.focused_pane_id(), Some(home));
         Ok(())
     }
 

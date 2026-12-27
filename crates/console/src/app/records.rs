@@ -35,7 +35,8 @@ impl App {
         if self.on_records() {
             return self.apply_action(outbound, Action::ClosePane);
         }
-        let Some(session) = self.state.focused_session().or_else(|| self.on_review()) else {
+        let pane = self.state.focused_pane_id();
+        let Some(session) = pane.and_then(|pane| self.chat_of(pane)) else {
             return self.note("open a chat first; the lists are of one chat's work");
         };
         let shown = (self.state.tab().into_iter())
