@@ -15,6 +15,9 @@ mod kept;
 #[path = "../../../../panes/tests/support/arrive.rs"]
 mod arrive;
 
+#[path = "../../../../panes/tests/support/beside.rs"]
+mod beside;
+
 use rune::{Runtime, TouchPhase};
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 use yd_core::command::by_kind::items;
@@ -297,7 +300,7 @@ fn a_card_over_the_box_leaves_it_and_a_question_on_screen_on_a_phone() -> Check 
         ((375.0, 667.0), (20.0, 260.0)),
     ] {
         for text in [1.0, 1.6] {
-            for waits in ["nothing", "a question", "an approval"] {
+            for waits in ["nothing", "a question", "an approval", "a plan"] {
                 let document = false;
                 let room = gaps::Room {
                     size,
@@ -678,4 +681,14 @@ fn a_button_out_of_view_is_shown_first_on_a_phone() -> Check {
 #[test]
 fn an_ask_with_no_call_shows_the_servers_words_on_a_phone() -> Check {
     arrive::an_ask_with_no_call_shows_the_servers_words(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn a_debugger_and_an_open_card_keep_their_own_keys_on_a_phone() -> Check {
+    beside::a_debugger_and_an_open_card_keep_their_own_keys(&APP)
+}
+
+#[test]
+fn a_secrets_words_stay_in_their_chat_on_a_phone() -> Check {
+    beside::a_secrets_words_stay_in_their_chat(&APP)
 }

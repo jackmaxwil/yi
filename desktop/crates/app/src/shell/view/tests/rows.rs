@@ -15,6 +15,9 @@ mod kept;
 #[path = "../../../../../panes/tests/support/arrive.rs"]
 mod arrive;
 
+#[path = "../../../../../panes/tests/support/beside.rs"]
+mod beside;
+
 use super::Check;
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 
@@ -490,4 +493,14 @@ fn a_button_out_of_view_is_shown_first_on_a_mac() -> Check {
 #[test]
 fn an_ask_with_no_call_shows_the_servers_words_on_a_mac() -> Check {
     arrive::an_ask_with_no_call_shows_the_servers_words(&APP, window((720.0, 480.0), 1.0))
+}
+
+#[test]
+fn a_debugger_and_an_open_card_keep_their_own_keys_on_a_mac() -> Check {
+    beside::a_debugger_and_an_open_card_keep_their_own_keys(&APP)
+}
+
+#[test]
+fn a_secrets_words_stay_in_their_chat_on_a_mac() -> Check {
+    beside::a_secrets_words_stay_in_their_chat(&APP)
 }

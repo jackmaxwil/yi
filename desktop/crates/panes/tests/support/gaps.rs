@@ -544,6 +544,7 @@ pub struct Room {
     pub document: bool,
 }
 
+const SPEC: &str = include_str!("../../../../fixtures/wire/spec-todo.jsonl");
 pub const APPROVAL: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
 
 /// Puts the app in `room`, its keyboard up where one covers it.
@@ -594,6 +595,7 @@ pub fn pushed_off(app: &App, room: Room, waits: &str) -> Result<Vec<String>, Fau
     let (recording, until) = match waits {
         "a question" => (ASK, ("\"method\": \"session/prompt\"", 1)),
         "an approval" => (APPROVAL, ("session/request_permission", 0)),
+        "a plan" => (SPEC, ("no such line", 0)),
         _ => (CHAT, ("no such line", 0)),
     };
     let lines = recording.lines().enumerate();
