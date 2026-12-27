@@ -100,12 +100,10 @@ fn notes(messages: &[AgentMessage], kind: &str) -> usize {
 }
 
 /// Dies with the draft rewritten whole or shown before it passed: the refused answer must reach
-/// the user once, as patched by `edit`, and the model's next reply must never be asked for.
+/// the user once, as patched, and the model's next reply must never be asked for.
 #[tokio::test]
-async fn a_refused_answer_is_patched_with_edit_and_shown_once() -> TestResult {
+async fn a_refused_answer_is_patched_and_shown_once() -> TestResult {
     let root = Scratch::new("yi-answer-patched")?;
-    let held = (root.join("rlm/family").join(yi_tools::SPILLS)).join("answers/draft.md");
-    let held = held.display();
     let script = vec![
         calls(vec![call(
             "c1",
@@ -122,15 +120,9 @@ async fn a_refused_answer_is_patched_with_edit_and_shown_once() -> TestResult {
             "todo",
             json!({"op": "done", "label": "write the note", "evidence": "`true` exit 0"}),
         )]),
-        calls(vec![call(
-            "c4",
-            "edit",
-            json!({"patch": format!("[{held}]\nPUT 2.=2:\n+The check passed.")}),
-        )]),
-        calls(vec![call(
-            "c5",
-            "answer",
-            json!({"summary": "Wrote the note"}),
+        calls(vec![patched(
+            "Wrote the note",
+            "PUT 2.=2:\n+The check passed.",
         )]),
         says("A second answer nobody asked for."),
     ];
@@ -152,8 +144,10 @@ async fn a_refused_answer_is_patched_with_edit_and_shown_once() -> TestResult {
         .collect();
     let refused = results.get(1).ok_or("no answer result")?;
     assert!(!refused.1 && refused.2.contains("held"), "{results:?}");
-    let edited = results.get(3).ok_or("no edit result")?;
-    assert!(!edited.1, "the held draft takes an edit: {results:?}");
+    assert!(
+        refused.2.contains("2:The check is pending."),
+        "the refusal prints the rows a patch names: {results:?}"
+    );
     assert_eq!(
         answers(&messages),
         vec!["Wrote the note.\nThe check passed.".to_owned()],
@@ -167,12 +161,11 @@ async fn a_refused_answer_is_patched_with_edit_and_shown_once() -> TestResult {
     Ok(())
 }
 
-/// Dies with a plain-text refusal holding no file: the correction is a small edit and a
-/// summary-only answer, not another full answer.
+/// Dies with a plain-text refusal holding no draft: the correction is a small patch, not another
+/// full answer.
 #[tokio::test]
-async fn a_plain_text_candidate_is_edited_in_its_held_file() -> TestResult {
+async fn a_plain_text_candidate_is_patched_where_it_is_held() -> TestResult {
     let root = Scratch::new("yi-answer-candidate-plain")?;
-    let held = (root.join("rlm/family").join(yi_tools::SPILLS)).join("answers/draft.md");
     let script = vec![
         calls(vec![call(
             "c1",
@@ -180,19 +173,15 @@ async fn a_plain_text_candidate_is_edited_in_its_held_file() -> TestResult {
             json!({"op": "init", "items": ["write the note"]}),
         )]),
         says("The note is written."),
-        calls(vec![
-            call(
-                "c2",
-                "todo",
-                json!({"op": "done", "label": "write the note", "evidence": "`true` exit 0"}),
-            ),
-            call(
-                "c3",
-                "edit",
-                json!({"patch": format!("[{held}]\nPUT 1.=1:\n+The note is written with evidence.", held = held.display())}),
-            ),
-        ]),
-        summary_only("Wrote the note"),
+        calls(vec![call(
+            "c2",
+            "todo",
+            json!({"op": "done", "label": "write the note", "evidence": "`true` exit 0"}),
+        )]),
+        calls(vec![patched(
+            "Wrote the note",
+            "PUT 1.=1:\n+The note is written with evidence.",
+        )]),
         says("A second answer nobody asked for."),
     ];
     let store = memory_store();
@@ -204,20 +193,6 @@ async fn a_plain_text_candidate_is_edited_in_its_held_file() -> TestResult {
     session.prompt("write the note")?;
     session.wait_idle().await;
     let messages = session.messages();
-    let edited = (messages.iter()).find_map(|message| match message {
-        AgentMessage::ToolResult {
-            tool_name,
-            is_error,
-            content,
-            ..
-        } if tool_name == "edit" => Some((*is_error, yi_types::message::join_text(content, ""))),
-        _ => None,
-    });
-    let (failed, view) = edited.ok_or("no edit result")?;
-    assert!(
-        !failed,
-        "the plain-text refusal held no editable file: {view}"
-    );
     let replies = answers(&messages);
     assert_eq!(
         replies.last().map(String::as_str),
@@ -232,43 +207,353 @@ async fn a_plain_text_candidate_is_edited_in_its_held_file() -> TestResult {
     Ok(())
 }
 
+fn patched(summary: &str, patch: &str) -> Content {
+    call("p1", "answer", json!({"summary": summary, "patch": patch}))
+}
+
+/// The shape of the reply a wake replaced on 2026-12-21: a status line over several paragraphs.
+const DELIVERED: &str = "Done: the compaction did not error.\n\nThe runs. Four compactions ran in the last days.\n\n- **18 Dec 02:17:00.** The summary failed twice — then the same run trimmed old messages.\n- **21 Dec 17:35:58.** One summary, no failure text.\n\nThe log scan is still running.";
+const NOTE: &str =
+    "Done: the background log scan finished and found nothing beyond the runs already reported.";
+
+fn job_wake() -> AgentMessage {
+    AgentMessage::host_text(
+        yi_types::message::HostSource::Job,
+        "<async_result job=\"3314\">job 3314 finished (exit 0): grep -rl compaction .</async_result>",
+        0,
+    )
+}
+
+fn watcher_wake() -> AgentMessage {
+    let text = "<watcher job=\"watch-1d5395b7\" trigger=\"timed_out\">watcher completed.</watcher>";
+    AgentMessage::host_note("heartbeat_prompt", text.to_owned(), 0)
+}
+
+/// Delivers [`DELIVERED`], then wakes the idle session with `wake` and plays `script`.
+async fn woken(
+    root: &Scratch,
+    wake: AgentMessage,
+    script: Vec<AgentMessage>,
+) -> Result<(Vec<AgentMessage>, Vec<Value>), Box<dyn Error>> {
+    let store = memory_store();
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![calls(vec![call(
+        "a1",
+        "answer",
+        json!({"summary": "Done: the compaction did not error.", "text": DELIVERED}),
+    )])]);
+    provider.queue_faux(script);
+    let mut session = session(Arc::clone(&provider));
+    session.attach_store(Arc::clone(&store))?;
+    wired(&mut session, root, provider);
+    session.prompt("did the compaction fail")?;
+    session.wait_idle().await;
+    session.follow_up_message(wake);
+    session.wait_idle().await;
+    Ok((session.messages(), stored_projections(&store)?))
+}
+
+fn outcomes(projections: &[Value]) -> Vec<&str> {
+    (projections.iter())
+        .filter_map(|record| record["outcome"].as_str())
+        .collect()
+}
+
+/// Dies with a job or a watcher that changed nothing replacing the answer: the model says so in
+/// `answer`, and the user kept a 90-character note where a 4,759-character answer had been.
 #[tokio::test]
-async fn a_job_completion_reconciles_the_current_answer() -> TestResult {
-    let root = Scratch::new("yi-answer-reconcile-job")?;
+async fn a_wake_that_changes_nothing_leaves_the_answer_as_delivered() -> TestResult {
+    for wake in [job_wake(), watcher_wake()] {
+        let root = Scratch::new("yi-answer-wake-silent")?;
+        let script = vec![
+            summary_only(NOTE),
+            says("A second answer nobody asked for."),
+        ];
+        let (messages, projections) = woken(&root, wake, script).await?;
+        assert_eq!(answers(&messages), vec![DELIVERED.to_owned()]);
+        assert_eq!(outcomes(&projections), vec!["candidate"]);
+    }
+    Ok(())
+}
+
+/// Dies with the model given nothing to edit: a wake that does change the answer patches one
+/// line of it, and every other line reaches the user as first delivered.
+#[tokio::test]
+async fn a_wake_edits_one_line_of_the_delivered_answer() -> TestResult {
+    let root = Scratch::new("yi-answer-wake-edit")?;
+    let script = vec![
+        calls(vec![patched(
+            "Done: the scan finished.",
+            "PUT 8.=8:\n+The log scan found nothing more.",
+        )]),
+        says("A second answer nobody asked for."),
+    ];
+    let (messages, projections) = woken(&root, job_wake(), script).await?;
+    let edited = DELIVERED.replace(
+        "The log scan is still running.",
+        "The log scan found nothing more.",
+    );
+    assert_eq!(answers(&messages), vec![DELIVERED.to_owned(), edited]);
+    assert_eq!(outcomes(&projections), vec!["candidate", "revised"]);
+    assert_eq!(projections[1]["target"], projections[0]["target"]);
+    assert_eq!(projections[1]["edited"], true);
+    Ok(())
+}
+
+/// Dies with words that are no edit drawn over the answer: a plain reply is sent back once, a
+/// `text` is refused, and whichever way the turn then ends the delivered answer stands.
+#[tokio::test]
+async fn a_wake_can_only_edit_the_answer_never_rewrite_it() -> TestResult {
+    let rewrites = [
+        vec![says(NOTE), says(NOTE)],
+        vec![answered(NOTE, "The scan is finished."), summary_only(NOTE)],
+    ];
+    for mut script in rewrites {
+        script.push(says("A reply nobody asked for."));
+        for wake in [job_wake(), watcher_wake()] {
+            let root = Scratch::new("yi-answer-wake-rewrite")?;
+            let (messages, projections) = woken(&root, wake, script.clone()).await?;
+            let told = answers(&messages);
+            assert_eq!(told.first().map(String::as_str), Some(DELIVERED));
+            assert!(
+                !told.contains(&"A reply nobody asked for.".to_owned()),
+                "{told:?}"
+            );
+            assert!(
+                !outcomes(&projections).contains(&"revised"),
+                "{projections:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Dies with trouble the wake brings lost: a Problem line shows only inside the answer, so one
+/// that heads nothing is sent back for the model to edit in.
+#[tokio::test]
+async fn a_problem_line_does_not_end_a_wake_silently() -> TestResult {
+    let root = Scratch::new("yi-answer-wake-problem")?;
+    let script = vec![
+        summary_only("Problem: the log scan failed."),
+        summary_only(NOTE),
+    ];
+    let (messages, _) = woken(&root, job_wake(), script).await?;
+    let held = (messages.iter())
+        .filter(|message| {
+            matches!(message, AgentMessage::ToolResult { tool_name, details: Some(details), .. }
+                if tool_name == "answer" && details["outcome"] == "held")
+        })
+        .count();
+    assert_eq!(held, 1);
+    Ok(())
+}
+
+/// Dies with a worker's message, a goal step or a finding after the answer taken for an edit of
+/// it: the reply was recorded over the delivered answer, and the user lost that answer.
+#[tokio::test]
+async fn other_news_after_the_answer_is_answered_below_it() -> TestResult {
+    for kind in ["agent_message", "goal_prompt", "discovery"] {
+        let root = Scratch::new("yi-answer-other-news")?;
+        let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
+        let (messages, projections) = woken(&root, news, vec![says(NOTE)]).await?;
+        assert_eq!(
+            answers(&messages),
+            vec![DELIVERED.to_owned(), NOTE.to_owned()]
+        );
+        assert_eq!(
+            outcomes(&projections),
+            vec!["candidate", "candidate"],
+            "{kind}: {projections:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a worker's message, a goal step or a finding that lands inside a job's turn, or just
+/// behind the job, answered into the delivered answer: Yi was told nothing it wrote would show.
+#[tokio::test]
+async fn news_inside_a_wake_is_answered_below_the_answer() -> TestResult {
+    for (kind, behind) in [
+        ("agent_message", false),
+        ("goal_prompt", false),
+        ("discovery", false),
+        ("agent_message", true),
+    ] {
+        let root = Scratch::new("yi-answer-news-in-wake")?;
+        let go = root.join("go");
+        let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", go.display());
+        let bash = call("b1", "bash", json!({"command": wait, "wait": 60}));
+        let done = json!({"summary": "Done: built.", "text": "The build passed."});
+        let answer = call("a1", "answer", done);
+        let mut script = match behind {
+            true => vec![calls(vec![bash, answer])],
+            false => vec![calls(vec![answer]), calls(vec![bash])],
+        };
+        script.extend(["The worker is fine."; 3].map(says));
+        let store = memory_store();
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(script);
+        let mut session = session(Arc::clone(&provider));
+        session.attach_store(Arc::clone(&store))?;
+        wired(&mut session, &root, provider);
+        let mut events = session.subscribe();
+        session.prompt("build it")?;
+        if !behind {
+            session.wait_idle().await;
+            session.deliver(job_wake(), true);
+        }
+        while !matches!(events.recv().await?,
+            yi_types::event::AgentEvent::ToolExecutionStart { tool_name, .. } if tool_name == "bash")
+        {
+        }
+        if behind {
+            session.deliver(job_wake(), true);
+        }
+        let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
+        session.deliver(news, true);
+        std::fs::write(&go, "")?;
+        session.wait_idle().await;
+        let messages = session.messages();
+        assert_eq!(
+            answers(&messages),
+            vec!["Done: built.\n\nThe build passed.", "The worker is fine."],
+            "{kind} {behind}: {messages:#?}"
+        );
+        let projections = stored_projections(&store)?;
+        assert_eq!(
+            outcomes(&projections),
+            vec!["candidate", "candidate"],
+            "{kind} {behind}: {projections:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a refused edit kept: the same patch sent again cut a second row, one the user had,
+/// and a summary alone then put the refused edit in the answer's place.
+#[tokio::test]
+async fn a_refused_edit_leaves_the_delivered_rows_as_they_were() -> TestResult {
+    let cut = "CUT 6.=6";
+    let row = "- **21 Dec 17:35:58.** One summary, no failure text.\n";
+    for (then, shown) in [
+        (
+            calls(vec![patched("Done: edited.", cut)]),
+            vec![DELIVERED.to_owned(), DELIVERED.replace(row, "")],
+        ),
+        (summary_only(NOTE), vec![DELIVERED.to_owned()]),
+    ] {
+        let root = Scratch::new("yi-answer-wake-refused-edit")?;
+        let script = vec![
+            calls(vec![patched("Problem: the scan failed.", cut)]),
+            then,
+            says("A second answer nobody asked for."),
+        ];
+        let (messages, _) = woken(&root, job_wake(), script).await?;
+        let refused = (messages.iter())
+            .find(|message| {
+                matches!(message, AgentMessage::ToolResult { tool_name, details: Some(details), .. }
+                    if tool_name == "answer" && details["outcome"] == "held")
+            })
+            .ok_or("the Problem line was not refused")?
+            .plain_text();
+        assert!(
+            refused.contains(&format!("6:{}", row.trim_end())),
+            "{refused}"
+        );
+        assert_eq!(answers(&messages), shown);
+    }
+    Ok(())
+}
+
+/// Dies with a corrected answer recorded as if a watcher had replaced it: one that arrives
+/// between a refused reply and its correction made every client keep the refused reply.
+#[tokio::test]
+async fn a_correction_after_a_watcher_in_the_same_turn_is_marked_an_edit() -> TestResult {
+    let root = Scratch::new("yi-answer-steered-watcher")?;
+    let go = root.join("go");
+    let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", go.display());
     let store = memory_store();
     let provider = Arc::new(ProviderStream::new(None));
     provider.queue_faux(vec![
-        says("The build passed."),
-        says("The build passed."),
-        says("The build failed."),
+        calls(vec![call(
+            "c1",
+            "todo",
+            json!({"op": "init", "items": ["write the note"]}),
+        )]),
+        says("The count is 336."),
+        calls(vec![call(
+            "c2",
+            "bash",
+            json!({"command": wait, "wait": 60}),
+        )]),
+        calls(vec![call(
+            "c3",
+            "todo",
+            json!({"op": "done", "label": "write the note", "evidence": "`true` exit 0"}),
+        )]),
+        // The command above changed files as far as the list knows, so it asked for a look.
+        calls(vec![call(
+            "c4",
+            "todo",
+            json!({"op": "drop", "label": "t2", "reason": "nothing to draw"}),
+        )]),
+        answered("Done: counted.", "The count is 356."),
     ]);
     let mut session = session(Arc::clone(&provider));
     session.attach_store(Arc::clone(&store))?;
     wired(&mut session, &root, provider);
-    session.prompt("report the build")?;
+    let mut events = session.subscribe();
+    session.prompt("count")?;
+    while !matches!(events.recv().await?,
+        yi_types::event::AgentEvent::ToolExecutionStart { tool_name, .. } if tool_name == "bash")
+    {
+    }
+    session.deliver(watcher_wake(), true);
+    std::fs::write(&go, "")?;
     session.wait_idle().await;
-    session.follow_up_message(AgentMessage::host_text(
-        yi_types::message::HostSource::Job,
-        "job one finished",
-        0,
-    ));
-    session.wait_idle().await;
-    session.follow_up_message(AgentMessage::host_text(
-        yi_types::message::HostSource::Job,
-        "job two finished",
-        0,
-    ));
-    session.wait_idle().await;
+    let messages = session.messages();
+    let steered = (messages.iter())
+        .position(|message| notes(std::slice::from_ref(message), "heartbeat_prompt") == 1);
+    let corrected = (messages.iter()).position(|message| message.plain_text().contains("356"));
+    assert!(steered.is_some() && steered < corrected, "{messages:#?}");
     let projections = stored_projections(&store)?;
-    let outcomes: Vec<&str> = projections
-        .iter()
-        .filter_map(|record| record["outcome"].as_str())
-        .collect();
-    assert_eq!(outcomes, vec!["candidate", "unchanged", "revised"]);
-    let revised = projections.last().ok_or("no revised projection")?;
-    assert_eq!(revised["target"], projections[0]["target"]);
-    assert_eq!(revised["base"], projections[0]["candidate"]);
-    assert_ne!(revised["candidate"], revised["base"]);
+    assert_eq!(outcomes(&projections), vec!["candidate", "revised"]);
+    assert_eq!(projections[1]["edited"], true, "{projections:?}");
+    Ok(())
+}
+
+/// Dies with the next prompt answered into the old reply: what the user types after a wake, or
+/// while one runs, opens an answer of its own.
+#[tokio::test]
+async fn a_prompt_after_a_wake_opens_its_own_answer() -> TestResult {
+    let root = Scratch::new("yi-answer-wake-typed")?;
+    let store = memory_store();
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![
+        answered("Done: built.", "The build passed."),
+        summary_only(NOTE),
+        answered("Done: tested.", "The tests passed."),
+    ]);
+    let mut session = session(Arc::clone(&provider));
+    session.attach_store(Arc::clone(&store))?;
+    wired(&mut session, &root, provider);
+    session.prompt("build it")?;
+    session.wait_idle().await;
+    session.follow_up_message(job_wake());
+    session.follow_up_message(AgentMessage::user_input(
+        yi_types::message::UserContent::Text("now test it".to_owned()),
+        0,
+    ));
+    session.wait_idle().await;
+    assert_eq!(
+        answers(&session.messages()),
+        vec![
+            "Done: built.\n\nThe build passed.".to_owned(),
+            "Done: tested.\n\nThe tests passed.".to_owned(),
+        ]
+    );
+    let projections = stored_projections(&store)?;
+    assert_eq!(outcomes(&projections), vec!["candidate", "candidate"]);
     Ok(())
 }
 
@@ -319,10 +604,10 @@ async fn valid_answer_calls_do_not_fail_when_the_gate_holds() -> TestResult {
     assert_eq!(outcomes[1].1["outcome"], "accepted", "{}", outcomes[1].2);
     Ok(())
 }
-/// Dies with the stop ladder re-driving every text stop: a reply with open work is sent back
-/// once, and the reply after that ends the turn.
+/// Dies with a resumed session forgetting what it delivered: the job that ends after a restart
+/// edits the answer the last process gave.
 #[tokio::test]
-async fn a_restored_answer_revises_after_a_job() -> TestResult {
+async fn a_restored_answer_is_edited_after_a_job() -> TestResult {
     let root = Scratch::new("yi-answer-restored-reconcile")?;
     let store = memory_store();
     let provider = Arc::new(ProviderStream::new(None));
@@ -334,7 +619,10 @@ async fn a_restored_answer_revises_after_a_job() -> TestResult {
     first.wait_idle().await;
 
     let provider = Arc::new(ProviderStream::new(None));
-    provider.queue_faux(vec![says("The build failed.")]);
+    provider.queue_faux(vec![calls(vec![patched(
+        "Done: the build ended.",
+        "PUT 1.=1:\n+The build failed.",
+    )])]);
     let mut second = session(Arc::clone(&provider));
     second.attach_store(Arc::clone(&store))?;
     wired(&mut second, &root, provider);
@@ -351,49 +639,17 @@ async fn a_restored_answer_revises_after_a_job() -> TestResult {
         0,
     ));
     second.wait_idle().await;
+    assert_eq!(
+        answers(&second.messages()).last().map(String::as_str),
+        Some("The build failed.")
+    );
     let projections = stored_projections(&store)?;
-    let outcomes: Vec<&str> = projections
-        .iter()
-        .filter_map(|record| record["outcome"].as_str())
-        .collect();
-    assert_eq!(outcomes, vec!["candidate", "revised"]);
+    assert_eq!(outcomes(&projections), vec!["candidate", "revised"]);
     Ok(())
 }
 
-#[tokio::test]
-async fn a_mutating_reconciliation_with_the_same_answer_is_visible() -> TestResult {
-    let root = Scratch::new("yi-answer-mutating-noop")?;
-    let store = memory_store();
-    let provider = Arc::new(ProviderStream::new(None));
-    let note = root.join("note.txt");
-    provider.queue_faux(vec![
-        says("The file is unchanged."),
-        calls(vec![call(
-            "c1",
-            "write",
-            json!({"path": note.display().to_string(), "content": "changed"}),
-        )]),
-        says("The file is unchanged."),
-    ]);
-    let mut session = session(Arc::clone(&provider));
-    session.attach_store(Arc::clone(&store))?;
-    wired(&mut session, &root, provider);
-    session.prompt("check the file")?;
-    session.wait_idle().await;
-    session.follow_up_message(AgentMessage::host_text(
-        yi_types::message::HostSource::Job,
-        "job finished",
-        0,
-    ));
-    session.wait_idle().await;
-    let projections = stored_projections(&store)?;
-    let outcomes: Vec<&str> = projections
-        .iter()
-        .filter_map(|record| record["outcome"].as_str())
-        .collect();
-    assert_eq!(outcomes, vec!["candidate", "attention"]);
-    Ok(())
-}
+/// Dies with the stop ladder re-driving every text stop: a reply with open work is sent back
+/// once, and the reply after that ends the turn.
 #[tokio::test]
 async fn a_text_stop_with_open_work_is_sent_back_once() -> TestResult {
     let script = vec![

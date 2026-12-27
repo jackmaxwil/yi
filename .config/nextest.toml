@@ -80,7 +80,7 @@ not (
   (binary_id(=yi-runtime) & test(=plan::store::tests::stores_opening_at_once_keep_every_ignore_line)) |
   (binary_id(=yi-runtime) & test(=session::deadline::tests::a_last_word_that_streams_for_twenty_seconds_lands_inside_the_deadline)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_host_note_queued_on_the_answer_turn_is_dropped)) |
-  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_with_edit_and_shown_once)) |
+  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_and_shown_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_text_stop_with_open_work_is_sent_back_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_turn_ending_answer_persists_its_terminate_flag)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::an_answer_on_the_last_word_is_still_the_answer)) |
@@ -153,7 +153,7 @@ not (
   (binary_id(=yi-runtime) & test(=plan::store::tests::stores_opening_at_once_keep_every_ignore_line)) |
   (binary_id(=yi-runtime) & test(=session::deadline::tests::a_last_word_that_streams_for_twenty_seconds_lands_inside_the_deadline)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_host_note_queued_on_the_answer_turn_is_dropped)) |
-  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_with_edit_and_shown_once)) |
+  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_and_shown_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_text_stop_with_open_work_is_sent_back_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_turn_ending_answer_persists_its_terminate_flag)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::an_answer_on_the_last_word_is_still_the_answer)) |
