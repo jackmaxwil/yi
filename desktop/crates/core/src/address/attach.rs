@@ -122,7 +122,11 @@ pub fn blocks(attached: &[Thing]) -> Vec<Value> {
         }
         let excerpt = thing.excerpt.as_deref().map(capped);
         if matches!(thing.kind(), Kind::File | Kind::Lines) {
-            let (path, part) = (thing.address.id(), thing.address.part_text());
+            let part = thing.address.part_text();
+            let (path, part) = (
+                thing.address.id(),
+                part.and_then(|part| part.split(' ').next()),
+            );
             let uri = part.map_or_else(|| path.to_owned(), |part| [path, "#", part].concat());
             blocks.push(json!({"type": "resource_link", "uri": uri, "name": thing.label}));
             if let Some(excerpt) = excerpt {
