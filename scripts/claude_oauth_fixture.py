@@ -168,7 +168,9 @@ def binary_strings():
 def check_binary():
     ok = True
     if not BINARY.is_file():
-        print(f"not ok - binary missing: {BINARY}")
+        given = os.environ.get("CLAUDE_CODE_BINARY")
+        why = f"no file at {given}" if given else "CLAUDE_CODE_BINARY is not set"
+        print(f"not ok - {why}: point it at the installed Claude Code program")
         return False
     blob = BINARY.read_bytes()
     for name, text in binary_strings().items():
