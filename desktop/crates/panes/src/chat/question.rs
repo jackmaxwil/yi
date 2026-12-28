@@ -195,29 +195,7 @@ fn open<'a>(asked: &'a [Asked], chat: Option<&Chat>) -> Option<(usize, &'a Asked
     asked.find(|(_, a)| !answered.iter().any(|(call, _)| *call == a.call))
 }
 
-/// Whether the words in the box would answer a question that was not read yet, which is brought
-/// into view instead, down to its first answer. A slash line answers none.
-pub(super) fn unread(win: &mut Win, tx: &mut Tx, pane: PaneId) -> bool {
-    let words = composer::edit(win, pane).text.trim_start().to_owned();
-    let open = win.hub.try_borrow().ok().and_then(|hub| {
-        let asked = waiting(crate::chat::pane::shown(&hub, pane)?);
-        let (_, open) = open(&asked, hub.panes.get::<Chat>(Some(pane)))?;
-        let first = if open.options.is_empty() {
-            "skip"
-        } else {
-            "option.1"
-        };
-        Some((open.call.clone(), first))
-    });
-    let open = open.filter(|_| !words.starts_with('/') || words.starts_with("//"));
-    open.is_some_and(|(call, first)| {
-        // The Send button is a button: words it sends answer a question that is cut.
-        let pressed = !tx.by_keys();
-        read::may_answer(win, tx, pane, call.as_str(), first, pressed) == Some(false)
-    })
-}
-
-/// A digit picks its option, `s` skips, as on the terminal's card, once the question was read.
+/// A digit picks its option, `s` skips, as on the terminal's card.
 fn key(
     win: &mut Win,
     tx: &mut Tx,
@@ -232,18 +210,17 @@ fn key(
     if event.mods.cmd || event.mods.ctrl {
         return false;
     }
-    let (picked, button) = match typed.as_str() {
-        "s" => (SKIPPED.to_owned(), "skip".to_owned()),
+    let picked = match typed.as_str() {
+        "s" => SKIPPED.to_owned(),
         digit => {
             let nth = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
             match nth.and_then(|n| open.options.get(n)) {
-                Some((label, _)) => (label.clone(), format!("option.{digit}")),
+                Some((label, _)) => label.clone(),
                 None => return false,
             }
         }
     };
-    let no = button == "skip";
-    if read::may_answer(win, tx, pane, open.call.as_str(), &button, no) == Some(true) {
+    if read::may_answer(win, tx, pane, open.call.as_str()) == Some(true) {
         answer(win, pane, asked, picked);
     }
     true
@@ -285,7 +262,6 @@ pub fn card(
             .key(format!("{card}.option.{n}"))
             .label(format!("Answer {label}"))
             .on_press(move |win: &mut Win| answer(win, pane, &all, said.clone()));
-            let button = read::button(button, pane, id, &format!("option.{n}"));
             let about = about.as_ref().map(|about| {
                 text(line(about, 200))
                     .font(META)
@@ -306,10 +282,9 @@ pub fn card(
         .collect();
     let skip = {
         let all = asked.clone();
-        let skip = wrapping(tokens, Button::Ghost, "s  Skip", None)
+        wrapping(tokens, Button::Ghost, "s  Skip", None)
             .key(format!("{card}.skip"))
-            .on_press(move |win: &mut Win| answer(win, pane, &all, SKIPPED.to_owned()));
-        read::button(skip, pane, id, "skip")
+            .on_press(move |win: &mut Win| answer(win, pane, &all, SKIPPED.to_owned()))
     };
     let before = (at > 0).then(|| {
         wrapping(tokens, Button::Ghost, "‹ Back", None)
@@ -332,7 +307,13 @@ pub fn card(
         was.child(words.flex_basis(ABOUT_MIN)).child(keep)
     });
     let (prompt, total) = clean(&open.prompt, MAX_PROMPT);
-    let cut = (total > MAX_PROMPT).then(|| read::notice(tokens, &card, (MAX_PROMPT, total)));
+    let cut = (total > MAX_PROMPT).then(|| {
+        let said = "characters shown; its row in the chat shows more";
+        text(format!("[…] {MAX_PROMPT} of {total} {said}"))
+            .font(META)
+            .color(colour(tokens.faint))
+            .wrap_anywhere()
+    });
     // Wrapped, as in a narrow pane a button beside the words is left no width at all.
     let foot = row().w_full().flex_wrap().gaps(4.0, 8.0).center_y();
     let foot = foot.children(before).child(skip).child(
@@ -352,29 +333,18 @@ pub fn card(
             .child(
                 col()
                     .w_full()
-                    .child(read::first(pane, &card, id, (BODY.line_height, f32::MAX)))
-                    .child(read::words(
+                    .child(read::first(pane, &card, id, BODY.line_height))
+                    .child(
                         text(prompt)
                             .key(format!("{card}.prompt"))
                             .font(BODY)
                             .color(colour(tokens.fg))
                             .wrap_anywhere(),
-                        pane,
-                        &card,
-                        id,
-                        (&open.prompt, cut.is_some()),
-                    )),
+                    ),
             )
             .children(cut)
             .children(was)
-            .child(
-                // The next question's buttons are new ones, seen from the start.
-                col()
-                    .key(format!("{card}.{id}.answers"))
-                    .w_full()
-                    .gap(6.0)
-                    .children(options)
-                    .child(foot),
-            ),
+            .children(options)
+            .child(foot),
     )
 }
