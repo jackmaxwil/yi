@@ -416,15 +416,12 @@ fn a_model_reads_the_rules_and_only_the_files_own_words_count() -> TestResult {
     let files = [
         (
             "AGENTS.md",
-            "# Regeln\n\n- Die Datei `schema.lock` bleibt,\n  wie sie ist.\n- Sei nett.\n",
+            "# 規則\n\n- `schema.lock` は\n  変更しない。\n- 親切に。\n",
         ),
         ("schema.lock", "1\n"),
     ];
     let rig = Rig::new("yi-h-read", &files, None, |prompt| {
-        assert!(
-            prompt.contains("3: - Die Datei `schema.lock` bleibt,"),
-            "{prompt}"
-        );
+        assert!(prompt.contains("3: - `schema.lock` は"), "{prompt}");
         Ok(r#"[{"line": 3, "kind": "path", "value": "schema.lock"},
                {"line": 5, "kind": "path", "value": "ok.txt"}]"#
             .to_owned())
@@ -433,7 +430,7 @@ fn a_model_reads_the_rules_and_only_the_files_own_words_count() -> TestResult {
         .call("write", json!({"path": "schema.lock", "content": "2"}))
         .ok_or("a closed path is refused")?;
     assert!(
-        denied.contains("AGENTS.md:3: - Die Datei `schema.lock` bleibt, wie sie ist."),
+        denied.contains("AGENTS.md:3: - `schema.lock` は 変更しない。"),
         "{denied}"
     );
     assert_eq!(
@@ -640,6 +637,11 @@ fn a_protected_file_changed_by_any_hand_is_found_and_traced() -> TestResult {
                 assert!(
                     asked.contains("changed by commit") && asked.contains("fixture"),
                     "{asked}"
+                );
+                let rule = "\nThe rule: AGENTS.md:1: Never edit `a.lock`.";
+                assert!(
+                    asked.contains(rule),
+                    "a folder path hides the rule on the card: {asked}"
                 );
                 assert_eq!(now, "2\n");
             }

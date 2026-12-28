@@ -35,7 +35,10 @@ pub(super) struct Rule {
 
 impl Rule {
     pub(super) fn quoted(&self) -> String {
-        format!("{}:{}: {}", self.source.display(), self.line, self.text)
+        let root = self.source.parent().map(super::root_of);
+        let name = root.and_then(|root| self.source.strip_prefix(root).ok());
+        let name = name.unwrap_or(&self.source).display();
+        format!("{name}:{}: {}", self.line, self.text)
     }
 
     pub(super) fn closes(&self, target: &Path) -> bool {

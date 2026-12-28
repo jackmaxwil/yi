@@ -217,7 +217,7 @@ impl Harness {
             .map(|((path, rule), cause)| {
                 let cause = cause.or_else(|| found.get(path.as_str()).cloned());
                 let cause = cause.unwrap_or_else(|| "nothing recorded says why".to_owned());
-                format!("{path}: {cause}. The rule: {rule}")
+                format!("{path}: {cause}\nThe rule: {rule}")
             })
             .collect();
         let what = format!(
