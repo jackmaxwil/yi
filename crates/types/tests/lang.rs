@@ -838,6 +838,160 @@ fn a_server_with_news_at_every_question_is_asked_once_a_second() -> Result<(), B
     Ok(())
 }
 
+/// Dies with "No problems" said in any state but one: a server that read this very text whole, in
+/// a project it hears every change of, with nothing asked since. Every app says these words.
+#[test]
+fn no_problems_stands_in_one_row_of_all_the_states() -> Result<(), Box<dyn Error>> {
+    const NONE: &str = "No problems in this file.";
+    const STILL: &str = "Still checking this file.";
+    const PART: &str = "Only 2 of the 4 files are watched";
+    type Told = Result<Help, Box<dyn Error>>;
+    let answer = |mut help: Help, now: u64, state: &str, note: Option<&str>| -> Told {
+        let one = asked(&help.next("s", now), "diagnostics")?;
+        let said = AcpLspResult {
+            state: state.to_owned(),
+            note: note.map(str::to_owned),
+            ..ready(&one, Vec::new())
+        };
+        help.answered(ticket(&one), said, now);
+        Ok(help)
+    };
+    let looks = || {
+        let mut help = Help::new("a.rs", "app");
+        help.look("né\n", 0);
+        help
+    };
+    let said = |state: &str| answer(looks(), 0, state, Some(state));
+    let and = |mut help: Help, then: &dyn Fn(&mut Help)| {
+        then(&mut help);
+        help
+    };
+    let clean = || open("né\n");
+    let rows: Vec<(&str, Help, Option<&str>)> = vec![
+        ("never asked", looks(), Some(STILL)),
+        (
+            "the first question out",
+            and(looks(), &|help| drop(help.next("s", 0))),
+            Some(STILL),
+        ),
+        ("starting", said("starting")?, Some("starting")),
+        ("failed", said("failed")?, Some("failed")),
+        ("stopped", said("off")?, Some("off")),
+        ("not installed", said("missing")?, Some("missing")),
+        ("no room for one more", said("full")?, Some("full")),
+        (
+            "no answer to this one",
+            said("unanswered")?,
+            Some("unanswered"),
+        ),
+        (
+            "no answer and no reason",
+            answer(looks(), 0, "unanswered", None)?,
+            Some("This file was not checked."),
+        ),
+        ("read whole", clean()?, Some(NONE)),
+        (
+            "watched in part",
+            answer(looks(), 0, "ready", Some(PART))?,
+            Some(PART),
+        ),
+        (
+            "watched in part, and the hints came after",
+            {
+                let mut help = answer(looks(), 0, "ready", Some(PART))?;
+                help.ask(Ask::Hints, 0, 0);
+                let one = asked(&help.next("s", 0), "hints")?;
+                help.answered(ticket(&one), ready(&one, Vec::new()), 0);
+                help
+            },
+            Some(PART),
+        ),
+        (
+            "an answer about another text",
+            {
+                let mut help = looks();
+                let one = asked(&help.next("s", 0), "diagnostics")?;
+                let said = AcpLspResult {
+                    hash: Some("another".to_owned()),
+                    ..ready(&one, Vec::new())
+                };
+                help.answered(ticket(&one), said, 0);
+                help
+            },
+            Some("This file was not checked."),
+        ),
+        (
+            "typed since",
+            and(clean()?, &|help| help.typed("né b\n", 5, 0)),
+            Some(STILL),
+        ),
+        (
+            "written by another since",
+            and(clean()?, &|help| help.look("né b\n", 0)),
+            Some(STILL),
+        ),
+        (
+            "news",
+            and(clean()?, &|help| help.told(None, 0)),
+            Some(STILL),
+        ),
+        (
+            "asked again",
+            and(clean()?, &|help| {
+                help.told(None, 0);
+                help.next("s", 0);
+            }),
+            Some(STILL),
+        ),
+        (
+            "answered, and news came meanwhile",
+            {
+                let mut help = clean()?;
+                help.told(None, 0);
+                let one = asked(&help.next("s", 0), "diagnostics")?;
+                help.told(None, 0);
+                help.answered(ticket(&one), ready(&one, Vec::new()), 0);
+                help
+            },
+            Some(STILL),
+        ),
+        (
+            "not connected",
+            and(clean()?, &|help| help.dropped()),
+            Some("Not connected, so nothing was asked."),
+        ),
+        (
+            "connected again",
+            and(clean()?, &|help| {
+                help.dropped();
+                help.again(0);
+            }),
+            Some(STILL),
+        ),
+        (
+            "a problem",
+            {
+                let mut help = looks();
+                let one = asked(&help.next("s", 0), "diagnostics")?;
+                let wrong = vec![item("bad", span(1, 1, 3))];
+                help.answered(ticket(&one), ready(&one, wrong), 0);
+                help
+            },
+            None,
+        ),
+    ];
+    let mut none = Vec::new();
+    for (state, mut help, says) in rows {
+        assert_ne!(help.note(), Some(NONE), "{state}, and nobody asked");
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), says, "{state}");
+        assert_eq!(help.finding().is_some(), state == "a problem", "{state}");
+        none.extend((help.note() == Some(NONE)).then_some(state));
+    }
+    assert_eq!(none, ["read whole"]);
+    Ok(())
+}
+
 /// Dies with "No problems" left standing after what made it true is over, or with a list that
 /// opens by itself long after it was asked for.
 #[test]

@@ -663,7 +663,14 @@ impl Help {
             self.want(Ask::Problems, 0, now);
             return true;
         }
-        (self.state, self.note) = (result.state, result.note);
+        // Incident: the hints asked after the problems took the note away that the project is
+        // watched in part, and "No problems" was said of it.
+        if out.ask == Ask::Problems || self.state != "ready" {
+            self.note = result.note;
+        } else if out.ask.by_hand() && result.note.is_some() {
+            self.refusal = result.note;
+        }
+        self.state = result.state;
         self.server = result.server.or_else(|| self.server.take());
         // Invariant: an answer about a text is read in that text, then moved with what was typed
         // since; one about a text this app never had is asked again.

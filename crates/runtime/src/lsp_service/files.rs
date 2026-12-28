@@ -165,14 +165,25 @@ pub(super) fn project(root: &Path, language: &LanguageRef, most: usize) -> Look 
         }
         true
     });
-    let part = (all > most || walked.stopped).then(|| {
-        let (kept, more) = (all.min(most), if walked.stopped { " or more" } else { "" });
-        format!(
-            "Only {kept} of the {all}{more} files {} reads here are watched for changes (limits: \
-             {most} files, {WALK_CAP} folder entries). Restart Language Servers reads the rest.",
-            language.server()
-        )
-    });
+    let (kept, server) = (all.min(most), language.server());
+    let limits = format!("limits: {most} files, {WALK_CAP} folder entries");
+    let part = match (walked.refused, walked.stopped, all > most) {
+        // Incident: nothing in a home folder was watched, and no app was told.
+        (true, ..) => Some(
+            "No file here is watched for changes: a home folder, a system folder and a key store \
+             are never read through. Restart Language Servers reads them again."
+                .to_owned(),
+        ),
+        (_, true, _) => Some(format!(
+            "Too many files to watch them all (watched: {kept} that {server} reads; {limits}). \
+             Restart Language Servers reads the rest."
+        )),
+        (_, _, true) => Some(format!(
+            "Only {kept} of the {all} files {server} reads here are watched for changes \
+             ({limits}). Restart Language Servers reads the rest."
+        )),
+        _ => None,
+    };
     Look { seen, part }
 }
 
@@ -200,4 +211,19 @@ pub(super) fn changes(
         }
     }
     moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a folder that no walk enters taken for one whose every change is heard.
+    #[test]
+    fn a_folder_no_walk_enters_says_that_nothing_in_it_is_watched() {
+        let language = LanguageRef::Builtin(&yi_lsp::registry::LANGUAGES[0]);
+        let look = project(Path::new("/"), &language, WATCHED);
+        assert!(look.seen.is_empty());
+        let part = look.part.unwrap_or_default();
+        assert!(part.starts_with("No file here is watched"), "{part}");
+    }
 }

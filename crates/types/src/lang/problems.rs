@@ -40,7 +40,7 @@ impl Help {
     }
 
     /// Incident: "No problems" was said by a server that was starting, missing or had failed, or
-    /// had yet to read what was just typed. Nothing here: the note says why.
+    /// that watched a part of the project. Nothing here: the note says why.
     pub(super) fn no_problems(&self, answered: bool) -> Option<&'static str> {
         if self.offline {
             return Some(Ask::Problems.unsent());
@@ -54,7 +54,7 @@ impl Help {
         let still = asked.any(|ask| *ask == Ask::Problems) && !(answered && read);
         match still {
             true if ready || self.note.is_none() => Some(CHECKING),
-            false if read => Some(Ask::Problems.none()),
+            false if self.note.is_none() && read => Some(Ask::Problems.none()),
             false if self.note.is_none() => Some(UNCHECKED),
             _ => None,
         }

@@ -617,8 +617,8 @@ fn rows(
     lines
 }
 
-/// A change that reaches several files: a tick for each line it touches and for each file.
-/// The rows of a change over files with their foot, and whether any of the rows has room.
+/// The rows of a change over files, a tick for each line and each file, with their foot, and
+/// whether any of the rows has room.
 fn changes(
     change: &Finder,
     selected: usize,
