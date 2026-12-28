@@ -540,7 +540,7 @@ into a chat is one `custom{merged_in}` (`MergedIn{root, was, now, at}`, the repo
 it), so a turn that was open meanwhile is not named for it and git's commit is its one row. The store
 is its owner's alone (0700), and one an older Yi left open is closed when it is next opened. A file's timeline ([`timeline`](../crates/runtime/src/timeline.rs)) is read from
 these records and `git log --follow` when asked for, and stores nothing.
-A note one Yi leaves another on git's settings (`~/.yi/seals`) goes after 30 days. A shadow gitdir whose project has been gone 7 days is deleted, renamed aside first so a cut-short
+A note one Yi leaves another on git's settings (`~/.yi/seals`) goes after 30 days. The folder of a test run (`~/.yi/test-runs`) goes with the run, and one that a dead host left goes at the next run, what it had running ended first. A shadow gitdir whose project has been gone 7 days is deleted, renamed aside first so a cut-short
 delete never leaves a half repo; a project that cannot be stat'd, or whose nearest surviving ancestor is a mount
 root (`/Volumes`, `/mnt`, `/media`, `/run/media`: an unmounted volume), is kept. A live project's repo is never deleted, only `git prune`d at 30 days once idle an hour,
 which keeps every younger capture and the objects it names: captures write no ref, the shadow
@@ -720,7 +720,7 @@ execution or refusal at the broker.
   submodule, `<git>/worktrees` and `<git>/modules` closed whole (a lane keeps its own admin dir and
   the module dirs it already has), a `.git` that is no directory; session dir, tmp; reads deny the credential stores the read gate
   refuses (`~/.ssh ~/.gnupg ~/.aws ~/.kube ~/.docker ~/.yi/mcp/tokens ~/.yi/providers/tokens
-  ~/.yi/oauth ~/.yi/seals ~/.config/{gh,fgj,gcloud} ~/.netrc ~/.git-credentials ~/.npmrc ~/.pypirc
+  ~/.yi/oauth ~/.yi/seals ~/.yi/test-runs ~/.config/{gh,fgj,gcloud} ~/.netrc ~/.git-credentials ~/.npmrc ~/.pypirc
   ~/.cargo/credentials[.toml] ~/.password-store`, `credential_stores`, D323, D324) and the wall's `deny_read`, each
   bound by its resolved path, unwritable, and with its parents inside a writable root
   unrenamable; the kernel and its `bash()` take the wall too; a contained process starts through

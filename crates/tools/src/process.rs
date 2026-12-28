@@ -137,10 +137,13 @@ fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
 /// The folder in another repository that the `.git` file of a linked worktree names. An agent can
 /// write that file, so it is a file alone, of a bounded length, and only ever adds a project.
 fn made_from(repo: &Path) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt as _;
-    let (at, mut said) = (repo.join(".git"), Vec::new());
-    at.metadata().ok().filter(std::fs::Metadata::is_file)?;
-    let file = std::fs::File::open(at).ok()?;
+    use std::os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _};
+    // `O_NONBLOCK`: a pipe that is put there would hold the open until something writes to it.
+    const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.read(true).custom_flags(NONBLOCK);
+    let (file, mut said) = (options.open(repo.join(".git")).ok()?, Vec::new());
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
     file.take(8 << 10).read_to_end(&mut said).ok()?;
     let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
     Some(repo.join(std::ffi::OsStr::from_bytes(named)))
@@ -760,6 +763,20 @@ mod tests {
 
     /// A PATH entry that is missing, dangling, relative, inside the tree, or a link into it must
     /// never win; only the real program outside the tree does.
+    /// Dies with a chat that never opens as its agent put a pipe where `.git` was.
+    #[test]
+    fn a_pipe_named_git_is_not_waited_for() -> Fallible {
+        let scratch = crate::scratch::Scratch::new("yi-git-pipe")?;
+        let repo = scratch.to_path_buf();
+        let made = command("mkfifo").arg(repo.join(".git")).status()?;
+        assert!(made.success());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(made_from(&repo)));
+        let named = told.recv_timeout(std::time::Duration::from_secs(5))?;
+        assert_eq!(named, None);
+        Ok(())
+    }
+
     /// Dies with a project's own `git` run on the host as a chat in it is opened, or with the
     /// person's cargo said to be missing.
     #[test]

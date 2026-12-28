@@ -12,7 +12,7 @@ mod tail;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::draft::{Stamps, kept, stamps, unsaved_under};
@@ -48,6 +48,8 @@ pub type Start = Arc<dyn Fn(Launch) -> Result<(), String> + Send + Sync>;
 
 /// Set as the host ends. Held while a job starts, so that each is one the end stops or none.
 static ENDING: Mutex<bool> = Mutex::new(false);
+/// Where this host's runs have their folders, once there is a session that may start one.
+static HOME: OnceLock<PathBuf> = OnceLock::new();
 static BENCHES: Mutex<Option<HashMap<JobOwner, Arc<Bench>>>> = Mutex::new(None);
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -56,6 +58,7 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The tests of the session `owner`, which tells its apps through `tell`.
 pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> {
+    HOME.get_or_init(|| home.to_path_buf());
     let mut benches = locked(&BENCHES);
     let bench = benches.get_or_insert_default().entry(owner);
     Arc::clone(bench.or_insert_with(|| {
@@ -106,8 +109,8 @@ pub(crate) fn halt() {
 
 /// Removes what the runs left on the disk, those of a session that is over too.
 pub(crate) fn tidy() {
-    if locked(&BENCHES).is_some() {
-        orphaned(std::process::id());
+    if let Some(home) = HOME.get() {
+        orphaned(home, std::process::id());
     }
 }
 
@@ -475,7 +478,7 @@ impl Bench {
             return Err(GOING.to_owned());
         }
         let scan = self.scan(root);
-        let dir = Folder::new()
+        let dir = Folder::new(&self.home)
             .map_err(|error| format!("the run's folder could not be made: {error}"))?;
         let mut book = locked(&self.book);
         if book.over {
@@ -916,7 +919,7 @@ mod tests {
     #[test]
     fn a_file_ends_at_its_limit_to_the_byte() -> Result<(), Box<dyn std::error::Error>> {
         const LIMIT: u64 = 1 << 20;
-        let dir = super::Folder::new()?;
+        let dir = super::Folder::new(&std::env::temp_dir())?;
         for asked in [LIMIT, LIMIT + 1, LIMIT * 3] {
             let script = format!("{}exec head -c {asked} /dev/zero", super::capped(LIMIT));
             let at = dir.0.join("held");

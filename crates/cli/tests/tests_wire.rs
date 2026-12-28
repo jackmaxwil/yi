@@ -206,11 +206,9 @@ fn begun(pids: &Path) -> TestResult {
 fn ended(dir: &Scratch, pids: &Path) -> TestResult {
     let left = || started(pids).into_iter().any(|pid| alive(&pid));
     wait("a process of the run is still there", || !left())?;
-    let folder =
-        |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with("yi-tests-");
     wait("the run's folder is still there", || {
-        let entries = std::fs::read_dir(dir.join("tmp")).into_iter().flatten();
-        !entries.flatten().any(folder)
+        std::fs::read_dir(dir.join("home/.yi/test-runs"))
+            .is_ok_and(|mut left| left.next().is_none())
     })
 }
 

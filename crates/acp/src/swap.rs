@@ -651,7 +651,8 @@ impl Supervisor {
             return;
         };
         if let Some(pid) = pid {
-            let _ends = std::thread::spawn(move || yi_runtime::testing::orphaned(pid));
+            let home = self.options.home.clone();
+            let _ends = std::thread::spawn(move || yi_runtime::testing::orphaned(&home, pid));
         }
         // One that dies as it loads, and again, would be started by its own apps without end.
         const LOADED: Duration = Duration::from_secs(3);
