@@ -69,11 +69,11 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 | `yi-kernel` | Jupyter client: connection file, ZMQ framing, HMAC, snapshot, uv install | yi-types |
 | `yi-lsp` | Language-server registry, stdio protocol, process lifecycle, documents and capabilities | yi-types |
 | `yi-runtime` | `AgentSession` and everything that composes the crates above | yi-types, yi-loop, yi-ai, yi-session, yi-context, yi-permission, yi-tools, yi-kernel, yi-lsp, yi-browser |
-| `yi-acp` | ACP v2 server and the `yi serve` daemon | yi-types, yi-runtime |
+| `yi-acp` | ACP v2 server and the `yi serve` daemon | yi-types, yi-runtime, yi-lsp |
 | `yi-tui` | The ratatui shell | yi-types, yi-runtime, yi-orb |
 | `yi-console` | The multi-pane workspace, an ACP client of the daemon; links `yi-runtime` through `yi-tui` | yi-types, yi-tui, yi-browser |
 | `yi-browser` | Chrome discovery, the `yi __fds` shim, the CDP pipe and its router | yi-types |
-| `yi-cli` | The `yi` binary, composition root, `yi rpc`, `yi ask` | yi-types, yi-runtime, yi-acp, yi-tui, yi-console, yi-mcp-cli, yi-browser |
+| `yi-cli` | The `yi` binary, composition root, `yi rpc`, `yi ask` | yi-types, yi-runtime, yi-lsp, yi-acp, yi-tui, yi-console, yi-mcp-cli, yi-browser |
 
 `yi-tui` and `yi-console` are optional in `yi-cli`, behind its default feature `tui`. Rules:
 - `yi-types` depends on `serde`, `serde_json`, `sha2` and `thiserror` only: no async, filesystem

@@ -168,9 +168,10 @@ fn a_command_click_opens_the_file_beside_and_each_pane_shows_its_own() -> Check 
             }),
         );
     });
-    let own: Vec<String> = asked.borrow().iter().filter_map(code_ask).collect();
-    let want = "references 1:4 src/main.rs".to_owned();
-    assert!(own.contains(&want), "its own file's: {own:?}");
+    let mut asks: Vec<String> = asked.borrow().iter().filter_map(code_ask).collect();
+    asks.retain(|ask| ask.starts_with("references "));
+    let own = ["references 1:4 src/main.rs"];
+    assert_eq!(asks, own, "the references of its own file");
     tap(&mut runtime, SESSIONS)?;
     assert_eq!(crumb(&runtime, viewer)?, "src/routes/sessions.rs");
     assert_eq!(crumb(&runtime, pinned)?, "src/main.rs", "its own file");

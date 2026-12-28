@@ -88,8 +88,8 @@ pull state, including related documents. Push diagnostics remain a separate prov
 
 TypeScript and JavaScript use the native `typescript-language-server --stdio` executable when it
 is installed. A missing executable is reported by `servers` and by the query; no package is
-installed implicitly. `yi lsp install typescript` is the explicit exception: it verifies the
-registry's sha512 integrity for both `typescript-language-server` and `typescript`, then installs
+installed implicitly. `yi lsp install typescript` is the explicit exception: it checks the sha512
+that Yi itself holds for its versions of `typescript-language-server` and `typescript`, then installs
 with package scripts disabled. Installation stages beside the final prefix and publishes only a
 complete executable; a failed install does not displace a valid one.
 
@@ -106,7 +106,8 @@ returns `{server, result}` or `{server, error}` per provider instead of choosing
 
 Sessions with the same settings share one server a folder and language. An idle server ends after
 ten minutes, and past `lsp.maxServers` the one idle longest makes room. `servers` needs no file and
-lists the current folder's servers with their trust, status and idle time.
+lists every server this process runs, in other folders too: its folder, whether that folder is
+trusted, whether it runs in the sandbox, and what it said last.
 
 ## Proposals, not mutations
 
