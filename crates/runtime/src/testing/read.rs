@@ -38,7 +38,7 @@ pub(super) struct Done {
     pub ms: Option<u64>,
     pub message: Option<String>,
     pub output: Option<String>,
-    /// Stands whatever was read of the test before: a report's word, or a second try's.
+    /// Stands whatever was read of the test before, as a report's word does.
     pub last: bool,
 }
 
@@ -642,7 +642,7 @@ fn nextest(line: &str, gone: usize, suites: &mut Suites, out: &mut Vec<Event>) -
         ms: event.get("exec_time").and_then(millis),
         message: rust_message(output).or_else(reason),
         output: (state == TestState::Failed).then(|| ending(output.trim(), gone)),
-        last: tried.is_some(),
+        last: false,
         state,
     }));
     true
