@@ -164,15 +164,12 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// A paste no field took is a terminal's, or comes right behind a file's first letters and goes in
-/// behind them. It is a window's paste hook.
+/// A paste no field took is a terminal's, or begins typing in a file as a letter does. It is a
+/// window's paste hook.
 pub fn pasted(win: &mut Win, words: &str, tx: &mut Tx) {
     yd_ui::term::view::paste(win, words, tx);
-    let waits = |pane: &PaneId| edit::with(win, *pane, |editor| editor.owed.waits()) == Some(true);
-    if let Some(pane) = edit::panes(win).into_iter().find(waits) {
-        let (key, mods) = (Key::Text(words.to_owned()), Mods::default());
-        took(win, pane, &KeyEvent { key, mods }, tx);
-    }
+    let (key, mods) = (Key::Text(words.to_owned()), Mods::default());
+    types(win, &KeyEvent { key, mods }, tx);
 }
 
 /// Takes a key for the text of `pane`: a letter waits for a tap where a finger may still come to

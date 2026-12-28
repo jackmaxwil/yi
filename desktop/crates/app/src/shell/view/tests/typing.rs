@@ -450,6 +450,42 @@ fn a_paste_behind_the_first_letter_goes_in_behind_it() -> Check {
     Ok(())
 }
 
+/// Dies with a paste that is the first act over a file and is lost, or that goes in where a letter
+/// would not: behind an open menu, or while the chat's box or a list has the keyboard.
+#[test]
+fn a_paste_begins_typing_as_a_letter_does() -> Check {
+    for (phone, over, goes) in [
+        (false, "", true),
+        (true, "", true),
+        (false, "menu", false),
+        (true, "menu", false),
+        (false, "chat-8.composer.input", false),
+        (false, "files-1.row.src/main.rs", false),
+    ] {
+        let at = format!("phone: {phone}, over: {over}");
+        let mut read = if phone { Read::phone()? } else { Read::mac()? };
+        if !phone {
+            read.answered()?;
+        }
+        read.looked_at();
+        let was = read.said()?;
+        match over {
+            "" => {}
+            "menu" => {
+                let sign = read.part(over);
+                read.press(&sign)?;
+            }
+            own => read.press(own)?,
+        }
+        read.runtime.paste("é\nü");
+        read.runtime.frame(1.0 / 60.0);
+        read.waits();
+        let put = if goes { "é\nü" } else { "" };
+        assert_eq!(read.said()?, format!("{put}{was}"), "{at}");
+    }
+    Ok(())
+}
+
 /// Dies with a letter meant for a list, taken out of it and put in the file that is the pane in
 /// use: the lists of a Mac keep the keyboard once a row of theirs is pressed or reached.
 #[test]
