@@ -5,13 +5,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::acp_method::{AcpLspParams, AcpLspResult, LSP_CANCEL_METHOD, LSP_METHOD};
-use crate::acp_method::{LspEdit, LspItem, LspSpan};
+use crate::acp_method::{LspEdit, LspItem};
 use crate::draft::{Splice, hash};
 use crate::search::Finder;
 
 mod ask;
 mod change;
 mod offer;
+mod problems;
 mod text;
 pub use change::{SETTLE_FIRST, UNDER_TIMELINE, rows};
 pub use offer::Offer;
@@ -28,8 +29,6 @@ const CATCH_UP: u64 = 150;
 const SLOWEST: u64 = 10_000;
 /// A server that has said nothing but "starting" for this long is called slow.
 const PATIENT: u64 = 30_000;
-const CHECKING: &str = "Still checking this file.";
-const UNCHECKED: &str = "This file was not checked.";
 pub const MOVED: &str = "The text changed meanwhile. Ask again.";
 
 /// The one question about a folder, in every app's words.
@@ -133,6 +132,8 @@ pub struct Help {
     out: Vec<Out>,
     /// Asked at this time of the app's clock, about this byte.
     wants: Vec<(u64, Ask, usize)>,
+    /// News is asked about no sooner than this.
+    news: u64,
     cancels: Vec<String>,
     serial: u64,
     /// Milliseconds before a question about text the host does not have is asked again.
@@ -176,6 +177,7 @@ impl Help {
             lacks: None,
             out: Vec::new(),
             wants: Vec::new(),
+            news: 0,
             cancels: Vec::new(),
             serial: 0,
             behind: CATCH_UP,
@@ -287,61 +289,6 @@ impl Help {
             || self.wants.iter().any(|(_, ask, _)| ask.by_hand())
     }
 
-    /// Makes a list of the file's problems, for an app with no room beside the lines.
-    fn list_problems(&mut self) {
-        let lines = self.lines();
-        let place = |(at, item): &(Range<usize>, LspItem)| {
-            let ((line, col), (end_line, end_col)) = (lines.place(at.start), lines.place(at.end));
-            let at = LspSpan {
-                line,
-                col,
-                end_line,
-                end_col,
-            };
-            LspItem {
-                path: self.path.clone(),
-                at: Some(at),
-                ..item.clone()
-            }
-        };
-        let items: Vec<_> = self.problems.iter().map(place).collect();
-        let none = self.no_problems().map(str::to_owned);
-        self.close();
-        self.refusal = none.filter(|_| items.is_empty());
-        self.found = Some(items)
-            .filter(|items| !items.is_empty())
-            .map(|items| Found {
-                ask: Ask::Problems,
-                items,
-                total: self.all_problems,
-            });
-    }
-
-    /// Incident: "No problems" was said by a server that was starting, missing or had failed, or
-    /// had yet to read what was just typed. Nothing here: the note says why.
-    fn no_problems(&self) -> Option<&'static str> {
-        if self.offline {
-            return Some(Ask::Problems.unsent());
-        }
-        let mut asked =
-            (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|want| &want.1));
-        let still = asked.any(|ask| *ask == Ask::Problems);
-        let ready = self.state == "ready";
-        match still {
-            true if ready || self.note.is_none() => Some(CHECKING),
-            false if ready && self.checked.as_ref() == Some(&self.text) => {
-                Some(Ask::Problems.none())
-            }
-            false if self.note.is_none() => Some(UNCHECKED),
-            _ => None,
-        }
-    }
-
-    /// The person asked for the problems, and did nothing since, before they were known.
-    fn checking(&self) -> bool {
-        self.refusal.as_deref() == Some(CHECKING)
-    }
-
     /// What a question by hand found, left for whoever takes it.
     pub fn finding(&self) -> Option<&Found> {
         self.found.as_ref()
@@ -376,8 +323,9 @@ impl Help {
     pub fn dropped(&mut self) {
         self.offline = true;
         self.lose_asked();
+        self.unsay();
         if self.checking() {
-            self.refusal = self.no_problems().map(str::to_owned);
+            self.refusal = self.no_problems(false).map(str::to_owned);
         }
     }
 
@@ -395,10 +343,20 @@ impl Help {
     /// The host says a server has something new, about one file or any.
     pub fn told(&mut self, path: Option<&str>, now: u64) {
         if path.is_none_or(|path| path == self.path) && !self.older {
-            // Incident: news that came while they were asked was dropped, and the answer from
-            // before it stayed: [`Help::next`] asks once more after that answer.
+            // Incident: news that came while they were asked was dropped, and once it was not, a
+            // server with news at every question was asked 200 times a second.
+            let soon = match self.asking(&Ask::Problems) {
+                true => now.saturating_add(AGAIN),
+                false => now.max(self.news),
+            };
+            let wants = self
+                .wants
+                .iter()
+                .filter(|(_, ask, _)| *ask == Ask::Problems);
+            let due = wants.fold(soon, |due, (at, ..)| due.min(*at));
+            self.news = due.saturating_add(AGAIN);
             self.wants.retain(|(_, ask, _)| *ask != Ask::Problems);
-            self.wants.push((now, Ask::Problems, 0));
+            self.wants.push((due, Ask::Problems, 0));
         }
     }
 
@@ -473,7 +431,7 @@ impl Help {
     pub fn ask(&mut self, ask: Ask, at: usize, now: u64) {
         self.refusal.take_if(|_| ask.by_hand());
         if ask == Ask::Problems {
-            return self.list_problems();
+            return self.list_problems(false);
         }
         if self.offline && ask.by_hand() {
             self.refusal = Some(ask.unsent().to_owned());
@@ -606,9 +564,11 @@ impl Help {
         };
         *says = why.or_else(|| says.take());
         self.renamed(&out.ask);
-        // The note says why; the list is not waited for.
-        self.refusal
-            .take_if(|said| out.ask == Ask::Problems && said == CHECKING);
+        if out.ask == Ask::Problems {
+            self.unsay();
+            // The note says why; the list is not waited for.
+            self.refusal.take_if(|said| said == problems::CHECKING);
+        }
         if self.older {
             self.wants.clear();
         } else if !for_good && matches!(out.ask, Ask::Problems) {
@@ -625,7 +585,11 @@ impl Help {
         let shows = self.read(out, result, now);
         self.renamed(&ask);
         if ask == Ask::Problems && self.checking() {
-            self.list_problems();
+            self.list_problems(shows);
+        } else if ask == Ask::Problems
+            && !(self.problems.is_empty() && self.no_problems(shows) == Some(ask.none()))
+        {
+            self.unsay();
         }
         shows
     }
@@ -967,6 +931,7 @@ impl Help {
         // These name places in the text that was: a fix picked from them now would miss.
         let placed = |found: &mut Found| matches!(found.ask, Ask::Fixes | Ask::Problems);
         self.found.take_if(placed);
+        self.unsay();
         self.text = Arc::from(text);
         self.starts = Lines::of(text).starts;
         self.behind = CATCH_UP;
@@ -978,6 +943,7 @@ impl Help {
 mod tests {
     use super::text::COUNTED;
     use super::*;
+    use crate::acp_method::LspSpan;
 
     /// Dies with the lines of a file counted from its top for every problem in it, at every key.
     #[test]

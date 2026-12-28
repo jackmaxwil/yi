@@ -773,8 +773,8 @@ fn no_problems_is_said_only_of_the_text_a_server_has_read() -> Result<(), Box<dy
     let one = asked(&help.next("s", 0), "diagnostics")?;
     help.answered(ticket(&one), ready(&one, Vec::new()), 0);
     assert_eq!(help.note(), Some(NONE), "said once it is so");
-    help.told(None, 0);
-    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.told(None, 1_000);
+    let one = asked(&help.next("s", 1_000), "diagnostics")?;
     let none = AcpLspResult {
         state: "unanswered".to_owned(),
         ..ready(&one, Vec::new())
@@ -798,16 +798,70 @@ fn news_that_comes_while_the_problems_are_asked_is_asked_about_after() -> Result
     help.told(Some("a.rs"), 6);
     assert_eq!((help.due(6), help.next("s", 6)), (None, Vec::new()));
     help.answered(ticket(&one), ready(&one, Vec::new()), 9);
-    assert_eq!(help.due(9), Some(0));
-    let sent = help.next("s", 9);
+    assert_eq!(help.due(9), Some(996), "a second after the first news");
+    let sent = help.next("s", 1_005);
     assert_eq!(sent.len(), 1, "{sent:?}");
     let two = asked(&sent, "diagnostics")?;
     help.answered(
         ticket(&two),
         ready(&two, vec![item("new", span(1, 1, 3))]),
-        9,
+        1_009,
     );
-    assert_eq!((help.problems().len(), help.due(9)), (1, None));
+    assert_eq!((help.problems().len(), help.due(1_009)), (1, None));
+    Ok(())
+}
+
+/// Dies with a server asked without a pause because each answer brings news: one that says "ask
+/// again" at every question was asked 681 times in 3 s, and "Still checking" never ended.
+#[test]
+fn a_server_with_news_at_every_question_is_asked_once_a_second() -> Result<(), Box<dyn Error>> {
+    // The news comes while the question is out, or right after its answer.
+    for meanwhile in [true, false] {
+        let mut help = open("né\n")?;
+        help.told(None, 0);
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), Some("Still checking this file."));
+        let mut asks = 0;
+        for now in (0..3_000).step_by(5) {
+            for (_, one) in help.next("s", now) {
+                if meanwhile {
+                    help.told(None, now);
+                }
+                help.answered(ticket(&one), ready(&one, Vec::new()), now);
+                help.told(None, now);
+                asks += 1;
+                assert_eq!(help.note(), Some("No problems in this file."), "{now}");
+            }
+        }
+        assert_eq!(asks, 3, "{meanwhile}");
+    }
+    Ok(())
+}
+
+/// Dies with "No problems" left standing after what made it true is over, or with a list that
+/// opens by itself long after it was asked for.
+#[test]
+fn no_problems_goes_with_what_made_it_true() -> Result<(), Box<dyn Error>> {
+    const NONE: &str = "No problems in this file.";
+    type End<'a> = (&'a str, &'a dyn Fn(&mut Help));
+    let ends: [End; 3] = [
+        ("another writes the file", &|help| help.look("né b\n", 10)),
+        ("the connection goes", &|help| help.dropped()),
+        ("a problem comes", &|help| {
+            help.told(None, 2_000);
+            for (_, one) in help.next("s", 2_000) {
+                let wrong = vec![item("bad", span(1, 1, 3))];
+                help.answered(ticket(&one), ready(&one, wrong), 2_000);
+            }
+        }),
+    ];
+    for (what, end) in ends {
+        let mut help = open("né\n")?;
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), Some(NONE));
+        end(&mut help);
+        assert_eq!((help.note(), help.finding()), (None, None), "{what}");
+    }
     Ok(())
 }
 
