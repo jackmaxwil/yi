@@ -99,6 +99,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `spend.dayAlertUsd` | a notice per multiple spent in the local day. | next session |
 | `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
 | `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
+| `ask.waitSecs` | seconds before a question goes on with its recommended option; 0 always waits. | next session |
 | `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
 | `compaction.reserve` | the window kept clear for the summary request; unset, the model's own output ceiling plus 13,000, never below 16,384. | next session |
 

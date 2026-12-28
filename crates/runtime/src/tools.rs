@@ -613,21 +613,22 @@ impl ToolAdapter {
                         .map(|path| yi_permission::resolve_target(path, &context.cwd)),
                 });
             }
-            if let Some(rules) = &rules {
-                if let Some(path) = args.get("path").and_then(Value::as_str) {
-                    crate::harness::arm_target(
-                        &self.cwd,
-                        &yi_permission::resolve_target(path, &self.cwd),
-                        rules,
-                    );
+            let harness = rules.as_ref().and_then(|rules| rules.harness());
+            if let Some(harness) = &harness {
+                let (harness, cwd) = (Arc::clone(harness), context.cwd.clone());
+                let (name, given) = (tool.name().to_owned(), args.clone());
+                let mutating = tool.kind_for(&args) != yi_tools::ToolKind::Read;
+                // Off the loop's one thread: it may wait on a model, or on the user.
+                let held = tokio::task::spawn_blocking(move || {
+                    harness.deny(&cwd, &name, &given, mutating)
+                });
+                match held.await {
+                    Ok(None) => {}
+                    Ok(Some(denial)) => return refuse(denied(&denial)),
+                    Err(error) => {
+                        return refuse(denied(&format!("the repository's rules: {error}")));
+                    }
                 }
-                crate::harness::compile(&self.cwd, rules);
-            }
-            if tool.name() == "ask_user" {
-                crate::harness::note_ask(&self.cwd);
-            }
-            if let Some(denial) = crate::harness::denial(&self.cwd, tool.name(), &args) {
-                return refuse(denied(&denial));
             }
             // User rules gate before permission: a matching gate rule denies with its body.
             let gate_span = yi_types::trace::span("tool.gate").arg("tool", tool.name());
@@ -906,17 +907,16 @@ impl ToolAdapter {
                             crate::affordance::append(&mut output.result, &row);
                         }
                     }
-                    if (name == "edit" || name == "write") && !output.is_error {
-                        crate::harness::note_edit(&self.cwd);
-                    }
-                    if name == "bash" {
-                        let exit_ok = output
-                            .result
-                            .details
-                            .get("exitCode")
-                            .and_then(Value::as_i64)
-                            .is_none_or(|code| code == 0);
-                        crate::harness::note_gate(&self.cwd, &command, !output.is_error && exit_ok);
+                    if let Some(harness) = harness {
+                        if mutating {
+                            harness.wrote();
+                        }
+                        let exit = output.result.details.get("exitCode");
+                        if name == "bash" && exit.and_then(Value::as_i64) == Some(0) {
+                            let ran = command.clone();
+                            let noted = tokio::task::spawn_blocking(move || harness.passed(&ran));
+                            let _an_unnoted_pass_only_runs_the_check_again = noted.await;
+                        }
                     }
                     if name == "bash"
                         && let Ok(mut seen) = self.notices.lock()

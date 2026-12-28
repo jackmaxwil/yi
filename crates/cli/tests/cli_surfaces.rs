@@ -4358,18 +4358,75 @@ fn a_run_with_nobody_attached_is_told_it_is_alone() -> TestResult {
     Ok(())
 }
 
+/// Dies with a real run ending on its word: the repository's check runs on what the run changed, its
+/// failure goes back to the model, and the run ends once the check passes.
+#[test]
+fn a_run_ends_only_when_the_repositorys_own_check_passes() -> TestResult {
+    use yi_runtime::faux::{faux_text, faux_tool_call};
+    use yi_types::message::StopReason::{Stop, ToolUse};
+    let workspace = Workspace::new("harness-check")?;
+    let project = workspace.project();
+    std::fs::write(project.join("AGENTS.md"), "`make check` must pass.\n")?;
+    std::fs::write(project.join("Makefile"), "check:\n\t@test ! -f broken\n")?;
+    std::fs::write(project.join(".gitignore"), "*.jsonl\n")?;
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["commit", "-q", "-m", "fixture"],
+    ] {
+        let made = yi_tools::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&project)
+            .output()?;
+        assert!(made.status.success(), "{args:?}");
+    }
+    let bash = |id: &str, command: &str| {
+        let args = json!({"command": command}).as_object().cloned();
+        (
+            vec![faux_tool_call(id, "bash", args.unwrap_or_default())],
+            ToolUse,
+        )
+    };
+    let text = |said: &str| (vec![faux_text(said)], Stop);
+    let read = r#"[{"line": 1, "kind": "check", "value": "make check"}]"#;
+    // The model's own replies and those of the calls that read the rules, in the order they are asked.
+    let runs = [
+        bash("c1", "touch broken"),
+        text(read),
+        text("Done."),
+        text("[]"),
+        bash("c2", "rm broken; echo fixed > note.txt"),
+        text("Done, and the check passes."),
+        text("[]"),
+    ];
+    let script = turns_script(&workspace, "script", &runs)?;
+    let answered = ask(&workspace, "make a note", &["--yolo", "--faux", &script])?;
+    let said = String::from_utf8_lossy(&answered.stderr).into_owned();
+    let ledger = session_text(&workspace.0.join("home/sessions"))?;
+    assert_eq!(answered.status.code(), Some(0), "{said}\n{ledger}");
+    assert!(
+        ledger.contains("make check`, and it did not pass"),
+        "{ledger}"
+    );
+    assert!(
+        stdout(&answered).contains("Done, and the check passes."),
+        "{ledger}"
+    );
+    Ok(())
+}
+
 /// Dies with the CLI's unattended wiring dropped from `main`: an unattended `ask` run whose
-/// model calls `ask_user` must resolve to the default and go on, not end its turn at a
+/// model calls `ask_user` must go on with the recommended option, not end its turn at a
 /// question nobody can answer.
 #[test]
-fn an_unattended_run_answers_ask_user_with_the_default_and_goes_on() -> TestResult {
+fn an_unattended_run_goes_on_with_the_recommended_option() -> TestResult {
     use yi_runtime::faux::{faux_text, faux_tool_call};
     use yi_types::message::StopReason::{Stop, ToolUse};
     let alone = Workspace::new("unattended-ask-user")?;
     let question = json!({
         "question": "Ship it now or hold for the report?",
-        "options": [{"label": "Ship it"}, {"label": "Hold"}],
-        "default": "Hold"
+        "options": [{"label": "Ship it"}, {"label": "Hold", "recommended": "the report is due today"}]
     });
     let runs = [
         (
@@ -4381,7 +4438,7 @@ fn an_unattended_run_answers_ask_user_with_the_default_and_goes_on() -> TestResu
             ToolUse,
         ),
         (
-            vec![faux_text("Went with the default and carried on.")],
+            vec![faux_text("Went with the recommendation and carried on.")],
             Stop,
         ),
     ];
@@ -4391,12 +4448,15 @@ fn an_unattended_run_answers_ask_user_with_the_default_and_goes_on() -> TestResu
     assert_eq!(answered.status.code(), Some(0), "{said}");
     let out = stdout(&answered);
     assert!(
-        out.contains("Went with the default and carried on."),
+        out.contains("Went with the recommendation and carried on."),
         "{out}"
     );
     assert!(told_it_is_alone(&alone)?);
     let ledger = session_text(&alone.0.join("home/sessions"))?;
-    assert!(ledger.contains("Nobody is attached to answer"), "{ledger}");
+    assert!(
+        ledger.contains("Nobody can be reached to answer"),
+        "{ledger}"
+    );
     assert!(ledger.contains("Go on with Hold"), "{ledger}");
     Ok(())
 }

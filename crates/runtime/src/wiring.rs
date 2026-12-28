@@ -9,7 +9,7 @@ use crate::args::Args;
 use crate::mailbox::{ParentLink, register_child_messaging};
 use crate::permission::PermissionBroker;
 use crate::rules::RuleEngine;
-use crate::session::{AgentSession, TurnCoupling};
+use crate::session::AgentSession;
 use crate::subagent::{SubagentHost, SubagentHostOptions};
 use crate::wall::Wall;
 
@@ -620,28 +620,29 @@ pub(crate) fn worker_ipython(
 fn wire_harness(
     session: &AgentSession,
     wiring: &RuntimeWiring,
-    host: &SubagentHost,
+    host: &Arc<SubagentHost>,
     engine: &Arc<crate::rules::RuleEngine>,
 ) {
     crate::rules::attach_rules(session, Arc::clone(engine));
     session.set_rules_engine(Arc::clone(engine));
-    crate::harness::compile(&wiring.cwd, engine);
-    if let Some(coupling) = session.turn_coupling() {
-        session.set_turn_coupling(TurnCoupling {
-            on_prompt: coupling.on_prompt,
-            on_turn: coupling.on_turn,
-            intercept_stop: crate::harness::wrap_stop(wiring.cwd.clone(), coupling.intercept_stop),
-        });
-    } else {
-        session.set_turn_coupling(TurnCoupling {
-            on_prompt: Arc::new(|_| None),
-            on_turn: Arc::new(|_| {}),
-            intercept_stop: crate::harness::wrap_stop(wiring.cwd.clone(), Arc::new(|_| None)),
-        });
+    let harness = Arc::new(crate::harness::Harness::new(&wiring.cwd));
+    harness.wire(crate::harness::Wired {
+        home: wiring.home.clone(),
+        broker: wiring.broker.clone(),
+        wall: wiring.wall.clone(),
+        judge: session.rule_judge(),
+        store: session.store_handle(),
+    });
+    engine.set_harness(Arc::clone(&harness));
+    // A child's changes land in its parent's tree, so the root's finish is the one that judges.
+    if wiring.depth == 0 {
+        let (children, stop) = (Arc::clone(host), session.out_of_time());
+        session.set_finish_hook(Arc::new(move || {
+            (!children.busy()).then(|| harness.finish(&stop)).flatten()
+        }));
     }
     if let Some(gate) = crate::harness::discover_gate(&wiring.cwd) {
-        host.gate_with(gate.clone(), None);
-        crate::harness::bind_gate(&wiring.cwd, gate);
+        host.gate_with(gate, None);
     }
 }
 
@@ -744,7 +745,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle()));
     tools.extend(session.shower().map(crate::show::tool));
     crate::reload::wire(&wiring, &mut tools);
-    crate::ask_user::wire(&wiring, &mut tools);
+    crate::ask_user::wire(session, &wiring, &mut tools);
     crate::session_tools::wire_tools(&mut tools, &wiring, session.store_id_hook()());
     crate::handoff::wire(session, &wiring);
     crate::wait::wire(session, &wiring, &mut tools);

@@ -332,7 +332,7 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
 }
 
 /// Dies when `yi acp --headless` ends a turn at a question nobody will answer, where headless
-/// `yi ask` goes on with the default; in ask mode without the flag the turn ends at the question.
+/// `yi ask` goes on with the recommended option; in ask mode without the flag the turn ends at the question.
 #[test]
 fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult {
     let dir = temp_dir("headless-ask")?;
@@ -341,7 +341,7 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
                        "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}});
     let ask = json!({"role": "assistant", "api": "faux", "provider": "faux", "model": "faux-1", "usage": usage,
         "content": [{"type": "toolCall", "id": "q1", "name": "ask_user",
-                     "arguments": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}],
+                     "arguments": {"question": "Which?", "options": [{"label": "a", "recommended": "it is smaller"}, {"label": "b"}]}}],
         "stopReason": "toolUse", "timestamp": 0});
     let on = json!({"role": "assistant", "api": "faux", "provider": "faux", "model": "faux-1", "usage": usage,
         "content": [{"type": "text", "text": "went on with a"}], "stopReason": "stop", "timestamp": 0});

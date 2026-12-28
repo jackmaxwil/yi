@@ -13,6 +13,7 @@ use crate::ext::Host;
 use crate::provider::ProviderStream;
 mod answer;
 pub(crate) mod deadline;
+mod finish;
 mod hooks;
 mod projection;
 mod prompt;
@@ -93,6 +94,7 @@ struct Shared {
     idle: tokio::sync::Notify,
     signal: InterruptSignal,
     on_turn_start: Mutex<Option<Arc<TurnHook>>>,
+    finish: Mutex<Option<Arc<finish::FinishHook>>>,
     on_turn_end: Mutex<Option<Arc<TurnHook>>>,
     coupling: Mutex<Option<TurnCoupling>>,
     answer: Mutex<answer::Answering>,
@@ -250,6 +252,7 @@ impl AgentSession {
                 idle: tokio::sync::Notify::new(),
                 signal: InterruptSignal::default(),
                 on_turn_start: Mutex::new(None),
+                finish: Mutex::new(None),
                 environment: Mutex::new(None),
                 mcp_tail: Mutex::new(None),
                 reuse: Mutex::new(yi_types::model::Reuse::Loop),
@@ -902,6 +905,10 @@ impl AgentSession {
             .lock()
             .map(|messages| messages.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn provider_handle(&self) -> Arc<ProviderStream> {
+        Arc::clone(&self.provider)
     }
 
     pub fn provider(&self) -> &ProviderStream {

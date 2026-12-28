@@ -404,7 +404,9 @@ fn build_session(
         && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
     {
         host.gate_with(gate.clone(), check.gate_budget_s);
-        yi_runtime::harness::bind_gate(&work, gate);
+        if let Some(harness) = session.rules_engine().and_then(|rules| rules.harness()) {
+            harness.set_gate(gate, check.gate_budget_s);
+        }
     }
     if !faux {
         for why in yi_runtime::classifier::attach(&session, &work, &home, &config()) {

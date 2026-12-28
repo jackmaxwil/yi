@@ -713,6 +713,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
     let gate = Arc::clone(&capture);
     config.side_work = Some(Box::new(move || Box::pin(settled(Arc::clone(&gate)))));
     wire_last_word(&mut config, &shared, parts.permission.clone());
+    super::finish::wire_finish(&mut config, &shared);
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut emit = emit_event(&shared, &failed);
     #[cfg(debug_assertions)]

@@ -103,10 +103,10 @@ answer is stated as an assumption, not asked.
 
 - Open with the sharpest evidence: a number, a line of code, two earlier
   answers that contradict each other.
-- Give two to four options, the recommended one first, each with what it
-  costs or buys. Show a small mock or snippet when they differ in how they
-  look. Number them in the reply and end the turn there: outside `ask` mode
-  the `ask_user` tool does not wait, it takes your first option.
+- Give two to four options, each with what it costs or buys, and mark one
+  `recommended` only with the reason you would pick it. Show a small mock or
+  snippet when they differ in how they look. Ask with `ask_user`: a marked
+  option is taken when no answer comes in time, an unmarked question waits.
 - Ask in plain words. If a question needs a paragraph of setup, the setup
   is the answer to something you should have settled yourself.
 - Open the next round with one line recording the answers, then go after

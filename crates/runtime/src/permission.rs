@@ -268,7 +268,7 @@ impl PermissionBroker {
     }
 
     pub fn unattended(&self) -> bool {
-        self.unattended || self.mode() != PermissionMode::Ask
+        self.unattended
     }
 
     pub(crate) fn attended(&self) -> bool {
