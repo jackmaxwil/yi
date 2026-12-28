@@ -22,6 +22,9 @@ impl Generation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u64);
 
+/// The first question to every server, `initialize`; until it is answered no other is sent.
+pub const FIRST: RequestId = RequestId(1);
+
 impl RequestId {
     pub fn next(self) -> Self {
         Self(self.0.saturating_add(1))

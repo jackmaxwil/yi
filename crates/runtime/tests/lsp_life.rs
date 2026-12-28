@@ -903,6 +903,32 @@ fn a_program_that_ended_by_itself_leaves_no_helper() -> Done {
     until("its helper ends with it", || !alive(helper))
 }
 
+/// Dies with a server taken for ready, with nothing it can do, by an answer to a question nobody
+/// asked, or for broken by an `error` of null beside its result.
+#[test]
+fn only_the_answer_to_initialize_starts_a_server() -> Done {
+    let up = json!({"capabilities": {"hoverProvider": true}});
+    let framed = |message: serde_json::Value| {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let stray = framed(json!({"jsonrpc": "2.0", "id": 999, "result": {}}));
+    let beside = framed(json!({"jsonrpc": "2.0", "id": 1, "result": up, "error": null}));
+    for begins in [json!({"raw": stray, "result": up}), json!({"raw": beside})] {
+        let folder = Folder::new("first")?;
+        let service = folder.service(json!({"initialize": [begins],
+            "textDocument/hover": [{"echo": true}]}))?;
+        let answer = service.ask(&folder.query(Operation::Hover));
+        let answer = answer.map_err(|why| why.to_string())?;
+        assert!(
+            answer.value.to_string().contains("character 25"),
+            "{}",
+            answer.value
+        );
+    }
+    Ok(())
+}
+
 /// Dies with what a server said left on screen as if current: it died while nobody was asking.
 #[test]
 fn a_server_that_dies_between_questions_is_told_of() -> Done {

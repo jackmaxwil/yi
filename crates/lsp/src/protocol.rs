@@ -228,7 +228,8 @@ pub fn classify(mut message: Value) -> Incoming {
                 return Incoming::Other;
             };
             let mut code = None;
-            let result = match message.get_mut("error") {
+            let error = message.get_mut("error");
+            let result = match error.filter(|error| !error.is_null()) {
                 Some(error) => {
                     code = error.get("code").and_then(Value::as_i64);
                     Err(error

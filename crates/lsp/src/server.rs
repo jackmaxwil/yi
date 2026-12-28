@@ -469,7 +469,7 @@ pub fn start<C: Send + 'static>(
         capabilities: Value::Null,
         registrations: BTreeMap::new(),
         unsupported: std::collections::BTreeSet::new(),
-        next: RequestId(1),
+        next: crate::model::FIRST,
         docs: BTreeMap::new(),
         idle: false,
         said,

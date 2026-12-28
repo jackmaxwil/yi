@@ -560,7 +560,10 @@ impl Actor {
         code: Option<i64>,
     ) -> Result<(), String> {
         if !self.server.ready() {
-            return self.started(result);
+            return match id == yi_lsp::model::FIRST {
+                true => self.started(result),
+                false => Ok(()),
+            };
         }
         let Some(at) = (self.waiting.iter()).position(|waiting| waiting.sent == Some(id)) else {
             return Ok(());
