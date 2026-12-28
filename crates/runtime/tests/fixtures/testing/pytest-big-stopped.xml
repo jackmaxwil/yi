@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.017" timestamp="2026-12-27T16:48:22.332874-08:00" hostname="host"><testcase classname="tests.test_big.TestBig" name="test_opens" file="tests/test_base.py" line="1" time="0.000"><failure message="assert 0&#10; +  where 0 = &lt;test_big.TestBig object at 0x10a97ffd0&gt;.n">self = &lt;test_big.TestBig object at 0x10a97ffd0&gt;
+
+    def test_opens(self):
+&gt;       assert self.n
+E       assert 0
+E        +  where 0 = &lt;test_big.TestBig object at 0x10a97ffd0&gt;.n
+
+tests/test_base.py:3: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

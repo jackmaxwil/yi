@@ -30,6 +30,8 @@ pub(super) struct Known {
     pub package: Option<String>,
     /// The program it was built into, once a build for the debugger named it.
     pub program: Option<String>,
+    /// The text its file had as its runner last named it.
+    pub text: Option<u64>,
 }
 
 /// The project as its files say it is.
@@ -426,7 +428,7 @@ impl Places {
                         .and_then(|(place, _)| place.package.clone())
                         .or(package),
                     program: program.clone(),
-                    read: false,
+                    ..Known::default()
                 };
                 return match found {
                     Some((place, case)) => {

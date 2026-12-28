@@ -1257,11 +1257,11 @@ fn a_whole_run_drops_what_neither_it_nor_the_text_names() -> TestResult {
     let mut desk = Desk::new(&["py"])?;
     let kin = "py/tests/test_kin.py";
     let text = "from kin import Kin\n\n\nclass TestOwn(Kin):\n    def test_own(self): ...\n";
-    write(&desk.play.root.join(kin), text)?;
     for (said, name) in [
         ("pytest-kin", "TestOwn::test_old"),
         ("pytest-kin-after", "TestOwn::test_new"),
     ] {
+        write(&desk.play.root.join(kin), &format!("{text}# {said}\n"))?;
         desk.play
             .replay("python", &format!("{said}.txt"), &format!("{said}.xml"), 0)?;
         desk.run(file(kin))?;
@@ -1389,6 +1389,8 @@ fn a_run_of_everything_drops_the_failures_it_no_longer_finds() -> TestResult {
     desk.play
         .replay("python", "pytest-shared.txt", "pytest-shared.xml", 1)?;
     desk.run(TestsOf::All)?;
+    desk.app.lost();
+    desk.send();
     for (path, name) in SHARED {
         assert_eq!(desk.test(path, name)?.state, Failed, "{path}");
         write(&desk.play.root.join(path), "# moved\n")?;
@@ -1400,6 +1402,64 @@ fn a_run_of_everything_drops_the_failures_it_no_longer_finds() -> TestResult {
     for (path, _) in SHARED {
         assert_eq!(desk.states(path), []);
     }
+    assert!(desk.app.passed(), "{}", desk.app.headline());
+    Ok(())
+}
+
+/// Dies with a failure dropped that stands: `-x` in the project's settings ends a run in the middle
+/// of a file or of a test's cases, and `-m` leaves tests out. Recorded from runs with both.
+#[test]
+fn a_run_that_leaves_tests_out_drops_none_of_their_failures() -> TestResult {
+    const BIG: &str = "py/tests/test_big.py";
+    const CASE: &str = "test_each[2]";
+    let mut desk = Desk::new(&["py"])?;
+    let tests = desk.play.root.join("py/tests");
+    std::fs::remove_dir_all(&tests)?;
+    let big = "import pytest\nfrom test_base import Shop\n\n\n@pytest.mark.slow\nclass TestBig(Shop):\n    \
+               n = 0\n\n\n@pytest.mark.slow\n@pytest.mark.parametrize(\"n\", [1, 2])\ndef test_each(n):\n    \
+               assert n == 0\n";
+    write(&tests.join("test_big.py"), big)?;
+    write(&tests.join("test_ok.py"), "def test_adds(): pass\n")?;
+    let all = [
+        "TestBig::test_opens",
+        "TestBig::test_sells",
+        "test_each[1]",
+        CASE,
+    ];
+    let mut run = |of: &str, code, kept: &[&str]| -> TestResult {
+        let (said, wrote) = (format!("{of}.txt"), format!("{of}.xml"));
+        desk.play.replay("python", &said, &wrote, code)?;
+        desk.run(TestsOf::All)?;
+        desk.app.lost();
+        desk.send();
+        for name in kept {
+            let test = desk.test(BIG, name)?;
+            assert_eq!((&test.state, test.missed), (&Failed, true), "{of} {name}");
+        }
+        Ok(())
+    };
+    run("pytest-big", 1, &[])?;
+    run("pytest-big-marked", 0, &all)?;
+    run("pytest-big-stopped", 1, &all[1..])?;
+    run("pytest-big-case", 1, &all[3..])?;
+    desk.run(TestsOf::Failed)?;
+    let ran = desk.play.ran();
+    // One of an earlier run is asked for by the name of its test.
+    assert!(
+        ran.trim_end()
+            .ends_with("test_big.py::test_each tests/test_big.py::test_each[1]"),
+        "{ran}"
+    );
+    write(&tests.join("test_big.py"), "# moved\n")?;
+    desk.play.replay(
+        "python",
+        "pytest-big-marked.txt",
+        "pytest-big-marked.xml",
+        0,
+    )?;
+    desk.run(TestsOf::All)?;
+    desk.listed()?;
+    assert_eq!(desk.states(BIG), []);
     assert!(desk.app.passed(), "{}", desk.app.headline());
     Ok(())
 }
@@ -1781,6 +1841,11 @@ fn a_test_stands_as_the_worst_of_the_cases_it_has() -> TestResult {
     assert_eq!(desk.test(calc, "test_each[1]")?.state, Passed);
     assert_eq!(desk.test(calc, "test_each")?.state, Failed);
     desk.play.stand_in(&python, &passes("test_each[3]"))?;
+    let at = desk.play.root.join(calc);
+    write(
+        &at,
+        &[&std::fs::read_to_string(&at)?, "# [1, 3]\n"].concat(),
+    )?;
     desk.run(one(calc, "test_each"))?;
     desk.until(|app| {
         let mut tests = app.files().iter().flat_map(|file| &file.tests);

@@ -214,6 +214,14 @@ impl Book {
             if !gone.has(&pick.path, test) {
                 left.push(pick.clone());
             } else if test != pick.name {
+                // The runner names the test alone, so of two cases it may mean either.
+                let of = |other: &&Pick| {
+                    let name = other.name.split('[').next();
+                    other.path == pick.path && name == Some(test)
+                };
+                if picks.iter().filter(of).count() == 1 {
+                    self.forget(&pick.path, |test| test.name == pick.name);
+                }
                 self.named.add(pick.path.clone(), test.to_owned());
                 let test = Pick {
                     name: test.to_owned(),
@@ -224,16 +232,9 @@ impl Book {
                 }
             } else {
                 unknown = unknown.saturating_add(1);
-                let read = |test: &Test| {
-                    let known = self.known.get(&(pick.path.clone(), test.name.clone()));
-                    known.is_some_and(|known| known.read)
-                };
-                let own = |test: &Test| test.of.as_ref().unwrap_or(&test.name) == &pick.name;
-                if let Some(file) = self.files.get_mut(&pick.path) {
-                    let held = file.tests.len();
-                    file.tests.retain(|test| !own(test) || read(test));
-                    self.dropped |= file.tests.len() < held;
-                }
+                self.forget(&pick.path, |test| {
+                    test.of.as_ref().unwrap_or(&test.name) == &pick.name
+                });
             }
         }
         let text = match unknown {
@@ -247,6 +248,19 @@ impl Book {
             self.problem(TestProblem { text, at: None });
         }
         (!gone.is_empty() && left != picks).then_some(left)
+    }
+
+    /// Takes out tests of a file that no reading of it named.
+    fn forget(&mut self, path: &str, own: impl Fn(&Test) -> bool) {
+        let read = |test: &Test| {
+            let known = self.known.get(&(path.to_owned(), test.name.clone()));
+            known.is_some_and(|known| known.read)
+        };
+        if let Some(file) = self.files.get_mut(path) {
+            let held = file.tests.len();
+            file.tests.retain(|test| !own(test) || read(test));
+            self.dropped |= file.tests.len() < held;
+        }
     }
 
     /// The program `suite`, whose tests are at `paths`, ended before the first of them; false where
@@ -292,6 +306,9 @@ impl Book {
 
     /// Marks each result by whether its file says now, in `texts`, what it said as its run began.
     pub(super) fn age(&mut self, texts: &HashMap<String, u64>) {
+        for ((path, _), known) in &mut self.known {
+            known.text = known.text.or_else(|| texts.get(path).copied());
+        }
         for (path, now) in texts {
             let tests = self.files.get_mut(path).map(|file| &mut file.tests);
             for test in tests.into_iter().flatten() {
@@ -579,6 +596,8 @@ impl Book {
             });
         let held = file.tests.iter().find(|test| test.name == at.test.name);
         let known = self.known.entry(key.clone()).or_default();
+        let texts = self.texts.get(&run);
+        known.text = texts.and_then(|texts| texts.get(&key.0)).copied();
         if at.known.full.is_some() {
             (known.full, known.package) = (at.known.full, at.known.package);
             known.program = at.known.program;
@@ -709,20 +728,28 @@ impl Book {
             let done = done.flat_map(|test| test.of.iter().chain([&test.name]));
             let done: HashSet<String> = done.cloned().collect();
             let held = file.tests.len();
-            // A case with no result, of a test that has one, is of a parameter that is there no more.
+            // No result alone says nothing: `-x` stops a run in the middle of a file, and `-m` leaves
+            // tests out. One is gone where its file reads otherwise since its runner last named it.
+            let edited = |test: &Test| {
+                let known = self.known.get(&(file.path.clone(), test.name.clone()));
+                let now = self.texts.get(&id).and_then(|texts| texts.get(&file.path));
+                let then = known.and_then(|known| known.text.as_ref());
+                then.zip(now).is_some_and(|(then, now)| then != now)
+            };
+            // A case of a test that has a result is of a parameter that is there no more.
             let gone = |test: &Test| {
                 let all = |of: &String| whole || self.named.has(&file.path, of);
                 let of = (test.of.as_ref()).is_some_and(|of| done.contains(of) && all(of));
                 let named = self.skipped.has(&file.path, &test.name);
-                of && !named && test.run == id && test.state.waits()
+                of && !named && test.run == id && test.state.waits() && edited(test)
             };
             let answered = whole && closed && !broken.contains(&file.path);
-            let answered = answered && (file.loose || !done.is_empty() || self.whole.is_none());
             // Neither the reading nor a run of all there is names it.
             let unknown = |test: &Test| {
                 let known = self.known.get(&(file.path.clone(), test.name.clone()));
                 let read = known.is_some_and(|known| known.read);
-                answered && !read && test.run == id && test.state.waits()
+                let out = answered && !read && test.run == id && test.state.waits();
+                out && (file.loose || edited(test))
             };
             file.tests
                 .retain(|test| died || !(gone(test) || unknown(test)));
