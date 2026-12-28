@@ -1,4 +1,6 @@
 ---
+version: 0.1642.0
+decisions: D964
 issue: Closes #3300
 decision: every child role has one request cap, 60 by default and 200 at most, a reader compacts like a worker, a child with a deadline starts turns until its last word is due, and `rlm.ask` keeps a child that is still working when its wait runs out (revises the caps of 3 and 10 for a reader, 12 and 40 for a worker, 20 and 40 for a supervisor) | 45 of 56 recorded readers were cut off at 3 turns; of 141 uncapped read-only runs over this repository 1% had opened every file their answer names in 3 turns, 60% in 40, 83% in 60 and 91% in 80 | `DEFAULT_TURNS` and `MAX_TURNS` in `subagent/reader.rs`
 raise: comments +2, tests +109
