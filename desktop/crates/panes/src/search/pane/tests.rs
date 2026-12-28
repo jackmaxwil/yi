@@ -162,7 +162,10 @@ fn typed_words_are_found_left_out_replaced_and_put_back() -> Check {
     let press = "search-0.replace.press";
     tap(&mut desk.rt, press, |rt| _ = rt.frame(0.016))?;
     desk.rt.frame(0.016);
-    assert!(desk.rect("search-0.add").is_none(), "they are being changed");
+    assert!(
+        desk.rect("search-0.add").is_none(),
+        "they are being changed"
+    );
     desk.pass(100)?;
     let change = desk.heard.iter().find(|ask| ask.contains("_yi/edits"));
     let (_, keep) = change
