@@ -173,6 +173,23 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     Ok(())
 }
 
+/// Dies with a run whose program no person can see, or its words on more than the one line there is
+/// for them on a phone.
+#[test]
+fn the_command_of_a_run_is_one_line_under_how_it_stands() -> Check {
+    for width in [700.0, 390.0] {
+        let desk = Desk::sized(PaneKind::Tests, (width, 620.0), failed)?;
+        assert!(desk.says("tools/.venv/bin/python -m pytest"));
+        let line = desk.rect("tests-0.command").ok_or("no command")?;
+        let head = desk.rect("tests-0.headline").ok_or("no headline")?;
+        assert!(line[1] >= head[1] + head[3], "{line:?} {head:?}");
+        assert!(line[3] < 24.0 && line[0] + line[2] <= width, "{line:?}");
+    }
+    let desk = Desk::open(|hub| opened(hub, folder()))?;
+    assert!(desk.rect("tests-0.command").is_none(), "nothing ran");
+    Ok(())
+}
+
 /// Dies with a result of an earlier text that reads, or sounds, as one of the text on the disk.
 #[test]
 fn a_result_from_before_an_edit_reads_as_one() -> Check {

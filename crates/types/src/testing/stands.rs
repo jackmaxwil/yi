@@ -39,6 +39,13 @@ impl Bench {
         done && self.counts.passed > 0 && !self.failed
     }
 
+    /// The command of the run that goes on, or of the last one, as it was started.
+    #[must_use]
+    pub fn command(&self) -> Option<&str> {
+        let command = self.run.as_ref().map(|run| run.command.as_str());
+        command.filter(|command| !command.is_empty())
+    }
+
     /// How the last run stands, or what there is to run, in the words every app shows.
     #[must_use]
     pub fn headline(&self) -> String {

@@ -1209,6 +1209,7 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
          snap edited\n\
          key r\n\
          wait-frame 30000 s  TestAddWrong\n\
+         wait-frame 30000 go test -json -run\n\
          quit\n";
     let frames = dir.join("frames").display().to_string();
     let extra = ["--frames", &frames, "--size", "150x46"];

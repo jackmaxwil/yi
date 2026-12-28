@@ -310,6 +310,11 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         .center_y()
         .child(head.truncate().min_w(0.0))
         .children(what);
+    let command = bench.command().map(|command| {
+        let line = text(command.to_owned()).font(META);
+        let line = line.color(colour(tokens.faint)).truncate();
+        line.key(format!("{key}.command")).w_full().min_w(0.0)
+    });
     let said = |words: String, ink| {
         let words = text(words).font(LABEL).color(colour(ink));
         words.wrap().w_full()
@@ -334,6 +339,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         .gap(3.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
         .child(line)
+        .children(command)
         .children(bench.said().map(|why| said(why.to_owned(), tokens.warn)))
         .children(bench.unsaved().map(|words| said(words, tokens.warn)))
         .children(missing)

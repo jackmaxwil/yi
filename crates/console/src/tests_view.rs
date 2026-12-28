@@ -254,6 +254,10 @@ impl Page<'_> {
             line.push_span(Span::styled(format!("  {}", run.what), theme.muted_style()));
         }
         self.out.push(fit(line, self.width()));
+        if let Some(command) = bench.command() {
+            let line = Line::styled(command.to_owned(), theme.muted_style());
+            self.out.push(fit(line, self.width()));
+        }
         if let Some(said) = bench.said() {
             self.put(said, warning);
         }
