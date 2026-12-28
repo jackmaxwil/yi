@@ -686,10 +686,12 @@ impl Actor {
 /// What a server that still runs has started: rust-analyzer gives each check a group of its own,
 /// which the end of the server's group leaves running.
 fn checks(server: &mut std::process::Child) -> Vec<yi_tools::Program> {
-    // One that is over has given its number back.
-    let below = match server.try_wait() {
-        Ok(None) => yi_tools::descendants(server.id()).unwrap_or_default(),
-        _ => Vec::new(),
+    // One that is over is reaped with its helpers here, and has given its number back.
+    let over = reap(server, Duration::ZERO).is_some() || !matches!(server.try_wait(), Ok(None));
+    let below = if over {
+        Vec::new()
+    } else {
+        yi_tools::descendants(server.id()).unwrap_or_default()
     };
     (below.into_iter())
         .filter_map(yi_tools::Program::of)

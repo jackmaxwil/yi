@@ -890,6 +890,19 @@ fn a_server_ends_with_what_it_started_in_another_group() -> Done {
     until("its check ends with it", || !alive(helper))
 }
 
+/// Dies with the helper of a program that ended by itself left running for good, when words of no
+/// protocol are what tells that it is over.
+#[test]
+fn a_program_that_ended_by_itself_leaves_no_helper() -> Done {
+    let folder = Folder::new("usage")?;
+    let service = folder.service(json!({"helper": "words", "initialize": [{"exit": 2}]}))?;
+    let why = service.ask(&folder.query(Operation::Hover)).err();
+    assert_eq!(why.map(|why| why.state()), Some("failed"));
+    let helper = std::fs::read_to_string(folder.root.join(".fake.helper"))?;
+    let helper = helper.parse()?;
+    until("its helper ends with it", || !alive(helper))
+}
+
 /// Dies with what a server said left on screen as if current: it died while nobody was asking.
 #[test]
 fn a_server_that_dies_between_questions_is_told_of() -> Done {

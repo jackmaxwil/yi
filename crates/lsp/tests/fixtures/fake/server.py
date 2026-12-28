@@ -112,7 +112,9 @@ def main():
     if script.get("say"):
         print(script["say"], file=sys.stderr, flush=True)
     if script.get("helper"):
-        helper = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        words = script["helper"] == "words"
+        run = ["sh", "-c", "sleep 0.5; echo usage: server; echo; exec sleep 600"] if words else ["sleep", "600"]
+        helper = subprocess.Popen(run, stdin=subprocess.DEVNULL, stdout=None if words else subprocess.DEVNULL,
                                   start_new_session=script["helper"] == "apart")
         leave(".fake.helper", str(helper.pid))
     taken, held = {}, []

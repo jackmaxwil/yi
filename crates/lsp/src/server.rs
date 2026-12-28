@@ -742,8 +742,9 @@ pub fn reap(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
 
 /// Kills the child's whole group, then reaps it.
 pub fn kill(child: &mut Child) {
-    // A child already reaped is gone, and its number may be another's.
-    if matches!(child.try_wait(), Ok(Some(_))) {
+    // One that is over by itself leaves its helpers; one already reaped is gone, and its number
+    // may be another's.
+    if reap(child, Duration::ZERO).is_some() || matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     if let Some(group) = group_of(child) {
