@@ -747,7 +747,7 @@ async def ask(
         answer = await handle.result(schema=schema, timeout=timeout)
     except TimeoutError as late:
         kept_working = True
-        again = ", schema=<the same schema>" if schema is not None else ""
+        again = f", schema={schema!r}" if schema is not None else ""
         raise TimeoutError(
             f"{late}; it is still working: await rlm.result({handle.name!r}{again}, timeout=540) reads its answer, "
             f"await rlm.delete_subagent({handle.name!r}) drops it"
