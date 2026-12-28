@@ -20,6 +20,18 @@ pub type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub type Seen = Arc<Mutex<Vec<String>>>;
 
+#[allow(
+    dead_code,
+    reason = "only the claude login tests load the claude oauth fixture"
+)]
+pub fn claude_fixture() -> Res<Value> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/claude_oauth_2.1.336.json"
+    );
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
 /// Answers each request with the next scripted reply and closes; past the script the port
 /// refuses. A request is recorded as raw bytes before the response is sent.
 pub fn serve(script: Vec<(u16, Value)>) -> Res<(u16, Seen)> {
