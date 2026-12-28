@@ -348,7 +348,9 @@ impl Finder {
             return;
         };
         if first {
-            (self.next, self.ms, self.refused, self.old) = (None, 0, None, false);
+            (self.next, self.ms, self.refused) = (None, 0, None);
+            // With another search owed, this one was sent before the change was made.
+            self.old &= self.due;
             Arc::make_mut(&mut self.files).clear();
             self.cut.clear();
         }
@@ -510,7 +512,7 @@ impl Finder {
     /// have not been found again.
     #[must_use]
     pub fn old(&self) -> bool {
-        self.old || self.changing.is_some()
+        (self.old || self.changing.is_some()) && !self.files.is_empty()
     }
 
     /// The lines ticked, in the order shown; none while they are [`Finder::old`].

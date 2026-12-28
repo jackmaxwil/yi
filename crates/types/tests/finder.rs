@@ -212,6 +212,20 @@ fn lines_from_before_a_change_are_not_picked_until_they_are_found_again() -> Tes
         assert_eq!(finder.picked().count(), 2);
         finder.undo("s").ok_or("an undo")?;
     }
+    let read = |hash| Ok(page(vec![file("é.rs", hash, &[3])], None));
+    finder.want(typed("é", None));
+    let (early, _) = finder.ask("s").ok_or("a search beside the undo")?;
+    finder.changed(told(EditState::Made));
+    finder.answered(early, read("2"));
+    assert_eq!(finder.picked().count(), 0, "read before the put back");
+    let (ask, _) = finder.ask("s").ok_or("the search it owes")?;
+    assert_eq!(finder.picked().count(), 0);
+    finder.answered(ask, read("3"));
+    assert_eq!(finder.picked().count(), 1);
+    finder.undo("s").ok_or("an undo")?;
+    finder.want(typed("", None));
+    finder.changed(told(EditState::Made));
+    assert!(!finder.old(), "no line is there to be found again");
     Ok(())
 }
 
