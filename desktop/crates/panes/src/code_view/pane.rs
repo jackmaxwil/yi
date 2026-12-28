@@ -31,6 +31,7 @@ use yd_ui::kit::signs::Sign;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
 use yd_ui::theme::look::{META, colour};
+use yd_ui::theme::scale::code_line;
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
 use super::{bars, begin, edit, head, help, past, place, refs, settle};
@@ -553,6 +554,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         });
     // After the body: it is what looks the matches up.
     let found = bars::find_bar(pane, &key);
+    let body = match found {
+        Some(_) => body.min_h(2.0 * code_line(tokens).line_px()),
+        None => body,
+    };
     col()
         .key(key.clone())
         .w_full()

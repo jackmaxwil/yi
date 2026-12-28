@@ -1158,3 +1158,52 @@ fn find_has_every_press_on_the_screen_at_the_largest_text() -> Check {
     }
     Ok(())
 }
+
+/// Dies with Replace under the keyboard where the text is large, or with a find bar that leaves no
+/// line of the file to see: 375 by 667 points with 300 of them under the keyboard.
+#[test]
+fn find_leaves_the_file_in_sight_over_the_keyboard_and_reaches_every_press() -> Check {
+    for (size, tall) in [(1.0, 300.0), (1.5, 201.0), (2.0, 151.0)] {
+        let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
+        let tokens = phone(theme, size);
+        let row = code_line(&tokens).line_px();
+        let wide = 375.0 / zoom(&tokens);
+        let mut desk = Desk::sized((wide, 2.0 * wide), |hub, _| hub.model.tokens = tokens)?;
+        desk.tap("code-0.finds")?;
+        desk.rt.set_viewport((wide, tall), 1.0);
+        desk.pass(300)?;
+        let seen = |desk: &Desk, key: &str| -> Result<([f32; 4], [f32; 4]), Box<dyn Error>> {
+            let all = desk.rt.elements();
+            let mut live = all.iter().filter(|e| !e.exiting);
+            let one = live.find(|e| e.key.as_deref() == Some(key));
+            one.map(|one| (one.rect, one.visible))
+                .ok_or_else(|| format!("no {key}").into())
+        };
+        let whole = |desk: &Desk, key: &str| -> Result<bool, Box<dyn Error>> {
+            let (rect, visible) = seen(desk, key)?;
+            Ok(visible[3] >= rect[3] - 0.5 && rect[1] + rect[3] <= tall + 0.5)
+        };
+        desk.rt
+            .update(|_, tx| tx.scroll_into_view("code-0.find.swap"));
+        desk.pass(300)?;
+        desk.tap("code-0.find.swap")?;
+        desk.pass(300)?;
+        assert!(whole(&desk, "code-0.find.with")?, "{size}: shown by itself");
+        for part in [
+            "query", "back", "next", "close", "here", "Aa", "swap", "with", "one", "all",
+        ] {
+            let key = format!("code-0.find.{part}");
+            let to = key.clone();
+            desk.rt.update(move |_, tx| tx.scroll_into_view(to));
+            desk.pass(300)?;
+            assert!(
+                whole(&desk, &key)?,
+                "{size}: {key} {:?}",
+                seen(&desk, &key)?
+            );
+        }
+        let (_, text) = seen(&desk, "code-0.code")?;
+        assert!(text[3] >= 2.0 * row, "{size}: {} of text", text[3]);
+    }
+    Ok(())
+}

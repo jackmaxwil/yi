@@ -1,7 +1,7 @@
 //! What stands over a file that is typed into: how safe its words are, the file having changed
 //! under them, both texts side by side, the find bar and a phone's row of keys.
 
-use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, spacer, text};
+use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::ids::CommandId;
@@ -17,7 +17,7 @@ use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
-use yd_ui::theme::scale::{PRESS, RADIUS_CHIP, touch};
+use yd_ui::theme::scale::{HIT, PRESS, RADIUS_CHIP, touch};
 use yd_ui::win::{Field, Win};
 
 use super::edit::{Editor, act, covering, draft_of, editing, insert, typing, undo, with};
@@ -326,10 +326,11 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         find.swap,
         label("Replace", find.swap),
     )
-    .on_press(move |win: &mut Win| {
+    .on_press(move |win: &mut Win, tx: &mut Tx| {
         with(win, id, |editor| {
             editor.find.as_mut().map(|find| find.swap = !find.swap)
         });
+        tx.scroll_into_view(format!("{}.find.with", key_of(id)));
     });
     let here = press(
         tokens,
@@ -402,17 +403,19 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
             .child(does("one", "Replace", false))
             .child(does("all", "Replace all", true))
     });
+    let lines = col().w_full().px(tokens.gutter).py(3.0).gap(3.0);
+    // Over a keyboard with large text the lines scroll, so that some of the file stays in sight.
     Some(
         col()
             .key(format!("{key}.find"))
             .w_full()
-            .px(tokens.gutter)
-            .py(3.0)
-            .gap(3.0)
+            .shrink()
+            .min_h(HIT.of(tokens).max(24.0))
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
             .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
-            .child(first)
-            .child(how)
-            .children(second),
+            .child(lines.child(first).child(how).children(second)),
     )
 }
 
