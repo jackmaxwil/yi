@@ -1513,6 +1513,12 @@ fn a_failed_doc_test_runs_again_beside_nextest() -> TestResult {
     desk.run(TestsOf::All)?;
     let test = desk.test("beta doc tests", DOC)?;
     assert_eq!((&test.state, test.missed), (&Failed, true));
+    // With its library gone it is no test any more.
+    let none = "echo 'error: no library targets found in package `beta`'; : '";
+    write(&cargo, &script.replace("false '", none))?;
+    desk.run(TestsOf::All)?;
+    desk.listed()?;
+    assert_eq!(desk.states("beta doc tests"), []);
     Ok(())
 }
 

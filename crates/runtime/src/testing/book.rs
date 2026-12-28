@@ -102,7 +102,7 @@ pub(super) struct Book {
     /// Tests the runner out now does not know, and rows of a program of it that did not begin.
     pub gone: Moved,
     unbegun: BTreeSet<String>,
-    /// A compiler gave a place where the tests do not build.
+    /// The scan's units whose tests do not build.
     pub unbuilt: BTreeSet<usize>,
     /// Files the runner out now named tests in, and the reading does not know.
     pub strange: BTreeSet<String>,

@@ -747,6 +747,8 @@ impl Bench {
             _ => return None,
         };
         if none {
+            // Those of a library that was there before are gone with it.
+            locked(&self.book).over(places, "no library", Some(true), true, before);
             return Some(Vec::new());
         }
         // A build that failed: nextest has a code of its own for tests that did.
