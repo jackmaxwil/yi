@@ -6,9 +6,10 @@ use yi_lsp::model::Spot;
 use yi_lsp::protocol;
 use yi_tools::{CancelFlag, Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
 
-use crate::lsp_service::{LspService, Operation, Query};
+use crate::lsp_service::{LspService, Operation, Query, Refusal};
 
 const PAGE_BYTES: usize = 16 * 1024;
+const ERROR_BYTES: usize = 2 * 1024;
 
 struct Page {
     id: u64,
@@ -106,7 +107,10 @@ impl LspTool {
             ..Query::new(operation, &spot, &root)
         };
         let answered = self.service.for_model(&query);
-        let (value, provenance) = answered.map_err(|why| why.to_string())?;
+        let (value, provenance) = answered.map_err(|why| match why {
+            Refusal::Failed(said) | Refusal::Unanswered(said) => fenced(&said, operation),
+            why => why.to_string(),
+        })?;
         self.present(operation, root, deny_read, provenance, value)
     }
 
@@ -182,6 +186,21 @@ impl Tool for LspTool {
             Err(why) => error_output(why),
         }
     }
+}
+
+/// What went wrong, which may be in a server's own words: data as its answers are.
+fn fenced(said: &str, operation: Operation) -> String {
+    let name = operation.as_str();
+    let kept = said.floor_char_boundary(ERROR_BYTES);
+    let mut body = said.get(..kept).unwrap_or_default().to_owned();
+    if kept < said.len() {
+        body.push_str(&format!(
+            "\n[… kept {kept} of {} bytes; LSP_ERROR_BYTES is {ERROR_BYTES}; `yi lsp {name}` with the same place prints it whole]",
+            said.len()
+        ));
+    }
+    let source = format!("language server operation={name} error");
+    crate::fetch::fence_untrusted(&source, &body, None)
 }
 
 fn render(page: &Page, offset: usize) -> Result<ToolOutput, String> {
@@ -381,6 +400,19 @@ mod tests {
             Some(16_384)
         );
         Ok(())
+    }
+
+    /// Dies with a server's error read as Yi's own words, or one cut without a word of it.
+    #[test]
+    fn an_error_is_fenced_and_a_cut_one_says_what_is_left_out() {
+        for (extra, cut) in [(0, false), (1, true)] {
+            let said = format!("{}é", "x".repeat(ERROR_BYTES - 2 + extra));
+            let told = fenced(&said, Operation::Hover);
+            assert!(told.starts_with("<<<yi-external "), "{told}");
+            let notice = "[… kept 2047 of 2049 bytes; LSP_ERROR_BYTES is 2048; `yi lsp hover`";
+            assert_eq!(told.contains(notice), cut, "{told}");
+            assert_eq!(told.contains('é'), !cut);
+        }
     }
 
     #[test]

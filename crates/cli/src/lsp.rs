@@ -66,16 +66,14 @@ pub(crate) fn run(args: &crate::Args) -> i32 {
     match service.for_model(&query) {
         Ok((result, provenance)) => {
             if args.json {
-                println!(
-                    "{}",
-                    json!({"operation": operation.as_str(), "provenance": provenance, "status": service.servers(), "result": result})
-                );
+                let said = json!({"operation": operation.as_str(), "provenance": provenance, "status": service.servers(), "result": result});
+                println!("{}", plain(&said.to_string()));
             } else {
                 println!("[lsp {provenance}]");
                 match result {
-                    Value::String(text) => println!("{text}"),
+                    Value::String(text) => println!("{}", plain(&text)),
                     result => match serde_json::to_string_pretty(&result) {
-                        Ok(text) => println!("{text}"),
+                        Ok(text) => println!("{}", plain(&text)),
                         Err(error) => {
                             eprintln!("error: {error}");
                             return 1;
@@ -86,7 +84,7 @@ pub(crate) fn run(args: &crate::Args) -> i32 {
             0
         }
         Err(error) => {
-            eprintln!("error: {error}");
+            eprintln!("error: {}", plain(&error.to_string()));
             1
         }
     }
@@ -151,6 +149,12 @@ fn resolved(language: &LanguageRef) -> (Option<PathBuf>, &'static str) {
         Some(own) => (Some(own), "a project's own"),
         None => (None, "missing"),
     }
+}
+
+/// What a server wrote without the characters that drive a terminal.
+fn plain(text: &str) -> String {
+    let shows = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    text.chars().filter(shows).collect()
 }
 
 fn spot(address: &str, operation: Operation) -> Result<Spot, String> {

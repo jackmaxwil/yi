@@ -12,6 +12,7 @@ use crate::acp_protocol::git_in;
 use crate::daemon::{spawn_daemon, spawn_daemon_from};
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
+use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -85,6 +86,40 @@ pub(crate) fn folder(
     std::fs::create_dir_all(dir.join("home/.yi"))?;
     std::fs::write(dir.join("home/.yi/config.json"), config.to_string())?;
     Ok(root)
+}
+
+/// Dies with a server's answer or error that moves the cursor or sets the title of the terminal
+/// it is printed in.
+#[test]
+fn yi_lsp_prints_no_control_character_of_a_server() -> TestResult {
+    let evil = "\u{1b}]0;owned\u{7}日本\u{9b}2J\r\nnext\tone";
+    for (step, args) in [
+        (json!({"result": evil}), &["src/lib.rs:1:4"][..]),
+        (json!({"result": evil}), &["src/lib.rs:1:4", "--json"]),
+        (
+            json!({"error": {"code": -1, "message": evil}}),
+            &["src/lib.rs:1:4"],
+        ),
+    ] {
+        let dir = Scratch::new("yi-lsp-words")?;
+        let script = json!({
+            "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
+            "textDocument/hover": [step],
+        });
+        let root = folder(&dir, script, "convenient")?;
+        let config = dir.join("home/.yi/config.json");
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&config)?)?;
+        settings["lsp"]["provider"] = json!("lsp");
+        std::fs::write(&config, settings.to_string())?;
+        let mut asks = yi_command(&dir.join("home"));
+        asks.args(["lsp", "hover"]).args(args).current_dir(&root);
+        let said = asks.output()?;
+        let said = String::from_utf8([said.stdout, said.stderr].concat())?;
+        assert!(said.contains("日本2J"), "{said:?}");
+        let drives = |c: char| c.is_control() && c != '\n' && c != '\t';
+        assert!(!said.contains(drives), "{said:?}");
+    }
+    Ok(())
 }
 
 /// Dies with an answer about the text on disk while an app shows a draft, a column counted in the
