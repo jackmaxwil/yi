@@ -535,12 +535,15 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
 
     std::fs::write(root.join("src/theirs.rs"), "fn theirs() {}\n")?;
     commit(&root)?;
-    let bring = mac.with(json!({"do": "start"}))?;
-    mac.client.request("bring", "_yi/bring", bring)?;
-    let bring = mac.with(json!({"do": "finish"}))?;
-    let bring = mac.client.request("finish", "_yi/bring", bring)?;
-    assert!(lane.join("src/theirs.rs").exists(), "{bring}");
-    told_of(&lane, "src/theirs.rs", 1)?;
+    // A forge runner's git is too old to bring main in.
+    if crate::settle_wire::too_old(&root)?.is_none() {
+        let bring = mac.with(json!({"do": "start"}))?;
+        mac.client.request("bring", "_yi/bring", bring)?;
+        let bring = mac.with(json!({"do": "finish"}))?;
+        let bring = mac.client.request("finish", "_yi/bring", bring)?;
+        assert!(lane.join("src/theirs.rs").exists(), "{bring}");
+        told_of(&lane, "src/theirs.rs", 1)?;
+    }
 
     // A session that works in the project folder itself, which has a server of its own.
     let mut client = DaemonClient::connect(&socket)?;

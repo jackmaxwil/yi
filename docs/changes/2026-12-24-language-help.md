@@ -12,7 +12,7 @@ raise: crate runtime +1927
 raise: crate tools +21
 raise: crate types +1890
 raise: comments +380
-raise: tests +4667
+raise: tests +4670
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -72,7 +72,9 @@ A file that is typed into now has language help in all three apps, from one plac
 the language server a file needs, once for the folder, and answers the terminal, the Mac and the
 phone alike; the Mac app no longer starts servers of its own. Words that are typed and not saved
 are what the answers are about, so a completion or a problem is never put in the wrong place: an
-answer about older words is moved with them or dropped. Completions open as letters come. Enter and
+answer about older words is moved with them or dropped. That holds for every file with unsaved
+words, not only the one asked about: an answer that points into words the server did not read is
+refused. A file is said to have no problems only once its server has read that very text. Completions open as letters come. Enter and
 Tab stay the text's own until one is chosen, the line being typed is never covered, and Esc closes
 the list and nothing else. A completion replaces the word it was asked for, wherever that word is
 by then, and with two carets none is offered. A key pressed right after a completion is taken
@@ -86,18 +88,21 @@ press. Its marks for problems, breakpoints and tests share one column beside the
 is there only in a file that has a breakpoint or a test. ⌘-click in the Mac's editor now follows a name, so a second caret is added with ⌥-click,
 which the Edit menu says beside its own command for it. A rename stays with its word while another
 app types, and the host refuses it if another word is at that place by then, however slow the link.
-What was refused stays in sight until the person does the next thing. An answer for a file whose
+What was refused stays in sight until the person does the next thing. What is asked for without a
+connection is refused in words and never sent later. An answer for a file whose
 pane was left goes into the words the file has now. Saving a file tells its server, so what a server
 checks on a save runs. A host too old for language help says so and what to do.
 
 A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
 One that reaches other files is shown first, every line with a tick, and is made through the edit
 set of the search and replace change: every file, or none if one of them changed meanwhile or has a
-clash still to settle. In the terminal Enter makes it only once the list was on screen. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
+clash still to settle. In the terminal `y` makes it, only once
+the list was on screen; a held Enter makes it in no app. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
 "Saved". While a file's clashes or its timeline stand where its text was, these commands say so
 instead of changing words nobody sees. A server hears of every file Yi writes itself: a replace and
 its undo, main brought into a chat's copy, that copy merged into the project, a piece put back, and
-what the hooks of a commit wrote. No server is given the words of a key store or of a place a session
+what the hooks of a commit wrote. It hears within about a second of what the agent's tools and shell
+commands wrote, and the marks in every app follow. No server is given the words of a key store or of a place a session
 may not read, wherever either is linked to, and no list shows a line of one; a fix never reaches git's
 own files, by whichever name.
 
@@ -121,7 +126,7 @@ project, and one linked there later ends the server that could read it. No renam
 into git's own files. Some help needs that code: the file then
 shows one short question, the same in every app, answered once in any of them and remembered by the
 host. A server of a trusted folder runs that code without
-Yi's own provider keys, and what a server started in the background ends with it. Where a machine has no sandbox the settings alone hold, and the question and the list of
+Yi's own provider keys or those the person's providers name, and what a server started in the background ends with it. Where a machine has no sandbox the settings alone hold, and the question and the list of
 servers say so. A server that reports its progress may take five minutes to start; a silent one is
 given up after thirty seconds. A project with no commit says that it needs a first one before its
 chats get their own copy. A language with no server on the

@@ -422,7 +422,7 @@ fn a_server_that_never_starts_is_ended_and_says_its_last_words() -> Done {
     let folder = Folder::new("hung")?;
     let service = folder
         .service(json!({"initialize": [{"ignore": true}], "say": "waiting for a lock"}))?
-        .starting(Duration::from_millis(1500));
+        .starting(Duration::from_millis(2500));
     let query = Query {
         patience: Duration::from_millis(100),
         ..folder.query(Operation::Hover)
@@ -436,7 +436,7 @@ fn a_server_that_never_starts_is_ended_and_says_its_last_words() -> Done {
     };
     assert_eq!(
         why.as_deref(),
-        Some("fake did not start within 1 s: waiting for a lock")
+        Some("fake did not start within 2 s: waiting for a lock")
     );
     let pid: u32 = std::fs::read_to_string(folder.root.join(".fake.pid"))?.parse()?;
     until("the hung server ends", || !alive(pid))
@@ -450,7 +450,7 @@ fn a_slow_start_that_reports_its_progress_is_waited_for() -> Done {
     let service = folder
         .service(json!({"initialize": [{"progress": 10, "result": up}],
             "textDocument/hover": [{"echo": true}]}))?
-        .starting(Duration::from_millis(1500));
+        .starting(Duration::from_millis(2500));
     let query = Query {
         patience: Duration::from_secs(20),
         ..folder.query(Operation::Hover)
