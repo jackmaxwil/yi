@@ -9,10 +9,11 @@ raise: crate lsp +213
 raise: crate cli +14
 raise: crate console +2178
 raise: crate runtime +2164
-raise: crate tools +21
+raise: crate tools +33
 raise: crate types +1960
-raise: comments +428
-raise: tests +5613
+raise: crate permission +7
+raise: comments +431
+raise: tests +5664
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -139,7 +140,9 @@ own compiler are off. A program from the project's own folders, from the reposit
 from the one a chat's copy was cut from is not run either, nor one that a chain of links leads to
 through them. That is the rule for every program Yi starts by its name, so it holds as well for the
 project Yi was started in and for the copies Yi makes for chats, whose programs are run for no other
-folder, a trusted one included. One that a setting names by its whole path is judged by what it leads to. A place that may not be read stays closed to the server where it is a link into the
+folder, a trusted one included. The servers Yi
+installed (`~/.yi/lsp`) and the folders a person trusted (`~/.yi/trust.json`) can be read by an agent
+and not written, also in a chat on the home folder. One that a setting names by its whole path is judged by what it leads to. A place that may not be read stays closed to the server where it is a link into the
 project, and one linked there later ends the server that could read it. No rename or fix is written
 into git's own files. Some help needs that code: the file then
 shows one short question, the same in every app, answered once in any of them and remembered by the

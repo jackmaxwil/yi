@@ -51,6 +51,33 @@ fn a_store_inside_a_root_is_left_out_by_granting_what_sits_beside_it() -> TestRe
     Ok(())
 }
 
+/// Dies with a contained command in a chat on the home folder that writes the servers Yi runs, what
+/// a person trusted or another chat's record, on either system; or with its own record closed.
+#[test]
+fn what_the_host_keeps_under_home_is_read_and_not_written() -> TestResult {
+    let home = Scratch::new("yi-contain-kept")?.canonicalize()?;
+    let (yi, own) = (home.join(".yi"), home.join(".yi/sessions/own"));
+    for dir in ["lsp/server", "sessions/own", "sessions/other", "skills"] {
+        std::fs::create_dir_all(yi.join(dir))?;
+    }
+    std::fs::write(yi.join("trust.json"), "{}")?;
+    let sandbox = Sandbox::for_workspace(&home, &home, Some(&own));
+    let (reads, writes) = (sandbox.read_grants(None), sandbox.write_grants(None));
+    for (at, open) in [
+        ("lsp/server/cli.mjs", false),
+        ("trust.json", false),
+        ("sessions/other/x", false),
+        ("sessions/own/x", true),
+        ("skills/x", true),
+    ] {
+        let at = yi.join(at);
+        assert!(covers(&reads, &at), "{at:?} is read: {reads:?}");
+        assert_eq!(covers(&writes, &at), open, "{at:?}: {writes:?}");
+        assert_eq!(!sandbox.denies_write(&at), open, "{at:?}");
+    }
+    Ok(())
+}
+
 /// Whether a write grant reaches `path`: Landlock grants a whole hierarchy under each rule.
 fn covers(grants: &[PathBuf], path: &Path) -> bool {
     grants.iter().any(|grant| path.starts_with(grant))

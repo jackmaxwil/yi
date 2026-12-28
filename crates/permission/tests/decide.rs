@@ -897,6 +897,30 @@ fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
     }
 }
 
+/// Dies with an agent in a chat on the home folder that puts its own program where Yi keeps the
+/// language servers it runs, or answers for a folder in the person's place.
+#[test]
+fn no_file_tool_writes_the_servers_yi_runs_or_what_a_person_trusted() {
+    let (context, session) = (context(), SessionRules::new());
+    for at in ["lsp/typescript-language-server/cli.mjs", "trust.json"] {
+        let targets = [PathBuf::from("/home/user/.yi").join(at)];
+        let write = ToolCall {
+            tool_name: "write",
+            reads_only: false,
+            in_workspace: true,
+            ..read_call(&targets)
+        };
+        for mode in [PermissionMode::Auto, PermissionMode::NoClip] {
+            let decision = decide(&write, mode, &[], &session, &[], &context);
+            assert!(matches!(decision, Decision::Deny { .. }), "{mode:?} {at}");
+        }
+        // A server's box has to read its own program.
+        let read = read_call(&targets);
+        let decision = decide(&read, PermissionMode::Auto, &[], &session, &[], &context);
+        assert!(matches!(decision, Decision::Allow { .. }), "{at}");
+    }
+}
+
 /// Dies with a value Yi keeps read by a common spelling of the keychain's tool, or with another
 /// program's own item refused.
 #[test]

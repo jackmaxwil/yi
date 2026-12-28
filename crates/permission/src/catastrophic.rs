@@ -41,6 +41,13 @@ pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 21] = [
     ".password-store",
 ];
 
+/// What a contained program may read and only the host writes: the servers it runs, who it trusts.
+const HOST_KEPT_SUBPATHS: [&str; 2] = [".yi/lsp", ".yi/trust.json"];
+
+pub fn host_kept(home: &Path) -> impl Iterator<Item = PathBuf> {
+    HOST_KEPT_SUBPATHS.iter().map(|sub| home.join(sub))
+}
+
 /// Home directories whose wholesale destruction is unacceptable but whose
 /// individual files are legitimately edited; matched exactly.
 const PROTECTED_HOME_SUBPATHS: [&str; 7] = [
@@ -393,8 +400,8 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
     if path == home {
         return true;
     }
-    if PROTECTED_CREDENTIAL_SUBPATHS
-        .iter()
+    if (PROTECTED_CREDENTIAL_SUBPATHS.iter())
+        .chain(&HOST_KEPT_SUBPATHS)
         .any(|sub| path.starts_with(folded(&home.join(sub))))
     {
         return true;

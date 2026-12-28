@@ -193,6 +193,11 @@ impl Sandbox {
             let parent = root
                 .parent()
                 .filter(|up| up.file_name().is_some_and(|name| name == "yi"));
+            // A root inside a store of the host's, as a chat's own session folder, is its to write.
+            let real = yi_permission::resolve_links(root);
+            let owned = (with_links(&self.host_owned).into_iter())
+                .filter(|store| !root.starts_with(store) && !real.starts_with(store));
+            let around: Vec<PathBuf> = around.iter().cloned().chain(owned).collect();
             if let Some(parent) = parent {
                 out.push(parent.to_path_buf());
             } else if root.exists() && grants(root, &around, &mut out) {

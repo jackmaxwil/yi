@@ -723,7 +723,8 @@ execution or refusal at the broker.
   refuses (`~/.ssh ~/.gnupg ~/.aws ~/.kube ~/.docker ~/.yi/mcp/tokens ~/.yi/providers/tokens
   ~/.yi/oauth ~/.yi/seals ~/.yi/test-runs ~/.config/{gh,fgj,gcloud} ~/.netrc ~/.git-credentials ~/.npmrc ~/.pypirc
   ~/.cargo/credentials[.toml] ~/.password-store`, `credential_stores`, D323, D324) and the wall's `deny_read`, each
-  bound by its resolved path, unwritable, and with its parents inside a writable root
+  bound by its resolved path, unwritable (so are, though readable, `~/.yi/sessions` but the chat's own
+  folder, `~/.yi/lsp`, whose programs the host runs, and `~/.yi/trust.json`, `host_kept`), and with its parents inside a writable root
   unrenamable; the kernel and its `bash()` take the wall too; a contained process starts through
   `env -u` for every inherited variable a name heuristic marks as a secret (D324); no
   unix socket (#599), and the only network is loopback, where a per-spawn CONNECT proxy
