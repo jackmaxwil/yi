@@ -145,9 +145,8 @@ impl Marks<'_> {
         })
     }
 
-    /// The program cargo builds of the file `path` alone, after its kind: `tests/x.rs` or
-    /// `tests/x/main.rs`, the same under `src/bin`, or `src/main.rs`; none where the manifest names
-    /// its own.
+    /// The program cargo builds of the file `path` alone, after its kind: `tests/x.rs`,
+    /// `tests/x/main.rs`, or a file of `src/bin` or `src/main.rs`; none where the manifest names its own.
     fn binary(&self, path: &str) -> Option<(&'static str, String)> {
         let (dir, package) = self.package(path)?;
         let file = under(&dir, path);
