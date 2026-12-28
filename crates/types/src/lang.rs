@@ -31,8 +31,10 @@ const SLOWEST: u64 = 10_000;
 const PATIENT: u64 = 30_000;
 pub const MOVED: &str = "The text changed meanwhile. Ask again.";
 
-/// The one question about a folder, in every app's words.
-pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help?";
+/// The one question about a folder, in every app's words, with all that a yes lets run.
+pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help? \
+     Code written here later, by the agent too, then runs outside Yi's sandbox, \
+     in the project's other copies as well.";
 
 /// Under a change to several files, where a person looks for what a tick does.
 pub const LEAVES_OUT: &str = "space leaves one out";

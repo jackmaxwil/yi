@@ -198,6 +198,16 @@ fn the_answers_about_a_folder_stay_together() -> Check {
         let ([x, y, w, _], [next, level, _, _]) = (rect(".no")?, rect(".yes")?);
         assert!((y - level).abs() < 0.5 && next - (x + w) < 20.0, "{wide}");
         let [_, top, _, high] = rect("")?;
+        // All of the question is read before it is answered, and the file still shows under it.
+        let all = desk.rt.elements();
+        let asks = yd_core::reduce::langs::MAY_IT_RUN;
+        let asks = all.iter().find(|e| e.text.as_deref() == Some(asks));
+        let [_, _, broad, tall] = asks.ok_or("no question")?.rect;
+        assert!(
+            broad <= wide / k && tall <= high,
+            "{wide}: {broad} by {tall}"
+        );
+        assert!(top + high < 350.0 / k, "{wide}: it ends at {}", top + high);
         assert_eq!(
             y > top + high / 3.0,
             under,

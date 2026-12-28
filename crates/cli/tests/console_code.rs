@@ -272,10 +272,16 @@ fn the_folder_is_asked_about_once() -> TestResult {
     )?;
     // The editor's rows of a terminal 80 cells wide, with the whole question.
     let (at, rows) = seen(&screens, "Run this folder's code, such as").ok_or("not asked")?;
-    let asks = rows.iter().skip(at).take(3);
+    let ends = rows.iter().position(|row| row.contains("⌥c answers"));
+    let asks = rows
+        .get(at..=ends.ok_or("cut")?)
+        .ok_or("no question")?
+        .iter();
     let asks: Vec<&str> = asks.filter_map(|row| row.rsplit('│').nth(1)).collect();
     let asks: Vec<&str> = asks.into_iter().map(str::trim).collect();
     let whole = [yi_types::lang::MAY_IT_RUN, "⌥c answers"].join(" ");
     assert_eq!(asks.join(" "), whole, "{rows:#?}");
+    let later = "Code written here later, by the agent too, then runs outside Yi's sandbox";
+    assert!(whole.contains(later), "{whole}");
     Ok(())
 }
