@@ -5,6 +5,12 @@ decision: a key answers the approval or question that stands there, long or shor
 decision: a program the host starts is the first of its name on PATH, as a shell in that folder finds it, also where it stands in the project; git keeps its one door with hooks, fsmonitor and signing off, and this amends D527 | the owner, 2026-12-28: "Remove those five"; a project that puts its own tools on PATH had them passed over or refused | put the whole-tree refusal back in `host_path` in `crates/tools/src/process.rs` from this change's parent
 decision: `debug://` shows the agent what a person's debugger fetched as it is, whatever a value is named | the owner, 2026-12-28: "Remove those five"; a name says little of a value, and hiding it kept the agent from the bug it was asked about | put the redaction back in `page` in `crates/runtime/src/debug/page.rs` from this change's parent
 decision: an old version at `checkpoint://` is judged by the path in its address, from the reader's folder, as before the file timeline | the owner, 2026-12-28, of the refusal of every snapshot to an agent kept out of a folder: "Remove it too" | put `check_url_beside` back in `crates/runtime/src/wall.rs` from this change's parent
+shares: #3298 it adds languages beside these places; one small clash in the Stop row of the agent's menu, settled in whichever lands second
+shares: #3305 it changes other rows of the design; the two merge clean
+shares: #3303 it changes other rows of the design; the two merge clean
+shares: #3292 it adds advice elsewhere in the files; the two merge clean
+shares: #3284 it changes other rows of the design; the two merge clean
+shares: #3141 its conflicts are with main already; this takes lines out elsewhere in the files
 ledger~: console editor and viewers | `0`, `u` and a `p` to the main branch ask on screen | `0` and `u` ask on screen
 ledger~: debugger | what a person's app has fetched, secrets hidden, and cannot | what a person's app has fetched, as it is, and cannot
 cut: crates/types/src/commit.rs | pub fn question(&self) -> String { | a push to the main branch is not asked about
