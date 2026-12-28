@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -25,7 +25,8 @@ pub use launch::{Confined, install_hint};
 pub use operation::{Operation, apps_enabled, resolve_provider, tool_enabled, trust_profile};
 pub use query::Query;
 pub use trust::Trust;
-pub(crate) use writes::note_event;
+pub(crate) use writes::Writes;
+use writes::{Part, Project, look_around, tell_changes};
 
 mod actor;
 mod admission;
@@ -132,6 +133,8 @@ pub struct Answer {
     pub text: Arc<str>,
     pub trust: Trust,
     pub confined: Confined,
+    /// What its server does not hear of, in words.
+    pub part: Option<String>,
     held: Held,
     view: View,
     language: LanguageRef,
@@ -167,14 +170,9 @@ struct Handle {
     confined: Confined,
     barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
-    /// What the agent wrote is about to be looked for.
-    soon: Arc<AtomicBool>,
-}
-
-/// The project's files as the server was last told of them.
-struct Project {
-    looked: Instant,
-    seen: files::Seen,
+    /// The files the agent's edits name, while what it wrote is about to be looked for.
+    soon: Arc<Mutex<Option<Vec<PathBuf>>>>,
+    part: Part,
 }
 
 impl Handle {
@@ -211,6 +209,8 @@ struct Shared {
     home: Option<PathBuf>,
     idle: Duration,
     start: Duration,
+    /// Files of one project that are looked at for changes.
+    watched: usize,
     admission: Admission,
     slots: Mutex<Slots>,
     serial: AtomicU64,
@@ -296,6 +296,7 @@ impl LspService {
             home: None,
             idle: IDLE,
             start: yi_lsp::model::START,
+            watched: files::WATCHED,
             admission: Admission::local(DEFAULT_MAX_SERVERS),
             slots: Mutex::new(BTreeMap::new()),
             serial: AtomicU64::new(0),
@@ -360,6 +361,7 @@ impl LspService {
             shared.admission = old.admission.clone();
             (shared.trust, shared.multi) = (old.trust, old.multi);
             (shared.idle, shared.start) = (old.idle, old.start);
+            shared.watched = old.watched;
             set(shared);
         })
     }
@@ -373,6 +375,12 @@ impl LspService {
     #[doc(hidden)]
     pub fn starting(self, start: Duration) -> Self {
         self.like(|shared| shared.start = start)
+    }
+
+    /// How many files of one project are looked at for changes.
+    #[doc(hidden)]
+    pub fn watching(self, files: usize) -> Self {
+        self.like(|shared| shared.watched = files)
     }
 
     /// The home drafts, trust answers and server caches are under.
@@ -460,11 +468,13 @@ impl LspService {
                 None if !shown.ready => ("starting", "starting".to_owned()),
                 None => ("ready", ready_words(&shown.status, handle.confined)),
             };
+            let part = locked(&handle.part).clone();
+            let words = [Some(words), part].into_iter().flatten();
             Some(LspItem {
                 text: server.clone(),
                 kind: Some(state.to_owned()),
                 detail: language(server),
-                docs: Some(words),
+                docs: Some(words.collect::<Vec<_>>().join(" · ")),
                 can: serde_json::from_value(shown.status["capabilities"].clone())
                     .unwrap_or_default(),
                 ..LspItem::default()
@@ -514,17 +524,20 @@ impl LspService {
         let root = &query.root;
         let view = self.view(root, &query.deny, false);
         let mut found: BTreeMap<String, (usize, String)> = BTreeMap::new();
-        for path in yi_tools::list_files(root, files::WATCHED) {
-            let Ok(languages) = self.languages_of(&path) else {
-                continue;
-            };
-            let server = languages.first()?.server().to_owned();
-            if !found.contains_key(&server) && view.hides(&root.join(&path)) {
-                continue;
+        let mut left = self.shared.watched;
+        yi_tools::search::walk(root, &[], &mut |abs| {
+            let path = files::rel_of(root, abs).unwrap_or_default();
+            let languages = self.languages_of(&path).unwrap_or_default();
+            let server = languages.first().map(|one| one.server().to_owned());
+            if let Some(server) = server
+                && (found.contains_key(&server) || !view.hides(abs))
+            {
+                let seen = found.entry(server).or_insert((0, path));
+                seen.0 = seen.0.saturating_add(1);
+                left = left.saturating_sub(1);
             }
-            let seen = found.entry(server).or_insert((0, path));
-            seen.0 = seen.0.saturating_add(1);
-        }
+            left > 0
+        });
         found
             .into_values()
             .max_by_key(|(count, _)| *count)
@@ -570,15 +583,19 @@ impl LspService {
                 // What it read is no answer once a store or wall was linked to where it read.
                 Ok(Ok(_)) if *about.barred != *self.barred(&query.deny, about.profile) => {}
                 Ok(Ok(Told { value, held })) => {
+                    let part = locked(&about.part).clone();
+                    let row = part.as_ref().map(|part| format!(" [… {part}]"));
                     let revision = held.get(&subject.path).map_or(0, |(version, _)| *version);
                     return Ok(Answer {
                         value,
                         provenance: format!(
-                            "server={} generation={} revision={revision} root={}",
+                            "server={} generation={} revision={revision} root={}{}",
                             language.server(),
                             about.generation,
-                            root.display()
+                            root.display(),
+                            row.unwrap_or_default()
                         ),
+                        part,
                         server: language.server().to_owned(),
                         text: subject.text,
                         trust: about.trust,
@@ -643,7 +660,13 @@ impl LspService {
             let Some((handle, language)) = slot.handle.as_ref().zip(language) else {
                 continue;
             };
-            tell_changes(&mut locked(&handle.project), &handle.to, &root, language);
+            tell_changes(
+                &mut locked(&handle.project),
+                &handle.to,
+                &root,
+                language,
+                &[],
+            );
         }
         if !slots.is_empty() {
             self.tell(&Moved::ready(&root));
@@ -796,7 +819,8 @@ impl LspService {
             Err(why) => return Err(Refusal::Full(why)),
         };
         // Read before the server starts, so nothing it could have missed goes unannounced.
-        let seen = files::project(root, language);
+        let look = files::project(root, language, self.shared.watched);
+        let part = Arc::new(Mutex::new(look.part));
         let (to, inbox) = actor::channel();
         let generation = actor::generation(&self.shared.serial);
         let serial = generation.0;
@@ -834,9 +858,12 @@ impl LspService {
             barred,
             project: Arc::new(Mutex::new(Project {
                 looked: Instant::now(),
-                seen,
+                seen: look.seen,
+                most: self.shared.watched,
+                part: Arc::clone(&part),
             })),
             soon: Arc::default(),
+            part,
         })
     }
 
@@ -885,6 +912,7 @@ impl LspService {
                 "confined": handle.confined.words(),
                 "failed": shown.failed.as_ref().map(|(_, why)| why),
                 "status": shown.status,
+                "part": *locked(&handle.part),
             }))
         });
         rows.collect()
@@ -925,46 +953,6 @@ impl LspService {
     }
 }
 
-/// Tells the server which project files moved since it was last told: before a question about the
-/// whole project, and beside any other at most every few seconds.
-fn look_around(
-    project: &Arc<Mutex<Project>>,
-    to: &SyncSender<Event<Cmd>>,
-    root: &Path,
-    language: &LanguageRef,
-    whole: bool,
-) {
-    if whole {
-        return tell_changes(&mut locked(project), to, root, language);
-    }
-    let due = |project: &Project| project.looked.elapsed() >= LOOK;
-    if !project.try_lock().is_ok_and(|project| due(&project)) {
-        return;
-    }
-    let (project, to) = (Arc::clone(project), to.clone());
-    let (root, language) = (root.to_path_buf(), language.clone());
-    std::thread::spawn(move || {
-        let mut project = locked(&project);
-        if due(&project) {
-            tell_changes(&mut project, &to, &root, &language);
-        }
-    });
-}
-
-fn tell_changes(
-    project: &mut Project,
-    to: &SyncSender<Event<Cmd>>,
-    root: &Path,
-    language: &LanguageRef,
-) {
-    let now = files::project(root, language);
-    let changes = files::changes(&project.seen, &now);
-    (project.seen, project.looked) = (now, Instant::now());
-    if !changes.is_empty() {
-        let _gone = to.send(Event::Cmd(Cmd::Changed(changes)));
-    }
-}
-
 #[derive(Clone)]
 struct About {
     generation: u64,
@@ -973,6 +961,7 @@ struct About {
     confined: Confined,
     barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
+    part: Part,
 }
 
 impl About {
@@ -984,6 +973,7 @@ impl About {
             confined: handle.confined,
             barred: Arc::clone(&handle.barred),
             project: Arc::clone(&handle.project),
+            part: Arc::clone(&handle.part),
         }
     }
 }

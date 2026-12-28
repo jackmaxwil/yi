@@ -49,6 +49,8 @@ pub struct Language {
     pub language: &'static str,
     pub id: &'static str,
     pub quiescent: bool,
+    /// Looks at its open files again only once some file is saved, whatever moved on the disk.
+    pub saves: bool,
     pub extensions: &'static [&'static str],
     pub program: &'static str,
     pub args: &'static [&'static str],
@@ -63,6 +65,7 @@ pub struct CustomLanguage {
     pub language: String,
     pub id: String,
     pub quiescent: bool,
+    pub saves: bool,
     pub extensions: Vec<String>,
     pub program: String,
     pub args: Vec<String>,
@@ -117,6 +120,13 @@ impl LanguageRef {
         match self {
             Self::Builtin(language) => language.quiescent,
             Self::Custom(language) => language.quiescent,
+        }
+    }
+
+    pub fn saves(&self) -> bool {
+        match self {
+            Self::Builtin(language) => language.saves,
+            Self::Custom(language) => language.saves,
         }
     }
 

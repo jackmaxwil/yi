@@ -763,6 +763,7 @@ fn emit_event(
 ) -> impl FnMut(AgentEvent) {
     let shared = Arc::clone(shared);
     let failed = Arc::clone(failed);
+    let mut writes = crate::lsp_service::Writes::new(folder);
     move |event: AgentEvent| {
         shared.time_turn(&event);
         shared.lease_event(&event);
@@ -817,7 +818,7 @@ fn emit_event(
             }
         }
         crate::environment::GitSummary::note_event(&shared.tree_generation, &event);
-        crate::lsp_service::note_event(&folder, &event);
+        writes.note(&event);
         if let Some(spec) = shared.spec.lock().ok().and_then(|slot| slot.clone()) {
             crate::spec::note_event(&spec, &event);
         }

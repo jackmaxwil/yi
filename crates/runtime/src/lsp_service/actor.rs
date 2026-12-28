@@ -14,7 +14,7 @@ use yi_lsp::protocol::{self, Incoming, ReadError};
 use yi_lsp::server::{close, exited, kill, reap};
 
 use super::admission::Permit;
-use super::files::{Stamps, View};
+use super::files::{GONE, Stamps, View};
 use super::problems::Problems;
 use super::{Moved, Refusal, Tell};
 
@@ -458,6 +458,15 @@ impl Actor {
             "workspace/didChangeWatchedFiles",
             json!({"changes": changes}),
         );
+        // Incident: clangd looked at no open file again after a header it includes had moved.
+        let stands = files.iter().find(|(_, kind)| *kind != GONE);
+        if let Some((file, _)) = stands
+            .or(files.first())
+            .filter(|_| self.server.lang.saves())
+        {
+            let saved = json!({"textDocument": {"uri": protocol::uri_of(file)}});
+            let _full = self.server.note("textDocument/didSave", saved);
+        }
         (self.tell)(&Moved::ready(&self.root));
     }
 

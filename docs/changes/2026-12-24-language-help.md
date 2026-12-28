@@ -2,17 +2,17 @@
 issue: Closes #3210
 shares: #3219 both add settings to the one list of them and to its reference page
 shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
-growth: +6070 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +6420 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
 raise: crate acp +174
-raise: crate lsp +147
+raise: crate lsp +181
 raise: crate cli +7
-raise: crate console +2086
-raise: crate runtime +1927
+raise: crate console +2157
+raise: crate runtime +2070
 raise: crate tools +21
-raise: crate types +1890
-raise: comments +380
-raise: tests +4670
+raise: crate types +1901
+raise: comments +404
+raise: tests +4974
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -96,13 +96,16 @@ checks on a save runs. A host too old for language help says so and what to do.
 A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
 One that reaches other files is shown first, every line with a tick, and is made through the edit
 set of the search and replace change: every file, or none if one of them changed meanwhile or has a
-clash still to settle. In the terminal `y` makes it, only once
-the list was on screen; a held Enter makes it in no app. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
+clash still to settle. In the terminal `y` makes it, only while
+its list is on screen, and a pane too short for the list says so; a held Enter makes it in no app. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
 "Saved". While a file's clashes or its timeline stand where its text was, these commands say so
 instead of changing words nobody sees. A server hears of every file Yi writes itself: a replace and
 its undo, main brought into a chat's copy, that copy merged into the project, a piece put back, and
 what the hooks of a commit wrote. It hears within about a second of what the agent's tools and shell
-commands wrote, and the marks in every app follow. No server is given the words of a key store or of a place a session
+commands wrote, and the marks in every app follow. That holds for up to 20,000 files that the server
+reads, whatever else the folder holds, and for every file that an edit or a write names; past that
+the file's note, the list of servers and the model's answer say how many are watched. A C or C++ file
+is checked again when a header it includes changes or goes. No server is given the words of a key store or of a place a session
 may not read, wherever either is linked to, and no list shows a line of one; a fix never reaches git's
 own files, by whichever name.
 

@@ -260,10 +260,12 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             });
             places.collect()
         }
-        Operation::Diagnostics => list(value)
-            .into_iter()
-            .filter_map(|problem| texts.problem(&asked, problem))
-            .collect(),
+        Operation::Diagnostics => {
+            note.clone_from(&answer.part);
+            let problems = list(value).into_iter();
+            let problems = problems.filter_map(|problem| texts.problem(&asked, problem));
+            problems.collect()
+        }
         Operation::Completion => {
             let raw = value.get("items").unwrap_or(value);
             let typed = typed_so_far(&answer.text, query);

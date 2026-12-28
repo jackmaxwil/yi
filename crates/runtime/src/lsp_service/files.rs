@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use yi_lsp::model::LanguageRef;
+use yi_lsp::registry::reads;
 use yi_permission::{CatastrophicContext, ReadGate};
+use yi_tools::search::{WALK_CAP, walk};
 
 /// Invariant: ctime moves with every write, so an edit that keeps its length and puts its
 /// timestamp back is still seen.
@@ -113,8 +115,11 @@ pub(super) fn rel_of(root: &Path, abs: &Path) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-/// Files one look at a project reads the stamps of; a larger project is watched in part.
+/// The files a language server reads that one look at a project reads the stamps of: a project
+/// with more is watched in part, which [`Look::part`] says.
 pub(super) const WATCHED: usize = 20_000;
+/// A file that is gone, as the protocol numbers what moved.
+pub(super) const GONE: u8 = 3;
 /// The files that say what a project is, whatever language it is in.
 const PROJECT_FILES: [&str; 12] = [
     "Cargo.toml",
@@ -133,28 +138,66 @@ const PROJECT_FILES: [&str; 12] = [
 
 pub(super) type Seen = BTreeMap<PathBuf, FileStamp>;
 
-/// The project's files a server of `language` reads, under the ignore rules every search has.
-pub(super) fn project(root: &Path, language: &LanguageRef) -> Seen {
-    let files = yi_tools::list_files(root, WATCHED).into_iter();
-    let read = files.filter(|path| {
-        let path = Path::new(path);
-        let name = path.file_name().and_then(|name| name.to_str());
-        serves(language, path) || name.is_some_and(|name| PROJECT_FILES.contains(&name))
-    });
-    read.filter_map(|path| {
-        let abs = root.join(path);
-        FileStamp::read(&abs).map(|stamp| (abs, stamp))
-    })
-    .collect()
+/// What one look at a project found.
+pub(super) struct Look {
+    pub(super) seen: Seen,
+    /// What is not looked at, in words.
+    pub(super) part: Option<String>,
 }
 
-/// What moved between two looks, as the protocol numbers it: 1 made, 2 changed, 3 gone.
-pub(super) fn changes(old: &Seen, now: &Seen) -> Vec<(PathBuf, u8)> {
+/// Whether what moved at `path` is news to a server of `language`.
+fn heeds(language: &LanguageRef, path: &Path) -> bool {
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    let name = path.file_name().and_then(|name| name.to_str());
+    extension.is_some_and(|ext| reads(language, ext))
+        || name.is_some_and(|name| PROJECT_FILES.contains(&name))
+}
+
+/// The project's files a server of `language` reads, under the ignore rules every search has.
+/// Incident: files of every kind counted against the limit, so a folder of pictures hid the code.
+pub(super) fn project(root: &Path, language: &LanguageRef, most: usize) -> Look {
+    let (mut seen, mut all) = (Seen::new(), 0_usize);
+    let walked = walk(root, &[], &mut |path| {
+        if heeds(language, path) {
+            all = all.saturating_add(1);
+            let stamp = (all <= most).then(|| FileStamp::read(path)).flatten();
+            seen.extend(stamp.map(|stamp| (path.to_path_buf(), stamp)));
+        }
+        true
+    });
+    let part = (all > most || walked.stopped).then(|| {
+        let (kept, more) = (all.min(most), if walked.stopped { " or more" } else { "" });
+        format!(
+            "Only {kept} of the {all}{more} files {} reads here are watched for changes (limits: \
+             {most} files, {WALK_CAP} folder entries). Restart Language Servers reads the rest.",
+            language.server()
+        )
+    });
+    Look { seen, part }
+}
+
+/// What moved between two looks, and of the files an edit `named`, as the protocol numbers it: 1
+/// made, 2 changed, 3 gone.
+pub(super) fn changes(
+    old: &Seen,
+    now: &Seen,
+    named: &[PathBuf],
+    language: &LanguageRef,
+) -> Vec<(PathBuf, u8)> {
     let moved = now.iter().filter_map(|(path, stamp)| match old.get(path) {
         None => Some((path.clone(), 1)),
         Some(was) if was != stamp => Some((path.clone(), 2)),
         Some(_) => None,
     });
-    let gone = old.keys().filter(|path| !now.contains_key(*path));
-    moved.chain(gone.map(|path| (path.clone(), 3))).collect()
+    // One a look no longer reaches may still be there.
+    let gone = (old.keys()).filter(|path| !now.contains_key(*path) && !path.exists());
+    let mut moved: Vec<_> = moved.chain(gone.map(|path| (path.clone(), GONE))).collect();
+    for path in named {
+        let told = now.contains_key(path) || moved.iter().any(|(told, _)| told == path);
+        if !told && heeds(language, path) {
+            // Whether it was there before is not known: a file that was made is read either way.
+            moved.push((path.clone(), if path.exists() { 1 } else { GONE }));
+        }
+    }
+    moved
 }

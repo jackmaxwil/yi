@@ -648,10 +648,15 @@ fn what_the_agent_writes_reaches_the_server_and_the_apps() -> TestResult {
         "workspace/didChangeWatchedFiles": [{"record": true}],
     });
     let root = folder(&dir, script, "convenient")?;
+    // No look at the project comes by there: the calls name the files.
+    std::fs::write(root.join(".gitignore"), "made/\n")?;
     let write = |path: &str| json!({"path": path, "content": "fn é() {}\n"});
     let turns = [
         json!({"id": "c1", "tool": "write", "args": write("src/née.rs")}),
         json!({"id": "c2", "tool": "bash", "args": {"command": "echo '//' > src/shell.rs"}}),
+        json!({"id": "c3", "tool": "write", "args": write("made/né.rs")}),
+        json!({"id": "c4", "tool": "edit",
+            "args": {"patch": "[made/né.rs]\nMV made/mové.rs"}}),
         json!({"text": "written"}),
     ];
     let turns = crate::acp_protocol::faux_script(&dir, &turns)?;
@@ -677,6 +682,8 @@ fn what_the_agent_writes_reaches_the_server_and_the_apps() -> TestResult {
     // The last look at the files may come a second after the last write.
     told_of(&root, "n%C3%A9e.rs", 1)?;
     told_of(&root, "src/shell.rs", 1)?;
+    told_of(&root, "made/n%C3%A9.rs", 1)?;
+    told_of(&root, "made/mov%C3%A9.rs", 1)?;
     if !heard.iter().any(|frame| kind(frame) == "_yi/lsp_changed") {
         heard = client.read_until(|frame| kind(frame) == "_yi/lsp_changed")?;
     }

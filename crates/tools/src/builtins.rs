@@ -212,7 +212,7 @@ impl Walked {
 }
 
 /// Entries one walk visits at most, so `/usr/**` ends.
-const WALK_CAP: usize = 200_000;
+pub const WALK_CAP: usize = 200_000;
 
 /// Name order: filesystem order differs by machine and every cap would keep a different set.
 /// Links are never followed, so each entry is judged by its own path and identity alone.

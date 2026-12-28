@@ -360,6 +360,39 @@ fn clangd_answers_and_never_runs_the_compiler_a_project_names() -> Done {
     Ok(())
 }
 
+/// Dies with a C or C++ file clean on screen for ever after the header it includes broke or went.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn clangd_sees_a_header_the_agent_breaks() -> Done {
+    let zone = "static inline int twice(int n) { return n * 2; }\n";
+    let two = "#include \"zone.h\"\nint four(void) { return twice(2); } /* 日本 */\n";
+    for path in ["two.c", "two.cpp"] {
+        let files = [("zone.h", zone), (path, two)];
+        let Some(project) = Project::new("clangd", path, &files)? else {
+            return Ok(());
+        };
+        let problems = || project.ask(Operation::Diagnostics, (1, 1), None);
+        assert_eq!(problems()?, []);
+        let shows = |what: &str| -> Done {
+            project.service.wrote(&project.root, &[]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !problems()?.iter().any(|item| item.text.contains(what)) {
+                if Instant::now() > deadline {
+                    return Err(format!("{path}: never {what}").into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(())
+        };
+        let broken = zone.replace("int n)", "int n, int m)");
+        std::fs::write(project.root.join("zone.h"), broken)?;
+        shows("twice")?;
+        std::fs::remove_file(project.root.join("zone.h"))?;
+        shows("zone.h")?;
+    }
+    Ok(())
+}
+
 /// Every way cargo's, rustup's or rust-analyzer's own project files name a program or a library.
 /// `.so` stands for a library that leaves the mark when it is loaded.
 const RUST_TRAPS: [(&str, &str, &str); 17] = [

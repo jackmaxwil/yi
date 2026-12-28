@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub use crate::builtins::Walked;
+pub use crate::builtins::{WALK_CAP, Walked};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct How {

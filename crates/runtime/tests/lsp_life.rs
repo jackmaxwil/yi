@@ -71,6 +71,7 @@ impl Folder {
             language: "Rust".to_owned(),
             id: "rust".to_owned(),
             quiescent: false,
+            saves: false,
             extensions: vec!["rs".to_owned()],
             program: "python3".to_owned(),
             args: vec![FAKE.to_owned(), at.to_string_lossy().into_owned()],
@@ -630,12 +631,12 @@ fn every_write_of_the_agent_is_told_of_and_an_ended_server_is_asked_again() -> D
     let script = json!({"textDocument/hover": [{"echo": true}],
         "workspace/didChangeWatchedFiles": [{"record": true}]});
     let service = folder.service(script.clone())?;
-    service.wrote(&folder.root);
+    service.wrote(&folder.root, &[]);
     assert!(service.process_id().is_none(), "a write starts no server");
     (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
     for name in ["one.rs", "two.rs"] {
         std::fs::write(folder.root.join("src").join(name), "fn é() {}\n")?;
-        service.wrote(&folder.root);
+        service.wrote(&folder.root, &[]);
         until("the server hears of it", || {
             format!("{:?}", folder.heard(".fake.requests")).contains(name)
         })?;
@@ -649,9 +650,134 @@ fn every_write_of_the_agent_is_told_of_and_an_ended_server_is_asked_again() -> D
     until("it ends unused", || !alive(pid))?;
     while news.recv_timeout(Duration::from_millis(100)).is_ok() {}
     until("the apps are told", || {
-        service.wrote(&folder.root);
+        service.wrote(&folder.root, &[]);
         news.try_recv().is_ok()
     })
+}
+
+/// Dies with a file clean on screen for ever after another was written or deleted, where the server
+/// does as clangd: it says nothing of a file that moved, and looks again only at a save.
+#[test]
+fn a_server_that_looks_again_only_at_a_save_is_told_of_one() -> Done {
+    let folder = Folder::new("saves")?;
+    let publish = |list: Value| {
+        json!({"record": true, "notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "version": 1, "diagnostics": list}}]})
+    };
+    let wrong = |message: &str| {
+        publish(json!([{"message": message, "range": {
+            "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}}]))
+    };
+    let mut language = folder.language(json!({"textDocument/didOpen": [publish(json!([]))],
+        "textDocument/didSave": [wrong("bröken"), wrong("gone")]}))?;
+    language.saves = true;
+    let service = LspService::with_language_refs(vec![LanguageRef::Custom(Arc::new(language))]);
+    let service = service.at_home(&folder.home);
+    let query = folder.query(Operation::Diagnostics);
+    let problems = || -> Result<Vec<String>, String> {
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        Ok(typed.items.into_iter().map(|item| item.text).collect())
+    };
+    let other = folder.root.join("src/zöne.rs");
+    std::fs::write(&other, "fn é() {}\n")?;
+    assert_eq!(problems()?, Vec::<String>::new());
+    std::fs::write(&other, "fn é(n: u8) {}\n")?;
+    service.wrote(&folder.root, &[]);
+    until("the file is looked at again", || {
+        problems().is_ok_and(|said| said == ["bröken"])
+    })?;
+    std::fs::remove_file(&other)?;
+    service.wrote(&folder.root, &[]);
+    until("and once the other is gone", || {
+        problems().is_ok_and(|said| said == ["gone"])
+    })?;
+    let saved = folder.heard(".fake.requests");
+    let saved = saved
+        .last()
+        .map(|one| one["params"]["textDocument"]["uri"].clone());
+    let saved = saved.unwrap_or_default().to_string();
+    assert!(saved.contains("z%C3%B6ne.rs"), "{saved}");
+    Ok(())
+}
+
+/// Dies with what the agent writes never heard in a folder with many other files, with a project
+/// too large to watch whole called watched, or with a file no look reaches told as gone.
+#[test]
+fn a_project_past_the_limit_is_watched_in_part_and_says_so() -> Done {
+    let folder = Folder::new("part")?;
+    for n in 0..9 {
+        std::fs::write(folder.root.join(format!("a{n}.txt")), "é")?;
+    }
+    let src = folder.root.join("src");
+    std::fs::write(src.join("mé.rs"), "fn é() {}\n")?;
+    let script = json!({"textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}],
+        "textDocument/didOpen": [{"notify": [{"jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": []}}]}]});
+    let service = folder.service(script)?.watching(2);
+    let (hover, query) = (
+        folder.query(Operation::Hover),
+        folder.query(Operation::Diagnostics),
+    );
+    let says = || -> Result<[Option<String>; 3], String> {
+        let (_, source) = service.for_model(&hover).map_err(|why| why.to_string())?;
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        let row = service.listed(&folder.root).into_iter().next();
+        Ok([typed.note, row.and_then(|row| row.docs), Some(source)])
+    };
+    let [note, row, source] = says()?;
+    assert_eq!(note, None, "two of two");
+    assert!(
+        !format!("{row:?} {source:?}").contains("watched"),
+        "{row:?} {source:?}"
+    );
+    let told = |name: &str| {
+        let told = folder.heard(".fake.requests").into_iter();
+        let told = told.flat_map(|one| one["params"]["changes"].as_array().cloned());
+        let of = |one: &Value| one["uri"].as_str().is_some_and(|uri| uri.ends_with(name));
+        let told: Vec<_> = told
+            .flatten()
+            .filter(of)
+            .map(|one| one["type"].clone())
+            .collect();
+        told
+    };
+    std::fs::write(src.join("mé.rs"), "fn é(n: u8) {}\n")?;
+    service.wrote(&folder.root, &[]);
+    until("the write is heard past the other files", || {
+        told("m%C3%A9.rs") == [json!(2)]
+    })?;
+    // It comes before the one that is no longer reached, and one more is past the limit.
+    let (first, last) = (src.join("a.rs"), src.join("z.rs"));
+    std::fs::write(&first, "fn a() {}\n")?;
+    std::fs::write(&last, "fn z() {}\n")?;
+    service.wrote(&folder.root, std::slice::from_ref(&last));
+    until("the file a call names is heard of", || {
+        told("z.rs") == [json!(1)]
+    })?;
+    assert_eq!(
+        (told("a.rs"), told("m%C3%A9.rs")),
+        (vec![json!(1)], vec![json!(2)])
+    );
+    std::fs::remove_file(&last)?;
+    service.wrote(&folder.root, &[last]);
+    until("and once it is gone", || {
+        told("z.rs") == [json!(1), json!(3)]
+    })?;
+    std::fs::write(src.join("y.rs"), "fn y() {}\n")?;
+    service.wrote(&folder.root, &[src.join("y.rs")]);
+    until("a last look is over", || told("y.rs") == [json!(1)])?;
+    let part = "Only 2 of the 4 files fake reads here are watched for changes (limits: 2 files, \
+                200000 folder entries). Restart Language Servers reads the rest.";
+    let [note, row, source] = says()?;
+    assert_eq!(note.as_deref(), Some(part));
+    assert!(row.is_some_and(|row| row.ends_with(part)));
+    assert!(source.is_some_and(|source| source.ends_with(&format!(" [… {part}]"))));
+    Ok(())
 }
 
 #[test]

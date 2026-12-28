@@ -234,6 +234,7 @@ mod tests {
             language: "TypeScript".to_owned(),
             id: "typescript".to_owned(),
             quiescent: false,
+            saves: false,
             extensions: vec!["ts".to_owned()],
             program: "not-typescript-language-server".to_owned(),
             args: Vec::new(),

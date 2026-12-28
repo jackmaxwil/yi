@@ -80,6 +80,7 @@ const LANGUAGES: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: false,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, BASIC],
@@ -92,6 +93,7 @@ const QUIESCENT: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: true,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, QUIESCENT_BASIC],
@@ -104,6 +106,7 @@ const QUIESCENT_NULL: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: true,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, QUIESCENT_NULL_BASIC],
@@ -116,6 +119,7 @@ const UNSUPPORTED: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: false,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, UNSUPPORTED_BASIC],
@@ -128,6 +132,7 @@ const INCREMENTAL: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: false,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, INCREMENTAL_BASIC],
@@ -140,6 +145,7 @@ const DYNAMIC: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: false,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, DYNAMIC_BASIC],
@@ -152,6 +158,7 @@ const EARLY: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: false,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, EARLY_BASIC],
@@ -164,6 +171,7 @@ const RENAME: &[Language] = &[Language {
     language: "Rust",
     id: "rust",
     quiescent: false,
+    saves: false,
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, RENAME_BASIC],
@@ -376,6 +384,7 @@ fn multi_server_returns_one_attributed_result_per_provider() -> Result<(), Box<d
             language: "Rust".to_owned(),
             id: "rust".to_owned(),
             quiescent: false,
+            saves: false,
             extensions: vec!["rs".to_owned()],
             program: "python3".to_owned(),
             args: vec![FAKE.to_owned(), BASIC.to_owned()],
@@ -397,6 +406,39 @@ fn multi_server_returns_one_attributed_result_per_provider() -> Result<(), Box<d
     assert_eq!(rows[0]["server"], "fake-a");
     assert_eq!(rows[1]["server"], "fake-b");
     assert!(rows.iter().all(|row| row["result"].is_object()), "{rows:?}");
+    Ok(())
+}
+
+/// Dies with a C++ file never looked at again after its `.h` moved, or with a person's own clangd,
+/// named by where it is, taken for a server that needs no save.
+#[test]
+fn a_server_reads_what_its_program_reads_by_any_name() -> Result<(), Box<dyn Error>> {
+    use yi_lsp::registry::reads;
+    let own = |program: &str| yi_types::config::LspServerConfig {
+        name: program.to_owned(),
+        language: "C".to_owned(),
+        id: "c".to_owned(),
+        extensions: vec!["inc".to_owned()],
+        program: program.to_owned(),
+        ..Default::default()
+    };
+    let config = yi_types::config::LspConfig {
+        servers: Some(vec![own("/opt/llvm né/bin/clangd"), own("/opt/zls")]),
+        ..Default::default()
+    };
+    let refs = yi_lsp::config::language_refs(Some(&config))?;
+    let of = |name: &str| {
+        refs.iter()
+            .find(|one| one.server() == name)
+            .ok_or("no server")
+    };
+    let (mine, cpp) = (of("/opt/llvm né/bin/clangd")?, of("clangd-cpp")?);
+    let rust = of("rust-analyzer")?;
+    assert!(reads(cpp, "h") && reads(cpp, "hpp") && !reads(cpp, "rs"));
+    assert!(reads(mine, "h") && reads(mine, "inc"));
+    assert!(reads(rust, "rs") && !reads(rust, "h"));
+    let saves = [mine, cpp, of("/opt/zls")?, rust].map(LanguageRef::saves);
+    assert_eq!(saves, [true, true, false, false]);
     Ok(())
 }
 
