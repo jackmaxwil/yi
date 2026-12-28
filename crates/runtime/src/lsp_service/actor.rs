@@ -68,6 +68,17 @@ pub(super) struct Job {
     pub(super) reply: SyncSender<Result<Told, Refusal>>,
 }
 
+impl Job {
+    /// Incident: a letter typed and taken back left a C file "still checking", for the question
+    /// about the letter waited on and put its text back into the server at every turn.
+    fn outdated(&self) -> bool {
+        self.subject.as_ref().is_some_and(|asked| {
+            self.view.stamps(&asked.abs) != asked.stamps
+                && (self.view.text(&asked.abs)).is_ok_and(|now| *now != *asked.text)
+        })
+    }
+}
+
 /// The open files' versions and texts as a question was sent: what its answer's places are in.
 pub(super) type Held = BTreeMap<String, (i64, Arc<str>)>;
 
@@ -237,11 +248,13 @@ impl Actor {
 
     /// Sends what can be sent and answers what is over, cancelled or late.
     fn settle(&mut self) -> Result<(), String> {
-        let mut kept = Vec::new();
+        let mut kept: Vec<Waiting> = Vec::new();
         for mut waiting in std::mem::take(&mut self.waiting) {
             let over = if waiting.job.cancelled.load(Ordering::SeqCst) {
                 Some(Err(Refusal::Cancelled))
-            } else if waiting.sent.is_none() {
+            } else if waiting.sent.is_none()
+                && !kept.iter().any(|kept| self.after(&waiting.job, &kept.job))
+            {
                 self.dispatch(&mut waiting)?
             } else {
                 None
@@ -262,6 +275,20 @@ impl Actor {
         Ok(())
     }
 
+    /// Whether `job` has its turn after `first`, as an app reads an open file with unsaved words and
+    /// the agent does not. Incident: each put its own in until 256 messages waited to be written.
+    fn after(&self, job: &Job, first: &Job) -> bool {
+        let (new, old) = (&job.view, &first.view);
+        let both = [job, first].map(|job| matches!(job.what, What::Problems)) == [true; 2];
+        if !both || new.drafts.is_some() == old.drafts.is_some() {
+            return false;
+        }
+        let asked = [job, first].map(|job| job.subject.as_ref());
+        let asked = asked.into_iter().flatten().map(|asked| asked.abs.clone());
+        let mut read = asked.chain(self.open.keys().map(|path| self.root.join(path)));
+        read.any(|abs| new.stamps(&abs) != old.stamps(&abs))
+    }
+
     fn late(&mut self, waiting: &Waiting) -> Refusal {
         let name = self.server.lang.server().to_owned();
         // The first answer waits for everything the project is built on.
@@ -279,6 +306,9 @@ impl Actor {
     fn dispatch(&mut self, waiting: &mut Waiting) -> Result<Option<Answered>, String> {
         if !self.server.ready() || (self.reading() && (waiting.job.whole || waiting.early)) {
             return Ok(None);
+        }
+        if matches!(waiting.job.what, What::Problems) && waiting.job.outdated() {
+            return Ok(Some(Err(Refusal::Stale)));
         }
         self.sync(&waiting.job)?;
         let docs = self.server.docs.iter();
@@ -401,11 +431,10 @@ impl Actor {
                 version
             }
         };
-        self.problems.edited(path);
         let text = text.into();
-        self.server
-            .docs
-            .insert(path.to_owned(), Doc { version, text });
+        let doc = Doc { version, text };
+        self.problems.edited(path, &doc);
+        self.server.docs.insert(path.to_owned(), doc);
         match version.0 > 1 {
             true => self.on_disk(path, abs),
             false => Ok(()),
@@ -500,7 +529,9 @@ impl Actor {
             Incoming::Note { method, params } => {
                 match method.as_str() {
                     "textDocument/publishDiagnostics" => {
-                        if let Some(path) = self.problems.told(&self.root, &params) {
+                        if let Some(path) =
+                            self.problems.told(&self.root, &params, &self.server.docs)
+                        {
                             (self.tell)(&Moved::file(&self.root, path));
                         }
                     }

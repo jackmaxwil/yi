@@ -271,6 +271,110 @@ fn problems_of_an_older_text_are_never_given_as_todays() -> Done {
     Ok(())
 }
 
+/// Dies with a C file "still checking" for good: clangd publishes nothing about a text it has
+/// checked, as when a letter is typed and taken back before it looked.
+#[test]
+fn what_was_said_of_a_text_counts_again_once_the_text_is_back() -> Done {
+    let folder = Folder::new("same")?;
+    let wrong = json!({"message": "日本", "severity": 1, "range": {
+        "start": {"line": 1, "character": 25}, "end": {"line": 1, "character": 26}}});
+    let published = json!({"notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics", "params": {"uri": "$ROOT/src/lib.rs",
+        "version": 1, "diagnostics": [wrong]}}]});
+    let service = folder.service(json!({"textDocument/didOpen": [published]}))?;
+    let ask = |patience| {
+        let query = Query {
+            patience,
+            ..folder.query(Operation::Diagnostics)
+        };
+        service.ask(&query).map(|answer| answer.value)
+    };
+    let long = Duration::from_secs(20);
+    let first = ask(long).map_err(|why| why.to_string())?;
+    let path = folder.root.join("src/lib.rs");
+    std::fs::write(&path, LIB.replace("x = 1", "x = 2"))?;
+    let between = ask(Duration::from_millis(700)).err();
+    let between = between.ok_or("no server has checked this text")?;
+    assert_eq!(between.state(), "starting", "{between}");
+    std::fs::write(&path, LIB)?;
+    assert_eq!(ask(long).map_err(|why| why.to_string())?, first);
+    Ok(())
+}
+
+/// Dies with a file "still checking" after a letter was typed and taken back: the question about
+/// the letter waited on, and put its text back into the server each time that looked at anything.
+#[test]
+fn a_question_about_problems_of_an_older_text_ends_and_leaves_the_server_the_new_one() -> Done {
+    let folder = Folder::new("back")?;
+    // It answers the second question only for the text that one gave.
+    let published = json!({"notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics", "params": {"uri": "$ROOT/src/lib.rs",
+        "version": 2, "diagnostics": []}}]});
+    let service = folder.service(json!({"textDocument/didChange": [published]}))?;
+    let ask = |seconds: u64| Query {
+        patience: Duration::from_secs(seconds),
+        ..folder.query(Operation::Diagnostics)
+    };
+    let (asking, query) = (service.clone(), ask(10));
+    let older = std::thread::spawn(move || asking.ask(&query).err());
+    until("the server has the older text", || {
+        let heard = folder.heard(".fake.methods");
+        heard.contains(&json!("textDocument/didOpen"))
+    })?;
+    let path = folder.root.join("src/lib.rs");
+    std::fs::write(&path, LIB.replace("x = 1", "x = 2"))?;
+    let answer = service.ask(&ask(20)).map_err(|why| why.to_string())?;
+    assert_eq!(answer.value, json!([]));
+    let older = older.join().map_err(|_| "the question panicked")?;
+    assert_eq!(older, Some(Refusal::Stale));
+    assert_eq!(folder.heard(".fake.changes").len(), 1, "the texts it got");
+    Ok(())
+}
+
+/// Dies with the agent told that a server failed: it asked for problems while an app did, some file
+/// had unsaved words, and its two texts went into the server in turn without an end.
+#[test]
+fn problems_on_the_disk_and_in_unsaved_words_are_waited_for_in_turn() -> Done {
+    let published = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": []}});
+    // Unsaved words of the file the agent asks about, and of one neither of the two asks about.
+    for typed in ["src/lib.rs", "src/c.rs"] {
+        let folder = Folder::new(&typed.replace('/', "-"))?;
+        for file in ["src/b.rs", "src/c.rs"] {
+            std::fs::write(folder.root.join(file), LIB)?;
+        }
+        unsaved(&folder, typed, "núcleo")?;
+        let service = folder.service(json!({"textDocument/hover":
+            [{"notify": [published], "echo": true}]}))?;
+        let agent = Query {
+            patience: Duration::from_secs(20),
+            ..folder.query(Operation::Diagnostics)
+        };
+        let app = Query {
+            path: "src/b.rs".to_owned(),
+            drafts: true,
+            patience: Duration::from_millis(700),
+            ..folder.query(Operation::Diagnostics)
+        };
+        let asking = service.clone();
+        let agent = std::thread::spawn(move || asking.ask(&agent).map(|answer| answer.text));
+        until("the server has the file", || {
+            let heard = folder.heard(".fake.methods");
+            heard.contains(&json!("textDocument/didOpen"))
+        })?;
+        let early = service.ask(&app).err();
+        let early = early.ok_or("no server has checked it")?;
+        assert_eq!(early.state(), "starting", "{typed}: {early}");
+        let changes = folder.heard(".fake.changes").len();
+        assert!(changes < 2, "{typed}: {changes} changes");
+        let hover = service.ask(&folder.query(Operation::Hover));
+        hover.map_err(|why| why.to_string())?;
+        let agent = agent.join().map_err(|_| "the question panicked")?;
+        assert_eq!(&*agent.map_err(|why| why.to_string())?, LIB);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_place_outside_the_folder_is_shown_as_outside_and_a_walled_one_is_not_shown() -> Done {
     let folder = Folder::new("outside")?;

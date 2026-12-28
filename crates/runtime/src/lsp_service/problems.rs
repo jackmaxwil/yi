@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_lsp::model::DocumentVersion;
+use yi_lsp::model::{Doc, DocumentVersion};
 use yi_lsp::protocol;
 
 use super::files::rel_of;
@@ -17,8 +18,11 @@ struct File {
     result_id: Option<String>,
     published: Vec<Value>,
     version: Option<DocumentVersion>,
-    /// When it was last published about, unless the text changed since.
+    /// The text it was published about, where the server named its version.
+    about: Option<Arc<str>>,
     at: Option<Instant>,
+    /// Whether the text changed since.
+    edited: bool,
 }
 
 #[derive(Default)]
@@ -28,9 +32,14 @@ pub(super) struct Problems {
 }
 
 impl Problems {
-    pub(super) fn edited(&mut self, path: &str) {
+    /// Incident: clangd publishes nothing of a text it has checked, so a file whose letter was typed
+    /// and taken back stayed "still checking". What was said of that text counts again.
+    pub(super) fn edited(&mut self, path: &str, doc: &Doc) {
         if let Some(file) = self.files.get_mut(path) {
-            file.at = None;
+            file.edited = file.about.as_ref() != Some(&doc.text);
+            if !file.edited {
+                file.version = Some(doc.version);
+            }
         }
     }
 
@@ -62,7 +71,7 @@ impl Problems {
         version: Option<DocumentVersion>,
         recheck: Duration,
     ) -> Option<Vec<Value>> {
-        let file = self.files.get(path)?;
+        let file = self.files.get(path).filter(|file| !file.edited)?;
         let at = file.at?;
         let current = file.version.is_none() || file.version == version;
         let checked = self
@@ -72,7 +81,12 @@ impl Problems {
     }
 
     /// Takes a published list; the file's name when it says something new.
-    pub(super) fn told(&mut self, root: &Path, params: &Value) -> Option<String> {
+    pub(super) fn told(
+        &mut self,
+        root: &Path,
+        params: &Value,
+        docs: &BTreeMap<String, Doc>,
+    ) -> Option<String> {
         let abs = protocol::path_of(params.get("uri")?.as_str()?)?;
         let path = rel_of(root, &abs)?;
         let list = params
@@ -81,12 +95,16 @@ impl Problems {
             .cloned()
             .unwrap_or_default();
         let file = self.files.entry(path.clone()).or_default();
-        let news = file.at.is_none() || file.published != list;
+        let news = file.edited || file.at.is_none() || file.published != list;
         file.published = list;
-        file.at = Some(Instant::now());
+        (file.at, file.edited) = (Some(Instant::now()), false);
         file.version = (params.get("version"))
             .and_then(Value::as_i64)
             .map(DocumentVersion);
+        let doc = docs
+            .get(&path)
+            .filter(|doc| Some(doc.version) == file.version);
+        file.about = doc.map(|doc| doc.text.clone());
         news.then_some(path)
     }
 
@@ -142,7 +160,7 @@ impl Problems {
             return Vec::new();
         };
         let mut list = file.pulled.clone();
-        let more = file.published.iter().filter(|_| file.at.is_some());
+        let more = file.published.iter().filter(|_| !file.edited);
         let more: Vec<Value> = more.filter(|one| !list.contains(one)).cloned().collect();
         list.extend(more);
         list
