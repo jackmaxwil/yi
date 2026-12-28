@@ -354,7 +354,17 @@ fn a_question_goes_with_the_branch_it_named() -> Check {
     app.answer(&look, goes("main", true)?)?;
     app.act(CommitAct::Write("Größe".to_owned()))?;
     assert_eq!(app.act(CommitAct::Commit { push: true })?, []);
-    let look = app.act(CommitAct::Look(Millis(2 * LOOK.0 + 10)))?;
+    let refused = json!({"id": "", "refused": "A merge is on its way.", "files": []});
+    for (n, answer) in [(2, refused.clone()), (3, goes("main", true)?), (4, refused)] {
+        let look = app.act(CommitAct::Look(Millis(n * LOOK.0 + 10)))?;
+        app.answer(&look, answer)?;
+        let commit = app.commit()?;
+        assert_eq!(
+            (commit.confirm.as_deref(), &commit.said),
+            (Some("main"), &None)
+        );
+    }
+    let look = app.act(CommitAct::Look(Millis(5 * LOOK.0 + 10)))?;
     app.answer(&look, goes("wörk", false)?)?;
     let moved = "A push goes somewhere else now, so nothing was pushed.";
     let commit = app.commit()?;
@@ -365,7 +375,7 @@ fn a_question_goes_with_the_branch_it_named() -> Check {
     let ask = app.act(CommitAct::Commit { push: true })?;
     let push = app.answer(&ask, recorded("commit")?)?;
     app.answer(&push, json!({"confirm": "main"}))?;
-    let look = app.act(CommitAct::Look(Millis(3 * LOOK.0 + 10)))?;
+    let look = app.act(CommitAct::Look(Millis(6 * LOOK.0 + 10)))?;
     app.answer(&look, goes("main", true)?)?;
     let push = app.act(CommitAct::Confirm(true))?;
     let sent = push.first().map(|ask| (ask.1.as_str(), &ask.2["confirm"]));

@@ -51,6 +51,8 @@ pub(super) enum Event {
     Gone(Name),
     /// A program of tests that ended before the first of them, and what was said of it.
     Unbegun(Suite, String),
+    /// The runner ended early or left tests out, so one with no result may be there still.
+    Part,
     /// Words of the runner's that no result came of.
     Said(String),
 }
@@ -72,6 +74,8 @@ pub(super) struct Reader<'a> {
     kind: Kind,
     /// The package a program of cargo's is built from, which `cargo test` does not print.
     owner: &'a dyn Fn(&str) -> Option<String>,
+    /// It was asked for names alone, so a word of a result is a part of one.
+    lists: bool,
     /// Go's module path, which its package names begin with.
     module: String,
     /// The binary whose results follow, for `cargo test`.
@@ -190,10 +194,12 @@ impl<'a> Reader<'a> {
         kind: Kind,
         module: String,
         owner: &'a dyn Fn(&str) -> Option<String>,
+        lists: bool,
     ) -> Self {
         Self {
             kind,
             owner,
+            lists,
             module,
             binary: None,
             failing: None,
@@ -243,10 +249,18 @@ impl<'a> Reader<'a> {
             }
             Kind::Go => self.go(line, gone, out),
             Kind::Pytest => {
+                // `!!!! stopping after 1 failures !!!!`, `==== 1 passed, 4 deselected in 0.01s ====`.
+                let part = [("!!!", "stopping after "), ("===", "deselected")];
+                if part
+                    .iter()
+                    .any(|(bar, word)| line.starts_with(bar) && line.contains(word))
+                {
+                    out.push(Event::Part);
+                }
                 // What the failures printed follows, and may read as anything.
                 let ends = [" FAILURES ", " ERRORS "];
                 self.over |= line.starts_with("===") && ends.iter().any(|end| line.contains(end));
-                !self.over && pytest(line, out)
+                !self.over && pytest(line, self.lists, out)
             }
             Kind::Vitest => vitest(line, out),
             Kind::Jest => false,
@@ -256,7 +270,7 @@ impl<'a> Reader<'a> {
     /// Reads a line still being printed: pytest names a test before it runs it.
     pub(super) fn partial(&self, line: &str, out: &mut Vec<Event>) {
         if self.kind == Kind::Pytest
-            && !self.over
+            && !(self.over || self.lists)
             && let Some((file, name)) = line.trim_end().split_once("::")
             && file.ends_with(".py")
         {
@@ -632,8 +646,8 @@ fn go_error(line: &str, out: &mut Vec<Event>) -> bool {
 }
 
 /// `tests/test_a.py::test_b PASSED [ 12%]`, `[gw0] [ 25%] PASSED tests/test_a.py::test_b`, and the
-/// bare ids of a list.
-fn pytest(line: &str, out: &mut Vec<Event>) -> bool {
+/// bare ids of a list, which it `lists` to the end of the line.
+fn pytest(line: &str, lists: bool, out: &mut Vec<Event>) -> bool {
     const WORDS: [(&str, TestState); 6] = [
         ("PASSED", TestState::Passed),
         ("XPASS", TestState::Passed),
@@ -650,6 +664,10 @@ fn pytest(line: &str, out: &mut Vec<Event>) -> bool {
             name: name.trim_end().to_owned(),
         })
     };
+    if lists {
+        out.extend(named(line).map(Event::Found));
+        return named(line).is_some();
+    }
     let said = if line.starts_with("[gw") {
         let after = line.split_once("%] ").map(|(_, after)| after);
         after.and_then(|after| {
@@ -658,11 +676,14 @@ fn pytest(line: &str, out: &mut Vec<Event>) -> bool {
             Some((named(id)?, state))
         })
     } else {
-        WORDS.iter().find_map(|(word, state)| {
+        // The first word of a result is the result's, but for one inside a case's brackets.
+        let said = WORDS.iter().filter_map(|(word, state)| {
             let (id, after) = line.split_once(&format!(" {word}"))?;
             let ends = after.is_empty() || after.starts_with(' ');
-            Some((named(id).filter(|_| ends)?, state))
-        })
+            let whole = |name: &Name| !name.name.contains('[') || name.name.ends_with(']');
+            Some((named(id).filter(|name| ends && whole(name))?, state))
+        });
+        said.min_by_key(|(name, _)| name.name.len())
     };
     if let Some((name, state)) = said {
         out.push(Event::Done(Done {
@@ -682,7 +703,7 @@ fn pytest(line: &str, out: &mut Vec<Event>) -> bool {
         out.push(Event::Gone(name));
         return false;
     }
-    // xdist prints the id alone as it starts, and a list prints nothing else.
+    // xdist prints the id alone as it starts.
     match named(line) {
         Some(name) if !name.name.contains(" - ") => {
             out.push(Event::Found(name));

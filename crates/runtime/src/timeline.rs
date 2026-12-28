@@ -18,6 +18,7 @@ use crate::retention::SNAPSHOTS_KEPT;
 mod commits;
 mod events;
 
+pub(crate) use events::record_at;
 pub use events::{record_merge, record_save, record_saves};
 
 /// Commits one list reads, and the longest git may take to find them.
@@ -433,7 +434,7 @@ fn fresh(was: &[String], now: &[String]) -> u64 {
     u64::try_from(lines).unwrap_or(u64::MAX)
 }
 
-fn address(scheme: &str, id: &str, path: &str) -> String {
+pub(crate) fn address(scheme: &str, id: &str, path: &str) -> String {
     format!("{scheme}://{id}/{}", version_text(path))
 }
 

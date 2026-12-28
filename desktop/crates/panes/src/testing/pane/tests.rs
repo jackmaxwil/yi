@@ -13,8 +13,9 @@ use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
 use yd_core::reduce::benches::{
-    AcpTestsChanged, RunState, Test, TestFile, TestState, TestsAct, TestsAsk, TestsOf,
+    AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAct, TestsAsk, TestsOf,
 };
+use yd_core::reduce::langs::{Ask, LangAct, LangMsg};
 use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::grid_view::view::alone;
@@ -170,6 +171,26 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     assert!(shown.is_some_and(|path| path.ends_with(LIMIT)));
     desk.tap("tests-0.run-failed")?;
     assert_eq!(desk.host.asked, [TestsAsk::Run(TestsOf::Failed)]);
+    Ok(())
+}
+
+/// Dies with a run whose program no person can see, or its words on more than the one line there is
+/// for them on a phone.
+#[test]
+fn the_command_of_a_run_is_one_line_under_how_it_stands() -> Check {
+    let mut heights = Vec::new();
+    for width in [700.0, 390.0] {
+        let desk = Desk::sized(PaneKind::Tests, (width, 620.0), failed)?;
+        assert!(desk.says("tools/.venv/bin/python -m pytest"));
+        let line = desk.rect("tests-0.command").ok_or("no command")?;
+        let head = desk.rect("tests-0.headline").ok_or("no headline")?;
+        assert!(line[1] >= head[1] + head[3], "{line:?} {head:?}");
+        assert!(line[0] + line[2] <= width, "{line:?}");
+        heights.push(line[3]);
+    }
+    assert_eq!(heights.first(), heights.last());
+    let desk = Desk::open(|hub| opened(hub, folder()))?;
+    assert!(desk.rect("tests-0.command").is_none(), "nothing ran");
     Ok(())
 }
 
@@ -393,6 +414,46 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
     assert_ne!(reads(&desk).as_deref(), Some("Run this test, passed"));
     desk.told(|host, hub| host.tell(&mut hub.model, moved(&path, vec![passed])))?;
     assert_eq!(reads(&desk).as_deref(), Some("Run this test, passed"));
+    // The host ran nothing for the first press: a second is refused here, and said here.
+    let going = "Tests are running. Stop them first.";
+    assert!(!desk.says(going));
+    desk.told(|host, hub| {
+        let run = TestRun {
+            id: 3,
+            ..TestRun::default()
+        };
+        let began = AcpTestsChanged {
+            run: Some(run),
+            ..moved(&path, Vec::new())
+        };
+        host.tell(&mut hub.model, began);
+    })?;
+    desk.tap(&signs[1])?;
+    assert!(desk.says(going));
+    let why = Down::NoServer;
+    let gone = Msg::Wire(WireEvent::Down {
+        at: Millis(20_000),
+        why,
+    });
+    desk.told(|_, hub| _ = step(&mut hub.model, gone))?;
+    desk.tap(&signs[1])?;
+    assert!(desk.says("Not connected, so nothing was run."));
+    // What the language help says stands in the file's own line, so neither hides the other.
+    desk.told(|_, hub| {
+        let file = code_view::edit::id_of(hub, SCENE_PANE);
+        let ask = LangAct::Ask(Ask::Problems, 0);
+        let asked = file.map(|file| Msg::Lang(LangMsg::Act(file, ask)));
+        _ = asked.map(|asked| step(&mut hub.model, asked));
+    })?;
+    for said in [
+        "Not connected, so nothing was run.",
+        "Not connected, so nothing was asked.",
+    ] {
+        assert!(desk.says(said), "{said}");
+    }
+    let [run, help] = ["code-0.unrun", "code-0.help.note"].map(|key| desk.rect(key));
+    let (run, help) = (run.ok_or("no bar")?, help.ok_or("no note")?);
+    assert!(help[1] + help[3] <= run[1], "{help:?} over {run:?}");
     Ok(())
 }
 

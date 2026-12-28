@@ -1,15 +1,17 @@
 ---
+version: 0.1633.0
+decisions: D962
 issue: Closes #3204
 shares: #3141 it adds language help to a chat, and this adds commits, with Yi's own gits kept from what an agent may write; each adds its own arm in the same lists
-growth: +7611 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
-raise: crate acp +217
-raise: crate console +2572
+growth: +8043 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+raise: crate acp +219
+raise: crate console +2784
 raise: crate permission +2
-raise: crate runtime +3636
+raise: crate runtime +3854
 raise: crate tools +464
 raise: crate types +723
-raise: comments +463
-raise: tests +5975
+raise: comments +502
+raise: tests +6471
 cut: none crates/console/src/app/diffs.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
@@ -35,6 +37,7 @@ cut: none crates/console/src/app/past.rs
 cut: none crates/tools/src/objects.rs
 cut: none crates/acp/src/lib.rs
 cut: none crates/runtime/src/draft/bring.rs
+cut: none crates/runtime/src/timeline.rs
 cut: none crates/runtime/src/lane/hostgit/writes.rs
 cut: none desktop/crates/core/src/reduce/step.rs
 cut: none desktop/crates/panes/src/changes/pane/tests.rs
@@ -81,9 +84,10 @@ runs like any other, and the list says that a change to it does not show.
 
 A stopped commit first asks its hook to end as Ctrl-C does and gives it up to 15 seconds, saying so,
 since a hook such as `pre-commit` keeps the unticked work aside while it runs. Work that a stopped or
-failed commit's hooks still took away is named, with the command that brings it back. A commit goes
+failed commit's hooks still took away is named, with the command that brings back that and nothing else. A commit goes
 only to the branch it was begun on. Putting back a file removed or renamed with git clears its staged
-removal too, and what a renamed file held is in its timeline. A file whose change cannot be read is one
+removal too. What a file held is stored before a piece of it goes back, is in its timeline, and where
+it cannot be stored nothing is put back. A file whose change cannot be read is one
 row that says so, and no longer takes the others off the list. Files named as people name their key
 files are never shown to the model that drafts a message.
 

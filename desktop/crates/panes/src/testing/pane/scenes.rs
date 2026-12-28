@@ -132,6 +132,8 @@ fn run(state: RunState, ms: u64) -> TestRun {
         what: "all tests".to_owned(),
         state,
         ms,
+        command: "/home/ana/limit/tools/.venv/bin/python -m pytest --verbosity=1 --color=no --continue-on-collection-errors -o junit_family=xunit1"
+            .to_owned(),
         ..TestRun::default()
     }
 }

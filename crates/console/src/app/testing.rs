@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{Event as CtEvent, KeyEvent};
+use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Direction;
 use serde_json::Value;
-use yi_tui::input::handle_terminal_event;
 use yi_types::testing::{
     AcpTestsChanged, BUSY, Bench, TESTS_METHOD, TestPlace, TestsAsk, TestsOf, refusal,
 };
@@ -222,7 +221,9 @@ impl App {
             Act::AddToChat => {
                 let text = row.and_then(|row| bench.for_chat(row));
                 match text {
-                    Some(text) => self.add_to_chat(&session, &text),
+                    Some(text) => {
+                        self.add_to_chat(&session, &text, "added to the chat".to_owned());
+                    }
                     None => self.note("pick a test to add it to the chat"),
                 }
             }
@@ -268,18 +269,15 @@ impl App {
         }
     }
 
-    /// Writes `text` into the session's chat box; the person sends it.
-    fn add_to_chat(&mut self, session: &SessionId, text: &str) {
+    /// Writes `text` into the session's chat box, which the person sends, and says `said`.
+    pub(super) fn add_to_chat(&mut self, session: &SessionId, text: &str, said: String) {
         let Some(chat) = self.state.chats_mut(session).into_iter().next() else {
-            return self.note("open the chat of this folder to add a test to it");
+            return self.note("open the chat of this folder to add to it");
         };
-        let gap = match chat.app.composer_text() {
-            text if text.is_empty() || text.ends_with(char::is_whitespace) => "",
-            _ => "\n",
-        };
-        let words = CtEvent::Paste([gap, text].concat());
-        handle_terminal_event(&mut chat.app, &chat.commands.0, words);
-        self.flash = Some(("added to the chat".to_owned(), self.clock.now()));
+        if !yi_tui::input::add_to_prompt(&mut chat.app, text) {
+            return self.note("the chat waits for something else; close that, then add this");
+        }
+        self.flash = Some((said, self.clock.now()));
         self.dirty = true;
     }
 

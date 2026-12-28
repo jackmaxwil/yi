@@ -499,6 +499,14 @@ mod tests {
 
     type Fallible = Result<(), Box<dyn std::error::Error>>;
 
+    /// Whether `child` is over within a second: a killed program ends when the system comes to it.
+    fn over(child: &mut Child) -> bool {
+        (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            child.try_wait().is_ok_and(|status| status.is_some())
+        })
+    }
+
     /// Dies with a program that goes on while the tree is looked at, or with one left stopped, or
     /// running, by a host that was killed before the end: its pipes close with it.
     #[test]
@@ -509,21 +517,29 @@ mod tests {
         let mut said = std::io::BufReader::new(keeper.stdout.take().ok_or("no stdout")?);
         writeln!(say, "{}", deaf.id())?;
         said.read_line(&mut String::new())?;
-        let mut look = command("ps");
-        look.args(["-o", "stat=", "-p", &deaf.id().to_string()]);
-        let state = look.output()?.stdout;
-        let state = String::from_utf8_lossy(&state);
-        assert!(state.trim().starts_with('T'), "not held still: {state}");
+        let state = || -> std::io::Result<String> {
+            let mut look = command("sh");
+            let ask = r#"cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null || ps -o stat= -p "$1""#;
+            look.args(["-c", ask, "sh", &deaf.id().to_string()]);
+            Ok(String::from_utf8_lossy(&look.output()?.stdout)
+                .trim()
+                .to_owned())
+        };
+        // Told to stop, it does so when the system comes to it.
+        let begun = Instant::now();
+        while !state()?.starts_with('T') {
+            let late = begun.elapsed() > Duration::from_secs(3);
+            assert!(!late, "not held still: {}", state()?);
+        }
         // Gone before it hears the next answer.
         writeln!(say, "{}", deaf.id())?;
         drop((said, say));
         let kept = keeper.wait()?;
-        std::thread::sleep(Duration::from_millis(100));
-        let ended = deaf.try_wait()?;
+        let ended = over(&mut deaf);
         let _none_is_left_by_this_test = deaf.kill();
         deaf.wait()?;
         assert!(kept.success(), "{kept}");
-        assert!(ended.is_some(), "it is left stopped");
+        assert!(ended, "it is left stopped");
         Ok(())
     }
 
@@ -649,12 +665,11 @@ mod tests {
                     .then(|| vec![own.clone()])
                     .ok_or_else(|| "no answer".to_owned())
             });
-            std::thread::sleep(Duration::from_millis(100));
-            let gone = child.try_wait()?;
+            let gone = over(&mut child);
             let _none_is_left_by_this_test = child.kill();
             child.wait()?;
             assert_eq!(ended, Err("no answer".to_owned()));
-            assert!(gone.is_some(), "after {answers} answers it is there still");
+            assert!(gone, "after {answers} answers it is there still");
         }
         Ok(())
     }
@@ -676,14 +691,13 @@ mod tests {
                 .take(if looks < 3 { 1 } else { 2 })
                 .collect())
         });
-        std::thread::sleep(Duration::from_millis(100));
-        let gone = job.try_wait()?;
+        let gone = over(&mut job);
         for mut child in [shell, job] {
             let _none_is_left_by_this_test = child.kill();
             child.wait()?;
         }
         assert_eq!(ended, Ok(()));
-        assert!(gone.is_some(), "the job still runs");
+        assert!(gone, "the job still runs");
         Ok(())
     }
 

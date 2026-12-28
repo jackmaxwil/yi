@@ -53,8 +53,8 @@ pub use orient::{
 };
 pub use process::{
     BEGAN, CommandCapture, HostRefused, OUTPUT_CAP, Program, command, cwds_of, descendants,
-    edit_file, end_group, git_root, group_signal, host_command, keyless_command, person_git,
-    quoted, run_captured, run_captured_until, run_locked, run_told, spill_path,
+    edit_file, end_group, git_root, group_signal, host_command, host_path, keyless_command,
+    person_git, quoted, run_captured, run_captured_until, run_locked, run_told, spill_path,
 };
 pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};

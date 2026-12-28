@@ -11,10 +11,11 @@ use super::read::{Done, Event, Name, Printed, Suite, ending, millis, place};
 use super::runners::Kind;
 use super::tail::Tail;
 
-/// What the report of a runner of `kind` at `path` says; none where it wrote none.
-pub(super) fn read(kind: Kind, path: &Path) -> Option<Vec<Event>> {
+/// What the report of a runner of `kind` at `path` says, which ran in `from`; none where it wrote
+/// none.
+pub(super) fn read(kind: Kind, path: &Path, from: &Path) -> Option<Vec<Event>> {
     let events = match kind {
-        Kind::Pytest => junit(path.is_file().then(|| Tail::new(path.to_owned(), 0))?),
+        Kind::Pytest => junit(path.is_file().then(|| Tail::new(path.to_owned(), 0))?, from),
         Kind::Vitest | Kind::Jest => {
             script(&String::from_utf8_lossy(&std::fs::read(path).ok()?), kind)
         }
@@ -132,7 +133,7 @@ fn script(text: &str, kind: Kind) -> Vec<Event> {
 
 /// pytest's JUnit file: a `testcase` a test, with what failed inside it. Read by the line, since it
 /// holds all that the failures printed.
-fn junit(mut lines: Tail) -> Vec<Event> {
+fn junit(mut lines: Tail, from: &Path) -> Vec<Event> {
     let (mut out, mut printed) = (Vec::new(), Printed::default());
     let mut case: Option<(String, usize)> = None;
     let mut whole = false;
@@ -158,15 +159,33 @@ fn junit(mut lines: Tail) -> Vec<Event> {
         }
         for part in parts {
             let next = Some(([part, "\n"].concat(), 0));
-            out.extend(std::mem::replace(&mut case, next).and_then(testcase));
+            out.extend(std::mem::replace(&mut case, next).and_then(|case| testcase(case, from)));
         }
     }
-    out.extend(case.and_then(testcase));
+    out.extend(case.and_then(|case| testcase(case, from)));
     out
 }
 
+/// The file of a test and the classes it is in. `written` is where its lines are, which may be of a
+/// class in another file; `tests.test_calc.TestSum` names a file under `from`, or a folder over it.
+fn suite<'a>(class: &'a str, written: String, from: &Path) -> (String, Vec<&'a str>) {
+    let module = written.trim_end_matches(".py").replace('/', ".");
+    let within = class.strip_prefix(module.as_str());
+    if let Some(within) = within.filter(|rest| rest.is_empty() || rest.starts_with('.')) {
+        return (written, within.split('.').skip(1).collect());
+    }
+    let parts: Vec<&str> = class.split('.').collect();
+    let own = (1..=parts.len()).rev().find_map(|at| {
+        let (file, within) = parts.split_at_checked(at)?;
+        let file = [&file.join("/"), ".py"].concat();
+        let there = from.ancestors().any(|dir| dir.join(&file).is_file());
+        there.then(|| (file, within.to_vec()))
+    });
+    own.unwrap_or((written, Vec::new()))
+}
+
 /// One `testcase` from its first attribute on, with how much of its text was left out.
-fn testcase((case, gone): (String, usize)) -> Option<Event> {
+fn testcase((case, gone): (String, usize), from: &Path) -> Option<Event> {
     let case = (case.split_once("</testsuite>")).map_or(case.as_str(), |(case, _)| case);
     let (head, body) = split_tag(case);
     let (name, class) = (attribute(head, "name")?, attribute(head, "classname"));
@@ -195,11 +214,8 @@ fn testcase((case, gone): (String, usize)) -> Option<Event> {
             at: Some(own.map_or(whole, |(at, _)| at)),
         }));
     }
-    // `tests.test_calc.TestSum` of `tests/test_calc.py` is the class `TestSum`.
-    let module = file.trim_end_matches(".py").replace('/', ".");
     let class = class.unwrap_or_default();
-    let within = class.strip_prefix(module.as_str()).unwrap_or_default();
-    let mut names: Vec<&str> = within.split('.').filter(|part| !part.is_empty()).collect();
+    let (file, mut names) = suite(&class, file, from);
     names.push(&name);
     let state = match failure {
         None => TestState::Passed,

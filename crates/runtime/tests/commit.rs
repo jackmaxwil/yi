@@ -543,7 +543,8 @@ fn a_stopped_hook_first_puts_the_unticked_work_back() -> TestResult {
 }
 
 /// Dies when a hook that was stopped, or that failed, took unticked work off the disk and nothing
-/// says so; or when the command the note names does not put every file of it back.
+/// says so; or when the command the note names does not put every file of it back, or puts back
+/// one that no hook touched.
 #[test]
 fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
     for stopped in [true, false] {
@@ -559,6 +560,7 @@ fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
         ];
         repo.put("a.txt", "a\nticked\n")?;
         repo.put("big.txt", &big)?;
+        repo.put("later.txt", "as it was\n")?;
         for (path, text) in &left {
             repo.put(path, text)?;
         }
@@ -576,15 +578,22 @@ fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
         let why = result.refused.ok_or("it was committed")?;
         assert_eq!(why.starts_with("Stopped."), stopped, "{why}");
         let note = result.note.ok_or("nothing was said")?;
-        let said = "Not ticked, but changed as the hooks ran: neu 日本.txt, p.txt, z.txt. [… 3 of 4 files named: KEPT_NAMED is 3; the command puts all of them back] `git -C ";
+        let said = "Not ticked, but changed as the hooks ran: neu 日本.txt, p.txt, z.txt. [… 3 of 4 files named: KEPT_NAMED is 3; the command is for all of them] `git -C ";
         assert!(note.starts_with(said), "{note}");
         let gone = "big.txt changed too: it is over 1048576 bytes (FILE_CAP), so no copy was kept.";
         assert!(note.ends_with(gone), "{note}");
+        // The words are pasted when they are read, and Yi or the person may have gone on by then.
+        repo.put("later.txt", "edited since é\n")?;
         remedy(&repo, &note, 0)?;
         for (path, text) in &left {
             let now = std::fs::read_to_string(repo.root.join(path))?;
             assert_eq!(&now, text, "{path}, stopped: {stopped}");
         }
+        let later = std::fs::read_to_string(repo.root.join("later.txt"))?;
+        assert_eq!(
+            later, "edited since é\n",
+            "the command took more than it names"
+        );
         assert_eq!(repo.git(&["diff", "--cached", "--name-only"])?, "");
     }
     Ok(())
@@ -755,23 +764,69 @@ fn a_repository_inside_this_one_runs_nothing_when_its_changes_are_shown() -> Tes
     Ok(())
 }
 
+/// Dies when a file staged under the name of a folder leads git into a repository in that folder,
+/// which the last commit still has: a look, a put back or a drafted message then runs its filter.
+#[tokio::test]
+async fn a_file_staged_over_a_folder_leads_into_no_repository_in_it() -> TestResult {
+    let repo = Repo::with("yi-commit-over", &[("a.txt", "a\n")])?;
+    let ran = plant_nested(&repo.root)?;
+    repo.git(&["rm", "-q", "--cached", "-f", "übel"])?;
+    std::fs::create_dir(repo.root.join("ö"))?;
+    std::fs::rename(repo.root.join("übel"), repo.root.join("ö/x"))?;
+    let modules = "[submodule \"x\"]\n\tpath = ö/x\n\turl = ./nowhere\n\tignore = none\n";
+    repo.put(".gitmodules", modules)?;
+    let embedded = ["-c", "advice.addEmbeddedRepo=false", "add"];
+    repo.git(&[&embedded[..], &["ö/x", ".gitmodules"]].concat())?;
+    repo.git(&["commit", "-qm", "inside"])?;
+    repo.git(&["update-index", "--force-remove", "ö/x"])?;
+    repo.put("staged", "z\n")?;
+    let blob = repo.git(&["hash-object", "-w", "staged"])?;
+    std::fs::remove_file(repo.root.join("staged"))?;
+    let entry = format!("100644,{},ö", blob.trim());
+    repo.git(&["update-index", "--add", "--cacheinfo", &entry])?;
+    repo.put("a.txt", "a\n2\n")?;
+    let _the_set_up_may_have = std::fs::remove_file(&ran);
+    let quiet = |what: &str| assert!(!ran.exists(), "{what} ran the nested filter");
+    let look = repo.look();
+    quiet("a look");
+    assert_eq!(look.refused, None);
+    let file = repo.file("a.txt")?;
+    let (_, session) = drafter("A message");
+    let drafted = yi_runtime::commit::draft_message(&session, &repo.root, vec![whole(&file)]).await;
+    quiet("a drafted message");
+    assert_eq!(drafted, Ok("A message".to_owned()));
+    put_back(&repo.home, &repo.root, "a.txt", &file.id)?;
+    quiet("a put back");
+    Ok(())
+}
+
 /// Dies when a commit skips the person's signing key: a key that refuses must stop the commit and
 /// say so, as it does when they type it.
 #[test]
 fn a_signing_key_that_refuses_stops_the_commit() -> TestResult {
     let repo = Repo::with("yi-commit-sign", &[("a.txt", "a\n")])?;
     repo.put("a.txt", "a\n2\n")?;
-    let signer = repo.home.join("signer");
-    std::fs::write(&signer, "#!/bin/sh\necho 'no key today' >&2\nexit 1\n")?;
+    let (signer, asked) = (repo.home.join("signer"), repo.home.join("asked"));
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\necho 'no key today' >&2\nexit 1\n",
+        asked.display()
+    );
+    std::fs::write(&signer, script)?;
     std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755))?;
     repo.git(&["config", "gpg.program", signer.to_str().ok_or("path")?])?;
     repo.git(&["config", "gpg.format", "openpgp"])?;
     repo.git(&["config", "commit.gpgsign", "true"])?;
+    let head = repo.git(&["rev-parse", "HEAD"])?;
     let refused = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
-    assert!(
-        refused.sha.is_none() && refused.output.contains("no key today"),
-        "{refused:?}"
-    );
+    assert!(refused.sha.is_none(), "{refused:?}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"])?, head);
+    assert!(asked.exists(), "the signer was not asked: {refused:?}");
+    let said = |words: &str| refused.output.contains(words);
+    assert!(said("gpg failed to sign the data"), "{refused:?}");
+    // An older git keeps the signer's own words to itself.
+    let git = yi_runtime::lane::stage::git_version(&repo.git(&["--version"])?);
+    let git = git.ok_or("a git of no version")?;
+    assert!(git < (2, 41) || said("no key today"), "{refused:?}");
     Ok(())
 }
 
@@ -924,7 +979,8 @@ fn what_git_rm_and_git_mv_staged_goes_back_too() -> TestResult {
             (&FileState::Renamed, Some(*from))
         );
         let back = put_back(&repo.home, &repo.root, to, &file.id)?;
-        let (at, saved) = back.ok_or("nothing for the timeline")?;
+        let back = back.ok_or("nothing for the timeline")?;
+        let (at, saved) = (PathBuf::from(back.path), back.saved);
         assert_eq!(at.file_name(), Path::new(from).file_name());
         assert_eq!(saved.was.as_deref(), Some(text.as_bytes()), "{to}");
         assert_eq!(saved.now, std::fs::read(repo.root.join(from))?);
@@ -1964,11 +2020,35 @@ fn a_folder_git_cannot_read_says_why_in_gits_words() -> TestResult {
     Ok(())
 }
 
+/// Runs `test` once more, in a process with no other test in it; false in that process. What Yi
+/// seals is the whole process's, so another test's git put this folder's settings back, and told of
+/// it, before the look that was to find them changed.
+pub(crate) fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
+    if std::env::var(AGAIN).is_ok_and(|asked| asked == "alone") {
+        return Ok(false);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the process with one test in it is this test binary, run again"
+    )]
+    let ran = Command::new(std::env::current_exe()?)
+        .args([test, "--exact"])
+        .env(AGAIN, "alone")
+        .output()?;
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "no test is called {test}");
+    Ok(true)
+}
+
 /// Dies when what a hook, or a process beside it, wrote into the config the host's next git reads
 /// is taken as Yi's own, is lost, or is put back unsaid because an app looked meanwhile; or when
 /// the upstream a first push sets, or git's own `gc`, reads as tampering.
 #[test]
 fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
+    if alone("commit::a_config_changed_while_a_commit_ran_is_put_back_and_named")? {
+        return Ok(());
+    }
     let repo = Repo::with("yi-commit-seal", &[("a.txt", "a\n")])?;
     let bare = repo.home.join("far");
     repo.git(&["init", "-q", "--bare", bare.to_str().ok_or("path")?])?;
@@ -2404,20 +2484,21 @@ fn a_changed_mode_is_said() -> TestResult {
     Ok(())
 }
 
-/// Dies when a draft cannot be stopped, or what a stopped one cost is in no sum.
-#[tokio::test]
-async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
+/// A session whose model answers with `words`, and the model.
+fn drafter(
+    words: &str,
+) -> (
+    std::sync::Arc<yi_runtime::ProviderStream>,
+    yi_runtime::AgentSession,
+) {
     use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
-    let repo = Repo::with("yi-commit-draft", &[("a.txt", "a\n")])?;
-    repo.put("a.txt", "a\n2\n")?;
     let provider = std::sync::Arc::new(ProviderStream::new(None));
-    let words = vec![yi_ai::faux::faux_text("Never shown")];
+    let words = vec![yi_ai::faux::faux_text(words)];
     let mut reply = yi_ai::faux::faux_assistant_message(words, yi_types::message::StopReason::Stop);
     if let yi_types::message::AgentMessage::Assistant { usage, .. } = &mut reply {
         usage.input = 10;
     }
     provider.queue_faux(vec![reply]);
-    provider.faux_hold.arm("text_delta", 1);
     let session = AgentSession::new(
         SessionConfig {
             system_prompt: "sys".to_owned(),
@@ -2427,6 +2508,16 @@ async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
         },
         std::sync::Arc::clone(&provider),
     );
+    (provider, session)
+}
+
+/// Dies when a draft cannot be stopped, or what a stopped one cost is in no sum.
+#[tokio::test]
+async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
+    let repo = Repo::with("yi-commit-draft", &[("a.txt", "a\n")])?;
+    repo.put("a.txt", "a\n2\n")?;
+    let (provider, session) = drafter("Never shown");
+    provider.faux_hold.arm("text_delta", 1);
     let store = crate::support::memory_store("draft");
     session.attach_store(std::sync::Arc::clone(&store)).ok();
     let pieces = vec![whole(&repo.file("a.txt")?)];

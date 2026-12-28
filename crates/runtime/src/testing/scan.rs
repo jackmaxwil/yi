@@ -30,6 +30,8 @@ pub(super) struct Known {
     pub package: Option<String>,
     /// The program it was built into, once a build for the debugger named it.
     pub program: Option<String>,
+    /// The text its file had as its runner last named it.
+    pub text: Option<u64>,
 }
 
 /// The project as its files say it is.
@@ -59,7 +61,12 @@ pub(super) fn text(root: &Path, path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub(super) fn scan(root: &Path) -> Scan {
+/// The files with rows, and the names of those of them with a result.
+pub(super) type Held = BTreeMap<String, HashSet<String>>;
+
+/// The tests under `root`, and the files `held`, in which a runner named tests, whatever is read in
+/// them: their names, their size and their own words may say nothing of a test.
+pub(super) fn scan(root: &Path, held: &Held) -> Scan {
     let gate = CatastrophicContext::detect(root);
     let gate = ReadGate::new(&gate);
     let paths = yi_tools::list_files(root, FILES);
@@ -81,17 +88,21 @@ pub(super) fn scan(root: &Path) -> Scan {
     let (mut files, mut marks) = (BTreeMap::new(), BTreeMap::new());
     let mut texts = HashMap::new();
     let (mut listed, mut dropped, mut large) = (0_usize, 0_usize, 0_usize);
-    for path in paths.into_iter().filter(|path| !foreign(path)) {
+    let paths = (paths.into_iter()).filter(|path| !foreign(path) && !held.contains_key(path));
+    // Before the others, which would take their places under the limit.
+    for path in held.keys().cloned().chain(paths) {
+        let finished = held.get(&path);
+        let kept = finished.is_some();
         let name = path.rsplit('/').next().unwrap_or(&path);
         let mark = MARKS.contains(&name);
-        if !mark && !may_test(&path) {
+        if !mark && !kept && !may_test(&path) {
             continue;
         }
         let Ok(file) = gate.open(&root.join(&path), &[]) else {
             continue;
         };
         let size = file.metadata().map_or(0, |meta| meta.len());
-        if size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
+        if !kept && size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
             large = large.saturating_add(1);
             continue;
         }
@@ -121,7 +132,8 @@ pub(super) fn scan(root: &Path) -> Scan {
             if !names.insert(found.name.clone()) {
                 continue;
             }
-            if listed >= TESTS_LISTED {
+            let finished = finished.is_some_and(|names| names.contains(&found.name));
+            if listed >= TESTS_LISTED && !finished {
                 dropped = dropped.saturating_add(1);
             } else {
                 listed = listed.saturating_add(1);
@@ -132,7 +144,7 @@ pub(super) fn scan(root: &Path) -> Scan {
                 });
             }
         }
-        if !tests.is_empty() {
+        if kept || !tests.is_empty() {
             texts.insert(path.clone(), hash(&text));
             files.insert(
                 path.clone(),
@@ -197,12 +209,16 @@ impl Scan {
 /// Where the tests of one unit are in the files, looked up by the last of their names.
 pub(super) struct Places {
     pub(super) unit: Unit,
+    /// Which of the scan's units it is.
+    pub(super) at: usize,
     packages: Vec<String>,
     places: Vec<Place>,
     by_name: HashMap<String, Vec<usize>>,
     by_path: HashMap<String, Range<usize>>,
     /// The rows the command is of, none for every one of the unit.
     only: Option<HashSet<String>>,
+    /// It is of the doc tests alone.
+    pub(super) docs: bool,
 }
 
 pub(super) struct Place {
@@ -274,17 +290,24 @@ impl Places {
         }
         Self {
             unit: unit.clone(),
+            at,
             packages: packages.into_iter().collect(),
             places,
             by_name,
             by_path,
             only,
+            docs: false,
         }
     }
 
-    /// Whether the command is of tests at `path`.
+    /// Whether the command is of tests at `path`. Nextest's own is of no doc test.
     pub(super) fn asks(&self, path: &str) -> bool {
-        self.only.as_ref().is_none_or(|only| only.contains(path))
+        let only = self.only.as_ref();
+        let kind = match path.ends_with(" doc tests") {
+            true => self.unit.kind != Kind::Nextest,
+            false => !self.docs,
+        };
+        kind && only.is_none_or(|only| only.contains(path))
     }
 
     /// The rows a program's tests are in, whether the reading found them or only their runner.
@@ -405,7 +428,7 @@ impl Places {
                         .and_then(|(place, _)| place.package.clone())
                         .or(package),
                     program: program.clone(),
-                    read: false,
+                    ..Known::default()
                 };
                 return match found {
                     Some((place, case)) => {

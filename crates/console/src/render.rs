@@ -253,6 +253,9 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     let mut panes = Vec::new();
     let mut editor_cursor = None;
     app.settle_comments();
+    for diff in app.state.diffs.values_mut() {
+        diff.commit.seen = false;
+    }
     let notes = session_notes(app);
     for pane_rect in pane_rects {
         let content = app.state.panes.get(&pane_rect.id);
@@ -272,6 +275,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
                     benches: &app.tests.benches,
+                    up: app.state.link == crate::model::Link::Connected,
                 };
                 pane_view_content(pane, view, inner, theme)
             }
@@ -476,6 +480,7 @@ struct PaneData<'a> {
     kitty: bool,
     settings: String,
     benches: &'a std::collections::BTreeMap<SessionId, yi_types::testing::Bench>,
+    up: bool,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -557,7 +562,7 @@ fn pane_view_content(
         PaneContent::Search(search) => crate::search_view::view(search, inner, theme, view.cmd),
         PaneContent::Tests(tests) => {
             let bench = view.benches.get(&tests.session);
-            crate::tests_view::view(tests, bench, inner, theme)
+            crate::tests_view::view(tests, bench, inner, theme, view.up)
         }
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
@@ -613,14 +618,9 @@ fn pane_view_content(
                 pane.scroll_from_bottom = crate::panes::TOP.saturating_sub(*row);
             }
             let under = visible.saturating_sub(review.head.len());
-            let mut foot = match &mut diff {
-                Some(diff) if live => crate::commit::foot(&mut diff.commit, width, visible, theme),
-                _ => Vec::new(),
-            };
-            // A short pane keeps half its body, but for the message while it is typed.
-            let typing = diff.as_ref().is_some_and(|diff| diff.commit.typing);
-            let room = if typing { under } else { under / 2 };
-            foot = crate::commit::fitted(foot, typing, room, theme);
+            let foot = diff.map_or_else(Vec::new, |diff| {
+                crate::commit::pinned(diff, live, (width, visible, under), theme)
+            });
             let rows = under.saturating_sub(foot.len());
             if let Some(row) = review.cursor.filter(|_| std::mem::take(&mut ui.follow)) {
                 pane.scroll_from_bottom =
@@ -642,7 +642,7 @@ fn pane_view_content(
             lines.extend(body);
             if !foot.is_empty() {
                 let filled = visible.saturating_sub(foot.len());
-                lines.resize(filled.max(lines.len()), Line::default());
+                lines.resize(filled, Line::default());
                 lines.extend(foot);
             }
             (review.title.clone(), lines, scroll)

@@ -159,13 +159,19 @@ fn a_stop_neither_waits_for_nor_ends_a_stranger_on_its_pipes() -> Fallible {
 
 /// How many of the programs that wrote their number to `late` still run, and how many wrote it.
 fn left(dir: &Scratch) -> (usize, usize) {
+    let look = || {
+        let late = std::fs::read_to_string(dir.join("late")).unwrap_or_default();
+        let pids = late.lines().filter_map(|pid| pid.parse().ok());
+        let programs = pids.filter_map(yi_tools::Program::of);
+        let count = programs.filter(yi_tools::Program::runs).count();
+        (count, late.lines().count())
+    };
     // The system may take a moment to be done with one that was killed.
-    std::thread::sleep(Duration::from_millis(100));
-    let late = std::fs::read_to_string(dir.join("late")).unwrap_or_default();
-    let pids = late.lines().filter_map(|pid| pid.parse().ok());
-    let programs = pids.filter_map(yi_tools::Program::of);
-    let count = programs.filter(yi_tools::Program::runs).count();
-    (count, late.lines().count())
+    let begun = Instant::now();
+    while look().0 > 0 && begun.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    look()
 }
 
 /// Dies when the job a stop's handler starts is taken for a stranger's once the shell that began it

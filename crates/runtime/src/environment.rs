@@ -239,7 +239,12 @@ fn new_file(root: &Path, name: &str, remaining: usize) -> Option<String> {
 
 /// Puts back the hunk of `path`'s change against the base whose lines are `shown`, in the
 /// working tree; a hunk that changed since is refused, and a new file is never deleted.
-pub fn revert_hunk(root: &Path, path: &str, shown: &str) -> Result<(), String> {
+pub fn revert_hunk(
+    home: &Path,
+    root: &Path,
+    path: &str,
+    shown: &str,
+) -> Result<Option<crate::commit::Back>, String> {
     let git = |args: &[&str]| crate::lane::capture(root, "git", args, PROBE);
     let trunk = crate::lane::hostgit::trunk(root);
     let base = git(&["merge-base", "HEAD", &format!("origin/{trunk}")])
@@ -252,9 +257,17 @@ pub fn revert_hunk(root: &Path, path: &str, shown: &str) -> Result<(), String> {
         .map_while(|n| hunk(&patch, n))
         .find(|one| hunk_lines(one) == shown)
         .ok_or("the hunk changed since it was shown; nothing was put back")?;
-    crate::lane::hostgit::git_fed(root, &["apply", "-R", "--whitespace=nowarn"], &one, None)
-        .map(drop)
-        .map_err(|why| format!("the hunk was not put back: {why}"))
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim_end_matches('\n'));
+    let file = root
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join(path);
+    let was = crate::commit::held(&file).map_err(|why| crate::commit::not_kept(&why))?;
+    crate::commit::keeping(home, &top, file, was, || {
+        crate::lane::hostgit::git_fed(root, &["apply", "-R", "--whitespace=nowarn"], &one, None)
+            .map(drop)
+            .map_err(|why| format!("the hunk was not put back: {why}"))
+    })
 }
 
 /// The file header of `patch` with its `n`th hunk alone.

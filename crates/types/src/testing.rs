@@ -2,6 +2,7 @@
 //! app lists, runs and reads them through.
 
 mod outline;
+mod stands;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use outline::{Found, may_test, outline};
+pub use stands::refusal;
 
 pub const TESTS_METHOD: &str = "_yi/tests";
 /// The session update sent when a list, a run or a result of its tests moved.
@@ -722,50 +724,6 @@ impl Bench {
         self.counts
     }
 
-    /// How the last run stands, or what there is to run, in the words every app shows.
-    #[must_use]
-    pub fn headline(&self) -> String {
-        let counts = self.counts.words();
-        let Some(run) = &self.run else {
-            let plural = |count: usize, one: &str| match count {
-                1 => format!("1 {one}"),
-                _ => format!("{count} {one}s"),
-            };
-            return match (self.synced, self.total) {
-                (false, _) => "Looking for tests…".to_owned(),
-                (true, 0) if self.runners.is_empty() => "No tests found in this folder".to_owned(),
-                (true, total) => {
-                    [plural(total, "test"), plural(self.files.len(), "file")].join(" in ")
-                }
-            };
-        };
-        let took = took(run.ms);
-        let quiet = self.counts.passed == 0 && self.counts.failed == 0;
-        match &run.state {
-            // Before the first result a runner is building, and its own last line says what.
-            RunState::Running if !quiet => counts,
-            RunState::Running | RunState::Listing => {
-                let mut rows = run.log.lines().rev().map(str::trim);
-                let last = rows.find(|row| !row.is_empty());
-                last.unwrap_or("Starting…").to_owned()
-            }
-            RunState::Stopped if counts.is_empty() => "Stopped".to_owned(),
-            RunState::Stopped => format!("Stopped · {counts}"),
-            RunState::Done | RunState::Other(_) => {
-                let said = match (&run.why, counts.is_empty()) {
-                    (Some(why), true) => why.clone(),
-                    (Some(why), false) => format!("{counts} · {why}"),
-                    (None, true) => format!("Done in {took}"),
-                    (None, false) => format!("{counts} in {took}"),
-                };
-                match run.left_out {
-                    0 => said,
-                    left => format!("{said} · {left} not part of this run"),
-                }
-            }
-        }
-    }
-
     /// `src/a.rs has unsaved words. This run used the saved file.`
     #[must_use]
     pub fn unsaved(&self) -> Option<String> {
@@ -972,17 +930,3 @@ pub fn took(ms: u64) -> String {
 
 /// The code of a host whose worker is being swapped: what was asked was not carried out.
 pub const BUSY: i64 = -32000;
-
-/// Why a host refused, in the words every app shows; a host older than the verb has no such method.
-#[must_use]
-pub fn refusal(error: &Value) -> String {
-    const METHOD_NOT_FOUND: i64 = -32601;
-    match error.get("code").and_then(Value::as_i64) {
-        Some(METHOD_NOT_FOUND) => {
-            "This Yi is too old to run tests. Update Yi there, then try again.".to_owned()
-        }
-        _ => (error.get("message").and_then(Value::as_str))
-            .unwrap_or("Yi gave no reason.")
-            .to_owned(),
-    }
-}

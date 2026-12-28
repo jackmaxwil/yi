@@ -1,7 +1,7 @@
 //! The commit and the push themselves: git's own, run from a private index with the person's hooks
 //! and key, stoppable, and never on a timer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -690,6 +690,25 @@ impl Unticked {
         }
     }
 
+    /// The files of these names alone, as git's own object. Incident: the command named the whole of
+    /// what was left out, and put back a file no hook touched over what was typed there since.
+    fn only(&self, top: &Path, changed: &[u8]) -> Result<String, String> {
+        let (index, at) = (
+            self.index.with_extension("lost"),
+            self.index.with_extension("rows"),
+        );
+        let changed: BTreeSet<&[u8]> = names(changed).collect();
+        let all = git(top, Some(&self.index), &["ls-files", "-s", "-z"], None)?;
+        let named = |row: &&[u8]| {
+            let name = row.splitn(2, |byte| *byte == b'\t').nth(1);
+            name.is_some_and(|name| changed.contains(name))
+        };
+        write(&at, &list(names(&all).filter(named)))?;
+        let rows = ["update-index", "-z", "--index-info"];
+        git(top, Some(&index), &rows, Some(&at))?;
+        git(top, Some(&index), &["write-tree"], None).map(|tree| lossy(&tree).trim().to_owned())
+    }
+
     /// Which of it the hooks changed or took away, and the command that puts it back.
     fn lost(&self, repo: &Repo) -> Option<String> {
         let changed = ["diff", "--name-only", "-z", "--no-renames"];
@@ -702,17 +721,20 @@ impl Unticked {
             }
         };
         let changed = git(&repo.top, Some(&self.index), &changed, None).ok()?;
+        let only = self.only(&repo.top, &changed);
         let changed: Vec<String> = names(&changed).map(lossy).collect();
         let told = (!changed.is_empty()).then(|| {
             let at = yi_tools::quoted(&repo.top.to_string_lossy());
             let cut = (changed.len() > KEPT_NAMED).then(|| {
-                format!(" [… {KEPT_NAMED} of {} files named: KEPT_NAMED is {KEPT_NAMED}; the command puts all of them back]", changed.len())
+                format!(" [… {KEPT_NAMED} of {} files named: KEPT_NAMED is {KEPT_NAMED}; the command is for all of them]", changed.len())
             });
             let named = changed.iter().take(KEPT_NAMED).cloned().collect::<Vec<_>>().join(", ");
-            format!(
-                "Not ticked, but changed as the hooks ran: {named}.{} `git -C {at} restore --overlay --source={tree} --worktree -- .` puts back what was there before.",
-                cut.unwrap_or_default()
-            )
+            let back = match only {
+                Ok(only) => format!("`git -C {at} restore --overlay --source={only} --worktree -- .` puts back what was there before."),
+                Err(why) => format!("`git -C {at} show {tree}:<file>` reads each as it was before ({why})."),
+            };
+            let cut = cut.unwrap_or_default();
+            format!("Not ticked, but changed as the hooks ran: {named}.{cut} {back}")
         });
         let moved = self
             .big

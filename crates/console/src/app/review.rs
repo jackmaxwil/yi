@@ -4,11 +4,13 @@ use serde_json::Value;
 use yi_tui::port::SessionPort;
 use yi_types::history::HistoryRow;
 
+use crate::commit::{Armed, UNSEEN};
 use crate::layout::PaneId;
 use crate::model::{PaneContent, ReviewScope, SessionId};
 use crate::panes::ReviewPick;
 
 use super::App;
+use super::commit::OFFLINE;
 
 impl App {
     pub(super) fn on_notebook(&self) -> bool {
@@ -79,19 +81,21 @@ impl App {
             return;
         };
         let connected = self.connected();
+        let live = self.on_commit().is_some();
         let diff = self.diff_mut(&session);
-        let stop = std::mem::take(&mut diff.bring.armed);
-        let land = diff.land_armed.take();
         let told = diff.commit.shown.is_some();
-        if key.code == KeyCode::Char('y') && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
-            if stop && connected {
-                return diff.bring.stop();
-            }
-            if stop {
-                return self.note(super::commit::OFFLINE);
-            }
-            if let Some(title) = land {
-                return self.land(&session, &title);
+        let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+        let answers = plain && matches!(key.code, KeyCode::Char('y' | 'p'));
+        if answers && diff.commit.question(live).is_some() && !diff.commit.seen {
+            return self.note(UNSEEN);
+        }
+        if plain && key.code == KeyCode::Char('y') {
+            let every = |armed: &mut Armed| matches!(armed, Armed::Stop | Armed::Land(_));
+            match diff.commit.armed.take_if(every) {
+                Some(Armed::Land(title)) => return self.land(&session, &title),
+                Some(_) if connected => return diff.bring.stop(),
+                Some(_) => return self.note(OFFLINE),
+                None => {}
             }
         }
         if self.commit_key(key) || self.comment_key(&session, key) {
@@ -140,7 +144,7 @@ impl App {
             KeyCode::Char('l') => {
                 let row = self.state.sessions.get(&session);
                 match row.and_then(|row| row.name.clone()) {
-                    Some(title) => self.diff_mut(&session).land_armed = Some(title),
+                    Some(title) => self.diff_mut(&session).commit.arm(Armed::Land(title)),
                     None => self.note("this session has no title yet: /land <title> in its chat"),
                 }
             }

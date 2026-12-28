@@ -1,0 +1,43 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 3 items
+
+shop/tests.py::test_total FAILED                                         [ 33%]
+tests/test_large.py::test_large FAILED                                   [ 66%]
+tests/test_sub.py::TestSub::test_sells FAILED                            [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_total __________________________________
+
+    def test_total():
+>       assert 1 == 2
+E       assert 1 == 2
+
+shop/tests.py:2: AssertionError
+__________________________________ test_large __________________________________
+
+    def test_large():
+>       assert 0
+E       assert 0
+
+tests/test_large.py:2: AssertionError
+______________________________ TestSub.test_sells ______________________________
+
+self = <test_sub.TestSub object at 0x1096dced0>
+
+    def test_sells(self):
+>       assert self.n, "nothing sold"
+E       AssertionError: nothing sold
+E       assert 0
+E        +  where 0 = <test_sub.TestSub object at 0x1096dced0>.n
+
+tests/test_base.py:3: AssertionError
+--- generated xml file: @ROOT@/pytest-shared-failed.xml ----
+=========================== short test summary info ============================
+FAILED shop/tests.py::test_total - assert 1 == 2
+FAILED tests/test_large.py::test_large - assert 0
+FAILED tests/test_sub.py::TestSub::test_sells - AssertionError: nothing sold
+============================== 3 failed in 0.09s ===============================

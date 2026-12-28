@@ -97,6 +97,7 @@ pub fn merge_tree(stdout: &str) -> Option<MergedTree> {
 }
 
 /// `theirs` merged into `ours` in the object store alone: no folder, index or branch is touched.
+/// Incident: a clash git names no file for, such as a split folder, read as a clean merge.
 pub(crate) fn merge_commits(at: &Path, ours: &str, theirs: &str) -> Result<MergedTree, LaneError> {
     let args = ["merge-tree", "--write-tree", "-z", ours, theirs];
     let stdout = match git(at, &args) {
@@ -105,7 +106,16 @@ pub(crate) fn merge_commits(at: &Path, ours: &str, theirs: &str) -> Result<Merge
             exit_code: Some(1),
             output,
             ..
-        }) => output,
+        }) => {
+            if merge_tree(&output).is_some_and(|found| found.stages.is_empty()) {
+                let said = output.split('\0').filter(|said| said.contains("): "));
+                let said = said.map(str::trim).collect::<Vec<_>>().join(" ");
+                return Err(LaneError::Forge(format!(
+                    "Git cannot make this merge by itself: {said} Merge it with git in a terminal, or ask Yi to."
+                )));
+            }
+            output
+        }
         Err(error) => return Err(error),
     };
     merge_tree(&stdout)

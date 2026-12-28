@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="1" tests="4" time="0.022" timestamp="2026-12-27T14:25:00.800422-08:00" hostname="host"><testcase classname="tests.test_words" name="test_says[a FAILED b]" file="tests/test_words.py" line="3" time="0.000" /><testcase classname="tests.test_words" name="test_says[a - b]" file="tests/test_words.py" line="3" time="0.000" /><testcase classname="tests.test_words" name="test_says[b PASSED c]" file="tests/test_words.py" line="3" time="0.000"><failure message="AssertionError: assert 'c' not in 'b PASSED c'&#10;  &#10;  'c' is contained here:&#10;    b PASSED c&#10;  ?          +">said = 'b PASSED c'
+
+    @pytest.mark.parametrize("said", ["a FAILED b", "a - b", "b PASSED c"])
+    def test_says(said):
+&gt;       assert "c" not in said
+E       AssertionError: assert 'c' not in 'b PASSED c'
+E         
+E         'c' is contained here:
+E           b PASSED c
+E         ?          +
+
+tests/test_words.py:6: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_words" name="test_skipped" file="tests/test_words.py" line="8" time="0.000"><skipped type="pytest.skip" message="FAILED before">@ROOT@/tests/test_words.py:9: FAILED before</skipped><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

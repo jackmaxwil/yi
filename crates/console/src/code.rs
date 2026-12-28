@@ -17,14 +17,13 @@ use yi_types::lang::{self, Ask, Found, Help, Offer};
 use yi_types::search::Finder;
 
 use crate::app::App;
+use crate::commit::TOO_SHORT;
 use crate::editor_view::{Tabs, cell, cursor_cell};
 use crate::model::{Editor, Mode, PaneContent};
 use crate::palette::{DISMISS, popup_in};
 use crate::render::ViewState;
 use crate::search_view::{file_line, gutter, hit_line, picked_row};
 
-/// Why the lines of a change are not on screen, where they are asked about.
-const TOO_SHORT: &str = "too short to ask here: make it taller";
 /// Completions seen at once; the rest scroll.
 const SEEN: usize = 8;
 /// Lines of a card before it is cut.

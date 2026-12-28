@@ -14,10 +14,15 @@ use crate::model::PaneContent;
 
 const CANCELS: &str = " · any other key cancels";
 
-/// Dies when `l` arms a landing the uncommitted view does not show, so the next key lands unasked.
-#[test]
-fn a_landing_is_asked_in_sight_over_the_uncommitted_files() -> Result<(), Box<dyn Error>> {
-    let mut desk = Desk::told()?;
+/// Whether the merge on its way was given up since the last call.
+fn given_up(desk: &mut Desk) -> bool {
+    let (outbound, asked) = Outbound::capture();
+    desk.app.send_brings(&outbound);
+    asked.try_iter().any(|frame| frame.contains("abandon"))
+}
+
+/// Gives the session a title to land under.
+fn named(desk: &mut Desk) {
     desk.app.state.upsert_row(crate::model::SessionRow {
         id: desk.session.clone(),
         root: "/r".to_owned(),
@@ -28,6 +33,15 @@ fn a_landing_is_asked_in_sight_over_the_uncommitted_files() -> Result<(), Box<dy
         last_ms: 0,
         pinned: None,
     });
+}
+
+/// Dies when `l` arms a landing the uncommitted view does not show, so the next key lands unasked.
+#[test]
+fn a_landing_is_asked_in_sight_over_the_uncommitted_files() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    named(&mut desk);
+    let keys = "b bring main in  l land  u put back";
+    assert!(desk.shows(keys), "{:#?}", desk.rows());
     let asks = format!("y sends /land Größe 日本{CANCELS}");
     desk.press("l");
     assert!(desk.has(&asks), "{:#?}", desk.rows());
@@ -220,11 +234,111 @@ fn a_question_is_answered_by_the_next_key_alone() -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+/// Dies when `y` does what a pane is too short to ask, or was made too short to go on asking, or a
+/// pane one row taller asks nothing or names keys beside the question that would only cancel it.
+#[test]
+fn a_question_too_tall_for_its_pane_is_not_answered() -> Result<(), Box<dyn Error>> {
+    let pushes = format!("The project's work lands there. y pushes{CANCELS}");
+    let backs = format!("y puts it back as the last commit has it{CANCELS}");
+    let stops = format!("it then says what was written. y stops{CANCELS}");
+    let stands = yi_types::settle::BringResult {
+        from: "main".to_owned(),
+        active: true,
+        ..Default::default()
+    };
+    for (key, asks) in [("u", &backs), ("p", &pushes), ("B", &stops)] {
+        let mut fits = Vec::new();
+        let sizes = (3..=24).flat_map(|high| [(40, high), (80, high)]);
+        let sizes = sizes.flat_map(|size| [(size, false), (size, true)]);
+        for ((width, height), shrunk) in sizes {
+            let mut desk = Desk::on_main()?;
+            desk.app.diff_mut(&desk.session).bring.stands = Some(stands.clone());
+            desk.press("eMine⎋");
+            desk.ahead(key);
+            if shrunk {
+                assert!(said(&desk.rows(), asks), "{key}: {:#?}", desk.rows());
+            }
+            let rows = desk.rows_in(width, height);
+            let asked = said(&rows, asks);
+            desk.ahead("y");
+            let done = given_up(&mut desk) || !desk.methods().is_empty();
+            let at = format!("{key} at {width}x{height}, shrunk {shrunk}");
+            assert_eq!(done, asked, "{at}: {rows:#?}");
+            let short = "too short to ask here: make it taller";
+            let told = rows.iter().any(|row| row == short);
+            assert_ne!(asked, told, "{key} at {width}x{height}: {rows:#?}");
+            let keys = said(&rows, "space pick");
+            assert!(!asked || !keys, "{key} at {width}x{height}: {rows:#?}");
+            if asked {
+                fits.push((width, height));
+            }
+        }
+        for size in [(80, 14), (40, 20)] {
+            assert!(fits.contains(&size), "{key} at {size:?}");
+        }
+        assert!(!fits.contains(&(40, 3)), "{key}: every height was enough");
+    }
+    Ok(())
+}
+
+/// Dies when words typed into a review all at once push, put back, land or give up a merge.
+#[test]
+fn an_answer_typed_ahead_of_its_question_does_nothing() -> Result<(), Box<dyn Error>> {
+    for keys in ["py", "uy", "only", "By"] {
+        let mut desk = Desk::on_main()?;
+        named(&mut desk);
+        desk.app.diff_mut(&desk.session).bring.stands = Some(yi_types::settle::BringResult {
+            from: "main".to_owned(),
+            active: true,
+            ..Default::default()
+        });
+        desk.press("eMine⎋");
+        desk.ahead(keys);
+        assert_eq!(desk.methods(), Vec::<&str>::new(), "{keys}");
+        assert!(!given_up(&mut desk), "{keys}");
+        let unseen = "the question was not on screen yet, so nothing was done";
+        assert_eq!(desk.app.state.banner.as_deref(), Some(unseen), "{keys}");
+        assert!(desk.shows(CANCELS), "{keys}: {:#?}", desk.rows());
+        desk.ahead("y");
+        assert!(!desk.shows(CANCELS), "{keys}: {:#?}", desk.rows());
+        assert_ne!(desk.app.state.banner.as_deref(), None);
+    }
+    Ok(())
+}
+
+/// Dies when the push a made commit still waits on is given up, or made, by a key pressed while its
+/// question is not on screen.
+#[test]
+fn a_push_still_owed_is_asked_once_its_review_is_on_show() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    desk.look("ahead", |answer| {
+        answer["push"] = json!({"remote": "origin", "branch": "work", "ahead": 1});
+    })?;
+    let confirm = json!({"result": {"confirm": "work", "output": ""}});
+    desk.press("s");
+    desk.answer(Ask::Push, &confirm);
+    desk.press("↓sss");
+    assert!(desk.shows("p pushes"), "{:#?}", desk.rows());
+    desk.rows_in(40, 3);
+    desk.ahead("↓p");
+    assert_eq!(desk.methods(), Vec::<&str>::new());
+    desk.press("p");
+    assert_eq!(desk.methods(), [PUSH_METHOD]);
+    Ok(())
+}
+
 /// Dies when a yes to one branch pushes another, the folder having moved while the question stood.
 #[test]
 fn a_question_goes_with_the_branch_it_named() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::on_main()?;
     desk.press("eMine⎋p");
+    let refused = json!({"result": {"id": "", "refused": "A merge is on its way.", "files": []}});
+    desk.answer(Ask::Changes, &refused);
+    assert!(!desk.shows("somewhere else"), "{:#?}", desk.rows());
+    desk.look("main again", |answer| {
+        answer["push"] = json!({"remote": "origin", "branch": "main", "main": true});
+    })?;
+    assert!(desk.shows("y pushes"), "{:#?}", desk.rows());
     desk.look("moved", |answer| {
         answer["push"] = json!({"remote": "origin", "branch": "wörk"});
     })?;
