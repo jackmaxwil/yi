@@ -130,18 +130,30 @@ fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
         .and_then(crate::plugin::search_path)
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_else(|| "/usr/bin:/bin".into());
-    host_program_on(program, cwd, home.as_deref(), &search)
+    let own = std::env::current_dir().ok();
+    host_program_on(program, cwd, own.as_deref(), home.as_deref(), &search)
 }
 
+/// `own` is this process's folder, a project as `cwd` is one.
 fn host_program_on(
     program: &str,
     cwd: &Path,
+    own: Option<&Path>,
     home: Option<&Path>,
     search: &std::ffi::OsStr,
 ) -> Option<(HostPath, PathBuf)> {
-    let cwds = [Some(cwd.to_path_buf()), std::env::current_dir().ok()];
-    let trees: Vec<PathBuf> = (cwds.into_iter().flatten())
-        .map(|dir| git_root(&dir).unwrap_or(dir))
+    let tree = |dir: &Path| git_root(dir).unwrap_or_else(|| dir.to_path_buf());
+    // Incident: a server started from the home folder said that no cargo is installed. That folder,
+    // or one over it or over the project, is where a person was, and holds their own programs.
+    let within: Vec<PathBuf> = [Some(cwd), home]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    let own = own.and_then(|dir| tree(dir).canonicalize().ok());
+    let own = own.filter(|tree| !within.iter().any(|dir| dir.starts_with(tree)));
+    let trees: Vec<PathBuf> = std::iter::once(tree(cwd))
+        .chain(own)
         .chain(
             home.iter()
                 .flat_map(|home| [home.join(".yi/lanes"), home.join(".yi/forks")]),
@@ -739,7 +751,7 @@ mod tests {
         let near = [join("missing"), join("dangling"), bin, links, spelled];
         let on = |dirs: &[PathBuf]| {
             let search = std::env::join_paths(dirs)?;
-            let found = host_program_on("prog", &tree, None, &search);
+            let found = host_program_on("prog", &tree, None, None, &search);
             Ok::<_, Box<dyn std::error::Error>>(found)
         };
         assert_eq!(on(&near)?, None);
@@ -757,6 +769,19 @@ mod tests {
         }
         assert_eq!(on(std::slice::from_ref(&called))?, found(&called, true)?);
         assert_eq!(on(&[planted, called.clone()])?, found(&called, false)?);
+        // The folder the server was started in is a project, but not where it is the home folder,
+        // which has the person's programs, or one over the chat's.
+        let search = std::env::join_paths([&outside])?;
+        let (home, chat) = (join("out"), join("whole/chat"));
+        std::fs::create_dir_all(&chat)?;
+        for (own, home, there) in [
+            (&outside, None, false),
+            (&outside, Some(home.as_path()), true),
+            (&base.join(""), None, true),
+        ] {
+            let at = host_program_on("prog", &chat, Some(own), home, &search);
+            assert_eq!(at.is_some(), there, "{own:?} {home:?}");
+        }
         Ok(())
     }
 
