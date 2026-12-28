@@ -183,19 +183,6 @@ fn unknown(path: &str, name: &str) -> String {
     format!("{path} has no test named {name}. Save the file first if you just wrote it.")
 }
 
-/// Why the runner of `unit` cannot be started, where it is not there.
-fn missing(unit: &Unit) -> Option<String> {
-    let install = unit.program.as_ref().err()?;
-    let place = match unit.dir.as_str() {
-        "" => String::new(),
-        dir => format!(" for {dir}"),
-    };
-    Some(format!(
-        "{} is not installed{place}. To install it: {install}",
-        unit.kind.name()
-    ))
-}
-
 /// What there is to build before the one test `name` of `path` runs under the debugger.
 fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Result<Plan, String> {
     let pick = book.one(path, name).ok_or_else(|| unknown(path, name))?;
@@ -205,7 +192,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
     if let Some(why) = one::refused(unit.kind) {
         return Err(why.to_owned());
     }
-    if let Some(why) = missing(unit) {
+    if let Some(why) = book::runner(unit).wanting() {
         return Err(why);
     }
     let cargo = matches!(unit.kind, Kind::Nextest | Kind::Cargo);
@@ -274,7 +261,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         let Some(unit) = scan.units.get(at) else {
             continue;
         };
-        if let Some(text) = missing(unit) {
+        if let Some(text) = book::runner(unit).wanting() {
             problems.push(TestProblem { text, at: None });
             continue;
         }

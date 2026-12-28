@@ -264,16 +264,8 @@ impl Page<'_> {
         if let Some(said) = bench.unsaved() {
             self.put(&said, warning);
         }
-        for runner in bench.runners() {
-            if let Some(install) = &runner.missing {
-                let place = match runner.dir.as_str() {
-                    "" => String::new(),
-                    dir => format!(" for {dir}"),
-                };
-                let name = &runner.name;
-                let said = format!("{name} is not installed{place}. To install it: {install}");
-                self.put(&said, theme.muted_style());
-            }
+        for said in bench.wanting() {
+            self.put(&said, theme.muted_style());
         }
     }
 
@@ -424,11 +416,7 @@ fn told(bench: &Bench) -> Option<(String, Vec<String>, bool)> {
         return (!parts.is_empty()).then(|| (test.name.clone(), parts, false));
     }
     let run = bench.run().filter(|run| !run.log.is_empty())?;
-    Some((
-        "what the run printed".to_owned(),
-        vec![run.log.clone()],
-        true,
-    ))
+    Some(("output".to_owned(), vec![run.log.clone()], true))
 }
 
 pub(crate) fn view(
@@ -474,6 +462,13 @@ pub(crate) fn view(
         }
     };
     page.out.extend(foot);
+    // A test may print or be named with a character that moves the cursor or rings the bell.
+    for span in page.out.iter_mut().flat_map(|line| &mut line.spans) {
+        if span.content.contains(char::is_control) {
+            let kept: String = (span.content.chars().filter(|c| !c.is_control())).collect();
+            span.content = kept.into();
+        }
+    }
     (title, page.out, extent)
 }
 
@@ -520,18 +515,21 @@ impl Page<'_> {
         if total <= room {
             self.out.extend(rows);
         } else {
-            let kept = room.saturating_sub(1);
-            let notice =
-                format!("[… {kept} of {total} rows (pane height {room}); space shows all]");
-            let notice = fit(Line::styled(notice, theme.muted_style()), width);
+            let notice = |kept: usize| {
+                let said =
+                    format!("[… {kept} of {total} rows (pane height {room}); space shows all]");
+                wrap_line(&Line::styled(said, theme.muted_style()), width, "  ")
+            };
+            let kept = room.saturating_sub(notice(room).len());
+            let notice = notice(kept);
             let skip = if *ends { total.saturating_sub(kept) } else { 0 };
             let shown = rows.into_iter().skip(skip).take(kept);
             if *ends {
-                self.out.push(notice);
+                self.out.extend(notice);
                 self.out.extend(shown);
             } else {
                 self.out.extend(shown);
-                self.out.push(notice);
+                self.out.extend(notice);
             }
         }
         self.out.truncate(end);
@@ -613,6 +611,55 @@ pub(crate) fn offer(app: &mut crate::app::App) {
 mod tests {
     use super::*;
     use yi_types::testing::{AcpTestsChanged, Test};
+
+    /// Dies with a character of a test's output that moves the cursor or rings the bell in a cell,
+    /// or with the notice of a cut cut off itself in a narrow pane.
+    #[test]
+    fn a_narrow_pane_shows_loud_output_and_all_of_its_notice() {
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut bench = Bench::default();
+        bench.want();
+        let said = "ring \u{7} \u{85} \u{1b}[2J\n".repeat(40);
+        let list = AcpTestsChanged {
+            rev: 1,
+            full: true,
+            run: Some(yi_types::testing::TestRun {
+                id: 1,
+                state: RunState::Done,
+                log: said,
+                ..Default::default()
+            }),
+            ..AcpTestsChanged::default()
+        };
+        if let Some((ask, _)) = bench.ask("s") {
+            bench.answered(ask, Ok(list));
+        }
+        let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+        let area = Rect::new(0, 0, 30, 30);
+        let (_, lines, _) = view(&mut pane, Some(&bench), area, &theme, true);
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(lines.len(), 30);
+        assert!(!lines.iter().any(|line| line.contains(char::is_control)));
+        let from = lines.iter().position(|line| line.starts_with("─ output ─"));
+        let below: Vec<&str> = lines
+            .iter()
+            .skip(from.unwrap_or(0) + 1)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            below.get(..4),
+            Some(
+                [
+                    "[… 5 of 40 rows (pane height ",
+                    "  7); space shows all]",
+                    "ring   [2J",
+                    "ring   [2J"
+                ]
+                .as_slice()
+            ),
+            "{lines:#?}"
+        );
+    }
 
     /// Dies with a result of an earlier text drawn as one of the text on the disk, in its row or in
     /// its file's.

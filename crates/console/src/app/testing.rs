@@ -359,3 +359,231 @@ impl App {
         self.dirty = true;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::mpsc::Receiver;
+
+    use ratatui::crossterm::event::KeyCode;
+    use yi_types::testing::{RunState, Test, TestFile, TestRun, TestState, TestsParams};
+
+    use super::*;
+
+    type Fallible = Result<(), Box<dyn std::error::Error>>;
+
+    const PATH: &str = "src/limit.rs";
+
+    /// A console on a chat of a folder, its Tests pane opened beside it with a run on it.
+    struct Desk {
+        app: App,
+        outbound: Outbound,
+        sent: Receiver<String>,
+        dir: PathBuf,
+    }
+
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let _left_for_the_system = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Desk {
+        /// `state` is the run's; the second row, a test that failed, is picked.
+        fn open(tag: &str, state: RunState) -> Result<Self, Box<dyn std::error::Error>> {
+            let dir = std::env::temp_dir().join(format!("yi-tests-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("src"))?;
+            let text = "#[test]\nfn refuses() {}\n#[test]\nfn refills() {}\n";
+            std::fs::write(dir.join(PATH), text)?;
+            let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+            let mut app = App::new(dir.display().to_string(), theme);
+            app.state.link = crate::model::Link::Connected;
+            let session = SessionId("s-1".to_owned());
+            let chat = Some(app.make_chat(&session));
+            app.state.focused_pane_mut().ok_or("no pane")?.content = PaneContent::Session {
+                session: Some(session.clone()),
+                chat,
+            };
+            app.open_tests();
+            let (outbound, sent) = Outbound::capture();
+            let mut desk = Self {
+                app,
+                outbound,
+                sent,
+                dir,
+            };
+            assert_eq!(
+                desk.asked()?,
+                [TestsAsk::Open],
+                "opening it asks for the list"
+            );
+            let test = |name: &str, line, state| Test {
+                name: name.to_owned(),
+                line,
+                state,
+                run: 7,
+                message: Some("429 is not 200".to_owned()),
+                ..Test::default()
+            };
+            let list = AcpTestsChanged {
+                rev: 1,
+                full: true,
+                files: vec![TestFile {
+                    path: PATH.to_owned(),
+                    tests: vec![
+                        test("refuses", 2, TestState::Failed),
+                        test("refills", 4, TestState::Passed),
+                    ],
+                    ..TestFile::default()
+                }],
+                run: Some(TestRun {
+                    id: 7,
+                    state,
+                    ..TestRun::default()
+                }),
+                ..AcpTestsChanged::default()
+            };
+            let list = serde_json::json!({"result": list});
+            desk.app.tests_answered(&session, 1, &list);
+            desk.bench()?.pick(1);
+            Ok(desk)
+        }
+
+        fn bench(&mut self) -> Result<&mut Bench, &'static str> {
+            let mut benches = self.app.tests.benches.values_mut();
+            benches.next().ok_or("no tests")
+        }
+
+        /// What goes to the host now.
+        fn asked(&mut self) -> Result<Vec<TestsAsk>, serde_json::Error> {
+            self.app.pump_tests(&self.outbound, Instant::now());
+            let asks = self.sent.try_iter().map(|line| {
+                let line: Value = serde_json::from_str(&line)?;
+                let params: TestsParams = serde_json::from_value(line["params"].clone())?;
+                Ok(params.ask)
+            });
+            asks.collect()
+        }
+
+        fn pane(&self) -> Result<PaneId, &'static str> {
+            self.app.state.focused_pane_id().ok_or("no pane")
+        }
+
+        fn key(&mut self, key: char) {
+            self.app.tests_key(KeyEvent::from(KeyCode::Char(key)));
+        }
+    }
+
+    fn one(name: &str) -> TestsAsk {
+        let (path, name) = (PATH.to_owned(), name.to_owned());
+        TestsAsk::Run(TestsOf::One { path, name })
+    }
+
+    /// Dies with a key or a press that starts something else than it names, or starts a thing in
+    /// the middle of a run.
+    #[test]
+    fn each_key_and_press_asks_for_what_it_names() -> Fallible {
+        let file = || {
+            let path = PATH.to_owned();
+            TestsAsk::Run(TestsOf::File { path })
+        };
+        let debug = TestsAsk::Debug {
+            path: PATH.to_owned(),
+            name: "refuses".to_owned(),
+        };
+        let keys = [
+            ('a', Some(TestsAsk::Run(TestsOf::All))),
+            ('f', Some(TestsAsk::Run(TestsOf::Failed))),
+            ('r', Some(one("refuses"))),
+            ('l', Some(TestsAsk::List)),
+            ('d', Some(debug)),
+            ('s', None),
+        ];
+        for (key, wanted) in keys {
+            let mut desk = Desk::open("keys", RunState::Done)?;
+            desk.key(key);
+            assert_eq!(desk.asked()?, Vec::from_iter(wanted), "{key}");
+            let mut desk = Desk::open("keys", RunState::Running)?;
+            desk.key(key);
+            let stops = (key == 's').then_some(TestsAsk::Stop { run: 7 });
+            assert_eq!(desk.asked()?, Vec::from_iter(stops), "{key} during a run");
+        }
+        let presses = [
+            (Spot::Act(Act::RunAll), Some(TestsAsk::Run(TestsOf::All))),
+            (Spot::Run(0), Some(file())),
+            (Spot::Run(2), Some(one("refills"))),
+            (Spot::Row(2), None),
+        ];
+        for (spot, wanted) in presses {
+            let mut desk = Desk::open("presses", RunState::Done)?;
+            let pane = desk.pane()?;
+            desk.app.tests_press(pane, spot);
+            assert_eq!(desk.asked()?, Vec::from_iter(wanted), "{spot:?}");
+        }
+        Ok(())
+    }
+
+    /// Dies with a key that shows nothing, a second press of a test that does not open its file, or
+    /// the sign there running another test.
+    #[test]
+    fn a_test_is_looked_at_opened_and_put_in_the_chat() -> Fallible {
+        let mut desk = Desk::open("look", RunState::Done)?;
+        let pane = desk.pane()?;
+        let rows = |desk: &mut Desk| desk.bench().map(|bench| bench.rows().len());
+        assert_eq!(rows(&mut desk)?, 3);
+        for (key, left) in [('v', 2), ('v', 3)] {
+            desk.key(key);
+            assert_eq!(rows(&mut desk)?, left, "only what failed");
+        }
+        for left in [1, 3] {
+            desk.app.tests_press(pane, Spot::Row(0));
+            assert_eq!(rows(&mut desk)?, left, "a press folds a file");
+        }
+        desk.app.tests_press(pane, Spot::Row(1));
+        desk.key('@');
+        let session = SessionId("s-1".to_owned());
+        let chat = desk.app.state.chat(&session).ok_or("no chat")?;
+        let said = chat.app.composer_text();
+        assert!(said.contains("src/limit.rs#L2 test refuses failed") && said.contains("429"));
+        assert_eq!(desk.asked()?, [], "nothing of it is sent");
+
+        desk.app.tests_press(pane, Spot::Row(1));
+        let editor = desk.pane()?;
+        let tabs = desk
+            .app
+            .editor_mut()
+            .ok_or("the second press opens no file")?;
+        // The host's answer to the draft says whose file it is.
+        tabs.draft.place = Some(PATH.to_owned());
+        tabs.draft.session = Some(session);
+        tabs.sign(None);
+        assert_eq!(
+            tabs.test_here(),
+            Some((PATH.to_owned(), "refuses".to_owned()))
+        );
+        desk.app.press_sign(editor, 1);
+        assert_eq!(desk.asked()?, [one("refills")]);
+        Ok(())
+    }
+
+    /// Dies with the debugger left for the person to find, or put over what they went on to.
+    #[test]
+    fn the_debugger_takes_the_keys_only_from_the_tests_pane() -> Fallible {
+        for stays in [true, false] {
+            let mut desk = Desk::open("debug", RunState::Done)?;
+            desk.key('d');
+            assert_eq!(desk.asked()?.len(), 1);
+            if !stays {
+                desk.app.tests_press(desk.pane()?, Spot::Row(1));
+            }
+            let taken = serde_json::json!({"result": AcpTestsChanged::default()});
+            let session = SessionId("s-1".to_owned());
+            desk.app.tests_answered(&session, 2, &taken);
+            let content = desk.app.state.focused_pane().map(|pane| &pane.content);
+            let shown = matches!(content, Some(PaneContent::Debugger(_)));
+            assert_eq!(shown, stays);
+            assert_eq!(desk.app.flash.is_some(), !stays, "a note says where it is");
+        }
+        Ok(())
+    }
+}

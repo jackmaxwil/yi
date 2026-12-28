@@ -2,9 +2,34 @@
 
 use serde_json::Value;
 
-use super::{Bench, RunState, Test, TestRun, TestState, took};
+use super::{Bench, RunState, Test, TestRun, TestRunner, TestState, took};
+
+impl TestRunner {
+    /// Why it cannot be started, where it is not there.
+    #[must_use]
+    pub fn wanting(&self) -> Option<String> {
+        let install = self.missing.as_deref()?;
+        let place = match self.dir.as_str() {
+            "" => String::new(),
+            dir => format!(" for {dir}"),
+        };
+        let name = &self.name;
+        Some(format!(
+            "{name} is not installed{place}. To install it: {install}"
+        ))
+    }
+}
 
 impl Bench {
+    /// Each runner that is not there, but for one that a refusal just named.
+    pub fn wanting(&self) -> impl Iterator<Item = String> {
+        let said = |words: &String| self.said() != Some(words);
+        self.runners
+            .iter()
+            .filter_map(TestRunner::wanting)
+            .filter(said)
+    }
+
     /// Says why a press came to nothing: one an app could not send is said as one a host refused.
     pub fn refuse(&mut self, why: &str) {
         self.say(Some(why.to_owned()));
@@ -57,6 +82,9 @@ impl Bench {
                 _ => format!("{count} {one}s"),
             };
             return match (self.synced, self.total) {
+                (false, _) if self.said.is_some() && self.out.is_empty() && !self.due => {
+                    "No tests listed".to_owned()
+                }
                 (false, _) => "Looking for tests…".to_owned(),
                 (true, 0) if self.runners.is_empty() => "No tests found in this folder".to_owned(),
                 (true, total) => {

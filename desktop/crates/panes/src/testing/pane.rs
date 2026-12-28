@@ -326,18 +326,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         let words = text(words).font(LABEL).color(colour(ink));
         words.wrap().w_full()
     };
-    let missing = bench.runners().iter().filter_map(|runner| {
-        let install = runner.missing.as_deref()?;
-        let place = match runner.dir.as_str() {
-            "" => String::new(),
-            dir => format!(" for {dir}"),
-        };
-        let name = &runner.name;
-        Some(said(
-            format!("{name} is not installed{place}. To install it: {install}"),
-            tokens.dim,
-        ))
-    });
+    let missing = bench.wanting().map(|words| said(words, tokens.dim));
     col()
         .key(format!("{key}.standing"))
         .w_full()
@@ -367,7 +356,7 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         (None, None) => {
             let log = bench.run().map(|run| run.log.as_str());
             let log = log.filter(|log| !log.is_empty())?;
-            ("What the run printed", [Some(log), None], true)
+            ("Output", [Some(log), None], true)
         }
     };
     let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
