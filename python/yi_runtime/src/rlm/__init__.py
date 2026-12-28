@@ -648,12 +648,12 @@ async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     A bare call makes a question-child (``role="reader"``, the default; ``role="root"`` is a
     full child with this session's prompt and tools): a short reader prompt instead of this session's,
     ``tools`` from ``["read", "grep"]`` (both by default, ``[]`` for one request), at most
-    ``turns`` requests (3; the last is told to answer, and a tool call in it is refused), writes walled off, and no kernel. It stands
+    ``turns`` requests (60, at most 200, for any role; the last is told to answer, and a tool call in it is refused), writes walled off, and no kernel. It stands
     outside the child cap; its finish reaches you like any child's unless ``result`` took it.
     ``role="worker"`` is the same brief for a child that changes files: a short worker prompt, the
     permission mode and the project's AGENTS.md and CLAUDE.md, ``tools`` defaulting to
     ``["read", "grep", "edit", "write"]`` and taking any tool the worker role allows (``bash``,
-    ``get_context``), ``turns`` 12 (at most 40), its writes behind the same wall, permissions and
+    ``get_context``), its writes behind the same wall, permissions and
     rules as a root child's; it holds a child slot, may take ``isolation``, and refuses ``fork``
     and ``check``. ``role="supervisor"`` reads an area, plans it and delegates, and never edits: a
     short supervisor prompt, ``read``, ``grep`` and ``plan``, one level of children under it run as
@@ -710,10 +710,12 @@ async def ask(
     remember: bool = False,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Ask one question-child and return its answer; it is reaped either way.
+    """Ask one question-child and return its answer; it is reaped once it has ended. One still
+    working at ``timeout`` is kept, and the TimeoutError names the call that reads its answer.
 
-        answers = await asyncio.gather(*(
-            rlm.ask("Can this function panic? Quote the line.", [url], schema=PANIC) for url in urls))
+        answer = await rlm.ask("Can this function panic? Quote the line.", [url], schema=PANIC)
+
+    Over many partitions use ``rlm.map``: a gather that raises for one loses the others' answers.
 
     ``schema`` goes to the child too: its question names it and the provider is asked for that
     shape where it can enforce one; the answer is checked against it here either way.
@@ -740,10 +742,19 @@ async def ask(
             return recalled["answer"]
         digest = recalled["digest"]
     handle = await run(question, role="reader", partition=urls, **kwargs)
+    kept_working = False
     try:
         answer = await handle.result(schema=schema, timeout=timeout)
+    except TimeoutError as late:
+        kept_working = True
+        again = f", schema={schema!r}" if schema is not None else ""
+        raise TimeoutError(
+            f"{late}; it is still working: await rlm.result({handle.name!r}{again}, timeout=540) reads its answer, "
+            f"await rlm.delete_subagent({handle.name!r}) drops it"
+        ) from None
     finally:
-        await delete_subagent(handle)
+        if not kept_working:
+            await delete_subagent(handle)
     if digest is not None:
         kept = await host_request("rlm.remember", {"digest": digest, "answer": answer})
         if kept.get("note"):

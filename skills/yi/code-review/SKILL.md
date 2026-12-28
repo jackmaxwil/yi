@@ -78,7 +78,7 @@ reader. None of them sees the others' findings or your opinion:
             "What here does the project already have? Give the twin's path:line."]
     async def probe(ask):
         return await rlm.ask(f"Below is a change. Read the files around it. {ask} "
-                             "Quote path:line for each finding.", [f"local://{change}"], turns=8)
+                             "Quote path:line for each finding.", [f"local://{change}"])
     found = await rlm.map(probe, over=asks)
     change.unlink()
 

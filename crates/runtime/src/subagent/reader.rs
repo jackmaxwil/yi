@@ -24,6 +24,9 @@ fn reader_prompt(fenced: bool) -> String {
     format!("{}{tail}", READER.as_str())
 }
 pub(crate) const PARTITION_CAP: usize = 65_536;
+/// Incident: at 3 turns, 45 of 56 readers were cut off still looking; 60 found all in 83% of runs.
+const DEFAULT_TURNS: u32 = 60;
+const MAX_TURNS: u32 = 200;
 
 pub(crate) fn full_child(refusal: &str) -> String {
     format!("{refusal}; role=\"root\" spawns a full child")
@@ -66,21 +69,6 @@ impl Role {
         match self {
             Self::Reader | Self::Supervisor => self.allowed_tools(),
             Self::Worker => &["read", "grep", "edit", "write", "get_context"],
-        }
-    }
-
-    const fn default_turns(self) -> u32 {
-        match self {
-            Self::Reader => 3,
-            Self::Worker => 12,
-            Self::Supervisor => 20,
-        }
-    }
-
-    const fn max_turns(self) -> u32 {
-        match self {
-            Self::Reader => 10,
-            Self::Worker | Self::Supervisor => 40,
         }
     }
 }
@@ -163,7 +151,7 @@ pub(crate) fn parse(kwargs: &Map<String, Value>) -> Result<Option<Reader>, Strin
     Ok(Some(Reader {
         role,
         tools: tools_of(kwargs, role)?,
-        turns: turns_of(kwargs, role)?,
+        turns: turns_of(kwargs)?,
         schema: schema_of(kwargs)?,
         shared_through: None,
         fenced: false,
@@ -228,15 +216,14 @@ pub(super) fn shape_root(child: &AgentSession, kwargs: &Map<String, Value>) {
     }
 }
 
-fn turns_of(kwargs: &Map<String, Value>, role: Role) -> Result<u32, String> {
-    let most = role.max_turns();
+fn turns_of(kwargs: &Map<String, Value>) -> Result<u32, String> {
     match kwargs.get("turns") {
-        None | Some(Value::Null) => Ok(role.default_turns()),
+        None | Some(Value::Null) => Ok(DEFAULT_TURNS),
         Some(value) => value
             .as_u64()
             .and_then(|turns| u32::try_from(turns).ok())
-            .filter(|turns| (1..=most).contains(turns))
-            .ok_or_else(|| format!("rlm.run turns must be 1 to {most}, got {value}")),
+            .filter(|turns| (1..=MAX_TURNS).contains(turns))
+            .ok_or_else(|| format!("rlm.run turns must be 1 to {MAX_TURNS}, got {value}")),
     }
 }
 
@@ -274,8 +261,8 @@ pub fn session(
     if reader.role == Role::Worker {
         let pointer = reads.then(pointer);
         child.install_extensions(crate::ext::narrow(&cwd, home, WORKER.as_str(), pointer));
-        child.enable_compaction();
     }
+    child.enable_compaction();
     child.set_turn_cap(reader.turns);
     child.set_request_shape(crate::session::RequestShape {
         schema: reader.schema.clone(),
