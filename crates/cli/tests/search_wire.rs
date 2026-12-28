@@ -435,7 +435,7 @@ fn the_terminal_finds_replaces_puts_back_and_adds_to_the_chat() -> TestResult {
          snap replaced\n\
          key u\n\
          wait-frame 8000 Put back 5 in 3 files\n\
-         wait-frame 8000 6 matches · 4 files\n\
+         wait-frame 8000 @ add to chat\n\
          key @\n\
          wait-frame 8000 tests/upload.rs#L14 assert_eq!(sent, LIMIT);\n\
          snap added\n\
