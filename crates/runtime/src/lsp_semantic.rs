@@ -190,7 +190,14 @@ fn anchors(
         let Some(text) = row.get("text").and_then(Value::as_str) else {
             continue;
         };
-        let Some((byte, _)) = text.match_indices(name).last() else {
+        let part = |of: Option<char>| of.is_some_and(|of| of.is_alphanumeric() || of == '_');
+        // The first alone: `fn parse(parser: Parser)` has the name in its other words too.
+        let declared = text.match_indices(name).find(|(at, found)| {
+            let (before, after) = (text.get(..*at), text.get(at.saturating_add(found.len())..));
+            !part(before.and_then(|before| before.chars().next_back()))
+                && !part(after.and_then(|after| after.chars().next()))
+        });
+        let Some((byte, _)) = declared else {
             continue;
         };
         let col = text

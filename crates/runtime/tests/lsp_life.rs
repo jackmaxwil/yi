@@ -728,6 +728,37 @@ fn a_place_in_a_file_the_server_was_not_told_of_is_asked_about_again() -> Done {
     until("the server is told", || shown() == Ok(1))
 }
 
+/// Dies with the agent told of a parameter's places as those of the function it asked for.
+#[test]
+fn a_symbol_is_asked_about_where_its_own_name_stands() -> Done {
+    let folder = Folder::new("anchor")?;
+    for (name, line, col) in [
+        ("parse", "fn parse(parser: Parser) {}", 4),
+        ("run", "def run(run_id):", 5),
+        ("größe", "fn größe(größer: u32) {}", 4),
+        ("rate", "pub(crate) fn rate(örate: u32) {}", 15),
+    ] {
+        std::fs::write(folder.root.join("src/lib.rs"), format!("// ö\n{line}\n"))?;
+        let _absent = std::fs::remove_file(folder.root.join(".fake.requests"));
+        let start = json!({"line": 0, "character": 0});
+        let place = json!([{"uri": "$ROOT/src/lib.rs", "range": {"start": start, "end": start}}]);
+        let service = folder.service(json!({
+            "textDocument/definition": [{"record": true, "result": place}],
+        }))?;
+        let context = yi_tools::ToolContext::new(folder.root.clone());
+        let provider = yi_runtime::lsp_semantic::LspSemanticProvider::new(service);
+        let names = [name.to_owned()];
+        yi_tools::SemanticProvider::neighborhood(&provider, &names, 0, &folder.root, &context)?;
+        let asked = folder.heard(".fake.requests");
+        let place = asked
+            .first()
+            .and_then(|asked| asked.pointer("/params/position"));
+        let expected = json!({"line": 1, "character": col - 1});
+        assert_eq!(place, Some(&expected), "{line}");
+    }
+    Ok(())
+}
+
 /// Dies with a rename that cannot be put back byte for byte: in a file whose lines end `\r\n`, or in
 /// one with no line end at all, given the server's own.
 #[test]
