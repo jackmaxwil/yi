@@ -159,7 +159,15 @@ fn typed_words_are_found_left_out_replaced_and_put_back() -> Check {
     desk.tap("search-0.file.README.md.tick")?;
     assert!(desk.says("5 of 6") && desk.says("chosen · 3 files"));
     assert!(desk.says("LIMIT sets how many uploads a user gets."));
-    desk.tap("search-0.replace.press")?;
+    assert!(desk.rect("search-0.add").is_some());
+    let press = "search-0.replace.press";
+    tap(&mut desk.rt, press, |rt| _ = rt.frame(0.016))?;
+    desk.rt.frame(0.016);
+    assert!(
+        desk.rect("search-0.add").is_none(),
+        "they are being changed"
+    );
+    desk.pass(100)?;
     let change = desk.heard.iter().find(|ask| ask.contains("_yi/edits"));
     let (_, keep) = change
         .and_then(|change| change.split_once(r#""keep":["#))

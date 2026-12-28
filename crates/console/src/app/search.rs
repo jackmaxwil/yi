@@ -209,6 +209,9 @@ impl App {
             .map(|(file, hit)| format!("{}#L{} {}\n", file.path, hit.line, hit.text))
             .collect();
         let count = lines.len();
+        if search.finder.old() {
+            return self.note("the lines are being found again; add them when they are here");
+        }
         if count == 0 {
             return self.note("no line is chosen");
         }

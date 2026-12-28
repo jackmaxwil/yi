@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use crate::address::thing::Thing;
 use crate::address::uri::Address;
 use crate::command::table::{Command, Route, Run, Target};
+use crate::findings::view::path;
 use crate::ids::CommandId;
 use crate::kind::Kind;
 use crate::model::Model;
@@ -122,12 +123,7 @@ pub fn blocks(attached: &[Thing]) -> Vec<Value> {
         }
         let excerpt = thing.excerpt.as_deref().map(capped);
         if matches!(thing.kind(), Kind::File | Kind::Lines) {
-            let part = thing.address.part_text();
-            let (path, part) = (
-                thing.address.id(),
-                part.and_then(|part| part.split(' ').next()),
-            );
-            let uri = part.map_or_else(|| path.to_owned(), |part| [path, "#", part].concat());
+            let uri = path(&thing.address);
             blocks.push(json!({"type": "resource_link", "uri": uri, "name": thing.label}));
             if let Some(excerpt) = excerpt {
                 blocks.push(json!({"type": "text", "text": format!("\n{excerpt}\n")}));

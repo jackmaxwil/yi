@@ -265,7 +265,7 @@ fn a_dismissed_finding_leaves_and_a_merged_one_lends_its_evidence() -> Check {
 fn a_made_finding_is_a_suggestion_with_its_thing_as_evidence() -> Check {
     let mut model = worked()?;
     step(&mut model, Msg::Tick(Millis(5_000)));
-    let line = Address::new(Kind::Lines, "src/rate_limit.rs")?.part("L20");
+    let line = Address::new(Kind::Lines, "src/rate_limit.rs")?.part("L20 src/größe.rs tests::adds");
     let thread = ThreadId::new(THREAD);
     let make = TriageMsg::Make {
         thread: Some(thread.clone()),
@@ -283,6 +283,10 @@ fn a_made_finding_is_a_suggestion_with_its_thing_as_evidence() -> Check {
     );
     assert_eq!(made.place, Address::new(Kind::File, "src/rate_limit.rs")?);
     assert_eq!(made.age, Some(Millis(3_000)));
+    let said = made.words();
+    assert!(said.contains("line 20 (src/rate_limit.rs#L20)"), "{said}");
+    let page = Address::new(Kind::Element, "https://a.b/")?.part("#hero .title");
+    assert_eq!(super::path(&page), "https://a.b/##hero .title");
     Ok(())
 }
 

@@ -1,7 +1,6 @@
 ---
 issue: Closes #3210
 shares: #3284 its start pack adds a module line to the two lists and its own paragraph of the design
-shares: #3296 a small fix of the tests stage, in other lines of its engine than this branch's
 shares: #3292 a draft for another tool of the agent; both add their own line to the lists of tools, settings and modules
 shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
 growth: +6678 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)

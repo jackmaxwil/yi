@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="3" time="0.017" timestamp="2026-12-28T02:59:19.682565-08:00" hostname="host"><testcase classname="test_top" name="test_top" file="test_top.py" line="0" time="0.000" /><testcase classname="tests.sub.test_in.TestA" name="test_total" file="shared.py" line="1" time="0.000"><failure message="AssertionError">self = &lt;test_in.TestA object at 0x106fb1090&gt;
+
+    def test_total(self):
+&gt;       assert 0
+               ^
+E       AssertionError
+
+shared.py:3: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.sub.test_in" name="test_own" file="tests/sub/test_in.py" line="6" time="0.000" /></testsuite></testsuites>
