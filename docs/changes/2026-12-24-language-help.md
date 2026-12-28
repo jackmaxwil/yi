@@ -35,6 +35,7 @@ cut: none desktop/crates/app/src/shell/view/tests/tools.rs
 cut: none desktop/crates/app/src/windows/hub.rs
 cut: none desktop/crates/core/src/feed.rs
 cut: none desktop/crates/panes/src/lsp/marks/surface.rs
+cut: desktop/crates/panes/src/lsp/pane/bars.rs | out.write_str("No problems") | a count of rows cannot say it; the list says what the file in front says of itself
 cut: none desktop/crates/phone/src/start/far/page.rs
 cut: none desktop/crates/phone/tests/journey.rs
 cut: none desktop/docs/architecture.md
