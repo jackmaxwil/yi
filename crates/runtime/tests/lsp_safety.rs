@@ -177,6 +177,108 @@ fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
     Ok(())
 }
 
+/// Dies with a program of the project Yi was started in, or of any chat's copy, run for another
+/// folder, trusted or not; or with one a setting names inside a folder nobody trusted.
+#[test]
+fn a_server_another_project_brings_is_run_for_no_folder() -> Done {
+    const NAME: &str = "yi-test-other-server";
+    if let Some(root) = std::env::var_os(COPY).map(PathBuf::from) {
+        let program = std::env::var("PROGRAM")?;
+        let config = json!({"servers": [{"name": "own", "language": "Own", "id": "own",
+            "extensions": ["own"], "program": program}]});
+        let config = serde_json::from_value(config)?;
+        for trusted in [false, true] {
+            let home = std::env::var_os("HOME").ok_or("no home")?;
+            let service = LspService::configured(Some(&config), Path::new(&home));
+            service.answer_trust(&root, trusted)?;
+            let spot = yi_lsp::model::Spot {
+                path: "a.own".to_owned(),
+                line: 1,
+                col: 1,
+            };
+            let said = service.ask(&Query::new(Operation::Hover, &spot, &root));
+            let said = said.err().map(|why| why.to_string()).unwrap_or_default();
+            println!("trusted {trusted}: {}", said.replace('\n', " "));
+        }
+        return Ok(());
+    }
+    let folder = Folder::new("other")?;
+    let (project, base) = (&folder.root, folder.root.parent().ok_or("a parent")?);
+    std::fs::write(project.join("a.own"), "")?;
+    let home = base.join("person");
+    let started = base.join("startéd");
+    init_repo(&started)?;
+    let made = |dir: PathBuf| -> Result<PathBuf, Box<dyn Error>> {
+        std::fs::create_dir_all(&dir)?;
+        let at = dir.join(NAME);
+        std::fs::write(&at, "#!/bin/sh\nexit 7\n")?;
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        Ok(dir)
+    };
+    let others = [
+        made(started.join("bin"))?,
+        made(home.join(".yi/lanes/x/bin"))?,
+        made(home.join(".yi/forks/x/bin"))?,
+    ];
+    let (own, plain) = (made(project.join("bin"))?, made(base.join("plain"))?);
+    let run = |program: &str, dirs: &[&Path]| -> Result<String, Box<dyn Error>> {
+        let path = std::env::join_paths(
+            dirs.iter()
+                .chain(&[Path::new("/usr/bin"), Path::new("/bin")]),
+        )?;
+        let mut copy = copy(
+            "a_server_another_project_brings_is_run_for_no_folder",
+            project,
+        )?;
+        copy.current_dir(started.join("bin"))
+            .env("PROGRAM", program);
+        let out = copy.env("PATH", path).env("HOME", &home).output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let refused = "is in another project";
+    for other in &others {
+        let out = run(NAME, &[other])?;
+        assert_eq!(
+            out.matches(refused).count(),
+            2,
+            "{}: {out}",
+            other.display()
+        );
+        // One that may run, later on the PATH, is taken.
+        let out = run(NAME, &[other, &plain])?;
+        assert!(
+            out.contains("trusted true") && !out.contains("the only"),
+            "{out}"
+        );
+    }
+    let whole = |dir: &Path| dir.join(NAME).to_string_lossy().into_owned();
+    let out = run(&whole(&own), &[])?;
+    assert_eq!(out.matches("this folder's own").count(), 1, "{out}");
+    let out = run(&whole(&others[0]), &[])?;
+    assert_eq!(out.matches(refused).count(), 2, "{out}");
+    let out = run(&whole(&plain), &[])?;
+    assert!(
+        out.contains("trusted true") && !out.contains("the only"),
+        "{out}"
+    );
+    Ok(())
+}
+
+/// Dies with every question of a folder left waiting for ever by a `.git` that is a pipe.
+#[test]
+fn a_pipe_for_a_checkouts_git_holds_up_no_question() -> Done {
+    let folder = Folder::new("pipe")?;
+    let made = yi_tools::keyless_command("mkfifo")
+        .arg(folder.root.join(".git"))
+        .status()?;
+    assert!(made.success());
+    let (tell, told) = std::sync::mpsc::channel();
+    let root = folder.root.clone();
+    std::thread::spawn(move || tell.send(yi_lsp::server::of_folder(Path::new("/bin/sh"), &root)));
+    assert!(!told.recv_timeout(Duration::from_secs(20))?);
+    Ok(())
+}
+
 /// Dies with words of a file a reviewer may not read reaching them through any answer that is
 /// words and names no file: the server itself must not be able to read it.
 #[test]

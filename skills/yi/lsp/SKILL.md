@@ -95,7 +95,8 @@ complete executable; a failed install does not displace a valid one.
 
 `lsp.servers` is a strict list of user-owned definitions with `name`, `language`, `id`, `extensions`,
 `program`, optional `args`, `inherit`, `quiescent`, `offline`, and trust-specific `options` (plus
-`restrictedOptions` and `convenientOptions`). Programs may be absolute paths or resolved on PATH;
+`restrictedOptions` and `convenientOptions`). Programs may be absolute paths or resolved on PATH
+(one inside a project runs only for that project, once its folder is trusted);
 a definition never comes from the repository. Custom/built-in name collisions, duplicate custom
 names, empty required fields, and more than 32 definitions are refused. `lsp.multiServer=true`
 queries every applicable definition and

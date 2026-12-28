@@ -22,7 +22,9 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
 }
 
 pub fn install_typescript(home: &Path) -> Result<PathBuf, String> {
-    let npm = yi_lsp::server::which("npm", home).ok_or("npm was not found on PATH")?;
+    let here = std::env::current_dir().map_err(|error| error.to_string())?;
+    let npm = yi_lsp::server::which_outside("npm", &here);
+    let npm = npm.ok_or("npm was not found on PATH, outside a project")?;
     install_npm(&npm, home)
 }
 
@@ -131,7 +133,7 @@ fn fetch_verified(npm: &Path, home: &Path, spec: &str) -> Result<PathBuf, String
 }
 
 fn run(npm: &Path, args: &[&str], cwd: &Path) -> Result<String, String> {
-    let mut command = yi_tools::command(npm);
+    let mut command = yi_tools::keyless_command(npm);
     command.args(args).current_dir(cwd);
     let capture = yi_tools::run_captured_until(
         command,

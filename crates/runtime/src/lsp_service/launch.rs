@@ -84,15 +84,18 @@ pub(super) fn prepare(
     trust: TrustProfile,
     walls: &[PathBuf],
 ) -> Result<Ready, Refusal> {
-    let found = server::which(language.program(), root);
-    let program = found
-        .clone()
-        .filter(|at| trust == TrustProfile::Convenient || !server::of_folder(at, root))
-        .or_else(|| server::which_outside(language.program(), root))
+    let trusted = trust == TrustProfile::Convenient;
+    let runs = |at: &Path| (trusted && server::of_folder(at, root)) || server::outside(at, root);
+    let program = server::find(language.program(), root, runs)
         .or_else(|| crate::lsp_distribution::managed_program(home?, language))
         .ok_or_else(|| {
             let hint = install_hint(language);
-            Refusal::Missing(match found {
+            Refusal::Missing(match server::which(language.program(), root) {
+                Some(own) if !server::of_folder(&own, root) => format!(
+                    "the only {} is in another project or a chat's copy of one ({}), and no program there is run; {hint}",
+                    language.program(),
+                    own.display()
+                ),
                 Some(own) => format!(
                     "the only {} is this folder's own ({}), which runs only where the folder is trusted; {hint}",
                     language.program(),
@@ -103,7 +106,7 @@ pub(super) fn prepare(
         })?;
     let mut args = language.args();
     let mut options = language.options(trust);
-    if trust == TrustProfile::Convenient {
+    if trusted {
         let mut command = server::command(&program, root);
         command.args(&args);
         for variable in yi_ai::auth::custom_key_vars() {
@@ -189,7 +192,7 @@ fn cargo_outside(
 ) -> Result<Vec<(OsString, OsString)>, Refusal> {
     let beside = |name: &str| {
         let own = program.with_file_name(name);
-        let own = Some(own).filter(|at| at.is_file());
+        let own = Some(own).filter(|at| at.is_file() && server::outside(at, root));
         own.or_else(|| server::which_outside(name, root))
     };
     let Some((cargo, rustc)) = beside("cargo").zip(beside("rustc")) else {

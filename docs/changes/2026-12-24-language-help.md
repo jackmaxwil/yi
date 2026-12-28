@@ -4,15 +4,15 @@ shares: #3219 both add settings to the one list of them and to its reference pag
 shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
 growth: +6420 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
-raise: crate acp +174
-raise: crate lsp +181
+raise: crate acp +179
+raise: crate lsp +212
 raise: crate cli +7
-raise: crate console +2157
-raise: crate runtime +2070
+raise: crate console +2156
+raise: crate runtime +2076
 raise: crate tools +21
 raise: crate types +1901
-raise: comments +404
-raise: tests +4974
+raise: comments +410
+raise: tests +5076
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -124,7 +124,9 @@ No code of a folder runs because a file was opened. The server runs in Yi's sand
 and may write only its own cache, and the settings that run build scripts, plugins or a project's
 own compiler are off. A program from the project's own folders, from the repository around them or
 from the one a chat's copy was cut from is not run either, nor one that a chain of links leads to
-through them. A place that may not be read stays closed to the server where it is a link into the
+through them. That is the rule for every program Yi starts by its name, so it holds as well for the
+project Yi was started in and for the copies Yi makes for chats, whose programs are run for no other
+folder, a trusted one included. One that a setting names by its whole path is judged by what it leads to. A place that may not be read stays closed to the server where it is a link into the
 project, and one linked there later ends the server that could read it. No rename or fix is written
 into git's own files. Some help needs that code: the file then
 shows one short question, the same in every app, answered once in any of them and remembered by the

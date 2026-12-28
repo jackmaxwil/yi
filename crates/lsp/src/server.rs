@@ -2,8 +2,9 @@
 //! the questions it owes, and how it is stopped.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -198,9 +199,9 @@ pub fn which(program: &str, root: &Path) -> Option<PathBuf> {
     find(program, root, |_| true)
 }
 
-/// [`which`] past every program the folder itself holds, however `PATH` came to name it.
+/// [`which`] past every program a project holds ([`outside`]), however `PATH` came to name it.
 pub fn which_outside(program: &str, root: &Path) -> Option<PathBuf> {
-    find(program, root, |at| !of_folder(at, root))
+    find(program, root, |at| outside(at, root))
 }
 
 /// The links followed on the way to a program before it counts as the project's.
@@ -242,32 +243,61 @@ fn way(at: &Path) -> Option<Vec<PathBuf>> {
 /// Whether the way to `at` passes the project: under `root`, a repository around it, or the one it
 /// is a checkout of. A home kept in git holds the person's own programs.
 pub fn of_folder(at: &Path, root: &Path) -> bool {
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let root = real(root);
-    let home = std::env::var_os("HOME").map(|home| real(Path::new(&home)));
-    let project = root
-        .ancestors()
-        .filter(|dir| dir.join(".git").exists())
-        .flat_map(|dir| [Some(dir.to_path_buf()), cut_from(dir).map(|dir| real(&dir))])
-        .flatten()
-        .filter(|dir| !home.as_ref().is_some_and(|home| home.starts_with(dir)));
-    let own: Vec<PathBuf> = project.chain([root.clone()]).collect();
+    let (root, home) = (real(root), home());
+    let over = |dir: &Path| {
+        let repos = dir.ancestors().filter(|dir| dir.join(".git").exists());
+        repos.map(real).collect::<Vec<_>>()
+    };
+    let around = over(&root);
+    let cut = around.iter().filter_map(|dir| cut_from(dir));
+    let cut: Vec<PathBuf> = cut.flat_map(|dir| over(&dir)).collect();
+    let project = around.into_iter().chain(cut);
+    let project = project.filter(|dir| !home.as_ref().is_some_and(|home| home.starts_with(dir)));
+    let own = project.chain([root]).filter(|dir| dir.parent().is_some());
+    let own: Vec<PathBuf> = own.collect();
     let ours = |path: &PathBuf| own.iter().any(|dir| real(path).starts_with(dir));
     // Incident: a link of the project's led on to `/bin/sh`, which ran its file as a script.
     way(at).is_none_or(|way| way.iter().any(ours))
 }
 
-/// The folder whose git the checkout `dir` says it was cut from.
-fn cut_from(dir: &Path) -> Option<PathBuf> {
-    let pointer = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let git = dir.join(pointer.trim().strip_prefix("gitdir: ")?);
-    let git = git.ancestors().find(|at| at.ends_with(".git"))?;
-    git.parent().map(Path::to_path_buf)
+/// Whether the way to `at` passes no project of `root`'s ([`of_folder`]), none this process was
+/// started in and no copy Yi made of one: the rule for a program the host starts by its name.
+pub fn outside(at: &Path, root: &Path) -> bool {
+    let home = home();
+    // Started in the home folder, as by an app, it stands in no project.
+    let own = std::env::current_dir().ok().map(|own| real(&own));
+    let own = own.filter(|own| Some(own) != home.as_ref());
+    let copies = home.iter();
+    let copies = copies.flat_map(|home| [".yi/lanes", ".yi/forks"].map(|dir| home.join(dir)));
+    let mut projects = own.into_iter().chain(copies).chain([root.to_path_buf()]);
+    !projects.any(|project| of_folder(at, &project))
 }
 
-fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| real(Path::new(&home)))
+}
+
+/// The folder in another repository that the `.git` file of the checkout `dir` names. An agent can
+/// write it, so it is a file alone, of a bounded length, and only ever adds a project.
+fn cut_from(dir: &Path) -> Option<PathBuf> {
+    let (at, mut said) = (dir.join(".git"), Vec::new());
+    at.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let file = std::fs::File::open(at).ok()?;
+    file.take(8 << 10).read_to_end(&mut said).ok()?;
+    let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
+    Some(dir.join(OsStr::from_bytes(named)))
+}
+
+/// The first `program` on `PATH`, then in `~/.cargo/bin` and [`MORE_BINS`], that `takes` takes. Of
+/// one a person named by a whole path only what it leads to is judged.
+pub fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     if Path::new(program).is_absolute() {
-        return Path::new(program).is_file().then(|| PathBuf::from(program));
+        let there = PathBuf::from(program);
+        return (there.is_file() && takes(&real(&there))).then_some(there);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let cargo = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo/bin"));
@@ -277,10 +307,11 @@ fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option<Pat
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
         .find(|at| at.is_file() && takes(at))?;
-    Some(match rustup_home() {
+    let found = match rustup_home() {
         Some(rustup) => unproxied(found, &rustup, root),
         None => found,
-    })
+    };
+    takes(&found).then_some(found)
 }
 
 fn rustup_home() -> Option<PathBuf> {
@@ -477,7 +508,7 @@ pub fn restricted_environment(
     let dirs = dirs
         .chain(std::env::split_paths(&path))
         .chain(MORE_BINS.iter().map(PathBuf::from))
-        .filter(|dir| dir.is_absolute() && !of_folder(dir, root));
+        .filter(|dir| dir.is_absolute() && outside(dir, root));
     if let Ok(path) = std::env::join_paths(dirs) {
         environment.push(("PATH".into(), path));
     }
