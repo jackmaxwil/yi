@@ -213,7 +213,8 @@ fn the_v4_channel_is_what_independent_code_computes() -> TestResult {
     Ok(())
 }
 
-const LINK: &str = "yi://pair/64S36D1N6RVKGE9T7CY3TFHZ80?relay=relay.example.invalid:7421&host=forge";
+const LINK: &str =
+    "yi://pair/64S36D1N6RVKGE9T7CY3TFHZ80?relay=relay.example.invalid:7421&host=forge";
 
 /// Dies when a link is taken that a host never writes: each row bends one field of a good link,
 /// and the refusal must name that field.
@@ -233,13 +234,19 @@ fn a_link_with_a_malformed_code_relay_or_host_name_is_refused() -> TestResult {
         (with(code, &code.to_lowercase()), "its code is not 26"),
         (with("64S", "U4S"), "its code is not 26"),
         (format!("yi://pair/{code}"), "names no relay or host"),
-        (with("relay=relay.example.invalid:7421&", ""), "names no relay"),
+        (
+            with("relay=relay.example.invalid:7421&", ""),
+            "names no relay",
+        ),
         (with(":7421", ""), "its relay is not"),
         (with(":7421", ":0"), "its relay is not"),
         (with(":7421", ":65536"), "its relay is not"),
         (with(":7421", ":x"), "its relay is not"),
         (with("relay.example.invalid", ""), "its relay is not"),
-        (with("relay.example.invalid", "relay%20lan"), "its relay is not"),
+        (
+            with("relay.example.invalid", "relay%20lan"),
+            "its relay is not",
+        ),
         (with("relay.example.invalid", "a/b"), "its relay is not"),
         (with("&host=forge", ""), "names no host"),
         (with("host=forge", "host="), "its host name is not"),
@@ -258,11 +265,20 @@ fn a_link_with_a_malformed_code_relay_or_host_name_is_refused() -> TestResult {
         (with("forge", "for%E2%80%AEge"), "its host name is not"),
         (with("forge", "%C2%AD"), "its host name is not"),
         (with("relay.example.invalid", "-"), "its relay is not"),
-        (with("relay.example.invalid", "relay..lan"), "its relay is not"),
-        (with("relay.example.invalid", "-relay.lan"), "its relay is not"),
+        (
+            with("relay.example.invalid", "relay..lan"),
+            "its relay is not",
+        ),
+        (
+            with("relay.example.invalid", "-relay.lan"),
+            "its relay is not",
+        ),
         (with(":7421", ":07421"), "its relay is not"),
         (with(":7421", ":+7421"), "its relay is not"),
-        (with("relay.example.invalid", "%5Bzz%5D"), "its relay is not"),
+        (
+            with("relay.example.invalid", "%5Bzz%5D"),
+            "its relay is not",
+        ),
         (format!("{LINK}#x"), "#fragment"),
     ];
     for (link, why) in rows {
