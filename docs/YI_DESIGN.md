@@ -924,7 +924,8 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   which holds the working model's delegation rules, Planning's lift rule and the RLM children
   bullet. A reader is a
   question-child: `prompts/reader.md` is its whole system prompt, `tools` a subset of `read` and
-  `grep` (both by default), `turns` its request cap (3, at most 10; the last is the last word, whose tool calls are refused,
+  `grep` (both by default), `turns` its request cap (60, at most 200, one pair of numbers for
+  every role; the last is the last word, whose tool calls are refused,
   after a `[turns]` note; one turn is one request with no tools), `deny_write` gains `.`, the user's
   gate rules bind it, and it has no extension, kernel, plan, schedule,
   checkpoint or environment block; a fork or an isolation refuses; it counts toward the family cap
@@ -942,7 +943,7 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
 - A worker (`role="worker"`, D334) is the same brief with writes: `prompts/worker.md`, the
   project's instruction files and the language packs are its whole system prompt (not the
   permission mode; its wall and broker still bind it), `tools` a subset of `read`, `grep`, `edit`, `write`, `bash` and `get_context` (the first
-  four by default), `turns` 12 (at most 40). Its writes pass its wall, the broker and the user's
+  four by default). Its writes pass its wall, the broker and the user's
   gate rules as a root child's do, reminder rules reach it, and it compacts. It holds a worker
   slot, may take `isolation`, and refuses `fork` and `check`.
 - A supervisor (`role="supervisor"`, #2359) reads one area, plans it and delegates, and never

@@ -146,7 +146,7 @@ class World:
             raise RuntimeError(f"partition {kwargs['partition'][0]}: no such file")
         self.read = getattr(self, "read", []) + [kwargs.get("partition")]
         name, copy = f"kid{len(self.briefs)}", str(kwargs["tree"])
-        assert (kwargs["role"], kwargs["turns"]) == ("worker", atoms.WRITER_TURNS), "a writer gets a recipe's turns, not the role's 12"
+        assert kwargs["role"] == "worker"
         self.trees[name], self.cut[name] = self.trees.pop(copy), self.cut.pop(copy)
         writer = next(writer for key, writer in self.writers.items() if key in brief)
 
