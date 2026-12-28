@@ -11,10 +11,10 @@ raise: crate cli +18
 raise: crate console +2178
 raise: crate runtime +2296
 raise: crate tools +33
-raise: crate types +1960
+raise: crate types +1966
 raise: crate permission +15
 raise: comments +456
-raise: tests +6195
+raise: tests +6224
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -107,7 +107,8 @@ checks on a save runs. A host too old for language help says so and what to do.
 A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
 One that reaches other files is shown first, every line with a tick, and is made through the edit
 set of the search and replace change: every file, or none if one of them changed meanwhile or has a
-clash still to settle. In the terminal `y` makes it, only while
+clash still to settle. If a write itself fails, on a full disk say, the files before it stay changed:
+the answer says so, and Undo puts them back. In the terminal `y` makes it, only while
 its list is on screen, and a pane too short for the list says so; a held Enter makes it in no app. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
 "Saved". While a file's clashes or its timeline stand where its text was, these commands say so
 instead of changing words nobody sees. A server hears of every file Yi writes itself: a replace and

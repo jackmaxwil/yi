@@ -259,6 +259,35 @@ fn replaced(paths: &[String]) -> Result<Finder, Box<dyn Error>> {
     Ok(finder)
 }
 
+/// Dies with a change that a full disk stopped half way told as if only one file were missing.
+#[test]
+fn a_change_that_a_failed_write_stops_says_what_became_of_the_others() -> TestResult {
+    let paths = ["a.rs", "é.rs", "z.rs"].map(str::to_owned);
+    let files = paths.iter().map(|path| file(path, "1", &[3])).collect();
+    let mut finder = found(files)?;
+    finder.replace("s").ok_or("a replace")?;
+    finder.changed(Ok(EditsResult {
+        files: vec![
+            stands("a.rs", EditState::Made, ""),
+            stands("é.rs", EditState::Failed, "No space left on device"),
+            stands("z.rs", EditState::Untouched, ""),
+        ],
+        undo: vec![FileEdits {
+            path: "a.rs".to_owned(),
+            hash: Some("2".to_owned()),
+            edits: Vec::new(),
+        }],
+        ..EditsResult::default()
+    }));
+    let said = finder.said().ok_or("what came of it")?;
+    assert_eq!(
+        said.text,
+        "Replaced 1 in 1 file: é.rs: No space left on device. The files after it are as they were. Undo puts back what was changed."
+    );
+    assert!(said.failed && finder.can_undo());
+    Ok(())
+}
+
 /// Dies with one file that takes no edit in the way of every undo, or set aside and not named.
 #[test]
 fn an_undo_sets_aside_what_it_cannot_put_back_and_names_each() -> TestResult {

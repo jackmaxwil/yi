@@ -1,5 +1,5 @@
-//! A rename, a fix or a format that reaches other files than the open one: it is seen line by
-//! line, then made in every file or, where one moved on, in none.
+//! A change that reaches other files than the open one: seen line by line, then made in all or,
+//! where one moved on, in none. A write that fails ends it, and what was made is said.
 
 use serde_json::Value;
 
