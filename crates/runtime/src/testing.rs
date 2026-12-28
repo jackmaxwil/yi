@@ -827,10 +827,14 @@ impl Bench {
         raw.iter().for_each(|(line, gone)| book.say(line, *gone));
         let mut told = !raw.is_empty();
         let id = book.run.as_ref().map_or(0, |run| run.id);
-        let placed = placed.into_iter().flat_map(|(event, mut at)| {
+        let placed = placed.into_iter().flat_map(|(mut event, mut at)| {
             let asked = |at: &Placed| book.asked(at) && places.asks(&at.path);
             if at.iter().any(asked) {
                 at.retain(asked);
+            }
+            // Of two programs' tests with one name nobody says whose last try this is.
+            if let Event::Done(done) = &mut event {
+                done.last &= at.len() < 2;
             }
             let last = (event.clone(), at.pop());
             let others = at.into_iter().map(move |at| (event.clone(), Some(at)));
