@@ -61,6 +61,34 @@ fn a_letter_typed_over_an_open_menu_changes_no_file() -> Check {
     Ok(())
 }
 
+/// Dies with the words a find ended at replaced by the next letter: on a phone nothing shows that
+/// they are still selected once the find is closed, whether the file has unsaved words or not.
+#[test]
+fn a_letter_after_a_find_goes_behind_what_was_found() -> Check {
+    for unsaved in [false, true] {
+        let mut desk = read(true)?;
+        if unsaved {
+            desk.typed("é");
+            desk.pass(400)?;
+            key(&mut desk, Key::Escape)?;
+        }
+        let was = desk.host.disk.clone();
+        desk.rt
+            .update(|win, tx| _ = super::super::carry(win, tx, FIND, &Target::App));
+        desk.pass(200)?;
+        desk.typed("LIMIT");
+        desk.pass(200)?;
+        desk.tap("code-0.find.close")?;
+        desk.pass(200)?;
+        desk.typed("ñ");
+        desk.pass(500)?;
+        let put = was.replacen("LIMIT", "LIMITñ", 1);
+        let put = if unsaved { format!("é{put}") } else { put };
+        assert_eq!(desk.text(), put, "unsaved: {unsaved}");
+    }
+    Ok(())
+}
+
 /// Dies with a letter that goes into the text under its history, or with a file that takes none
 /// once its history is put away.
 #[test]

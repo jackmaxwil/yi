@@ -340,6 +340,10 @@ pub fn start(
 /// Back to reading. A file with unsaved words stays an editor, without the keyboard.
 pub(super) fn stop(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     tx.blur();
+    // Nothing shows what is selected while the file is read, so the next letter must not replace it.
+    if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
+        edit.set_caret(edit.range().1);
+    }
     let dirty = win.hub.try_borrow().ok();
     let dirty = dirty.is_some_and(|hub| draft_of(&hub, pane).is_some_and(Draft::dirty));
     if dirty {
@@ -347,11 +351,9 @@ pub(super) fn stop(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     }
     let was = with(win, pane, |editor| editor.on.take()).flatten();
     let edit = win.edits.remove(&text_of(pane));
-    if let Some((id, mut edit)) = was.and_then(|was| was.draft).zip(edit)
+    if let Some((id, edit)) = was.and_then(|was| was.draft).zip(edit)
         && let Some(Left(left)) = win.local.get_mut::<Left>(Some(pane))
     {
-        // Nothing shows it while the file is read, so the next letter must not replace it.
-        edit.set_caret(edit.range().1);
         left.push((id, edit));
     }
 }
