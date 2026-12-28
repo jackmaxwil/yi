@@ -713,8 +713,9 @@ async def ask(
     """Ask one question-child and return its answer; it is reaped once it has ended. One still
     working at ``timeout`` is kept, and the TimeoutError names the call that reads its answer.
 
-        answers = await asyncio.gather(*(
-            rlm.ask("Can this function panic? Quote the line.", [url], schema=PANIC) for url in urls))
+        answer = await rlm.ask("Can this function panic? Quote the line.", [url], schema=PANIC)
+
+    Over many partitions use ``rlm.map``: a gather that raises for one loses the others' answers.
 
     ``schema`` goes to the child too: its question names it and the provider is asked for that
     shape where it can enforce one; the answer is checked against it here either way.
@@ -748,7 +749,8 @@ async def ask(
         kept_working = True
         again = ", schema=<the same schema>" if schema is not None else ""
         raise TimeoutError(
-            f"{late}; it is still working: await rlm.result({handle.name!r}{again}, timeout=540) reads its answer"
+            f"{late}; it is still working: await rlm.result({handle.name!r}{again}, timeout=540) reads its answer, "
+            f"await rlm.delete_subagent({handle.name!r}) drops it"
         ) from None
     finally:
         if not kept_working:

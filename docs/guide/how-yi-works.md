@@ -76,5 +76,5 @@ h = await rlm.run("Port the parser to the new token type", role="worker", isolat
 result = await h.result(timeout=420)
 ```
 
-A `reader` gets `read`, `grep` and three turns; a `worker` edits too; a `root` is a session.
+A `reader` gets `read`, `grep`; a `worker` edits too; a `root` is a session.
 `isolation="worktree"` gives a child a worktree. Design: [YI_DESIGN.md §11](../YI_DESIGN.md).

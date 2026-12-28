@@ -308,11 +308,13 @@ class ResultSignatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 str(late.exception),
                 "child q did not finish within 540.0s; it is still working: "
-                "await rlm.result('q', schema=<the same schema>, timeout=540) reads its answer",
+                "await rlm.result('q', schema=<the same schema>, timeout=540) reads its answer, "
+                "await rlm.delete_subagent('q') drops it",
             )
             self.assertEqual(await rlm.map("which line?", ["local://a"]), [
                 {"failed": "TimeoutError: child q did not finish within 540.0s; it is still working: "
-                 "await rlm.result('q', timeout=540) reads its answer"}
+                 "await rlm.result('q', timeout=540) reads its answer, "
+                 "await rlm.delete_subagent('q') drops it"}
             ])
             self.assertEqual(reaped, [])
             for ending in (RuntimeError("child failed"), asyncio.CancelledError()):
