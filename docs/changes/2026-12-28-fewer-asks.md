@@ -7,6 +7,7 @@ decision: `debug://` shows the agent what a person's debugger fetched as it is, 
 decision: an old version at `checkpoint://` is judged by the path in its address, from the reader's folder, as before the file timeline | the owner, 2026-12-28, of the refusal of every snapshot to an agent kept out of a folder: "Remove it too" | put `check_url_beside` back in `crates/runtime/src/wall.rs` from this change's parent
 shares: #3298 it adds languages beside these places; one small clash in the Stop row of the agent's menu, settled in whichever lands second
 shares: #3305 it changes other rows of the design; the two merge clean
+shares: #3307 it changes other rows of the design; the two merge clean
 shares: #3303 it changes other rows of the design; the two merge clean
 shares: #3292 it adds advice elsewhere in the files; the two merge clean
 shares: #3284 it changes other rows of the design; the two merge clean
