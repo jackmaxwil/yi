@@ -9,6 +9,7 @@ pub struct SseDecoder {
     buffer: String,
     event: Option<String>,
     data: Vec<String>,
+    after_cr: bool,
 }
 
 impl SseDecoder {
@@ -51,6 +52,16 @@ impl SseDecoder {
     }
 
     pub fn feed(&mut self, chunk: &str) -> Vec<SseEvent> {
+        // Incident: a chunk ending between `\r` and `\n` read the `\n` as a blank line, which sent
+        // the event off before its data arrived.
+        let after_cr = self.after_cr;
+        if !chunk.is_empty() {
+            self.after_cr = chunk.ends_with('\r');
+        }
+        let chunk = match chunk.strip_prefix('\n') {
+            Some(rest) if after_cr => rest,
+            _ => chunk,
+        };
         let mut buffer = std::mem::take(&mut self.buffer);
         buffer.push_str(chunk);
         let mut events = Vec::new();
@@ -119,6 +130,27 @@ mod tests {
         let events = decoder.feed("c\n\n");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, "abc");
+    }
+
+    #[test]
+    fn a_crlf_stream_reads_the_same_wherever_a_chunk_ends() {
+        let stream = "event: message_start\r\ndata: {\"a\":\r\ndata: 1}\r\n\r\nevent: ping\r\ndata: {}\r\n\r\n";
+        let read = |chunks: &[&str]| {
+            let mut decoder = SseDecoder::default();
+            let mut events: Vec<SseEvent> = chunks
+                .iter()
+                .flat_map(|chunk| decoder.feed(chunk))
+                .collect();
+            events.extend(decoder.finish());
+            events
+        };
+        let whole = read(&[stream]);
+        assert_eq!(whole.len(), 2);
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.split_at(cut);
+            assert_eq!(read(&[head, "", tail]), whole, "cut at {cut}");
+        }
+        assert_eq!(read(&["data: a\r", "\n", "\n", "data: b"]).len(), 2);
     }
 
     #[test]
