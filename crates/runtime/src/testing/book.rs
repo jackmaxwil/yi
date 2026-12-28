@@ -104,7 +104,7 @@ pub(super) struct Book {
     whole: Option<BTreeSet<String>>,
     /// How the tests of the run stood before it, for those it comes to no result of.
     before: HashMap<(String, String), Test>,
-    /// Those of them its runners said they skipped.
+    /// Those its runners said they skipped.
     skipped: Moved,
     /// What each file said as each run began.
     texts: BTreeMap<u64, HashMap<String, u64>>,
@@ -678,6 +678,18 @@ impl Book {
         true
     }
 
+    /// The file at `path` skipped itself, so no word of its tests is no sign that they are gone.
+    pub(super) fn skips(&mut self, path: &str) {
+        let tests = self
+            .files
+            .get(path)
+            .into_iter()
+            .flat_map(|file| &file.tests);
+        for test in tests {
+            self.skipped.add(path.to_owned(), test.name.clone());
+        }
+    }
+
     pub(super) fn said(&self) -> (usize, usize) {
         let problems = self.run.as_ref().map_or(0, |run| run.problems.len());
         (self.results, problems)
@@ -751,12 +763,12 @@ impl Book {
                 let then = known.and_then(|known| known.text.as_ref());
                 then.zip(now).is_some_and(|(then, now)| then != now)
             };
+            let skipped = |test: &Test| self.skipped.has(&file.path, &test.name);
             // A case of a test that has a result is of a parameter that is there no more.
             let gone = |test: &Test| {
                 let all = |of: &String| whole || self.named.has(&file.path, of);
                 let of = (test.of.as_ref()).is_some_and(|of| done.contains(of) && all(of));
-                let named = self.skipped.has(&file.path, &test.name);
-                of && !named && test.run == id && test.state.waits() && edited(test)
+                of && !skipped(test) && test.run == id && test.state.waits() && edited(test)
             };
             let answered = whole && closed && !broken.contains(&file.path);
             // Neither the reading nor a run of all there is names it.
@@ -769,7 +781,7 @@ impl Book {
                 let unrun = |of: &String| !done.contains(of) && read(of);
                 let read = read(&test.name) || test.of.as_ref().is_some_and(unrun);
                 let out = answered && !read && test.run == id && test.state.waits();
-                out && (file.loose || edited(test))
+                out && !skipped(test) && (file.loose || edited(test))
             };
             file.tests
                 .retain(|test| kept || !(gone(test) || unknown(test)));

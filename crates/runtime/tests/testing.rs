@@ -1630,6 +1630,8 @@ fn each_way_pytest_ends_leaves_the_rows_it_should() -> TestResult {
         ("left", 0, false, true),
         ("again", 0, false, true),
         ("skipped", 0, false, true),
+        // Another file that skips itself says nothing of the tests of this one.
+        ("optional", 0, true, true),
         // The same with a plug-in that failed the run, which the skipped file does not hide.
         ("skipped", 1, false, false),
         ("broken", 1, false, false),

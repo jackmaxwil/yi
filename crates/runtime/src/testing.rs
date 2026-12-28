@@ -814,9 +814,11 @@ impl Bench {
                         places.place(root, name)
                     }
                     Event::Done(done) => places.place(root, &done.name),
-                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => {
-                        Vec::new()
-                    }
+                    Event::Problem(_)
+                    | Event::Unbegun(..)
+                    | Event::Part
+                    | Event::Skipped(_)
+                    | Event::Said(_) => Vec::new(),
                 };
                 (event, at)
             })
@@ -867,6 +869,12 @@ impl Bench {
                 }
                 (Event::Gone(_), Some(at)) => book.gone.add(at.path, at.test.name),
                 (Event::Part, _) => book.part = true,
+                (Event::Skipped(path), _) => {
+                    let unit = std::slice::from_ref(&places.unit);
+                    if let Some(path) = resolve(root, unit, "", &path) {
+                        book.skips(&path);
+                    }
+                }
                 (Event::Unbegun(suite, said), _) if !lists => {
                     told |= book.unbegun(places.of(root, &suite), &suite, &said);
                 }

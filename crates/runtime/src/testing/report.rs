@@ -202,9 +202,8 @@ fn testcase((case, gone): (String, usize), from: &Path) -> Option<Event> {
     if class.as_deref() == Some("") {
         // A file that does not load is a case with no class, and none of its tests are known.
         let (tag, _, text) = failure?;
-        // One that skips itself is no fault, and its tests are left out.
         if tag == "skipped" {
-            return Some(Event::Part);
+            return Some(Event::Skipped(file));
         }
         let mut places = text.lines().filter_map(place);
         let own = places.find(|(at, _)| at.path == file);
