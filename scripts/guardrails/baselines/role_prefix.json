@@ -1,8 +1,8 @@
 {
-  "leaf": 48744,
-  "leaf_orchestrate": 48744,
-  "reader": 4835,
-  "root": 58474,
-  "supervisor": 8658,
-  "worker": 7000
+  "leaf": 49542,
+  "leaf_orchestrate": 49542,
+  "reader": 5633,
+  "root": 59272,
+  "supervisor": 9456,
+  "worker": 7798
 }
