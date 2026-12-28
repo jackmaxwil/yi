@@ -180,16 +180,30 @@ impl Marks<'_> {
         names.collect()
     }
 
-    /// Those that keep `cargo test` to the programs of `picks` too, as far as their files say which.
-    fn programs(&self, picks: &[Pick]) -> String {
-        let own = picks.iter().map(|pick| self.binary(&pick.path));
-        let own: Option<BTreeSet<String>> = own.collect();
-        let own = own.map(|own| {
-            own.iter()
-                .map(|name| format!(" --test {}", quoted(name)))
-                .collect()
-        });
-        self.packages(picks) + &own.unwrap_or_else(|| " --tests".to_owned())
+    /// Those that keep `cargo test` to the programs of `picks`, none where a file does not say which.
+    pub(super) fn programs(&self, picks: &[Pick]) -> Option<String> {
+        let mut own = BTreeSet::new();
+        for pick in picks {
+            if let Some(name) = self.binary(&pick.path) {
+                own.insert(format!(" --test {}", quoted(&name)));
+                continue;
+            }
+            let (dir, _) = self.package(&pick.path)?;
+            under(&dir, &pick.path).strip_prefix("src/")?;
+            own.insert(" --bins".to_owned());
+            // Cargo refuses the word where there is no library.
+            let named = self.text(&dir, "Cargo.toml")?.contains("[lib]");
+            if named || self.there(&dir, "src/lib.rs") {
+                own.insert(" --lib".to_owned());
+            }
+        }
+        Some(own.into_iter().collect())
+    }
+
+    /// The packages of `picks` and their programs, all there are where none can be told.
+    fn narrowed(&self, picks: &[Pick]) -> String {
+        let programs = self.programs(picks);
+        self.packages(picks) + &programs.unwrap_or_else(|| " --tests".to_owned())
     }
 
     /// The package whose crate is called `name`.
@@ -553,7 +567,7 @@ pub(super) fn run(
                 let names = list(names.cloned().collect());
                 let of = match picks.is_empty() || !named {
                     true => packages,
-                    false => format!("{} -- --exact{names}", marks.programs(picks)),
+                    false => format!("{} -- --exact{names}", marks.narrowed(picks)),
                 };
                 format!("{program} test --no-fail-fast --color never{of}")
             }
@@ -629,7 +643,7 @@ pub(super) fn run(
 pub(super) fn names(marks: &Marks<'_>, unit: &Unit, picks: &[Pick]) -> Option<String> {
     let unnamed = picks.iter().any(|pick| pick.full.is_none()) && picks.len() <= NAMED;
     let program = (unit.kind == Kind::Cargo && unnamed).then(|| unit.shell())??;
-    let of = marks.programs(picks);
+    let of = marks.narrowed(picks);
     Some(format!(
         "{program} test --color never{of} -- --list --format terse"
     ))

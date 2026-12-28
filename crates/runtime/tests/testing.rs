@@ -1991,6 +1991,13 @@ fn the_machines_own_cargo_runs_one_test_alone() -> TestResult {
     let bin = desk.home.join("bin");
     std::fs::create_dir_all(&bin)?;
     std::os::unix::fs::symlink(cargo, bin.join("cargo"))?;
+    // A program of its own, which takes no name of a test and does whatever it does.
+    let (alpha, mark) = (desk.play.root.join("rs/crates/a"), desk.home.join("began"));
+    let own = format!("fn main() {{ let _ = std::fs::write({mark:?}, \"\"); }}\n");
+    write(&alpha.join("tests/own.rs"), &own)?;
+    let manifest = std::fs::read_to_string(alpha.join("Cargo.toml"))?;
+    let manifest = [&manifest, "\n[[test]]\nname = \"own\"\nharness = false\n"].concat();
+    write(&alpha.join("Cargo.toml"), &manifest)?;
     let words = format!("{}:/usr/bin:/bin", bin.display());
     // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
     unsafe { std::env::set_var("PATH", words) };
@@ -2001,7 +2008,10 @@ fn the_machines_own_cargo_runs_one_test_alone() -> TestResult {
     ] {
         desk.run(one(path, name))?;
         assert_eq!(desk.test(path, name)?.state, Passed);
-        assert_eq!(problems(&desk), Vec::<&str>::new());
+        let every = problems(&desk)
+            .iter()
+            .any(|row| row.starts_with("Every test program of the package is started"));
+        assert_eq!((every, mark.exists()), (path.contains("/tests/"), every));
         let ran = desk.app.headline();
         assert!(ran.starts_with("1 passed in "), "{ran}");
     }

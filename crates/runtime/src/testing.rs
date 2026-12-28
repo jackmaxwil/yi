@@ -289,6 +289,14 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         let report = report(dir, at);
         let picks = book.fulls(&picks);
         let alone = picks.first().is_some_and(Pick::doc);
+        let few = !alone && (1..=NAMED).contains(&picks.len());
+        if few && unit.kind == Kind::Cargo && marks.programs(&picks).is_none() {
+            let text = "Every test program of the package is started: its files do not say which one has the test.";
+            problems.push(TestProblem {
+                text: text.to_owned(),
+                at: None,
+            });
+        }
         let names = runners::names(&marks, unit, &picks);
         let asks = names.is_some();
         let command = match of {

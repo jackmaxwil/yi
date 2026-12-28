@@ -678,7 +678,7 @@ fn one_rust_test_pressed_is_the_only_one_that_runs() -> TestResult {
             false,
             [
                 " -p alpha-one --test whole -- --exact from_outside",
-                " -p alpha-one --tests -- --exact deep::tests::adds",
+                " -p alpha-one --bins --lib -- --exact deep::tests::adds",
             ],
         ),
     ] {
