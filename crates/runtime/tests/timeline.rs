@@ -835,6 +835,16 @@ fn an_agent_kept_out_of_a_folder_reads_old_versions_of_the_rest() -> TestResult 
     let read = |url: &str| desk.read(vec![private.clone()], url);
     let old = format!("checkpoint://{}/src/open.txt", tree.as_str());
     assert_eq!(read(&old)?, "open\n");
+    // A chat in a subfolder names its files from there, so its `private` is another one.
+    let src = desk.root.join("src");
+    std::fs::create_dir_all(src.join("private"))?;
+    std::fs::write(src.join("private/plan.txt"), "its own\n")?;
+    let own = desk.chat("bbbb", &src)?.shots.capture()?;
+    let own = format!("checkpoint://{}/private/plan.txt", own.as_str());
+    assert_eq!(
+        desk.read_from(&src, vec![private.clone()], &own)?,
+        "its own\n"
+    );
     let id = yi_tools::command("git")
         .args(["rev-parse", "HEAD:private"])
         .current_dir(&desk.root)

@@ -83,5 +83,6 @@ still taken out of everything the agent reads.
 
 **Old versions of files.** An agent that is kept out of a folder can read old versions of the other
 files again. It used to be refused all of them. An old version of a file under the closed folder
-stays closed at the address that names that folder; a snapshot taken by a chat that worked inside
-the closed folder names its files without it, and is open.
+stays closed to an agent at the project's top at the address that names that folder. An agent that
+works in a subfolder can read it there, and a snapshot taken by a chat that worked inside the closed
+folder names its files without it, and is open.
