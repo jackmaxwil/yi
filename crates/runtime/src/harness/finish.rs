@@ -64,7 +64,7 @@ impl Harness {
     }
 
     /// The model ran the check itself, alone and to exit 0: the same tree is not checked twice.
-    pub(crate) fn passed(&self, command: &str) {
+    pub fn passed(&self, command: &str) {
         let gate = self.state().gate.clone();
         if gate.is_some_and(|(gate, _, _)| gate == command.trim()) {
             let (now, _) = self.mark();

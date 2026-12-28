@@ -4358,17 +4358,13 @@ fn a_run_with_nobody_attached_is_told_it_is_alone() -> TestResult {
     Ok(())
 }
 
-/// Dies with a real run ending on its word: the repository's check runs on what the run changed, its
-/// failure goes back to the model, and the run ends once the check passes.
-#[test]
-fn a_run_ends_only_when_the_repositorys_own_check_passes() -> TestResult {
-    use yi_runtime::faux::{faux_text, faux_tool_call};
-    use yi_types::message::StopReason::{Stop, ToolUse};
-    let workspace = Workspace::new("harness-check")?;
+/// A committed project, and one scripted bash call and one scripted reply of a run in it.
+fn ruled(name: &str, files: &[(&str, &str)]) -> Result<Workspace, Box<dyn Error>> {
+    let workspace = Workspace::new(name)?;
     let project = workspace.project();
-    std::fs::write(project.join("AGENTS.md"), "`make check` must pass.\n")?;
-    std::fs::write(project.join("Makefile"), "check:\n\t@test ! -f broken\n")?;
-    std::fs::write(project.join(".gitignore"), "*.jsonl\n")?;
+    for (path, text) in files.iter().chain(&[(".gitignore", "*.jsonl\n")]) {
+        std::fs::write(project.join(path), text)?;
+    }
     for args in [
         &["init", "-q"][..],
         &["add", "."],
@@ -4381,36 +4377,81 @@ fn a_run_ends_only_when_the_repositorys_own_check_passes() -> TestResult {
             .output()?;
         assert!(made.status.success(), "{args:?}");
     }
-    let bash = |id: &str, command: &str| {
-        let args = json!({"command": command}).as_object().cloned();
-        (
-            vec![faux_tool_call(id, "bash", args.unwrap_or_default())],
-            ToolUse,
-        )
-    };
-    let text = |said: &str| (vec![faux_text(said)], Stop);
-    let read = r#"[{"line": 1, "kind": "check", "value": "make check"}]"#;
-    // The model's own replies and those of the calls that read the rules, in the order they are asked.
+    Ok(workspace)
+}
+
+type Scripted = (
+    Vec<yi_types::message::Content>,
+    yi_types::message::StopReason,
+);
+
+fn bash_turn(id: &str, command: &str) -> Scripted {
+    let args = json!({"command": command}).as_object().cloned();
+    let call = yi_runtime::faux::faux_tool_call(id, "bash", args.unwrap_or_default());
+    (vec![call], yi_types::message::StopReason::ToolUse)
+}
+
+fn text_turn(said: &str) -> Scripted {
+    let said = yi_runtime::faux::faux_text(said);
+    (vec![said], yi_types::message::StopReason::Stop)
+}
+
+/// Dies with a real run ending on its word: the repository's check runs on what the run changed, its
+/// failure goes back to the model, and the run ends once the check passes.
+#[test]
+fn a_run_ends_only_when_the_repositorys_own_check_passes() -> TestResult {
+    let files = [
+        ("AGENTS.md", "`make check` must pass.\n"),
+        ("Makefile", "check:\n\t@test ! -f broken\n"),
+    ];
+    let workspace = ruled("harness-check", &files)?;
+    // The replies of the calls that read the rules sit where those calls are made.
     let runs = [
-        bash("c1", "touch broken"),
-        text(read),
-        text("Done."),
-        text("[]"),
-        bash("c2", "rm broken; echo fixed > note.txt"),
-        text("Done, and the check passes."),
-        text("[]"),
+        bash_turn("c1", "touch broken"),
+        text_turn(r#"[{"line": 1, "kind": "check", "value": "make check"}]"#),
+        text_turn("Done."),
+        text_turn("[]"),
+        bash_turn("c2", "rm broken; echo fixed > note.txt"),
+        text_turn("Done, and the check passes."),
+        text_turn("[]"),
     ];
     let script = turns_script(&workspace, "script", &runs)?;
     let answered = ask(&workspace, "make a note", &["--yolo", "--faux", &script])?;
-    let said = String::from_utf8_lossy(&answered.stderr).into_owned();
     let ledger = session_text(&workspace.0.join("home/sessions"))?;
-    assert_eq!(answered.status.code(), Some(0), "{said}\n{ledger}");
+    assert_eq!(answered.status.code(), Some(0), "{ledger}");
     assert!(
         ledger.contains("make check`, and it did not pass"),
         "{ledger}"
     );
     assert!(
         stdout(&answered).contains("Done, and the check passes."),
+        "{ledger}"
+    );
+    Ok(())
+}
+
+/// Dies with a protected file changed through the shell let by, or reported with no word of the
+/// command that did it.
+#[test]
+fn a_protected_file_the_shell_changed_is_traced_to_its_command() -> TestResult {
+    let files = [("AGENTS.md", "Never edit `a.lock`.\n"), ("a.lock", "1\n")];
+    let workspace = ruled("harness-trace", &files)?;
+    let runs = [
+        bash_turn("c1", "echo 2 > a.lock"),
+        text_turn(r#"[{"line": 1, "kind": "path", "value": "a.lock"}]"#),
+        text_turn("Done."),
+        text_turn("[]"),
+        bash_turn("c2", "echo 1 > a.lock"),
+        text_turn("The lock file is as it was."),
+    ];
+    let script = turns_script(&workspace, "script", &runs)?;
+    let answered = ask(&workspace, "bump the lock", &["--yolo", "--faux", &script])?;
+    let ledger = session_text(&workspace.0.join("home/sessions"))?;
+    assert_eq!(answered.status.code(), Some(0), "{ledger}");
+    let traced = "a.lock: changed by Yi in this chat: $ echo 2 > a.lock";
+    assert!(ledger.contains(traced), "{ledger}");
+    assert!(
+        stdout(&answered).contains("The lock file is as it was."),
         "{ledger}"
     );
     Ok(())

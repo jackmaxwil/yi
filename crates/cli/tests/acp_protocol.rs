@@ -384,6 +384,55 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
     Ok(())
 }
 
+/// Dies with an attended question that waits forever on a recommendation, with the timer unwired or
+/// its config key unread: after `ask.waitSecs` the session wakes itself and goes on.
+#[test]
+fn a_question_nobody_answers_in_time_goes_on_with_its_recommendation() -> TestResult {
+    let dir = temp_dir("ask-timer")?;
+    std::fs::create_dir_all(dir.join("home/.yi"))?;
+    std::fs::write(
+        dir.join("home/.yi/config.json"),
+        r#"{"ask": {"waitSecs": 1}}"#,
+    )?;
+    let question = json!({"question": "Which?", "options": [{"label": "a", "recommended": "it is smaller"}, "b"]});
+    let question = question.as_object().cloned().unwrap_or_default();
+    let turns = [
+        yi_runtime::faux::faux_assistant_message(
+            vec![yi_runtime::faux::faux_tool_call("q1", "ask_user", question)],
+            yi_types::message::StopReason::ToolUse,
+        ),
+        yi_runtime::faux::faux_assistant_message(
+            vec![yi_runtime::faux::faux_text("went on with a")],
+            yi_types::message::StopReason::Stop,
+        ),
+    ];
+    let turns: Result<Vec<String>, _> = turns.iter().map(serde_json::to_string).collect();
+    let cassette = dir.join("cassette.jsonl");
+    std::fs::write(&cassette, turns?.join("\n"))?;
+    let cassette = cassette.display().to_string();
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &cassette])?;
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request(
+        "2",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    )?;
+    let id = new
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str())
+        .ok_or("missing sessionId")?
+        .to_owned();
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "3", "method": "session/prompt",
+                        "params": {"sessionId": id, "prompt": [{"type": "text", "text": "go"}]}}),
+    )?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
+    client.read_until(|frame| {
+        frame["params"]["update"]["content"]["text"].as_str() == Some("went on with a")
+    })?;
+    client.finish()
+}
+
 /// Dies when `yi acp` drops `--scope`, which `yi ask` honours: a write outside the glob runs in a
 /// session opened without the flag and is refused in one opened with it; a glob
 /// `yi ask` refuses is refused at the session's first prompt.

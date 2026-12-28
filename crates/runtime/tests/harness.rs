@@ -332,6 +332,29 @@ fn yi_runs_the_check_itself_on_the_tree_as_it_is() -> TestResult {
     Ok(())
 }
 
+/// Dies with the check run twice on one tree, or with a run of something like it taken for it.
+#[test]
+fn the_models_own_run_of_the_check_counts_for_that_tree_alone() -> TestResult {
+    let rig = Rig::new("yi-h-own-run", &[("a.rs", "a\n")], None, quiet)?;
+    rig.harness.set_gate(COUNTED.to_owned(), None);
+    for (command, change_after, expected) in [
+        (COUNTED.to_owned(), false, 0),
+        (COUNTED.to_owned(), true, 1),
+        (format!("{COUNTED} | tail -1"), false, 2),
+        (format!("echo {COUNTED}"), false, 3),
+    ] {
+        rig.start()?;
+        rig.write("a.rs", &format!("{expected}\n"))?;
+        rig.harness.passed(&command);
+        if change_after {
+            rig.write("a.rs", "changed since\n")?;
+        }
+        assert_eq!(rig.finish(), None, "{command}");
+        assert_eq!(runs(&rig), expected, "{command}");
+    }
+    Ok(())
+}
+
 /// Dies with a red check waived in silence, or asked about before three tries: No sends the work
 /// back, Yes ends it, and with nobody there the last word is a report of what is open.
 #[test]
