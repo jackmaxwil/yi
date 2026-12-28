@@ -1792,6 +1792,8 @@ fn each_way_go_ends_leaves_the_rows_it_should() -> TestResult {
     let table = [
         ("clean", 0, true, true),
         ("failed", 1, true, false),
+        // One case passed, and its test failed before it came to the other.
+        ("stuck", 1, false, false),
         ("died", 1, false, false),
         ("exited", 1, false, false),
         ("stopped", 0, false, false),

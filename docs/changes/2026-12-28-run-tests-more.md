@@ -1,9 +1,13 @@
 ---
 issue: Closes #
-raise: crate runtime +25
-raise: comments +2
-raise: tests +21
+raise: crate runtime +31
+raise: comments +3
+raise: crate console +8
+raise: crate tools +5
+raise: tests +36
 cut: desktop/crates/ui/src/menu/context.rs | let (first, last) = part.split_once('-').unwrap_or((part, part)); | a second reader of an address's lines; the menu now asks `address::thing::lines`, as the others do
+cut: none crates/runtime/src/testing/book.rs
+cut: none crates/runtime/tests/testing.rs
 ---
 **Tests, three results put right.** A Python file that skips itself keeps its own failed rows and no
 other file's. One such file anywhere used to keep the rows of deleted tests on every Run all, so
@@ -18,3 +22,7 @@ the program of `src/main.rs` another name.
 On the Mac and the phone, a failed test added to the chat opens at its line again, its peek shows
 that line, and the model gets a link to the line alone. The test's name, which tells two failures
 on one line of a helper apart, had become part of the link and hid the line.
+
+A stop that could not reach every program a run started says so in a row of the pane, where it read
+as a plain "Stopped". The three seconds a stop goes on looking for new programs are now counted from
+the first list of what runs, so a Mac or a server slow to give that list is not told of a stop that failed.
