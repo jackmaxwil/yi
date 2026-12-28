@@ -295,13 +295,11 @@ impl App {
             Code::Restart => Ask::Restart,
             Code::Problems => {
                 help.ask(Ask::Problems, 0, ms);
-                // One still being checked is said under the text, where its answer comes.
-                let why = help.note().filter(|_| !help.waiting()).map(str::to_owned);
-                return match (help.finding(), why) {
-                    (Some(_), _) => self.code_box(id, What::Found, String::new()),
-                    (None, Some(why)) => self.note(&why),
-                    (None, None) => {}
-                };
+                // With none to list, the line under the text says why for as long as it is so.
+                if help.finding().is_some() {
+                    self.code_box(id, What::Found, String::new());
+                }
+                return;
             }
             Code::Format => {
                 let picked = picked.filter(|(from, to)| from != to);
@@ -761,6 +759,30 @@ mod tests {
             "kind": "error"}]);
         answer(&mut app, "diagnostics", &wrong)?;
         assert!(matches!(app.state.mode, Mode::Code(_)), "the list opens");
+        Ok(())
+    }
+
+    /// Dies with "No problems in this file." left in the bar over a problem that came after it.
+    #[test]
+    fn no_problems_is_said_under_the_text_alone_and_goes_with_the_next_answer() -> TestResult {
+        let mut app = open("é")?;
+        press(&mut app, KeyCode::Char('x'));
+        app.code_ask(Code::Problems, Instant::now());
+        answer(&mut app, "diagnostics", &json!([]))?;
+        app.code_ask(Code::Problems, Instant::now());
+        let note = |app: &mut App| -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let help = editor(app)?.code.help.as_ref();
+            Ok(help.and_then(Help::note).map(str::to_owned))
+        };
+        let none = "No problems in this file.";
+        assert_eq!(note(&mut app)?.as_deref(), Some(none));
+        press(&mut app, KeyCode::Char('y'));
+        // The new letter is told now, and checked a while after.
+        editor(&mut app)?.code_due(0);
+        let wrong = json!([{"path": "a.rs", "at": span(1, 1, 2), "text": "no ü",
+            "kind": "error"}]);
+        answer(&mut app, "diagnostics", &wrong)?;
+        assert_eq!((note(&mut app)?, app.state.banner), (None, None));
         Ok(())
     }
 
