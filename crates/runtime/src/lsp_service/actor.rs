@@ -444,30 +444,35 @@ impl Actor {
         )
     }
 
+    /// Something was written: `files` moved, or none that the look at the project reads.
     fn changed(&mut self, files: &[(PathBuf, u8)]) {
-        if files.is_empty() || !self.server.ready() {
+        if !self.server.ready() {
             return;
         }
         self.problems.unsettle();
-        let changes: Vec<Value> = files
-            .iter()
-            .map(|(file, kind)| json!({"uri": protocol::uri_of(file), "type": kind}))
-            .collect();
-        // A server whose input is full is ended by its next question.
-        let _full = self.server.note(
-            "workspace/didChangeWatchedFiles",
-            json!({"changes": changes}),
-        );
-        // Incident: clangd looked at no open file again after a header it includes had moved.
+        if !files.is_empty() {
+            let changes: Vec<Value> = files
+                .iter()
+                .map(|(file, kind)| json!({"uri": protocol::uri_of(file), "type": kind}))
+                .collect();
+            // A server whose input is full is ended by its next question.
+            let _full = self.server.note(
+                "workspace/didChangeWatchedFiles",
+                json!({"changes": changes}),
+            );
+        }
+        // Incident: clangd looked at no open file again after a header it includes had moved. It
+        // looks at all of them, whichever file is called saved.
         let stands = files.iter().find(|(_, kind)| *kind != GONE);
-        if let Some((file, _)) = stands
-            .or(files.first())
-            .filter(|_| self.server.lang.saves())
-        {
-            let saved = json!({"textDocument": {"uri": protocol::uri_of(file)}});
+        let saved = stands.or(files.first()).map(|(file, _)| file.clone());
+        let saved = saved.or_else(|| Some(self.root.join(self.open.keys().next()?)));
+        if let Some(file) = saved.filter(|_| self.server.lang.saves()) {
+            let saved = json!({"textDocument": {"uri": protocol::uri_of(&file)}});
             let _full = self.server.note("textDocument/didSave", saved);
         }
-        (self.tell)(&Moved::ready(&self.root));
+        if !files.is_empty() {
+            (self.tell)(&Moved::ready(&self.root));
+        }
     }
 
     fn message(&mut self, message: Value) -> Result<(), String> {

@@ -128,7 +128,7 @@ fn look_soon(handle: &Handle, root: &Path, language: &LanguageRef, named: &[Path
         std::thread::sleep((looked + REST).saturating_duration_since(Instant::now()));
         // A write from here on is looked for again.
         let named = locked(&soon).take().unwrap_or_default();
-        tell_changes(&mut locked(&project), &to, &root, &language, &named);
+        tell_changes(&mut locked(&project), &to, &root, &language, Some(&named));
     });
 }
 
@@ -142,7 +142,7 @@ pub(super) fn look_around(
     whole: bool,
 ) {
     if whole {
-        return tell_changes(&mut locked(project), to, root, language, &[]);
+        return tell_changes(&mut locked(project), to, root, language, None);
     }
     let due = |project: &Project| project.looked.elapsed() >= LOOK;
     if !project.try_lock().is_ok_and(|project| due(&project)) {
@@ -153,23 +153,31 @@ pub(super) fn look_around(
     std::thread::spawn(move || {
         let mut project = locked(&project);
         if due(&project) {
-            tell_changes(&mut project, &to, &root, &language, &[]);
+            tell_changes(&mut project, &to, &root, &language, None);
         }
     });
 }
 
+/// `wrote` is there when something was written, with the files that a call named.
 pub(super) fn tell_changes(
     project: &mut Project,
     to: &SyncSender<Event<Cmd>>,
     root: &Path,
     language: &LanguageRef,
-    named: &[PathBuf],
+    wrote: Option<&[PathBuf]>,
 ) {
     let now = files::project(root, language, project.most);
-    let changes = files::changes(&project.seen, &now.seen, named, language);
+    let changes = files::changes(
+        &project.seen,
+        &now.seen,
+        wrote.unwrap_or_default(),
+        language,
+    );
     (project.seen, project.looked) = (now.seen, Instant::now());
     *locked(&project.part) = now.part;
-    if !changes.is_empty() {
+    // Incident: clangd kept "No problems" when a build wrote an include that git ignores, so it is
+    // told of a save after every write, and knows itself what it includes.
+    if !changes.is_empty() || (wrote.is_some() && language.saves()) {
         let _gone = to.send(Event::Cmd(Cmd::Changed(changes)));
     }
 }

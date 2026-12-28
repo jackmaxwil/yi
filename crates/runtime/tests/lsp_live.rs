@@ -393,6 +393,40 @@ fn clangd_sees_a_header_the_agent_breaks() -> Done {
     Ok(())
 }
 
+/// Dies with a C file clean on screen after a build or a command broke what it includes, where that
+/// is on no list of Yi's own: another ending, a folder git ignores. Or with its old flags.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn clangd_sees_an_include_that_yi_does_not_list() -> Done {
+    let good = "static inline int twice(int n) { return n * 2; }\n";
+    let bad = good.replace("int n)", "int n, int m)");
+    for name in ["ops.inc", "ops.inl", "gen/ops.h"] {
+        let two =
+            format!("#include \"{name}\"\nint four(void) {{ return twice(2); }} /* 日本 */\n");
+        let files = [
+            (name, good),
+            ("two.c", &*two),
+            (".gitignore", "gen/\n"),
+            ("compile_flags.txt", "-DONE\n"),
+        ];
+        let Some(project) = Project::new("clangd", "two.c", &files)? else {
+            return Ok(());
+        };
+        let problems = || project.ask(Operation::Diagnostics, (1, 1), None);
+        assert_eq!(problems()?, []);
+        std::fs::write(project.root.join(name), &bad)?;
+        project.service.wrote(&project.root, &[]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !problems()?.iter().any(|item| item.text.contains("twice")) {
+            if Instant::now() > deadline {
+                return Err(format!("{name}: never told").into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+
 /// Every way cargo's, rustup's or rust-analyzer's own project files name a program or a library.
 /// `.so` stands for a library that leaves the mark when it is loaded.
 const RUST_TRAPS: [(&str, &str, &str); 17] = [

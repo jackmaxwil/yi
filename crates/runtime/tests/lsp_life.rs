@@ -655,8 +655,8 @@ fn every_write_of_the_agent_is_told_of_and_an_ended_server_is_asked_again() -> D
     })
 }
 
-/// Dies with a file clean on screen for ever after another was written or deleted, where the server
-/// does as clangd: it says nothing of a file that moved, and looks again only at a save.
+/// Dies with a file clean on screen for ever after another was written or deleted, one that git
+/// ignores too, where the server does as clangd: it looks at its files again only at a save.
 #[test]
 fn a_server_that_looks_again_only_at_a_save_is_told_of_one() -> Done {
     let folder = Folder::new("saves")?;
@@ -670,7 +670,7 @@ fn a_server_that_looks_again_only_at_a_save_is_told_of_one() -> Done {
             "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}}]))
     };
     let mut language = folder.language(json!({"textDocument/didOpen": [publish(json!([]))],
-        "textDocument/didSave": [wrong("bröken"), wrong("gone")]}))?;
+        "textDocument/didSave": [wrong("bröken"), wrong("gone"), wrong("built")]}))?;
     language.saves = true;
     let service = LspService::with_language_refs(vec![LanguageRef::Custom(Arc::new(language))]);
     let service = service.at_home(&folder.home);
@@ -699,6 +699,33 @@ fn a_server_that_looks_again_only_at_a_save_is_told_of_one() -> Done {
         .map(|one| one["params"]["textDocument"]["uri"].clone());
     let saved = saved.unwrap_or_default().to_string();
     assert!(saved.contains("z%C3%B6ne.rs"), "{saved}");
+    // What a build writes is on no list here, and no app is asked to look for it.
+    std::fs::write(folder.root.join(".gitignore"), "gen/\n")?;
+    std::fs::create_dir(folder.root.join("gen"))?;
+    std::fs::write(folder.root.join("gen/öps.rs"), "fn")?;
+    let moved = folder.heard(".fake.methods").into_iter();
+    let moved = moved.filter(|one| one == "workspace/didChangeWatchedFiles");
+    let moved = moved.count();
+    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = Arc::clone(&notices);
+    service.listen(move |moved| {
+        if let Ok(mut heard) = heard.lock() {
+            heard.push(moved.path.clone());
+        }
+    });
+    service.wrote(&folder.root, &[]);
+    until("and once a build wrote one", || {
+        problems().is_ok_and(|said| said == ["built"])
+    })?;
+    let now = folder.heard(".fake.methods").into_iter();
+    let now = now.filter(|one| one == "workspace/didChangeWatchedFiles");
+    assert_eq!(now.count(), moved, "no listed file moved");
+    let notices = notices.lock().map_err(|why| why.to_string())?.clone();
+    assert_eq!(
+        notices,
+        [Some("src/lib.rs".to_owned())],
+        "of its new problems"
+    );
     Ok(())
 }
 

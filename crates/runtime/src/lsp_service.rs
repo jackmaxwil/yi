@@ -665,7 +665,7 @@ impl LspService {
                 &handle.to,
                 &root,
                 language,
-                &[],
+                Some(&[]),
             );
         }
         if !slots.is_empty() {
