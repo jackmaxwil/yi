@@ -194,12 +194,12 @@ impl AcpState {
                 let work = move || {
                     let id = asked.id.as_deref().unwrap_or_default();
                     let failed = |why| (INVALID_PARAMS, why);
-                    let back = work::put_back(&home, &root, &asked.path, id).map_err(failed)?;
-                    // The piece is back by now, also where its record fails.
+                    let back = work::put_back(&home, &root, &asked.path, id);
+                    // One that failed may have changed the file by then.
                     if let Some(lsp) = lsp {
                         lsp.service().changed(&root);
                     }
-                    if let Some((store, back)) = store.zip(back) {
+                    if let Some((store, back)) = store.zip(back.map_err(failed)?) {
                         back.record(&home, &store).map_err(failed)?;
                     }
                     Ok(crate::method::empty())

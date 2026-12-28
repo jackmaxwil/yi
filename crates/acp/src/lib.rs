@@ -658,11 +658,11 @@ impl AcpState {
                 let failed = |why| (INVALID_PARAMS, why);
                 let back =
                     yi_runtime::environment::revert_hunk(home, &root, &asked.path, &asked.hunk);
-                let back = back.map_err(failed)?;
+                // One that failed may have changed the file by then.
                 if let Some(lsp) = session.lsp_tool() {
                     lsp.service().changed(&root);
                 }
-                if let Some((store, back)) = session.store().zip(back) {
+                if let Some((store, back)) = session.store().zip(back.map_err(failed)?) {
                     back.record(home, &store).map_err(failed)?;
                 }
                 Ok(method::empty())

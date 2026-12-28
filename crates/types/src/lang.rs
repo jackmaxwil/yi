@@ -599,8 +599,8 @@ impl Help {
             (self.trust, self.lacks) = (result.trust, result.lacks);
         }
         match result.state.as_str() {
-            "cancelled" => return false,
-            "stale" => {
+            "cancelled" if out.ask != Ask::Problems => return false,
+            "cancelled" | "stale" => {
                 self.catch_up(out, now);
                 return false;
             }

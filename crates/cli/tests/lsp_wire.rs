@@ -9,7 +9,7 @@ use yi_types::draft::hash;
 use yi_types::lang::{Ask, Help};
 
 use crate::acp_protocol::git_in;
-use crate::daemon::spawn_daemon;
+use crate::daemon::{spawn_daemon, spawn_daemon_from};
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
 
@@ -492,7 +492,25 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     git_in(&root, &["config", "user.name", "t"])?;
     git_in(&root, &["config", "user.email", "t@example.invalid"])?;
     commit(&root)?;
-    let (daemon, socket) = spawn_daemon(&dir)?;
+    // A git that says, once `broken` is there, that it failed at a piece it did put back.
+    let (bin, broken, path) = (dir.join("bin"), dir.join("broken"), std::env::var("PATH")?);
+    std::fs::create_dir_all(&bin)?;
+    let git = format!(
+        "#!/bin/sh\nPATH='{path}' git \"$@\"\ncode=$?\ncase \"$*\" in *'apply -R'*)\n  \
+         [ ! -e '{}' ] || {{ echo broken >&2; exit 1; }};;\nesac\nexit $code\n",
+        broken.display()
+    );
+    std::fs::write(bin.join("git"), git)?;
+    let runs = |at: &Path| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(at, mode)
+    };
+    runs(&bin.join("git"))?;
+    let home = dir.join("home");
+    let mut command = crate::yi_bin::yi_command(&home);
+    command.env("PATH", format!("{}:{path}", bin.display()));
+    let model = ["--model", "faux/faux-1"];
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &model)?;
     let _daemon = crate::reaped::Reaped(daemon);
     let mut mac = App::join(&socket, &root)?;
     let hover = json!({"operation": "hover", "line": 2, "col": 9});
@@ -565,7 +583,7 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     // A person's commit, whose hook writes a file of its own, and a piece put back after it.
     let hook = root.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho 'fn hooked() {}' > src/hooked.rs\n")?;
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    runs(&hook)?;
     let piece = |mac: &mut App, text: &str| -> Result<Value, Box<dyn Error>> {
         std::fs::write(lane.join("src/ours.rs"), text)?;
         let look = mac.with(json!({}))?;
@@ -580,13 +598,20 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     let done = mac.client.request("commit", "_yi/commit", asked)?;
     assert!(done["result"]["sha"].is_string(), "{done}");
     told_of(&lane, "src/hooked.rs", 1)?;
-    let second = piece(&mut mac, "fn ours() {}\n")?;
-    let second = json!({"path": "src/ours.rs", "id": second["hunks"][0]});
-    let asked = mac.with(second)?;
-    let back = mac.client.request("piece", "_yi/revert_hunk", asked)?;
-    let kept = std::fs::read_to_string(lane.join("src/ours.rs"))?;
-    assert_eq!(kept, "fn ours() {}\nfn 二() {}\n", "{back}");
-    told_of(&lane, "src/ours.rs", 2)
+    for (told, fails) in [(2, false), (3, true)] {
+        if fails {
+            std::fs::write(&broken, "")?;
+        }
+        let second = piece(&mut mac, "fn ours() {}\n")?;
+        let second = json!({"path": "src/ours.rs", "id": second["hunks"][0]});
+        let asked = mac.with(second)?;
+        let back = mac.client.request("piece", "_yi/revert_hunk", asked)?;
+        assert_eq!(back.get("error").is_some(), fails, "{back}");
+        let kept = std::fs::read_to_string(lane.join("src/ours.rs"))?;
+        assert_eq!(kept, "fn ours() {}\nfn 二() {}\n", "{back}");
+        told_of(&lane, "src/ours.rs", told)?;
+    }
+    Ok(())
 }
 
 /// Dies with `yi lsp install typescript` typed in the home folder blind to the npm that nvm keeps

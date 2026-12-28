@@ -956,6 +956,15 @@ fn no_problems_stands_in_one_row_of_all_the_states() -> Result<(), Box<dyn Error
             Some(STILL),
         ),
         (
+            "news, and its question ended by the host",
+            {
+                let mut help = clean()?;
+                help.told(None, 0);
+                answer(help, 0, "cancelled", None)?
+            },
+            Some(STILL),
+        ),
+        (
             "not connected",
             and(clean()?, &|help| help.dropped()),
             Some("Not connected, so nothing was asked."),
