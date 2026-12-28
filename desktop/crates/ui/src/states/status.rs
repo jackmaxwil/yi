@@ -42,19 +42,19 @@ static LATE: [Beat; 3] = [
 
 /// What a pane says in one state: what is so, what to do, and the one button that does it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Said {
-    pub what: &'static str,
-    pub next: &'static str,
+pub struct Said<'a> {
+    pub what: &'a str,
+    pub next: &'a str,
     pub button: Option<CommandId>,
 }
 
 /// A pane's words for its four states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Words {
-    pub loading: Said,
-    pub empty: Said,
-    pub offline: Said,
-    pub error: Said,
+pub struct Words<'a> {
+    pub loading: Said<'a>,
+    pub empty: Said<'a>,
+    pub offline: Said<'a>,
+    pub error: Said<'a>,
 }
 
 /// What a pane shows in place of its body. Offline and error carry the source's own sentence.
@@ -186,7 +186,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, status: &Status, words: &Words) -> El 
     }
 }
 
-fn pick<'a>(status: &Status, words: &'a Words) -> &'a Said {
+fn pick<'a>(status: &Status, words: &'a Words<'a>) -> &'a Said<'a> {
     match status {
         Status::Loading => &words.loading,
         Status::Empty => &words.empty,

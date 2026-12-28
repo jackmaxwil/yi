@@ -1,7 +1,11 @@
 //! All on a phone: every panel the host serves is a tile to open, and the panels read only while
 //! they are looked at are read while All is, so their tiles carry the host's own numbers.
 
+use yd_core::address::uri::Address;
+use yd_core::command::table::{OPEN_FILE, Target};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::langs::{LangAct, LangMsg};
+use yd_panes::code_view::edit::{id_of, panes};
 use yi_types::settle::{BringFile, BringResult};
 
 use super::*;
@@ -87,6 +91,35 @@ fn all_asks_for_the_mac_app_nowhere() -> Check {
     let shown = shown.iter().filter(|e| !e.exiting);
     let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
     assert!(!texts.contains(&yd_panes::compact::MAC_APP), "{texts:?}");
+    Ok(())
+}
+
+/// Dies with a phone's panel sure that a file in front, which no server has checked, has no
+/// problems. The file is behind the panel: a phone shows one of the two.
+#[test]
+fn the_language_panel_speaks_of_the_file_that_is_open() -> Check {
+    let mut phone = opened(FAR_HOST, FAR_THREAD)?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.code")?;
+    let file = Address::new(Kind::File, "/work/a.rs")?;
+    let open = Ran::new(OPEN_FILE).on(Target::Thing(file));
+    let win = &mut phone.runtime.state;
+    dispatch(win, Msg::Command(Route::Model, open));
+    phone.frame();
+    let pane = panes(&phone.runtime.state).first().copied();
+    let id = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        pane.and_then(|pane| id_of(&hub, pane)).ok_or("no file")?
+    };
+    let look = LangAct::Look("é\n".to_owned());
+    dispatch(&mut phone.runtime.state, Msg::Lang(LangMsg::Act(id, look)));
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.lsp")?;
+    let shown = phone.runtime.elements();
+    let shown = shown.iter().filter(|e| !e.exiting);
+    let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
+    assert!(texts.contains(&"Still checking this file."), "{texts:?}");
+    assert!(!texts.iter().any(|word| word.contains("No problems")));
     Ok(())
 }
 

@@ -10,7 +10,7 @@ raise: crate cli +7
 raise: crate console +2156
 raise: crate runtime +2115
 raise: crate tools +21
-raise: crate types +1947
+raise: crate types +1954
 raise: comments +416
 raise: tests +5360
 cut: none crates/console/src/app/chat.rs
@@ -114,7 +114,9 @@ commands wrote, and the marks in every app follow. That holds for up to 20,000 f
 reads among the first 200,000 entries of the folder, and for every file that an edit or a write
 names; past that the file's note, the list of servers and the model's answer say that only a part is
 watched. In a home folder nothing is, and they say that too. "No problems" is said only of the very
-text a server read, in a project that it hears every change of. A C or C++ file is checked again
+text a server read, in a project that it hears every change of. The list of problems on the Mac
+and the phone says of the file in front what the file itself says, and with no file in front "No
+problems reported", which claims nothing. A C or C++ file is checked again
 after every write, so an include with any ending or in a folder that git ignores counts too. No server is given the words of a key store or of a place a session
 may not read, wherever either is linked to, and no list shows a line of one; a fix never reaches git's
 own files, by whichever name.

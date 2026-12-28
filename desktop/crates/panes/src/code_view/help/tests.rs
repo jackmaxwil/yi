@@ -19,6 +19,7 @@ use super::super::refs;
 use crate::test_support::press;
 
 mod meanwhile;
+mod panel;
 mod reading;
 mod typing;
 

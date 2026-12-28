@@ -60,6 +60,13 @@ impl Help {
         }
     }
 
+    /// What an empty list of the file's problems says, for an app that shows one unasked.
+    pub fn none_listed(&self) -> Option<&str> {
+        let whole = self.problems.is_empty();
+        let known = whole.then(|| self.no_problems(false)).flatten();
+        known.or(self.note.as_deref())
+    }
+
     /// "No problems" stands only until the text, the server or an answer says otherwise.
     pub(super) fn unsay(&mut self) {
         let said = |said: &mut String| said == Ask::Problems.none();

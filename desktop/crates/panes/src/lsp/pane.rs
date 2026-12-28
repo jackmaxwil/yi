@@ -1,13 +1,15 @@
 //! Language servers pane: two tabs, the servers with what each can do and the problems they
 //! report, as lists over the `lsp` feed told apart by the prefix of their row ids.
 
+use crate::code_view::edit::panes_in;
+use crate::code_view::help::help_of;
 use crate::copy::plural;
 use rune::{Cx, El, Tx, col};
 use yd_core::address::thing::Thing;
 use yd_core::command::by_kind::{PROBLEM_FIX, PROBLEM_OPEN};
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::feed::{FeedStatus, LSP};
-use yd_core::ids::{CommandId, FeedId, PaneId, RowId, TabId};
+use yd_core::feed::{FeedEvent, FeedStatus, LSP, Table};
+use yd_core::ids::{CommandId, FeedId, PaneId, RowId, TabId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -18,6 +20,7 @@ use yd_ui::list::row;
 use yd_ui::list::view::worded;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
+use yd_ui::states::status::{Said, Words};
 use yd_ui::theme::look::colour;
 use yd_ui::win::{Hub, Win, dispatch};
 
@@ -190,6 +193,40 @@ fn servers_height(pane: &PaneCx<'_>, rows: usize, live: bool) -> f32 {
     row * lines + if open { OPEN_SERVER } else { 0.0 }
 }
 
+/// The list of the problems. An empty one says what the help on the file in front says of it, and
+/// not again what the list `above` it says.
+fn problems_list(pane: &PaneCx<'_>, mut table: Table, above: Option<&FeedStatus>) -> El {
+    let grid = &pane.model().grid;
+    let window = grid.window_of(pane.pane).unwrap_or(WindowId(0));
+    let front = panes_in(pane.hub, window).first().copied();
+    let says = front.and_then(|front| help_of(pane.hub, front)?.none_listed());
+    let above = above.and_then(|status| match status {
+        FeedStatus::Error(why) => Some(why.as_str()),
+        _ => None,
+    });
+    let says = says.filter(|says| above != Some(*says));
+    if table.is_empty() && (says.is_some() || above.is_some()) {
+        table.apply(FeedEvent::Status(FeedStatus::Live));
+    }
+    let empty = says.map_or(NO_PROBLEMS.empty, |what| Said {
+        what,
+        ..NO_PROBLEMS.empty
+    });
+    let words = Words {
+        empty,
+        ..NO_PROBLEMS
+    };
+    worded(
+        pane,
+        PaneKind::LanguageServers,
+        "problems",
+        &PROBLEMS,
+        Some(&table),
+        &words,
+        false,
+    )
+}
+
 fn servers_tab(pane: &PaneCx<'_>, key: &str) -> El {
     let model = pane.model();
     let (servers, problems) = (servers(model), problems(model, false));
@@ -205,19 +242,12 @@ fn servers_tab(pane: &PaneCx<'_>, key: &str) -> El {
         &WORDS,
         false,
     );
+    let above = servers.is_empty().then(|| servers.status());
     col()
         .child(servers_head(tokens, key, &servers))
         .child(col().w_full().h(high).min_h(0.0).child(list))
         .child(problems_head(tokens, &format!("{key}.problems-head"), &problems).mt(8.0))
-        .child(worded(
-            pane,
-            PaneKind::LanguageServers,
-            "problems",
-            &PROBLEMS,
-            Some(&problems),
-            &NO_PROBLEMS,
-            false,
-        ))
+        .child(problems_list(pane, problems, above))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -227,15 +257,7 @@ fn problems_tab(pane: &PaneCx<'_>, key: &str) -> El {
     let model = pane.model();
     let grouped = problems(model, true);
     let head = problems_head(pane.tokens(), &format!("{key}.pane-header"), &grouped);
-    let list = worded(
-        pane,
-        PaneKind::LanguageServers,
-        "problems",
-        &PROBLEMS,
-        Some(&grouped),
-        &NO_PROBLEMS,
-        false,
-    );
+    let list = problems_list(pane, grouped, None);
     col().w_full().grow(1.0).min_h(0.0).child(head).child(list)
 }
 
