@@ -580,7 +580,7 @@ impl LspService {
             let (reply, answer) = sync_channel(1);
             let job = Job {
                 what: method.clone(),
-                subject: Some(subject.clone()),
+                subject: subject.clone(),
                 view: view.clone(),
                 cancelled: Arc::clone(&query.cancelled),
                 asked,

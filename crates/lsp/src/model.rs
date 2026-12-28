@@ -270,7 +270,6 @@ pub struct Server {
 
 pub enum Event<C> {
     Cmd(C),
-    Done,
     Message(Generation, Value),
     Ended(Generation, End),
 }

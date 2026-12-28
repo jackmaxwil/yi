@@ -210,12 +210,4 @@ impl Problems {
         };
         self.of(path).into_iter().filter(touches).collect()
     }
-
-    pub(super) fn all(&self) -> Value {
-        let files = self.files.keys().map(|path| (path, self.of(path)));
-        files
-            .filter(|(_, list)| !list.is_empty())
-            .map(|(path, list)| json!({"path": path, "diagnostics": list}))
-            .collect()
-    }
 }

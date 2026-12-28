@@ -6,10 +6,10 @@ shares: #3141 its language engine is taken into this branch and changed here, so
 growth: +6830 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
 raise: crate acp +179
-raise: crate lsp +252
+raise: crate lsp +246
 raise: crate cli +18
 raise: crate console +2178
-raise: crate runtime +2296
+raise: crate runtime +2268
 raise: crate tools +33
 raise: crate types +1966
 raise: crate permission +15

@@ -681,7 +681,7 @@ fn shutdown_answered<C>(
             }
             Ok(Event::Ended(from, _)) if from == asked.0 => return false,
             Err(_) => return false,
-            Ok(Event::Cmd(_) | Event::Ended(..) | Event::Done) => {}
+            Ok(Event::Cmd(_) | Event::Ended(..)) => {}
         }
     }
 }

@@ -11,10 +11,6 @@ impl AgentSession {
         self.lsp.lock().ok().and_then(|slot| slot.clone())
     }
 
-    pub fn working_folder(&self) -> Option<std::path::PathBuf> {
-        self.tool_cwd.lock().ok().and_then(|slot| slot.clone())
-    }
-
     pub fn use_tools(
         &mut self,
         tools: Vec<Arc<dyn yi_tools::Tool>>,
