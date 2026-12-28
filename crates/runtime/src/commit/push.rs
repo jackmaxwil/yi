@@ -81,14 +81,10 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
         false => vec!["HEAD", "--not", &all],
     };
     let count = asked(top, &[&["rev-list", "--count"], &count[..]].concat());
-    let head = format!("refs/remotes/{name}/HEAD");
-    let head = asked(top, &["symbolic-ref", "-q", &head]);
     Ok(Some(PushTo {
         remote: name,
         branch: branch.to_owned(),
         new: !held,
-        // A remote that never said which branch is its main one may mean this one.
-        main: matches!(branch, "main" | "master") || head.is_none_or(|head| head == there),
         ahead: count.and_then(|n| n.parse().ok()).unwrap_or(0),
         ..PushTo::default()
     }))
@@ -104,8 +100,7 @@ fn follow(repo: &Repo, home: &Path, name: &str, on: &str) -> Result<(), String> 
     crate::lane::hostgit::settings::follow(home, &repo.top, name, on, rebase.as_deref())
 }
 
-/// Pushes the branch to the one of its own name, never by force. To the project's main branch, or
-/// what may be it, only once `asked.confirm` names it.
+/// Pushes the branch to the one of its own name, never by force.
 pub fn push(root: &Path, asked: &PushParams, run: &Arc<Run>) -> CommitResult {
     let result = pushed_or_not(root, asked, run).unwrap_or_else(refused);
     with_put_back(root, run, result)
@@ -119,12 +114,6 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
     let to = steady(|| where_to(&repo, &on)).flatten().map_err(unsent)?;
     let to = to.ok_or("This project has no remote to push to.")?;
     let name = &to.remote;
-    if to.main && ask.confirm.as_deref() != Some(&on) {
-        return Ok(CommitResult {
-            confirm: Some(on),
-            ..CommitResult::default()
-        });
-    }
     let spec = format!("refs/heads/{on}:refs/heads/{on}");
     let push = crate::lane::land::push_args(&[], name, &spec);
     let addresses = ["remote", "get-url", "--push", "--all", name];
