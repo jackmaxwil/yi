@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
+from unittest import mock
 
 import rlm
 import yi.plan
 from fake_host import FakeHost
-from yi import Geometry, Plan, Reader, Writer, cmd, contract, fork_join, review_pod, scatter, schema, shapes
+from yi import Geometry, Plan, Reader, Writer, cmd, contract, fork_join, review_pod, scatter, schema, shapes, verify_quotes
 from yi.recipes.review_pod import BRIEFS, declare
 
 GREEN = contract(cmd("true", critical=True))
@@ -330,6 +331,22 @@ class Shapes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(product(host, plan["lead"]))["answer"], ["api", "cli"])
         shaped, direct = sum(host.requests.values()) - before, len(ARCHIVE)
         self.assertEqual((shaped, direct), (16, 2), "scatter: seven ops, four reads, a wait and four fetches")
+
+
+class Quotes(unittest.IsolatedAsyncioTestCase):
+    async def test_a_quote_from_a_range_of_lines_is_read_at_its_line_of_the_file(self) -> None:
+        """Dies with the range fetched as the page: line 401 of a 96-line slice is past its end, so
+        every true quote was dropped and the reader's answer read as invented."""
+        async def fetch(url: str, as_text: bool = False) -> str:
+            lines = [f"line {at}" for at in range(1, 496)]
+            return "\n".join(lines[399:] if "#L" in url else lines)
+
+        part = "local://encode.rs#L400-495"
+        true = [quote(part, 401, "line 401"), quote("local://encode.rs", 402, "line 402")]
+        false = [quote(part, 401, "line 400"), quote("local://other.rs#L400-495", 401, "line 401")]
+        with mock.patch.object(rlm, "fetch", fetch):
+            kept = await verify_quotes(true + false, within=[part])
+        self.assertEqual([(row["url"], row["line"]) for row in kept], [(part, 401), ("local://encode.rs", 402)])
 
 
 if __name__ == "__main__":

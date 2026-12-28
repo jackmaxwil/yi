@@ -241,7 +241,7 @@ async def _await_child(name: str, target: str, schema: Any, timeout: float) -> d
                 ) from error
             poll = {"target": target, **({"schema": schema} if schema is not None else {})}
             try:
-                return await host_request("rlm.result", poll)
+                return _answer(await host_request("rlm.result", poll))
             except RuntimeError as poll_error:
                 if "still running" not in str(poll_error):
                     raise
@@ -324,6 +324,36 @@ class Reply(dict):
         raise self._misuse("unpacked or iterated (use .keys() or .items())")
 
 
+class ChildAnswer(dict):
+    """A child's reply: ``r["f"]`` and ``r.get("f")`` read the JSON answer's fields, while the
+    reply's own keys win and ``in`` tests those alone, so ``"failed" in item`` is the item's own."""
+
+    def _said(self) -> dict[str, Any]:
+        said = dict.get(self, "json")
+        return said if isinstance(said, dict) else {}
+
+    def __missing__(self, key: Any) -> Any:
+        said = self._said()
+        if key in said:
+            return said[key]
+        raise KeyError(f"{key!r}: the reply has {', '.join(self)}; its json has {', '.join(str(name) for name in said) or 'no fields'}")
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return self[key] if key in self or key in self._said() else default
+
+
+_SHADOWED: set[str] = set()
+
+
+def _answer(reply: dict[str, Any]) -> ChildAnswer:
+    answer = ChildAnswer(reply)
+    for key, own in answer._said().items():
+        if key in answer and answer[key] != own and key not in _SHADOWED:
+            _SHADOWED.add(key)
+            print(f"[the answer's own {key!r} is r['json'][{key!r}]; r[{key!r}] is the reply's]")
+    return answer
+
+
 def _public(fn: Any) -> Any:
     """One function of the ``rlm`` surface: listed in ``__all__``, its call recorded."""
     _PUBLIC.append(fn.__name__)
@@ -390,7 +420,7 @@ class RLMSpawnHandle:
         """Wait for this child to finish and return its answer as data.
 
         The reply carries ``text`` and, when the child answered with JSON,
-        ``json``. A ``schema`` is checked host-side and a mismatch raises,
+        ``json``, whose fields also read directly: ``r["findings"]``. A ``schema`` is checked host-side and a mismatch raises,
         so a malformed result never reaches the parent's transcript as if
         it had passed. The wait is ``rlm.wait`` with this call's own cursor,
         so the host blocks instead of the kernel polling, and no other waiter
@@ -718,7 +748,11 @@ async def ask(
     Over many partitions use ``rlm.map``: a gather that raises for one loses the others' answers.
 
     ``schema`` goes to the child too: its question names it and the provider is asked for that
-    shape where it can enforce one; the answer is checked against it here either way.
+    shape where it can enforce one; the answer is checked against it here either way. Its fields
+    read directly, ``answer["quotes"]``, and as ``answer["json"]["quotes"]``.
+    A reader may ``read`` and ``grep`` past its partition; ``tools=[]`` holds it to what it was
+    given. ``await yi.verify_quotes(answer["quotes"], within=[url])`` keeps the ``{url, line, text}``
+    quotes that are on the line they name.
     ``kwargs`` are ``run``'s (``tools``, ``turns``, ``model``, ``thinking``, ``context_keys``).
     ``remember=True`` (only with ``tools=[]``) keys the answer by the brief the host assembles, the
     partition as it reads now included, with the model, schema and turns: the same ask in this
@@ -739,7 +773,7 @@ async def ask(
         sent = {"role": "reader", "partition": urls, **kwargs}
         recalled = await host_request("rlm.recall", {"prompt": question, "kwargs": sent})
         if "answer" in recalled:
-            return recalled["answer"]
+            return _answer(recalled["answer"])
         digest = recalled["digest"]
     handle = await run(question, role="reader", partition=urls, **kwargs)
     kept_working = False
@@ -1378,7 +1412,7 @@ async def result(
     if schema is not None:
         payload["schema"] = schema
     if timeout is None:
-        return await host_request("rlm.result", payload)
+        return _answer(await host_request("rlm.result", payload))
     name = target.name if isinstance(target, RLMSubagent) else payload["target"]
     return await _await_child(name, payload["target"], schema, timeout)
 
