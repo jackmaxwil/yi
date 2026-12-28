@@ -59,6 +59,24 @@ fn frames(seen: &[Update]) -> usize {
 }
 
 #[test]
+fn only_a_home_with_no_keychain_gets_the_mock_one() -> TestResult {
+    let dir = crate::scratch::Scratch::new("yi-keychain")?;
+    let home = dir.home()?;
+    assert_eq!(yi_browser::keychain_flags(&home), ["--use-mock-keychain"]);
+    let test_home = dir.join("target/yi-home");
+    assert_eq!(
+        yi_browser::keychain_flags(&test_home),
+        ["--use-mock-keychain"]
+    );
+    std::fs::create_dir_all(yi_browser::keychain_dir(&home))?;
+    assert!(yi_browser::keychain_flags(&home).is_empty());
+    std::fs::remove_dir(yi_browser::keychain_dir(&home))?;
+    std::fs::write(yi_browser::keychain_dir(&home), "")?;
+    assert_eq!(yi_browser::keychain_flags(&home), ["--use-mock-keychain"]);
+    Ok(())
+}
+
+#[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the journey serves its pages with the real `python -m http.server`"
@@ -115,7 +133,7 @@ fn a_click_on_a_served_link_brings_its_page_and_a_new_frame() -> TestResult {
         ),
     )?;
     std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-    let mut browser = Browser::launch(
+    let mut browser = Browser::launch_with(
         &shim,
         engine,
         &chrome,
@@ -124,6 +142,7 @@ fn a_click_on_a_served_link_brings_its_page_and_a_new_frame() -> TestResult {
         &url,
         (320, 200),
         1,
+        &yi_browser::keychain_flags(&home),
     )?;
     until(&mut browser, |seen| frames(seen) > 0)?;
     browser.router.mouse(&press(MouseKind::MousePressed, 1));
