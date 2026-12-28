@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -240,8 +241,8 @@ fn way(at: &Path) -> Option<Vec<PathBuf>> {
     Some(seen)
 }
 
-/// Whether the way to `at` passes the project: under `root`, a repository around it, or the one it
-/// is a checkout of. A home kept in git holds the person's own programs.
+/// Whether the way to `at` passes the project: `root`, a repository around it, or the one it is a
+/// checkout of. Where that is a home kept in git, a program that stands there, but not a link.
 pub fn of_folder(at: &Path, root: &Path) -> bool {
     let (root, home) = (real(root), home());
     let over = |dir: &Path| {
@@ -249,14 +250,20 @@ pub fn of_folder(at: &Path, root: &Path) -> bool {
         repos.map(real).collect::<Vec<_>>()
     };
     let around = over(&root);
+    let holds = |dir: &PathBuf| home.as_ref().is_some_and(|home| home.starts_with(dir));
+    let nearest = around.first().filter(|dir| holds(dir)).cloned();
     let cut = around.iter().filter_map(|dir| cut_from(dir));
     let cut: Vec<PathBuf> = cut.flat_map(|dir| over(&dir)).collect();
     let project = around.into_iter().chain(cut);
-    let project = project.filter(|dir| !home.as_ref().is_some_and(|home| home.starts_with(dir)));
+    let project = project.filter(|dir| !holds(dir));
     let own = project.chain([root]).filter(|dir| dir.parent().is_some());
     let own: Vec<PathBuf> = own.collect();
+    passes(at, &own) || nearest.is_some_and(|repo| real(at).starts_with(repo))
+}
+
+/// Incident: a link of the project's led on to `/bin/sh`, which ran its file as a script.
+fn passes(at: &Path, own: &[PathBuf]) -> bool {
     let ours = |path: &PathBuf| own.iter().any(|dir| real(path).starts_with(dir));
-    // Incident: a link of the project's led on to `/bin/sh`, which ran its file as a script.
     way(at).is_none_or(|way| way.iter().any(ours))
 }
 
@@ -269,8 +276,9 @@ pub fn outside(at: &Path, root: &Path) -> bool {
     let own = own.filter(|own| Some(own) != home.as_ref());
     let copies = home.iter();
     let copies = copies.flat_map(|home| [".yi/lanes", ".yi/forks"].map(|dir| home.join(dir)));
-    let mut projects = own.into_iter().chain(copies).chain([root.to_path_buf()]);
-    !projects.any(|project| of_folder(at, &project))
+    let copies: Vec<PathBuf> = copies.map(|dir| real(&dir)).collect();
+    let mut projects = own.into_iter().chain([root.to_path_buf()]);
+    !passes(at, &copies) && !projects.any(|project| of_folder(at, &project))
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -284,9 +292,12 @@ fn home() -> Option<PathBuf> {
 /// The folder in another repository that the `.git` file of the checkout `dir` names. An agent can
 /// write it, so it is a file alone, of a bounded length, and only ever adds a project.
 fn cut_from(dir: &Path) -> Option<PathBuf> {
-    let (at, mut said) = (dir.join(".git"), Vec::new());
-    at.metadata().ok().filter(std::fs::Metadata::is_file)?;
-    let file = std::fs::File::open(at).ok()?;
+    // `O_NONBLOCK`: a pipe that is put there would hold the open until something writes to it.
+    const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.read(true).custom_flags(NONBLOCK);
+    let (file, mut said) = (options.open(dir.join(".git")).ok()?, Vec::new());
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
     file.take(8 << 10).read_to_end(&mut said).ok()?;
     let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
     Some(dir.join(OsStr::from_bytes(named)))

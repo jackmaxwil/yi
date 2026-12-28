@@ -109,8 +109,8 @@ fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
     std::fs::create_dir_all(&sub)?;
     let own = bin.join("yi-test-own-server");
     std::fs::write(&own, "#!/bin/sh\ntouch \"$TMPDIR/ran\"\n")?;
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&own, mode)?;
+    let mode: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&own, mode.clone())?;
     // A link to it from outside is the project's all the same.
     let link = base.join("link");
     std::os::unix::fs::symlink(&bin, &link)?;
@@ -171,9 +171,18 @@ fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
     let (at, past) = (base.join("hop40"), base.join("hop41"));
     assert!(!yi_lsp::server::of_folder(&at, project), "40 links");
     assert!(yi_lsp::server::of_folder(&past, project), "41 links");
-    // A home kept in git holds the person's own programs.
+    // A home kept in git holds the person's own programs, by a link; what stands in it is a
+    // project's to a folder of that repository, and the person's own to another repository in it.
     let out = run(&sub, &bin, project)?;
     assert!(!out.contains("this folder's own"), "{out}");
+    std::fs::remove_file(named(&bin))?;
+    std::fs::write(named(&bin), "#!/bin/sh\n")?;
+    std::fs::set_permissions(named(&bin), mode)?;
+    let out = run(&sub, &bin, project)?;
+    assert!(out.contains(only), "{out}");
+    init_repo(&sub)?;
+    let out = run(&sub, &bin, project)?;
+    assert!(!out.contains(only), "{out}");
     Ok(())
 }
 
