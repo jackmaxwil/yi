@@ -1,12 +1,19 @@
 //! What the Language servers panel says of the file in front when it lists no problem.
 
 use rune::{Cx, El, Env, Runtime, col};
+use yd_core::address::uri::Address;
 use yd_core::feed::{FeedStatus, LSP};
+use yd_core::grid::layout::Edge;
+use yd_core::grid::step::GridMsg;
 use yd_core::ids::WindowId;
+use yd_core::kind::Kind;
+use yd_core::pane::PaneKind;
+use yd_core::reduce::langs::{LangAct, LangMsg};
 use yd_ui::pane::PaneCx;
 use yd_ui::win::{Hub, Shared, Win};
 
 use super::*;
+use crate::code_view::edit::{id_of, panes_in};
 use crate::lsp::pane::{DEF, Show, State};
 
 fn root(win: &Win, cx: &mut Cx<Win>) -> El {
@@ -78,6 +85,71 @@ fn an_empty_problems_panel_says_what_is_known_of_the_file_in_front() -> Check {
             }
         }
     }
+    Ok(())
+}
+
+/// Dies with "No problems in this file." of one of two files side by side, with the other's state
+/// left out, or with a state that does not say which of the two it is of.
+#[test]
+fn with_two_files_side_by_side_the_panel_says_whose_state_it_tells() -> Check {
+    const OTHER: &str = "src/routes/upload.rs";
+    let desk = Desk::open(|_, host| host.find("diagnostics", "[]"))?;
+    let hub = desk.rt.state.hub.clone();
+    let mut held = hub.try_borrow_mut()?;
+    let (window, kind) = (WindowId(0), PaneKind::Code);
+    let (mine, other) = (
+        Address::new(Kind::File, FILE)?,
+        Address::new(Kind::File, OTHER)?,
+    );
+    let show = GridMsg::Show {
+        window,
+        saved: "chat",
+    };
+    let about = GridMsg::About {
+        window,
+        kind,
+        thing: mine,
+    };
+    let beside = GridMsg::Beside {
+        window,
+        kind,
+        thing: other,
+        pane: None,
+        edge: Edge::Right,
+    };
+    for change in [show, about, beside] {
+        step(&mut held.model, Msg::Grid(change));
+    }
+    let panes = panes_in(&held, window);
+    let shown: Vec<_> = panes
+        .iter()
+        .map(|pane| shown_path(&held.model, *pane))
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(
+        shown.contains(&Some(FILE)) && shown.contains(&Some(OTHER)),
+        "{shown:?}"
+    );
+    let there = panes
+        .iter()
+        .find(|pane| shown_path(&held.model, **pane) == Some(OTHER));
+    let there = id_of(&held, *there.ok_or("no other file")?).ok_or("no file")?;
+    drop(held);
+    let words = words_of(&hub, Show::Problems, 334.0)?;
+    let none = |words: &[String]| -> Vec<String> {
+        let none = words.iter().filter(|word| word.contains("No problems"));
+        none.cloned().collect()
+    };
+    assert_eq!(none(&words), ["No problems reported"], "{words:?}");
+    let look = LangMsg::Act(there, LangAct::Look("fn a() {}\n".to_owned()));
+    step(&mut hub.try_borrow_mut()?.model, Msg::Lang(look));
+    let words = words_of(&hub, Show::Problems, 334.0)?;
+    assert_eq!(none(&words), Vec::<String>::new(), "{words:?}");
+    let checking = words.iter().any(|word| word == "Still checking this file.");
+    assert!(
+        checking && words.iter().any(|word| word == OTHER),
+        "{words:?}"
+    );
     Ok(())
 }
 

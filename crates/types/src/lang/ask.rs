@@ -71,7 +71,7 @@ impl Ask {
     }
 
     /// What an empty answer means.
-    pub(super) fn none(&self) -> &'static str {
+    pub fn none(&self) -> &'static str {
         match self {
             Self::Hover => "Nothing is known about this.",
             Self::Definition => "No definition found.",

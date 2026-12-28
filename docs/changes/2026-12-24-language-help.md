@@ -118,7 +118,8 @@ names; past that the file's note, the list of servers and the model's answer say
 watched. In a home folder nothing is, and they say that too. "No problems" is said only of the very
 text a server read, in a project that it hears every change of. The list of problems on the Mac
 and the phone says of the file in front what the file itself says, and with no file in front "No
-problems reported", which claims nothing. A C or C++ file is checked again
+problems reported", which claims nothing. Beside several files it says that only where none of them
+says more, and otherwise which file it speaks of. A C or C++ file is checked again
 after every write, so an include with any ending or in a folder that git ignores counts too. No server is given the words of a key store or of a place a session
 may not read, wherever either is linked to, and no list shows a line of one; a fix never reaches git's
 own files, by whichever name.
