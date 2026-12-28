@@ -75,7 +75,8 @@ A card shows the first 2,000 characters and says so; the command's row in the ch
 **Programs in your project.** Yi starts the first cargo, go, pytest, git or other program on your
 PATH, as your shell does. It used to pass over, or refuse, one that stands inside the project. A
 program the agent wrote into a project folder that is on your PATH can therefore be started by Yi
-itself, outside the sandbox.
+itself, outside the sandbox. An entry that is relative or empty counts too, such as `.`,
+`node_modules/.bin` or a colon at the end: with one of them any project folder is on your PATH.
 
 **Debugger values.** The agent reads variables and output at `debug://` as they are. A value whose
 name looked like a password or a key used to be hidden from it. Secrets you gave Yi to keep are
