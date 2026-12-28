@@ -1,7 +1,7 @@
 ---
 issue: Closes #3220
-growth: +287 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +5, crate console +224, crate types +63
+growth: +283 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
+raise: comments +5, crate console +224, crate types +59
 raise: tests +328
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
@@ -28,6 +28,7 @@ cut: desktop/crates/panes/src/code_view/pane/tests.rs | fn a_language_server_tha
 cut: desktop/crates/panes/src/code_view/settle.rs | /// The right of the row over the clashes: how many are settled, Ask Yi and Save. | the words and the buttons come apart now, for the row `head.rs` draws, whose Save this is too
 cut: desktop/crates/panes/src/lsp/marks/surface.rs | /// The server that reads the file at `path`, as its row's dot and name (record 6.4.2); none | the server's name, dot and Restart left the row over a file for its menu
 cut: desktop/crates/panes/src/testing/pane.rs |                 true => compact::show(win, tx, PaneKind::Debugger), | the debugger opens as every page over another does, with this one as its back
+cut: desktop/crates/ui/src/menu/command_box.rs | pub fn limit(hub: &mut Hub, lacks: &'static [CommandId], why: Why) { | it also takes what says that a panel or a sheet lies over the window
 cut: none crates/console/src/app/menu.rs
 cut: none desktop/crates/panes/src/code_view/refs.rs
 cut: none desktop/crates/ui/src/code/view.rs

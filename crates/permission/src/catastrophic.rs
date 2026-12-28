@@ -15,7 +15,7 @@ pub use keychain::command_reads_kept;
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
 /// and MCP OAuth tokens are keys too (#887), and so are the CLI logins egress would carry (#598),
 /// and a kernel's connection file, whose key runs code in that kernel over loopback (#599).
-pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 20] = [
+pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 21] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -27,6 +27,8 @@ pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 20] = [
     ".yi/kernel-connections",
     // What a Yi notes that it wrote to git's settings, which another Yi believes.
     ".yi/seals",
+    // Where a run of tests notes the program that a Yi ends once the run's host is dead.
+    ".yi/test-runs",
     ".config/gh",
     ".config/fgj",
     ".config/gcloud",
@@ -38,6 +40,13 @@ pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 20] = [
     ".cargo/credentials.toml",
     ".password-store",
 ];
+
+/// What a contained program may read and only the host writes: the servers it runs, who it trusts.
+const HOST_KEPT_SUBPATHS: [&str; 2] = [".yi/lsp", ".yi/trust.json"];
+
+pub fn host_kept(home: &Path) -> impl Iterator<Item = PathBuf> {
+    HOST_KEPT_SUBPATHS.iter().map(|sub| home.join(sub))
+}
 
 /// Home directories whose wholesale destruction is unacceptable but whose
 /// individual files are legitimately edited; matched exactly.
@@ -391,8 +400,8 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
     if path == home {
         return true;
     }
-    if PROTECTED_CREDENTIAL_SUBPATHS
-        .iter()
+    if (PROTECTED_CREDENTIAL_SUBPATHS.iter())
+        .chain(&HOST_KEPT_SUBPATHS)
         .any(|sub| path.starts_with(folded(&home.join(sub))))
     {
         return true;

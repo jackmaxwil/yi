@@ -5,13 +5,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::acp_method::{AcpLspParams, AcpLspResult, LSP_CANCEL_METHOD, LSP_METHOD};
-use crate::acp_method::{LspEdit, LspItem, LspSpan};
+use crate::acp_method::{LspEdit, LspItem};
 use crate::draft::{Splice, hash};
 use crate::search::Finder;
 
 mod ask;
 mod change;
 mod offer;
+mod problems;
 mod text;
 pub use change::{SETTLE_FIRST, UNDER_TIMELINE, rows};
 pub use offer::Offer;
@@ -103,6 +104,8 @@ pub struct Help {
     problems: Vec<(Range<usize>, LspItem)>,
     /// How many problems there are, when the host sent fewer.
     all_problems: Option<u64>,
+    /// The text the last answer about problems was about; none once a server had no answer.
+    checked: Option<Arc<str>>,
     hints: Vec<(usize, String)>,
     /// The app draws hints: they are asked again whenever the problems are.
     draws_hints: bool,
@@ -129,12 +132,16 @@ pub struct Help {
     out: Vec<Out>,
     /// Asked at this time of the app's clock, about this byte.
     wants: Vec<(u64, Ask, usize)>,
+    /// News is asked about no sooner than this.
+    news: u64,
     cancels: Vec<String>,
     serial: u64,
     /// Milliseconds before a question about text the host does not have is asked again.
     behind: u64,
     /// The host predates language help: nothing more is asked of it.
     older: bool,
+    /// Invariant: what a person asks for is sent now or not at all; none waits for a connection.
+    offline: bool,
     /// The name a new one is being typed for, and where it is, none once it was typed through.
     renaming: Option<(Option<usize>, String)>,
     shut: Option<String>,
@@ -151,6 +158,7 @@ impl Help {
             caret: 0,
             problems: Vec::new(),
             all_problems: None,
+            checked: None,
             hints: Vec::new(),
             draws_hints: false,
             offer: None,
@@ -169,10 +177,12 @@ impl Help {
             lacks: None,
             out: Vec::new(),
             wants: Vec::new(),
+            news: 0,
             cancels: Vec::new(),
             serial: 0,
             behind: CATCH_UP,
             older: false,
+            offline: false,
             renaming: None,
             shut: None,
         }
@@ -274,37 +284,9 @@ impl Help {
     }
 
     pub fn waiting(&self) -> bool {
-        self.out.iter().any(|out| out.ask.by_hand())
+        self.checking()
+            || self.out.iter().any(|out| out.ask.by_hand())
             || self.wants.iter().any(|(_, ask, _)| ask.by_hand())
-    }
-
-    /// Makes a list of the file's problems, for an app with no room beside the lines.
-    fn list_problems(&mut self) {
-        let lines = self.lines();
-        let place = |(at, item): &(Range<usize>, LspItem)| {
-            let ((line, col), (end_line, end_col)) = (lines.place(at.start), lines.place(at.end));
-            let at = LspSpan {
-                line,
-                col,
-                end_line,
-                end_col,
-            };
-            LspItem {
-                path: self.path.clone(),
-                at: Some(at),
-                ..item.clone()
-            }
-        };
-        let items: Vec<_> = self.problems.iter().map(place).collect();
-        self.close();
-        self.refusal = (items.is_empty()).then(|| Ask::Problems.none().to_owned());
-        self.found = Some(items)
-            .filter(|items| !items.is_empty())
-            .map(|items| Found {
-                ask: Ask::Problems,
-                items,
-                total: self.all_problems,
-            });
     }
 
     /// What a question by hand found, left for whoever takes it.
@@ -336,8 +318,21 @@ impl Help {
         self.want(Ask::Problems, 0, now);
     }
 
+    /// The connection is gone, until [`Help::again`]. Incident: a format asked for meanwhile went
+    /// out minutes later and changed a text nobody was formatting any more.
+    pub fn dropped(&mut self) {
+        self.offline = true;
+        self.lose_asked();
+        self.unsay();
+        if self.checking() {
+            self.refusal = self.no_problems(false).map(str::to_owned);
+        }
+    }
+
     /// The connection or the worker started over: what was out is lost.
     pub fn again(&mut self, now: u64) {
+        self.offline = false;
+        self.lose_asked();
         self.out.clear();
         self.starting = None;
         self.lose_change();
@@ -347,9 +342,28 @@ impl Help {
 
     /// The host says a server has something new, about one file or any.
     pub fn told(&mut self, path: Option<&str>, now: u64) {
-        if path.is_none_or(|path| path == self.path) {
-            self.want(Ask::Problems, 0, now);
+        if path.is_none_or(|path| path == self.path) && !self.older {
+            // Incident: news that came while they were asked was dropped, and once it was not, a
+            // server with news at every question was asked 200 times a second.
+            let soon = match self.asking(&Ask::Problems) {
+                true => now.saturating_add(AGAIN),
+                false => now.max(self.news),
+            };
+            let wants = self
+                .wants
+                .iter()
+                .filter(|(_, ask, _)| *ask == Ask::Problems);
+            let due = wants.fold(soon, |due, (at, ..)| due.min(*at));
+            self.news = due.saturating_add(AGAIN);
+            self.wants.retain(|(_, ask, _)| *ask != Ask::Problems);
+            self.wants.push((due, Ask::Problems, 0));
         }
+    }
+
+    /// Whether the problems of this very text are asked and not yet answered.
+    fn asking(&self, ask: &Ask) -> bool {
+        let same = |out: &Out| out.ask == *ask && out.over == self.text;
+        *ask == Ask::Problems && self.out.iter().any(same)
     }
 
     /// The text and the caret are now these: a key was pressed, or the caret moved.
@@ -417,7 +431,11 @@ impl Help {
     pub fn ask(&mut self, ask: Ask, at: usize, now: u64) {
         self.refusal.take_if(|_| ask.by_hand());
         if ask == Ask::Problems {
-            return self.list_problems();
+            return self.list_problems(false);
+        }
+        if self.offline && ask.by_hand() {
+            self.refusal = Some(ask.unsent().to_owned());
+            return self.renamed(&ask);
         }
         if self.refuses(&ask) {
             return;
@@ -439,7 +457,8 @@ impl Help {
         if !self.cancels.is_empty() {
             return Some(0);
         }
-        let due = self.wants.iter().map(|(due, ..)| due.saturating_sub(now));
+        let free = self.wants.iter().filter(|(_, ask, _)| !self.asking(ask));
+        let due = free.map(|(due, ..)| due.saturating_sub(now));
         due.min()
     }
 
@@ -452,8 +471,8 @@ impl Help {
         };
         let cancels = std::mem::take(&mut self.cancels).into_iter();
         let mut sent: Vec<Sent> = cancels.map(|one| (LSP_CANCEL_METHOD, named(one))).collect();
-        let (due, later) =
-            (std::mem::take(&mut self.wants).into_iter()).partition(|(due, ..)| *due <= now);
+        let (due, later) = (std::mem::take(&mut self.wants).into_iter())
+            .partition(|(due, ask, _)| *due <= now && !self.asking(ask));
         self.wants = later;
         let due: Vec<(u64, Ask, usize)> = due;
         for (_, ask, at) in due {
@@ -545,6 +564,11 @@ impl Help {
         };
         *says = why.or_else(|| says.take());
         self.renamed(&out.ask);
+        if out.ask == Ask::Problems {
+            self.unsay();
+            // The note says why; the list is not waited for.
+            self.refusal.take_if(|said| said == problems::CHECKING);
+        }
         if self.older {
             self.wants.clear();
         } else if !for_good && matches!(out.ask, Ask::Problems) {
@@ -560,6 +584,13 @@ impl Help {
         let ask = out.ask.clone();
         let shows = self.read(out, result, now);
         self.renamed(&ask);
+        if ask == Ask::Problems && self.checking() {
+            self.list_problems(shows);
+        } else if ask == Ask::Problems
+            && !(self.problems.is_empty() && self.no_problems(shows) == Some(ask.none()))
+        {
+            self.unsay();
+        }
         shows
     }
 
@@ -568,8 +599,8 @@ impl Help {
             (self.trust, self.lacks) = (result.trust, result.lacks);
         }
         match result.state.as_str() {
-            "cancelled" => return false,
-            "stale" => {
+            "cancelled" if out.ask != Ask::Problems => return false,
+            "cancelled" | "stale" => {
                 self.catch_up(out, now);
                 return false;
             }
@@ -597,6 +628,7 @@ impl Help {
                 let problems = out.ask == Ask::Problems;
                 if problems {
                     "ready".clone_into(&mut self.state);
+                    self.checked = None;
                 }
                 if out.ask.by_hand() {
                     self.refusal = result.note;
@@ -614,6 +646,11 @@ impl Help {
                 if out.ask == Ask::Problems || !self.ready() {
                     state.clone_into(&mut self.state);
                 }
+                // Nobody stands for what a server that is gone said of the text.
+                if out.ask == Ask::Problems {
+                    (self.problems, self.all_problems) = (Vec::new(), None);
+                    (self.hints, self.checked) = (Vec::new(), None);
+                }
                 // The next problems of one that still works would take the reason away.
                 match out.ask.by_hand() && self.ready() {
                     true => self.refusal = result.note,
@@ -626,7 +663,14 @@ impl Help {
             self.want(Ask::Problems, 0, now);
             return true;
         }
-        (self.state, self.note) = (result.state, result.note);
+        // Incident: the hints asked after the problems took the note away that the project is
+        // watched in part, and "No problems" was said of it.
+        if out.ask == Ask::Problems || self.state != "ready" {
+            self.note = result.note;
+        } else if out.ask.by_hand() && result.note.is_some() {
+            self.refusal = result.note;
+        }
+        self.state = result.state;
         self.server = result.server.or_else(|| self.server.take());
         // Invariant: an answer about a text is read in that text, then moved with what was typed
         // since; one about a text this app never had is asked again.
@@ -637,6 +681,10 @@ impl Help {
         }
         self.behind = CATCH_UP;
         let total = result.total;
+        if out.ask == Ask::Problems {
+            let same = result.hash.is_none_or(|hash| hash == about);
+            self.checked = same.then(|| Arc::clone(&out.over));
+        }
         if out.ask == Ask::Problems && self.draws_hints {
             self.want(Ask::Hints, 0, now);
         }
@@ -803,12 +851,7 @@ impl Help {
             return;
         }
         let same = |old: &Ask| old.operation() == ask.operation();
-        if ask == Ask::Problems
-            && self
-                .out
-                .iter()
-                .any(|out| out.ask == ask && out.over == self.text)
-        {
+        if self.asking(&ask) {
             // The one out answers for this text; what comes after it is told of.
             return;
         }
@@ -895,6 +938,7 @@ impl Help {
         // These name places in the text that was: a fix picked from them now would miss.
         let placed = |found: &mut Found| matches!(found.ask, Ask::Fixes | Ask::Problems);
         self.found.take_if(placed);
+        self.unsay();
         self.text = Arc::from(text);
         self.starts = Lines::of(text).starts;
         self.behind = CATCH_UP;
@@ -906,6 +950,7 @@ impl Help {
 mod tests {
     use super::text::COUNTED;
     use super::*;
+    use crate::acp_method::LspSpan;
 
     /// Dies with the lines of a file counted from its top for every problem in it, at every key.
     #[test]

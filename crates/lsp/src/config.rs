@@ -42,11 +42,14 @@ pub fn language_refs(
             if !names.insert(server.name.clone()) {
                 return Err(format!("duplicate custom language server {}", server.name));
             }
+            let program = std::path::Path::new(&server.program);
+            let mut known = LANGUAGES.iter();
             refs.push(LanguageRef::Custom(std::sync::Arc::new(CustomLanguage {
                 server: server.name.clone(),
                 language: server.language.clone(),
                 id: server.id.clone(),
                 quiescent: server.quiescent,
+                saves: known.any(|known| known.saves && program.ends_with(known.program)),
                 extensions: server.extensions.clone(),
                 program: server.program.clone(),
                 args: server.args.clone(),

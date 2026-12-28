@@ -1,6 +1,8 @@
 //! The Tests pane: its buttons, the tests by file with their signs, what the picked one said, and
 //! where the last draw put each of them.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -52,6 +54,8 @@ pub struct TestsPane {
     /// Rows scrolled off the top of what the picked test said, while that is all there is.
     past: usize,
     room: usize,
+    /// What the picked test said as rows, with the bench's stamp, the width and the ink they are of.
+    wrapped: Option<((u64, usize, Color), Vec<Line<'static>>)>,
     pub(crate) drawn: Vec<(Rect, Spot)>,
 }
 
@@ -78,6 +82,7 @@ impl TestsPane {
             whole: false,
             past: 0,
             room: 0,
+            wrapped: None,
             drawn: Vec::new(),
         }
     }
@@ -166,6 +171,8 @@ struct Page<'a> {
     pane: &'a mut TestsPane,
     area: Rect,
     theme: &'a Theme,
+    /// There is a host to carry out a press; without one nothing offers to run.
+    up: bool,
     out: Vec<Line<'static>>,
 }
 
@@ -220,12 +227,12 @@ impl Page<'_> {
                 u16::try_from(wide).unwrap_or(u16::MAX),
                 1,
             );
-            let style = match (on, act) {
+            let style = match (*on && self.up, act) {
                 (false, _) => theme.dim_style(),
                 (true, Act::Stop) => Style::default().fg(theme.error),
                 (true, _) => Style::default().fg(theme.accent),
             };
-            if *on {
+            if *on && self.up {
                 self.pane
                     .drawn
                     .push((rect.intersection(self.area), Spot::Act(*act)));
@@ -243,7 +250,7 @@ impl Page<'_> {
         let counts = bench.counts();
         let ink = match bench.run().map(|run| &run.state) {
             Some(RunState::Done) if counts.failed > 0 => theme.error,
-            Some(RunState::Done) if counts.passed > 0 => theme.success,
+            _ if bench.passed() => theme.success,
             _ => theme.text,
         };
         let head = Style::default().fg(ink).add_modifier(Modifier::BOLD);
@@ -252,22 +259,18 @@ impl Page<'_> {
             line.push_span(Span::styled(format!("  {}", run.what), theme.muted_style()));
         }
         self.out.push(fit(line, self.width()));
+        if let Some(command) = bench.command() {
+            let line = Line::styled(command.to_owned(), theme.muted_style());
+            self.out.push(fit(line, self.width()));
+        }
         if let Some(said) = bench.said() {
             self.put(said, warning);
         }
         if let Some(said) = bench.unsaved() {
             self.put(&said, warning);
         }
-        for runner in bench.runners() {
-            if let Some(install) = &runner.missing {
-                let place = match runner.dir.as_str() {
-                    "" => String::new(),
-                    dir => format!(" for {dir}"),
-                };
-                let name = &runner.name;
-                let said = format!("{name} is not installed{place}. To install it: {install}");
-                self.put(&said, theme.muted_style());
-            }
+        for said in bench.wanting() {
+            self.put(&said, theme.muted_style());
         }
     }
 
@@ -294,7 +297,7 @@ impl Page<'_> {
             };
             let y = self.y();
             let (line, sign) = self.row(bench, *row);
-            if let Some(x) = sign {
+            if let Some(x) = sign.filter(|_| self.up) {
                 let x = self.area.x.saturating_add(x);
                 let sign = Rect::new(x, y, 2, 1).intersection(self.area);
                 self.pane.drawn.push((sign, Spot::Run(at)));
@@ -321,10 +324,7 @@ impl Page<'_> {
         if let Some(problem) = bench.problem(row) {
             let text = problem.text.lines().next().unwrap_or_default().to_owned();
             let error = Style::default().fg(theme.error);
-            let at = problem.at.as_ref();
-            let at = at
-                .map(|at| format!("{}:{}", at.path, at.line))
-                .unwrap_or_default();
+            let at = problem.place();
             let left = Line::from(vec![Span::styled("! ", error), Span::styled(text, bold)]);
             return (beside(left, at, width, theme), None);
         }
@@ -397,32 +397,49 @@ fn picked_row(mut line: Line<'static>, width: usize, theme: &Theme) -> Line<'sta
     line.patch_style(Style::default().bg(ground))
 }
 
-/// What the picked row said, or for a file or none the end of what the run printed; the second is
-/// whether its end is the part to show.
-fn told(bench: &Bench) -> Option<(String, Vec<String>, bool)> {
+/// A title, what is under it, and whether its end is the part to show.
+type Said<'a> = (&'a str, Vec<Cow<'a, str>>, bool);
+
+/// What the picked row said, or for a file or none the end of what the run printed.
+fn told(bench: &Bench) -> Option<Said<'_>> {
     let row = bench.picked().map(|(_, row)| row);
     if let Some(problem) = row.and_then(|row| bench.problem(row)) {
-        return Some(("problem".to_owned(), vec![problem.text.clone()], false));
+        return Some(("problem", vec![Cow::Borrowed(problem.text.as_str())], false));
     }
     if let Some((_, test)) = row.and_then(|row| bench.test(row)) {
-        let place = test
-            .at
-            .as_ref()
-            .map(|at| format!("failed at {}:{}", at.path, at.line));
-        let parts = [place, test.message.clone(), test.output.clone()];
-        let parts: Vec<String> = parts
-            .into_iter()
-            .flatten()
-            .filter(|text| !text.is_empty())
-            .collect();
-        return (!parts.is_empty()).then(|| (test.name.clone(), parts, false));
+        let place = test.at.as_ref().map(|at| Cow::Owned(at.failed_at()));
+        let parts: Vec<Cow<'_, str>> = [
+            place,
+            test.message.as_deref().map(Cow::Borrowed),
+            test.output.as_deref().map(Cow::Borrowed),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .collect();
+        return (!parts.is_empty()).then_some((test.name.as_str(), parts, false));
     }
     let run = bench.run().filter(|run| !run.log.is_empty())?;
-    Some((
-        "what the run printed".to_owned(),
-        vec![run.log.clone()],
-        true,
-    ))
+    Some(("output", vec![Cow::Borrowed(run.log.as_str())], true))
+}
+
+fn wrap_said(parts: &[Cow<'_, str>], width: usize, ink: Color) -> Vec<Line<'static>> {
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        if at > 0 {
+            rows.push(Line::default());
+        }
+        for line in part.lines() {
+            let line: String = line
+                .chars()
+                .filter(|c| *c == '\t' || !c.is_control())
+                .collect();
+            let line = yi_tui::markdown::expand_tabs_at(&line, 0);
+            let line = Line::styled(line, Style::default().fg(ink));
+            rows.extend(wrap_line(&line, width, ""));
+        }
+    }
+    rows
 }
 
 pub(crate) fn view(
@@ -430,6 +447,7 @@ pub(crate) fn view(
     bench: Option<&Bench>,
     area: Rect,
     theme: &Theme,
+    up: bool,
 ) -> Drawn {
     pane.drawn.clear();
     let title = "▷ Tests".to_owned();
@@ -440,6 +458,7 @@ pub(crate) fn view(
         pane,
         area,
         theme,
+        up,
         out: Vec::new(),
     };
     page.buttons(bench);
@@ -453,19 +472,26 @@ pub(crate) fn view(
     let extent = match said {
         Some(said) if page.pane.whole => {
             page.rule();
-            page.detail(&said, room.saturating_sub(1), true)
+            page.detail(bench, &said, room.saturating_sub(1), true)
         }
         said => {
             page.rule();
             let below = said.as_ref().map_or(0, |_| (room / 5).saturating_mul(2));
             let extent = page.list(bench, room.saturating_sub(below).saturating_sub(1));
             if let Some(said) = said {
-                page.detail(&said, below, false);
+                page.detail(bench, &said, below, false);
             }
             extent
         }
     };
     page.out.extend(foot);
+    // A test may print or be named with a character that moves the cursor or rings the bell.
+    for span in page.out.iter_mut().flat_map(|line| &mut line.spans) {
+        if span.content.contains(char::is_control) {
+            let kept: String = (span.content.chars().filter(|c| !c.is_control())).collect();
+            span.content = kept.into();
+        }
+    }
     (title, page.out, extent)
 }
 
@@ -474,7 +500,8 @@ impl Page<'_> {
     /// as much as fits with a row for the rest.
     fn detail(
         &mut self,
-        (name, parts, ends): &(String, Vec<String>, bool),
+        bench: &Bench,
+        (name, parts, ends): &Said<'_>,
         height: usize,
         whole: bool,
     ) -> Option<(usize, usize)> {
@@ -488,44 +515,44 @@ impl Page<'_> {
         head.push_span(Span::styled("─".repeat(rest), theme.dim_style()));
         self.out.push(head);
         let room = end.saturating_sub(self.out.len());
-        let text = Style::default().fg(theme.text);
-        let mut rows: Vec<Line<'static>> = Vec::new();
-        for (at, part) in parts.iter().enumerate() {
-            if at > 0 {
-                rows.push(Line::default());
-            }
-            for line in part.lines() {
-                let line = yi_tui::markdown::expand_tabs_at(line, 0);
-                rows.extend(wrap_line(&Line::styled(line, text), width, ""));
-            }
-        }
+        // Kept from one draw to the next: a run draws often, and its output moves with the stamp alone.
+        let key = (bench.stamp(), width, theme.text);
+        let rows = match self.pane.wrapped.take() {
+            Some((of, rows)) if of == key => rows,
+            _ => wrap_said(parts, width, theme.text),
+        };
         let total = rows.len();
         if whole {
             let last = total.saturating_sub(room);
             self.pane.room = room;
             self.pane.past = self.pane.past.min(last);
             let past = self.pane.past;
-            self.out.extend(rows.into_iter().skip(past).take(room));
+            self.out.extend(rows.iter().skip(past).take(room).cloned());
+            self.pane.wrapped = Some((key, rows));
             self.out.resize(end, Line::default());
             return (total > room).then_some((total, past));
         }
         if total <= room {
-            self.out.extend(rows);
+            self.out.extend(rows.iter().cloned());
         } else {
-            let kept = room.saturating_sub(1);
-            let notice =
-                format!("[… {kept} of {total} rows (pane height {room}); space shows all]");
-            let notice = fit(Line::styled(notice, theme.muted_style()), width);
+            let notice = |kept: usize| {
+                let said =
+                    format!("[… {kept} of {total} rows (pane height {room}); space shows all]");
+                wrap_line(&Line::styled(said, theme.muted_style()), width, "  ")
+            };
+            let kept = room.saturating_sub(notice(room).len());
+            let notice = notice(kept);
             let skip = if *ends { total.saturating_sub(kept) } else { 0 };
-            let shown = rows.into_iter().skip(skip).take(kept);
+            let shown = rows.iter().skip(skip).take(kept).cloned();
             if *ends {
-                self.out.push(notice);
+                self.out.extend(notice);
                 self.out.extend(shown);
             } else {
                 self.out.extend(shown);
-                self.out.push(notice);
+                self.out.extend(notice);
             }
         }
+        self.pane.wrapped = Some((key, rows));
         self.out.truncate(end);
         self.out.resize(end, Line::default());
         None
@@ -606,6 +633,55 @@ mod tests {
     use super::*;
     use yi_types::testing::{AcpTestsChanged, Test};
 
+    /// Dies with a character of a test's output that moves the cursor or rings the bell in a cell,
+    /// or with the notice of a cut cut off itself in a narrow pane.
+    #[test]
+    fn a_narrow_pane_shows_loud_output_and_all_of_its_notice() {
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut bench = Bench::default();
+        bench.want();
+        let said = "ring \u{7} \u{85} \u{1b}[2J\n".repeat(40);
+        let list = AcpTestsChanged {
+            rev: 1,
+            full: true,
+            run: Some(yi_types::testing::TestRun {
+                id: 1,
+                state: RunState::Done,
+                log: said,
+                ..Default::default()
+            }),
+            ..AcpTestsChanged::default()
+        };
+        if let Some((ask, _)) = bench.ask("s") {
+            bench.answered(ask, Ok(list));
+        }
+        let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+        let area = Rect::new(0, 0, 30, 30);
+        let (_, lines, _) = view(&mut pane, Some(&bench), area, &theme, true);
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(lines.len(), 30);
+        assert!(!lines.iter().any(|line| line.contains(char::is_control)));
+        let from = lines.iter().position(|line| line.starts_with("─ output ─"));
+        let below: Vec<&str> = lines
+            .iter()
+            .skip(from.unwrap_or(0) + 1)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            below.get(..4),
+            Some(
+                [
+                    "[… 5 of 40 rows (pane height ",
+                    "  7); space shows all]",
+                    "ring   [2J",
+                    "ring   [2J"
+                ]
+                .as_slice()
+            ),
+            "{lines:#?}"
+        );
+    }
+
     /// Dies with a result of an earlier text drawn as one of the text on the disk, in its row or in
     /// its file's.
     #[test]
@@ -636,7 +712,16 @@ mod tests {
                 bench.answered(ask, Ok(list));
             }
             let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
-            let (_, lines, _) = view(&mut pane, Some(&bench), Rect::new(0, 0, 60, 30), &theme);
+            let area = Rect::new(0, 0, 60, 30);
+            let (_, lines, _) = view(&mut pane, Some(&bench), area, &theme, true);
+            let runs = |pane: &TestsPane| {
+                let runs = |spot: &Spot| matches!(spot, Spot::Act(_) | Spot::Run(_));
+                pane.drawn.iter().filter(|(_, spot)| runs(spot)).count()
+            };
+            assert!(runs(&pane) > 2);
+            // With no host to carry it out, nothing offers a run.
+            view(&mut pane, Some(&bench), area, &theme, false);
+            assert_eq!(runs(&pane), 0);
             let rows = lines.into_iter().filter_map(|line| {
                 let sign = line.spans.iter().find(|span| span.content == "✓ ")?;
                 Some((line.to_string(), sign.style.fg))
@@ -659,5 +744,157 @@ mod tests {
             (row("    ✓ été", "edited since"), grey),
         ];
         assert_eq!(drawn(true), wanted);
+    }
+
+    /// Dies with rows of an earlier output, width, theme or pick drawn for the ones there are now.
+    #[test]
+    fn what_was_said_is_drawn_as_it_stands_now() -> Result<(), Box<dyn std::error::Error>> {
+        let dark = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let red = Theme {
+            text: Color::Red,
+            ..dark
+        };
+        let mut bench = Bench::default();
+        bench.want();
+        let mut kept = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+        let mut rev = 0;
+        // A list again is of another host, whose first run has the number of the last one's.
+        let mut tell = |bench: &mut Bench, log: &str, again: bool| {
+            rev += 1;
+            let test = |name: &str| Test {
+                name: name.to_owned(),
+                state: TestState::Failed,
+                output: Some(format!("{name} \u{1b}[31mfailed")),
+                ..Test::default()
+            };
+            let list = AcpTestsChanged {
+                rev,
+                full: again,
+                files: vec![TestFile {
+                    path: "src/a.rs".to_owned(),
+                    tests: vec![test("one"), test("two")],
+                    ..TestFile::default()
+                }],
+                run: Some(yi_types::testing::TestRun {
+                    id: 1,
+                    log: log.to_owned(),
+                    ..Default::default()
+                }),
+                ..AcpTestsChanged::default()
+            };
+            if again {
+                bench.lost();
+                let asked = bench.ask("s").map(|(ask, _)| ask).unwrap_or_default();
+                bench.answered(asked, Ok(list));
+            } else {
+                bench.changed(list);
+            }
+        };
+        let mut same = |bench: &Bench, wide: u16, theme: &Theme, last: &str| {
+            for whole in [false, true, false] {
+                kept.whole = whole;
+                let mut fresh = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+                fresh.whole = whole;
+                let area = Rect::new(0, 0, wide, 40);
+                let (_, drawn, _) = view(&mut kept, Some(bench), area, theme, true);
+                let (_, wanted, _) = view(&mut fresh, Some(bench), area, theme, true);
+                assert_eq!(drawn, wanted, "{last:?} at {wide}");
+                let mut rows = drawn.iter().map(ToString::to_string);
+                assert!(rows.any(|row| row == last), "no {last:?} in {drawn:#?}");
+            }
+            // What is kept is what goes to the cells: nothing else has to look at it again.
+            let rows = kept.wrapped.iter().flat_map(|(_, rows)| rows);
+            let mut spans = rows.flat_map(|row| &row.spans);
+            assert!(!spans.any(|span| span.content.contains(char::is_control)));
+        };
+        for (log, again, last) in [
+            ("one\n日本", true, "日本"),
+            // It grows after a wide character, by a tab, and in the middle of an escape sequence.
+            ("one\n日本\tnext \u{1b}", false, "日本    next"),
+            (
+                "one\n日本\tnext \u{1b}[31mred",
+                false,
+                "日本    next [31mred",
+            ),
+            // Cut at its front, and as long as it was.
+            (
+                "\n[… 5 of 9 lines, and the rest is on the disk]\nnext \u{1b}[31mred",
+                false,
+                "next [31mred",
+            ),
+            (
+                "\n[… 6 of 9 lines, and the rest is on the disk]\nnext \u{1b}[32mred",
+                false,
+                "next [32mred",
+            ),
+            (
+                "\n[… 6 of 9 lines, and the rest is on the disk]\nnext \u{1b}[33mred",
+                true,
+                "next [33mred",
+            ),
+        ] {
+            tell(&mut bench, log, again);
+            same(&bench, 60, &dark, last);
+        }
+        same(&bench, 60, &red, "next [33mred");
+        same(&bench, 31, &red, "next [33mred");
+        for (at, last) in [(1, "one [31mfailed"), (2, "two [31mfailed")] {
+            bench.pick(at);
+            same(&bench, 31, &red, last);
+        }
+        Ok(())
+    }
+
+    /// Dies with the place of a failure told in one way here and in another in the chat.
+    #[test]
+    fn failure_place_matches_chat() {
+        use yi_types::testing::TestPlace;
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let test = Test {
+            name: "broken".to_owned(),
+            state: TestState::Failed,
+            at: Some(TestPlace {
+                path: "src/été.rs".to_owned(),
+                line: 21,
+            }),
+            ..Test::default()
+        };
+        let mut bench = Bench::default();
+        bench.want();
+        if let Some((ask, _)) = bench.ask("s") {
+            let files = vec![TestFile {
+                path: "src/a.rs".to_owned(),
+                tests: vec![test],
+                ..TestFile::default()
+            }];
+            bench.answered(
+                ask,
+                Ok(AcpTestsChanged {
+                    rev: 1,
+                    full: true,
+                    files,
+                    ..AcpTestsChanged::default()
+                }),
+            );
+        }
+        bench.go("src/a.rs", "broken");
+        let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+        let (_, lines, _) = view(
+            &mut pane,
+            Some(&bench),
+            Rect::new(0, 0, 60, 30),
+            &theme,
+            true,
+        );
+        let wanted = "failed at src/été.rs#L21";
+        assert!(
+            lines.iter().any(|line| line.to_string() == wanted),
+            "failure place missing from pane: {lines:?}"
+        );
+        let chat = bench.picked().and_then(|(_, row)| bench.for_chat(row));
+        assert!(
+            chat.as_deref()
+                .is_some_and(|text| text.lines().any(|line| line == wanted))
+        );
     }
 }

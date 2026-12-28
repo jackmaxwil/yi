@@ -103,32 +103,34 @@ pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
 /// Why F9 set no breakpoint here, until what covers the text is closed.
 pub(super) fn unmarked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     pane.state::<Editor>().filter(|editor| editor.unmarked)?;
-    let said = text(covering(pane.hub, pane.pane)?).font(LABEL);
-    let said = said.color(colour(pane.tokens().fg)).wrap();
-    let bar = bar(pane.tokens(), format!("{key}.unmarked"));
-    Some(bar.child(said.min_w(0.0).shrink()))
+    let said = covering(pane.hub, pane.pane)?;
+    Some(saying(pane.tokens(), format!("{key}.unmarked"), said))
+}
+
+fn saying(tokens: &Tokens, key: String, said: &str) -> El {
+    let said = text(said.to_owned()).font(LABEL);
+    let said = said.color(colour(tokens.fg)).wrap();
+    bar(tokens, key).child(said.min_w(0.0).shrink())
 }
 
 /// Why a sign pressed beside a test came to no result, and the way to all that was said of it.
-pub(super) fn untested(pane: &PaneCx<'_>, key: &str) -> Option<El> {
+pub(super) fn unrun(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let said = text(signs::unmade(pane)?).font(LABEL);
     let said = said.color(colour(tokens.bad)).wrap().grow(1.0).min_w(0.0);
     let shows = button(tokens, Button::Ghost, "Show tests", None)
-        .key(format!("{key}.untested.show"))
+        .key(format!("{key}.unrun.show"))
         .on_press(|win: &mut Win, tx: &mut Tx| _ = show_pane(win, tx, PaneKind::Tests));
-    let line = bar(tokens, format!("{key}.untested")).role("status");
+    let line = bar(tokens, format!("{key}.unrun")).role("status");
     Some(line.child(said).child(shows))
 }
 
 /// What stands over the text or its clashes: a file that moved, what an ask came to, or why the
 /// file only shows.
 pub(super) fn over(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let tokens = pane.tokens();
     let said = || {
-        let said = text(draft_of(pane.hub, pane.pane)?.said.as_deref()?);
-        let said = said.font(LABEL).color(colour(tokens.fg)).wrap();
-        Some(bar(tokens, format!("{key}.said")).child(said.min_w(0.0).shrink()))
+        let said = draft_of(pane.hub, pane.pane)?.said.as_deref()?;
+        Some(saying(pane.tokens(), format!("{key}.said"), said))
     };
     clash(pane, key)
         .filter(|_| !settle::shows(pane))
@@ -334,7 +336,7 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         with(win, id, |editor| {
             editor.find.as_mut().map(|find| find.swap = !find.swap)
         });
-        tx.scroll_into_view(format!("{}.find.with", key_of(id)));
+        tx.scroll_into_view(format!("{}.find.one", key_of(id)));
     });
     let here = press(
         tokens,

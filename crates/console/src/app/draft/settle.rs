@@ -7,10 +7,11 @@ use serde_json::Value;
 use yi_types::settle::{
     BRING_METHOD, BringAsk, BringParams, BringResult, SETTLE_METHOD, SettleAsk, SettleParams,
 };
-use yi_types::settle_screen::{CHAT_FULL, STOP};
+use yi_types::settle_screen::CHAT_FULL;
 
 use super::{App, DraftKind, Outbound, RequestKind};
 use crate::app::commit::OFFLINE;
+use crate::commit::Armed;
 use crate::model::{Editor, SessionId};
 use crate::settle::Asked;
 
@@ -35,11 +36,14 @@ pub struct Bring {
     out: Option<BringAsk>,
     /// `b` was pressed, so what stands in the way is said.
     pub asked: bool,
-    /// `B` was pressed; `y` gives the merge up, and any other key forgets it.
-    pub(in crate::app) armed: bool,
 }
 
 impl Bring {
+    /// Whether `b` is named among the keys: a git too old to bring main in says itself what it does.
+    pub(crate) fn offered(&self) -> bool {
+        !self.stands.as_ref().is_some_and(|stands| stands.old_git)
+    }
+
     pub(in crate::app) fn stop(&mut self) {
         self.due = Some(BringAsk::Abandon);
     }
@@ -139,8 +143,7 @@ impl App {
         }
         if abandon {
             if active.is_some() {
-                bring.armed = true;
-                self.note(&format!("y for yes: {STOP}"));
+                self.diff_mut(session).commit.arm(Armed::Stop);
             }
             return;
         }
@@ -245,11 +248,8 @@ impl App {
     }
 }
 
-/// The review's keys. A git too old to bring main in is not offered it: its own row says what `b`
-/// does then.
 pub(crate) fn review_keys(bring: Option<&Bring>) -> String {
-    let old = bring.and_then(|bring| bring.stands.as_ref());
-    let old = old.is_some_and(|stands| stands.old_git);
+    let old = bring.is_some_and(|bring| !bring.offered());
     let bring = if old { "" } else { "b bring main in · " };
     format!("s scope · ↑/↓ file · w why each hunk · {bring}l land under the session's title")
 }

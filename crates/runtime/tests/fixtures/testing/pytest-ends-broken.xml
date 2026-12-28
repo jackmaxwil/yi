@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="2" time="0.015" timestamp="2026-12-27T18:33:47.298858-08:00" hostname="host"><testcase classname="" name="tests.test_rows" file="tests/test_rows.py" time="0.000"><error message="collection failure">ImportError while importing test module '@ROOT@/tests/test_rows.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_rows.py:1: in &lt;module&gt;
+    import nowhere
+E   ModuleNotFoundError: No module named 'nowhere'</error></testcase><testcase classname="tests.test_aa" name="test_other" file="tests/test_aa.py" line="0" time="0.000" /></testsuite></testsuites>

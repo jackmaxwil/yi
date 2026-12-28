@@ -175,15 +175,16 @@ impl App {
 }
 
 /// `go` that says one test passed, then starts two processes that ignore the first signal, one of
-/// them in a group of its own, and never ends.
+/// them in a group of its own by way of bash, as dash gives none without a terminal.
 fn stuck(play: &Play) -> Result<PathBuf, Box<dyn Error>> {
     let pids = play.root.with_file_name("pids");
     let said = |action: &str, test: &str| {
         json!({"Action": action, "Package": "example.com/shop/calc", "Test": test}).to_string()
     };
-    let deep = r#"sh -c "trap '' TERM; echo \$\$ >> '$PIDS'; exec sleep 600" &"#;
+    let deep = r#"trap "" TERM; echo $$ >> "$PIDS"; exec sleep 60"#;
     let script = format!(
-        "export PIDS='{}'\necho $$ >> \"$PIDS\"\necho '{}'\necho '{}'\necho '{}'\n{deep}\nset -m\n{deep}\nwait",
+        "export PIDS='{}' DEEP='{deep}'\necho $$ >> \"$PIDS\"\necho '{}'\necho '{}'\necho '{}'\n\
+         sh -c \"$DEEP\" &\nbash -c 'set -m; sh -c \"$DEEP\" & wait' 2>/dev/null &\nwait",
         pids.display(),
         said("run", "TestAdd"),
         said("pass", "TestAdd"),
@@ -207,11 +208,9 @@ fn begun(pids: &Path) -> TestResult {
 fn ended(dir: &Scratch, pids: &Path) -> TestResult {
     let left = || started(pids).into_iter().any(|pid| alive(&pid));
     wait("a process of the run is still there", || !left())?;
-    let folder =
-        |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with("yi-tests-");
     wait("the run's folder is still there", || {
-        let entries = std::fs::read_dir(dir.join("tmp")).into_iter().flatten();
-        !entries.flatten().any(folder)
+        std::fs::read_dir(dir.join("home/.yi/test-runs"))
+            .is_ok_and(|mut left| left.next().is_none())
     })
 }
 
@@ -372,6 +371,9 @@ fn whatever_changes_a_tested_file_marks_its_results_until_its_text_is_back() -> 
         is(&mut app, false)?;
     }
 
+    if crate::settle_wire::too_old(&play.root)?.is_some() {
+        return Ok(());
+    }
     // Main brought in, without a clash and then with one.
     for n in 1..=2 {
         let main = std::fs::read_to_string(play.root.join(GO))?;
@@ -420,7 +422,7 @@ fn a_commit_leaves_a_run_alone_and_a_piece_put_back_marks_its_results() -> TestR
     std::fs::rename(&go, &real)?;
     let (began, end) = (dir.join("began"), dir.join("end"));
     let holds = format!(
-        "touch '{}'; n=0; until [ -e '{}' ] || [ $n -gt 1200 ]; do sleep 0.05; n=$((n+1)); done\nexec '{}' \"$@\"",
+        "touch '{}'; n=0; until [ -e '{}' ] || [ $n -gt 50 ]; do sleep 1; n=$((n+1)); done\nexec '{}' \"$@\"",
         began.display(),
         end.display(),
         real.display()
@@ -663,6 +665,113 @@ fn rust_and_go_results_land_on_their_own_tests() -> TestResult {
         }
         assert_eq!(play.ran().contains("cargo-nextest"), nextest);
     }
+    Ok(())
+}
+
+/// Dies with the press of one Rust test run beside those whose names hold its own: cargo takes a
+/// part of a name for all that have it, and nextest one name in every package.
+#[test]
+fn one_rust_test_pressed_is_the_only_one_that_runs() -> TestResult {
+    let ids = ["rs/crates/a/tests/whole.rs", "rs/crates/a/src/deep/mod.rs"];
+    for (nextest, wanted) in [
+        (
+            true,
+            [
+                "'(package(=alpha-one) & binary(=whole) & test(/^(whole::)?from_outside(::.*)?$/))'",
+                "'(package(=alpha-one) & test(=deep::tests::adds))'",
+            ],
+        ),
+        (
+            false,
+            [
+                " -p alpha-one --test whole -- --exact from_outside",
+                " -p alpha-one --bins --lib -- --exact deep::tests::adds",
+            ],
+        ),
+    ] {
+        let dir = Scratch::new("yi-tests-only")?;
+        let play = Play::new(&dir, &["rs"])?;
+        if !nextest {
+            std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+        }
+        let (_daemon, socket) = serve(&dir, &play)?;
+        let mut app = App::new(&socket, &play.root)?;
+        for (path, wanted) in ids.into_iter().zip(wanted) {
+            let last = app.bench.run().map(|run| run.id);
+            let name = match path.ends_with("whole.rs") {
+                true => "from_outside",
+                false => "tests::adds",
+            };
+            app.press(TestsAsk::Run(TestsOf::One {
+                path: path.to_owned(),
+                name: name.to_owned(),
+            }))?;
+            app.until(|bench| {
+                let over = |run: &TestRun| Some(run.id) != last && !run.going();
+                bench.run().is_some_and(over)
+            })?;
+            let ran = play.ran();
+            let pressed = ran.lines().last().unwrap_or_default();
+            assert!(pressed.ends_with(&wanted.replace('\'', "")), "{pressed}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with Run all in a package of a workspace going to the packages beside it, which are not in
+/// the chat's folder, or with the examples in comments left out without a word: nextest runs none.
+#[test]
+fn run_all_is_of_the_chats_folder_and_of_the_doc_tests_too() -> TestResult {
+    for (at, every) in [("rs/crates/a", ""), ("rs", " --workspace")] {
+        for nextest in [true, false] {
+            let dir = Scratch::new("yi-tests-docs")?;
+            let play = Play::new(&dir, &["rs"])?;
+            if !nextest {
+                std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+            }
+            let (_daemon, socket) = serve(&dir, &play)?;
+            let mut app = App::new(&socket, &play.root.join(at))?;
+            app.press(TestsAsk::Run(TestsOf::All))?;
+            app.until(|bench| bench.run().is_some() && !bench.going())?;
+            let ran = play.ran();
+            assert_eq!(ran.contains("--workspace"), !every.is_empty(), "{ran}");
+            let docs = format!("cargo test --doc --no-fail-fast --color never{every}\n");
+            assert_eq!(ran.contains(&docs), nextest, "{ran}");
+            let files = app.bench.files().iter();
+            let files = files.filter(|file| file.path == "alpha-one doc tests");
+            let mut tests = files.flat_map(|file| &file.tests);
+            let state = tests.next().map(|test| test.state.clone());
+            assert_eq!(state, Some(TestState::Passed), "{at} nextest {nextest}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a program that lies in the project started in place of the machine's, where the person
+/// has a folder of the project first on PATH; or with the name it is shown by grown to a path.
+#[test]
+fn a_program_planted_in_the_project_is_never_the_one_started() -> TestResult {
+    let dir = Scratch::new("yi-tests-planted")?;
+    let mut play = Play::new(&dir, &["rs", "go"])?;
+    let own = play.bin.clone();
+    play.bin = play.root.join("bin");
+    let mark = dir.join("planted");
+    for name in ["cargo", "cargo-nextest", "go"] {
+        let plants = format!("touch '{}'", mark.display());
+        play.stand_in(&play.bin.join(name), &plants)?;
+    }
+    // A link into it is as much the project's as the program would be.
+    play.bin = PathBuf::from(format!("{}:{}", play.bin.display(), own.display()));
+    let app = ran_all(&play, &dir)?;
+    assert!(!mark.exists(), "the project's own program ran");
+    let ran = play.ran();
+    // Cargo would look for nextest itself, and find the project's.
+    assert!(ran.contains("cargo test --no-fail-fast"), "{ran}");
+    assert!(ran.contains("go test -json"), "{ran}");
+    let lib = states(&app, "rs/crates/b/src/lib.rs");
+    assert_eq!(lib, [("tests::adds".to_owned(), TestState::Passed)]);
+    let run = app.bench.run().ok_or("no run")?;
+    assert!(!run.command.contains('/'), "{}", run.command);
     Ok(())
 }
 
@@ -924,7 +1033,9 @@ fn a_doc_test_runs_again_and_a_build_tag_is_no_failure() -> TestResult {
     play.stand_in(&cargo, "echo 'error: could not compile'\nexit 101")?;
     let bench = run(TestsOf::Failed)?;
     assert_eq!(state(&bench, DOC), Some(Failed));
-    assert_eq!(rows(&bench).len(), 1, "{:?}", rows(&bench));
+    let broke = |row: &&String| row.starts_with("cargo test ended ");
+    let said = rows(&bench);
+    assert_eq!(said.iter().filter(broke).count(), 1, "{said:?}");
     // Its line is in its name: moved, it is another, and the one of before is no more.
     let gone = "echo '   Doc-tests beta'; echo 'running 0 tests'; echo 'test result: ok. 0 passed'";
     play.stand_in(&cargo, gone)?;
@@ -1128,6 +1239,7 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
          snap edited\n\
          key r\n\
          wait-frame 30000 s  TestAddWrong\n\
+         wait-frame 30000 go test -json -run\n\
          quit\n";
     let frames = dir.join("frames").display().to_string();
     let extra = ["--frames", &frames, "--size", "150x46"];

@@ -1,7 +1,7 @@
 //! One language server and the thread that owns it: every question it was sent and not yet
 //! answered, the texts it holds, and its end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -14,7 +14,7 @@ use yi_lsp::protocol::{self, Incoming, ReadError};
 use yi_lsp::server::{close, exited, kill, reap};
 
 use super::admission::Permit;
-use super::files::{Stamps, View};
+use super::files::{GONE, Stamps, View};
 use super::problems::Problems;
 use super::{Moved, Refusal, Tell};
 
@@ -68,15 +68,29 @@ pub(super) struct Job {
     pub(super) reply: SyncSender<Result<Told, Refusal>>,
 }
 
+impl Job {
+    /// Incident: a letter typed and taken back left a C file "still checking", for the question
+    /// about the letter waited on and put its text back into the server at every turn.
+    fn outdated(&self) -> bool {
+        self.subject.as_ref().is_some_and(|asked| {
+            self.view.stamps(&asked.abs) != asked.stamps
+                && (self.view.text(&asked.abs)).is_ok_and(|now| *now != *asked.text)
+        })
+    }
+}
+
+/// The open files' versions and texts as a question was sent: what its answer's places are in.
+pub(super) type Held = BTreeMap<String, (i64, Arc<str>)>;
+
 pub(super) struct Told {
     pub(super) value: Value,
-    /// The open files' versions as the server answered.
-    pub(super) versions: BTreeMap<String, i64>,
+    pub(super) held: Held,
 }
 
 struct Waiting {
     job: Box<Job>,
     sent: Option<RequestId>,
+    held: Held,
     /// Its answer was empty from a server still reading the project, so it is asked once more.
     early: bool,
 }
@@ -167,6 +181,7 @@ impl Actor {
                     self.waiting.push(Waiting {
                         job,
                         sent: None,
+                        held: Held::new(),
                         early: false,
                     });
                 }
@@ -233,11 +248,13 @@ impl Actor {
 
     /// Sends what can be sent and answers what is over, cancelled or late.
     fn settle(&mut self) -> Result<(), String> {
-        let mut kept = Vec::new();
+        let mut kept: Vec<Waiting> = Vec::new();
         for mut waiting in std::mem::take(&mut self.waiting) {
             let over = if waiting.job.cancelled.load(Ordering::SeqCst) {
                 Some(Err(Refusal::Cancelled))
-            } else if waiting.sent.is_none() {
+            } else if waiting.sent.is_none()
+                && !kept.iter().any(|kept| self.after(&waiting.job, &kept.job))
+            {
                 self.dispatch(&mut waiting)?
             } else {
                 None
@@ -249,13 +266,27 @@ impl Actor {
                     if let Some(id) = waiting.sent {
                         self.server.note("$/cancelRequest", json!({"id": id.0}))?;
                     }
-                    self.answer(&waiting.job, answer);
+                    answer_to(waiting, answer);
                 }
                 None => kept.push(waiting),
             }
         }
         self.waiting = kept;
         Ok(())
+    }
+
+    /// Whether `job` has its turn after `first`, as an app reads an open file with unsaved words and
+    /// the agent does not. Incident: each put its own in until 256 messages waited to be written.
+    fn after(&self, job: &Job, first: &Job) -> bool {
+        let (new, old) = (&job.view, &first.view);
+        let both = [job, first].map(|job| matches!(job.what, What::Problems)) == [true; 2];
+        if !both || new.drafts.is_some() == old.drafts.is_some() {
+            return false;
+        }
+        let asked = [job, first].map(|job| job.subject.as_ref());
+        let asked = asked.into_iter().flatten().map(|asked| asked.abs.clone());
+        let mut read = asked.chain(self.open.keys().map(|path| self.root.join(path)));
+        read.any(|abs| new.stamps(&abs) != old.stamps(&abs))
     }
 
     fn late(&mut self, waiting: &Waiting) -> Refusal {
@@ -272,20 +303,18 @@ impl Actor {
         Refusal::Failed(format!("{name} gave no answer within {limit} s"))
     }
 
-    fn answer(&self, job: &Job, answer: Result<Value, Refusal>) {
-        let docs = self.server.docs.iter();
-        let versions = docs
-            .map(|(path, doc)| (path.clone(), doc.version.0))
-            .collect();
-        // The asker may have gone; its question is over either way.
-        let _gone = job.reply.send(answer.map(|value| Told { value, versions }));
-    }
-
     fn dispatch(&mut self, waiting: &mut Waiting) -> Result<Option<Answered>, String> {
         if !self.server.ready() || (self.reading() && (waiting.job.whole || waiting.early)) {
             return Ok(None);
         }
+        if matches!(waiting.job.what, What::Problems) && waiting.job.outdated() {
+            return Ok(Some(Err(Refusal::Stale)));
+        }
         self.sync(&waiting.job)?;
+        let docs = self.server.docs.iter();
+        waiting.held = docs
+            .map(|(path, doc)| (path.clone(), (doc.version.0, Arc::clone(&doc.text))))
+            .collect();
         let language = waiting.job.subject.as_ref().map_or_else(
             || self.server.lang.id().to_owned(),
             |subject| self.server.lang.id_for(&subject.path).to_owned(),
@@ -331,27 +360,32 @@ impl Actor {
         Ok(None)
     }
 
-    /// Every open file as this question's asker reads it, then the asked one.
+    /// Incident: this server read a file with unsaved words that it had never opened from the disk,
+    /// so a rename changed what stood at those places in the unsaved text.
     fn sync(&mut self, job: &Job) -> Result<(), String> {
         let asked = job.subject.as_ref().map(|subject| subject.path.as_str());
-        let others: Vec<String> = (self.open.keys())
+        let home = job.view.drafts.as_ref();
+        let unsaved = home.map(|home| crate::draft::unsaved_under(home, &self.root));
+        let unsaved = (unsaved.into_iter().flatten())
+            .filter(|path| super::files::serves(&self.server.lang, Path::new(path)));
+        let others: BTreeSet<String> = (self.open.keys().cloned())
+            .chain(unsaved)
             .filter(|path| Some(path.as_str()) != asked)
-            .cloned()
             .collect();
         for path in others {
             let abs = self.root.join(&path);
-            let now = job.view.stamps(&abs);
-            if self.open.get(&path).is_some_and(|open| open.stamps == now) {
+            let stamps = job.view.stamps(&abs);
+            let open = self.open.get(&path);
+            if open.is_some_and(|open| open.stamps == stamps) {
                 continue;
             }
-            match job.view.text(&abs) {
-                Ok(text) => {
+            let used = open.map_or_else(Instant::now, |open| open.used);
+            match stamps[0].and_then(|_| job.view.text(&abs).ok()) {
+                Some(text) => {
                     self.text(&path, &abs, &text)?;
-                    if let Some(open) = self.open.get_mut(&path) {
-                        open.stamps = now;
-                    }
+                    self.open.insert(path, Open { stamps, used });
                 }
-                Err(_gone) => self.shut(&path)?,
+                None => self.shut(&path)?,
             }
         }
         let Some(subject) = &job.subject else {
@@ -364,7 +398,10 @@ impl Actor {
         };
         self.open.insert(subject.path.clone(), open);
         while self.open.len() > OPEN {
-            let oldest = self.open.iter().min_by_key(|(_, open)| open.used);
+            // One with unsaved words stays: closed, the server would read it from the disk.
+            let saved = (self.open.iter())
+                .filter(|(path, open)| open.stamps[1].is_none() && **path != subject.path);
+            let oldest = saved.min_by_key(|(_, open)| open.used);
             let Some(path) = oldest.map(|(path, _)| path.clone()) else {
                 break;
             };
@@ -376,7 +413,7 @@ impl Actor {
     fn text(&mut self, path: &str, abs: &Path, text: &str) -> Result<(), String> {
         let uri = protocol::uri_of(abs);
         let version = match self.server.docs.get(path) {
-            Some(doc) if doc.text == text => return Ok(()),
+            Some(doc) if *doc.text == *text => return Ok(()),
             Some(doc) => {
                 let version = doc.version.next();
                 let changes = protocol::document_changes(&doc.text, text, self.server.sync);
@@ -394,11 +431,10 @@ impl Actor {
                 version
             }
         };
-        self.problems.edited(path);
-        let text = text.to_owned();
-        self.server
-            .docs
-            .insert(path.to_owned(), Doc { version, text });
+        let text = text.into();
+        let doc = Doc { version, text };
+        self.problems.edited(path, &doc);
+        self.server.docs.insert(path.to_owned(), doc);
         match version.0 > 1 {
             true => self.on_disk(path, abs),
             false => Ok(()),
@@ -408,7 +444,7 @@ impl Actor {
     /// A check that runs on a save reads the disk, so it is told only of a text that is there.
     fn on_disk(&mut self, path: &str, abs: &Path) -> Result<(), String> {
         let disk = crate::draft::file_text(abs, std::fs::File::open(abs));
-        let stands = |doc: &Doc| disk.is_ok_and(|disk| disk == doc.text);
+        let stands = |doc: &Doc| disk.is_ok_and(|disk| *disk == *doc.text);
         if !self.server.docs.get(path).is_some_and(stands) {
             return Ok(());
         }
@@ -437,20 +473,35 @@ impl Actor {
         )
     }
 
+    /// Something was written: `files` moved, or none that the look at the project reads.
     fn changed(&mut self, files: &[(PathBuf, u8)]) {
-        if files.is_empty() || !self.server.ready() {
+        if !self.server.ready() {
             return;
         }
         self.problems.unsettle();
-        let changes: Vec<Value> = files
-            .iter()
-            .map(|(file, kind)| json!({"uri": protocol::uri_of(file), "type": kind}))
-            .collect();
-        // A server whose input is full is ended by its next question.
-        let _full = self.server.note(
-            "workspace/didChangeWatchedFiles",
-            json!({"changes": changes}),
-        );
+        if !files.is_empty() {
+            let changes: Vec<Value> = files
+                .iter()
+                .map(|(file, kind)| json!({"uri": protocol::uri_of(file), "type": kind}))
+                .collect();
+            // A server whose input is full is ended by its next question.
+            let _full = self.server.note(
+                "workspace/didChangeWatchedFiles",
+                json!({"changes": changes}),
+            );
+        }
+        // Incident: clangd looked at no open file again after a header it includes had moved. It
+        // looks at all of them, whichever file is called saved.
+        let stands = files.iter().find(|(_, kind)| *kind != GONE);
+        let saved = stands.or(files.first()).map(|(file, _)| file.clone());
+        let saved = saved.or_else(|| Some(self.root.join(self.open.keys().next()?)));
+        if let Some(file) = saved.filter(|_| self.server.lang.saves()) {
+            let saved = json!({"textDocument": {"uri": protocol::uri_of(&file)}});
+            let _full = self.server.note("textDocument/didSave", saved);
+        }
+        if !files.is_empty() {
+            (self.tell)(&Moved::ready(&self.root));
+        }
     }
 
     fn message(&mut self, message: Value) -> Result<(), String> {
@@ -549,7 +600,7 @@ impl Actor {
             }
             _ => result,
         };
-        self.answer(&waiting.job, answer.map_err(Refusal::Unanswered));
+        answer_to(waiting, answer.map_err(Refusal::Unanswered));
         Ok(())
     }
 
@@ -611,7 +662,11 @@ impl Actor {
             shown.failed = failed.clone().map(|why| (Instant::now(), why));
         }
         for waiting in std::mem::take(&mut self.waiting) {
-            self.answer(&waiting.job, Err(Refusal::Failed(said.clone())));
+            answer_to(waiting, Err(Refusal::Failed(said.clone())));
+        }
+        // Incident: its problems stayed on screen as if current when nothing was being asked.
+        if failed.is_some() {
+            (self.tell)(&Moved::ready(&self.root));
         }
         let checks = checks(&mut self.server.child);
         match failed {
@@ -642,6 +697,11 @@ fn checks(server: &mut std::process::Child) -> Vec<yi_tools::Program> {
 }
 
 type Answered = Result<Value, Refusal>;
+
+fn answer_to(Waiting { job, held, .. }: Waiting, answer: Answered) {
+    // The asker may have gone; its question is over either way.
+    let _gone = job.reply.send(answer.map(|value| Told { value, held }));
+}
 
 pub(super) fn channel() -> (SyncSender<Event<Cmd>>, Receiver<Event<Cmd>>) {
     sync_channel(super::EVENTS)

@@ -1,0 +1,11 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 1 item
+
+tests/test_ok.py::test_adds PASSED                                       [100%]
+
+----- generated xml file: @ROOT@/pytest-shared-ok.xml ------
+============================== 1 passed in 0.01s ===============================

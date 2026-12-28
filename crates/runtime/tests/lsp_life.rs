@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yi_lsp::model::{CustomLanguage, LanguageRef, Spot};
 use yi_runtime::lsp_service::{Admission, LspService, Operation, Query, Refusal, typed};
+use yi_types::acp_method::LspItem;
 
 type Done = Result<(), Box<dyn Error>>;
 
@@ -70,6 +71,7 @@ impl Folder {
             language: "Rust".to_owned(),
             id: "rust".to_owned(),
             quiescent: false,
+            saves: false,
             extensions: vec!["rs".to_owned()],
             program: "python3".to_owned(),
             args: vec![FAKE.to_owned(), at.to_string_lossy().into_owned()],
@@ -269,6 +271,144 @@ fn problems_of_an_older_text_are_never_given_as_todays() -> Done {
     Ok(())
 }
 
+/// Dies with a C file "still checking" for good: clangd publishes nothing about a text it has
+/// checked, as when a letter is typed and taken back before it looked.
+#[test]
+fn what_was_said_of_a_text_counts_again_once_the_text_is_back() -> Done {
+    let folder = Folder::new("same")?;
+    let wrong = json!({"message": "日本", "severity": 1, "range": {
+        "start": {"line": 1, "character": 25}, "end": {"line": 1, "character": 26}}});
+    let published = json!({"notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics", "params": {"uri": "$ROOT/src/lib.rs",
+        "version": 1, "diagnostics": [wrong]}}]});
+    let service = folder.service(json!({"textDocument/didOpen": [published]}))?;
+    let ask = |patience| {
+        let query = Query {
+            patience,
+            ..folder.query(Operation::Diagnostics)
+        };
+        service.ask(&query).map(|answer| answer.value)
+    };
+    let long = Duration::from_secs(20);
+    let first = ask(long).map_err(|why| why.to_string())?;
+    let path = folder.root.join("src/lib.rs");
+    std::fs::write(&path, LIB.replace("x = 1", "x = 2"))?;
+    let between = ask(Duration::from_millis(700)).err();
+    let between = between.ok_or("no server has checked this text")?;
+    assert_eq!(between.state(), "starting", "{between}");
+    std::fs::write(&path, LIB)?;
+    assert_eq!(ask(long).map_err(|why| why.to_string())?, first);
+    Ok(())
+}
+
+/// Dies with a C file "still checking" for good: a letter was typed, erased and typed again, and
+/// clangd's word on the first of the two equal texts came when it had the second.
+#[test]
+fn a_late_word_on_the_text_that_is_back_counts() -> Done {
+    let folder = Folder::new("late")?;
+    let publish = |message: &str, version: u32| {
+        json!({"notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics", "params": {"uri": "$ROOT/src/lib.rs",
+        "version": version, "diagnostics": [{"message": message, "severity": 1, "range": {
+            "start": {"line": 1, "character": 25}, "end": {"line": 1, "character": 26}}}]}}]})
+    };
+    let service = folder.service(json!({"textDocument/didChange":
+        [{}, publish("of the text between", 1), publish("late", 2)]}))?;
+    let ask = |put: &str, patience| {
+        std::fs::write(folder.root.join("src/lib.rs"), LIB.replace("x = 1", put))?;
+        let query = Query {
+            patience,
+            ..folder.query(Operation::Diagnostics)
+        };
+        Ok::<_, Box<dyn std::error::Error>>(service.ask(&query).map(|answer| answer.value))
+    };
+    let short = Duration::from_millis(700);
+    for put in ["x = 1", "x = 2", "x = 3"] {
+        let refused = ask(put, short)?.err().ok_or("it was not checked")?;
+        assert_eq!(refused.state(), "starting", "{put}: {refused}");
+    }
+    let said = ask("x = 2", Duration::from_secs(20))?.map_err(|why| why.to_string())?;
+    let list = said
+        .pointer("/0/message")
+        .or(said.pointer("/0/diagnostics/0/message"));
+    assert_eq!(list, Some(&json!("late")), "{said}");
+    Ok(())
+}
+
+/// Dies with a file "still checking" after a letter was typed and taken back: the question about
+/// the letter waited on, and put its text back into the server each time that looked at anything.
+#[test]
+fn a_question_about_problems_of_an_older_text_ends_and_leaves_the_server_the_new_one() -> Done {
+    let folder = Folder::new("back")?;
+    // It answers the second question only for the text that one gave.
+    let published = json!({"notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics", "params": {"uri": "$ROOT/src/lib.rs",
+        "version": 2, "diagnostics": []}}]});
+    let service = folder.service(json!({"textDocument/didChange": [published]}))?;
+    let ask = |seconds: u64| Query {
+        patience: Duration::from_secs(seconds),
+        ..folder.query(Operation::Diagnostics)
+    };
+    let (asking, query) = (service.clone(), ask(10));
+    let older = std::thread::spawn(move || asking.ask(&query).err());
+    until("the server has the older text", || {
+        let heard = folder.heard(".fake.methods");
+        heard.contains(&json!("textDocument/didOpen"))
+    })?;
+    let path = folder.root.join("src/lib.rs");
+    std::fs::write(&path, LIB.replace("x = 1", "x = 2"))?;
+    let answer = service.ask(&ask(20)).map_err(|why| why.to_string())?;
+    assert_eq!(answer.value, json!([]));
+    let older = older.join().map_err(|_| "the question panicked")?;
+    assert_eq!(older, Some(Refusal::Stale));
+    assert_eq!(folder.heard(".fake.changes").len(), 1, "the texts it got");
+    Ok(())
+}
+
+/// Dies with the agent told that a server failed: it asked for problems while an app did, some file
+/// had unsaved words, and its two texts went into the server in turn without an end.
+#[test]
+fn problems_on_the_disk_and_in_unsaved_words_are_waited_for_in_turn() -> Done {
+    let published = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": []}});
+    // Unsaved words of the file the agent asks about, and of one neither of the two asks about.
+    for typed in ["src/lib.rs", "src/c.rs"] {
+        let folder = Folder::new(&typed.replace('/', "-"))?;
+        for file in ["src/b.rs", "src/c.rs"] {
+            std::fs::write(folder.root.join(file), LIB)?;
+        }
+        unsaved(&folder, typed, "núcleo")?;
+        let service = folder.service(json!({"textDocument/hover":
+            [{"notify": [published], "echo": true}]}))?;
+        let agent = Query {
+            patience: Duration::from_secs(20),
+            ..folder.query(Operation::Diagnostics)
+        };
+        let app = Query {
+            path: "src/b.rs".to_owned(),
+            drafts: true,
+            patience: Duration::from_millis(700),
+            ..folder.query(Operation::Diagnostics)
+        };
+        let asking = service.clone();
+        let agent = std::thread::spawn(move || asking.ask(&agent).map(|answer| answer.text));
+        until("the server has the file", || {
+            let heard = folder.heard(".fake.methods");
+            heard.contains(&json!("textDocument/didOpen"))
+        })?;
+        let early = service.ask(&app).err();
+        let early = early.ok_or("no server has checked it")?;
+        assert_eq!(early.state(), "starting", "{typed}: {early}");
+        let changes = folder.heard(".fake.changes").len();
+        assert!(changes < 2, "{typed}: {changes} changes");
+        let hover = service.ask(&folder.query(Operation::Hover));
+        hover.map_err(|why| why.to_string())?;
+        let agent = agent.join().map_err(|_| "the question panicked")?;
+        assert_eq!(&*agent.map_err(|why| why.to_string())?, LIB);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_place_outside_the_folder_is_shown_as_outside_and_a_walled_one_is_not_shown() -> Done {
     let folder = Folder::new("outside")?;
@@ -408,6 +548,113 @@ fn a_rename_over_two_files_tells_each_line_in_the_text_a_person_sees() -> Done {
     Ok(())
 }
 
+/// The unsaved text of `path` is `put` over what the file reads.
+fn unsaved(folder: &Folder, path: &str, put: &str) -> Result<String, Box<dyn Error>> {
+    let disk = std::fs::read_to_string(folder.root.join(path))?;
+    let text = format!("{put}{disk}");
+    let ask = yi_types::draft::DraftAsk::Edit {
+        at: 0,
+        cut: 0,
+        put: put.to_owned(),
+        over: yi_types::draft::hash(disk.as_bytes()),
+        hash: yi_types::draft::hash(text.as_bytes()),
+        was: None,
+        base: None,
+    };
+    yi_runtime::draft::answer(&folder.home, &folder.root, path, ask)?;
+    Ok(text)
+}
+
+/// Dies with a rename that changes the wrong words, or a reference that leads to the wrong line,
+/// in a file with unsaved words that this server never opened, or opened and closed for a
+/// thirty-third. The scripted server answers from the text it was given, as a real one does.
+#[test]
+fn unsaved_words_a_server_never_opened_are_the_ones_it_answers_about() -> Done {
+    const USE: &str = "pub fn f() -> u32 {\n    crate::twice(2)\n}\n";
+    const TYPED: &str = "pub fn gé() -> u32 {\n    crate::other(1)\n}\n";
+    let folder = Folder::new("unsaved")?;
+    std::fs::write(folder.root.join("src/one.rs"), USE)?;
+    let paths: Vec<String> = (0..40).map(|n| format!("src/two{n}.rs")).collect();
+    for path in &paths {
+        std::fs::write(folder.root.join(path), USE)?;
+        unsaved(&folder, path, TYPED)?;
+    }
+    let service = folder.service(json!({"textDocument/references": [{"find": "twice"}],
+        "textDocument/rename": [{"find": "twice"}]}))?;
+    let ask = |operation| -> Result<_, Box<dyn Error>> {
+        let query = Query {
+            drafts: true,
+            text: Some("double".to_owned()),
+            ..folder.query(operation)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        Ok(typed(&service, &query, &answer).map_err(|why| why.to_string())?)
+    };
+    let found = ask(Operation::References)?.items;
+    assert_eq!(found.len(), paths.len() + 1);
+    let wrong = |item: &&LspItem| item.text != "crate::twice(2)";
+    assert_eq!(found.iter().find(wrong), None);
+    let files = ask(Operation::Rename)?.items.remove(0).files;
+    assert_eq!(files.len(), paths.len() + 1);
+    for file in files {
+        let at = file.hits.first().ok_or("no hit")?;
+        let line = if file.unsaved { 5 } else { 2 };
+        assert_eq!(
+            (at.line, &*at.text),
+            (line, "crate::twice(2)"),
+            "{}",
+            file.path
+        );
+    }
+    Ok(())
+}
+
+/// Dies with places the server found in other words than the person reads by the time they are
+/// shown, with a list of fixes that calls such a one "left out", or with a question asked again
+/// for ever about a file no server here is told of.
+#[test]
+fn a_place_in_words_the_server_did_not_read_is_refused() -> Done {
+    let folder = Folder::new("guard")?;
+    std::fs::write(folder.root.join("src/two.rs"), "fn 二() {}\n")?;
+    std::fs::write(folder.root.join("notes.md"), "# né\n")?;
+    let at = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 4}});
+    let edit = json!({"changes": {"$ROOT/src/two.rs": [{"range": at, "newText": "deux"}]}});
+    let place = |path: &str| json!([{"uri": format!("$ROOT/{path}"), "range": at}]);
+    let service = folder.service(json!({
+        "textDocument/references": [{"result": place("src/two.rs")}],
+        "textDocument/definition": [{"result": place("notes.md")}],
+        "textDocument/rename": [{"result": edit}],
+        "textDocument/codeAction": [{"result": [{"title": "Name it", "edit": edit}]}],
+    }))?;
+    let mut asked = Vec::new();
+    for operation in [
+        Operation::References,
+        Operation::Rename,
+        Operation::CodeActions,
+        Operation::Definition,
+    ] {
+        let query = Query {
+            drafts: true,
+            text: Some("deux".to_owned()),
+            ..folder.query(operation)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        assert!(typed(&service, &query, &answer).is_ok(), "{operation:?}");
+        asked.push((query, answer));
+    }
+    unsaved(&folder, "src/two.rs", "// é\n")?;
+    unsaved(&folder, "notes.md", "é\n")?;
+    let refused = (asked.iter()).map(|(query, answer)| {
+        let refused = typed(&service, query, answer).err();
+        refused.map_or("shown", |why| why.state())
+    });
+    assert_eq!(
+        refused.collect::<Vec<_>>(),
+        ["stale", "stale", "stale", "unanswered"]
+    );
+    Ok(())
+}
+
 /// Dies with a rename that cannot be put back byte for byte: in a file whose lines end `\r\n`, or in
 /// one with no line end at all, given the server's own.
 #[test]
@@ -495,6 +742,207 @@ fn a_server_ends_with_what_it_started_in_another_group() -> Done {
     let (server, helper) = (read(".fake.pid")?.parse()?, read(".fake.helper")?.parse()?);
     until("the server is ended", || !alive(server))?;
     until("its check ends with it", || !alive(helper))
+}
+
+/// Dies with what a server said left on screen as if current: it died while nobody was asking.
+#[test]
+fn a_server_that_dies_between_questions_is_told_of() -> Done {
+    let folder = Folder::new("quiet")?;
+    let service = folder.service(json!({"textDocument/hover": [{"echo": true}],
+        "textDocument/didSave": [{"exit": 3}]}))?;
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    let (told, news) = std::sync::mpsc::channel();
+    service.listen(move |moved| _ = told.send(moved.clone()));
+    service.saved(&folder.root.join("src/lib.rs"));
+    let moved = news.recv_timeout(Duration::from_secs(20))?;
+    assert_eq!((moved.root, moved.path), (folder.root.clone(), None));
+    let why = service.ask(&folder.query(Operation::Hover)).err();
+    assert_eq!(why.map(|why| why.state()), Some("failed"));
+    Ok(())
+}
+
+/// Dies with only the first of the agent's writes told, or with what an idle server said before it
+/// ended kept on screen over files the agent changed since.
+#[test]
+fn every_write_of_the_agent_is_told_of_and_an_ended_server_is_asked_again() -> Done {
+    let folder = Folder::new("writes")?;
+    let script = json!({"textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}]});
+    let service = folder.service(script.clone())?;
+    service.wrote(&folder.root, &[]);
+    assert!(service.process_id().is_none(), "a write starts no server");
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    for name in ["one.rs", "two.rs"] {
+        std::fs::write(folder.root.join("src").join(name), "fn é() {}\n")?;
+        service.wrote(&folder.root, &[]);
+        until("the server hears of it", || {
+            format!("{:?}", folder.heard(".fake.requests")).contains(name)
+        })?;
+    }
+    let service = folder.service(script)?;
+    let service = service.limited(Admission::local(1), Duration::from_millis(300), false);
+    let (told, news) = std::sync::mpsc::channel();
+    service.listen(move |moved| _ = told.send(moved.clone()));
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    let pid = service.process_id().ok_or("no server")?;
+    until("it ends unused", || !alive(pid))?;
+    while news.recv_timeout(Duration::from_millis(100)).is_ok() {}
+    until("the apps are told", || {
+        service.wrote(&folder.root, &[]);
+        news.try_recv().is_ok()
+    })
+}
+
+/// Dies with a file clean on screen for ever after another was written or deleted, one that git
+/// ignores too, where the server does as clangd: it looks at its files again only at a save.
+#[test]
+fn a_server_that_looks_again_only_at_a_save_is_told_of_one() -> Done {
+    let folder = Folder::new("saves")?;
+    let publish = |list: Value| {
+        json!({"record": true, "notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "version": 1, "diagnostics": list}}]})
+    };
+    let wrong = |message: &str| {
+        publish(json!([{"message": message, "range": {
+            "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}}]))
+    };
+    let mut language = folder.language(json!({"textDocument/didOpen": [publish(json!([]))],
+        "textDocument/didSave": [wrong("bröken"), wrong("gone"), wrong("built")]}))?;
+    language.saves = true;
+    let service = LspService::with_language_refs(vec![LanguageRef::Custom(Arc::new(language))]);
+    let service = service.at_home(&folder.home);
+    let query = folder.query(Operation::Diagnostics);
+    let problems = || -> Result<Vec<String>, String> {
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        Ok(typed.items.into_iter().map(|item| item.text).collect())
+    };
+    let other = folder.root.join("src/zöne.rs");
+    std::fs::write(&other, "fn é() {}\n")?;
+    assert_eq!(problems()?, Vec::<String>::new());
+    std::fs::write(&other, "fn é(n: u8) {}\n")?;
+    service.wrote(&folder.root, &[]);
+    until("the file is looked at again", || {
+        problems().is_ok_and(|said| said == ["bröken"])
+    })?;
+    std::fs::remove_file(&other)?;
+    service.wrote(&folder.root, &[]);
+    until("and once the other is gone", || {
+        problems().is_ok_and(|said| said == ["gone"])
+    })?;
+    let saved = folder.heard(".fake.requests");
+    let saved = saved
+        .last()
+        .map(|one| one["params"]["textDocument"]["uri"].clone());
+    let saved = saved.unwrap_or_default().to_string();
+    assert!(saved.contains("z%C3%B6ne.rs"), "{saved}");
+    // What a build writes is on no list here, and no app is asked to look for it.
+    std::fs::write(folder.root.join(".gitignore"), "gen/\n")?;
+    std::fs::create_dir(folder.root.join("gen"))?;
+    std::fs::write(folder.root.join("gen/öps.rs"), "fn")?;
+    let moved = folder.heard(".fake.methods").into_iter();
+    let moved = moved.filter(|one| one == "workspace/didChangeWatchedFiles");
+    let moved = moved.count();
+    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = Arc::clone(&notices);
+    service.listen(move |moved| {
+        if let Ok(mut heard) = heard.lock() {
+            heard.push(moved.path.clone());
+        }
+    });
+    service.wrote(&folder.root, &[]);
+    until("and once a build wrote one", || {
+        problems().is_ok_and(|said| said == ["built"])
+    })?;
+    let now = folder.heard(".fake.methods").into_iter();
+    let now = now.filter(|one| one == "workspace/didChangeWatchedFiles");
+    assert_eq!(now.count(), moved, "no listed file moved");
+    let notices = notices.lock().map_err(|why| why.to_string())?.clone();
+    assert_eq!(
+        notices,
+        [Some("src/lib.rs".to_owned())],
+        "of its new problems"
+    );
+    Ok(())
+}
+
+/// Dies with what the agent writes never heard in a folder with many other files, with a project
+/// too large to watch whole called watched, or with a file no look reaches told as gone.
+#[test]
+fn a_project_past_the_limit_is_watched_in_part_and_says_so() -> Done {
+    let folder = Folder::new("part")?;
+    for n in 0..9 {
+        std::fs::write(folder.root.join(format!("a{n}.txt")), "é")?;
+    }
+    let src = folder.root.join("src");
+    std::fs::write(src.join("mé.rs"), "fn é() {}\n")?;
+    let script = json!({"textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}],
+        "textDocument/didOpen": [{"notify": [{"jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": []}}]}]});
+    let service = folder.service(script)?.watching(2);
+    let (hover, query) = (
+        folder.query(Operation::Hover),
+        folder.query(Operation::Diagnostics),
+    );
+    let says = || -> Result<[Option<String>; 3], String> {
+        let (_, source) = service.for_model(&hover).map_err(|why| why.to_string())?;
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        let row = service.listed(&folder.root).into_iter().next();
+        Ok([typed.note, row.and_then(|row| row.docs), Some(source)])
+    };
+    let [note, row, source] = says()?;
+    assert_eq!(note, None, "two of two");
+    assert!(
+        !format!("{row:?} {source:?}").contains("watched"),
+        "{row:?} {source:?}"
+    );
+    let told = |name: &str| {
+        let told = folder.heard(".fake.requests").into_iter();
+        let told = told.flat_map(|one| one["params"]["changes"].as_array().cloned());
+        let of = |one: &Value| one["uri"].as_str().is_some_and(|uri| uri.ends_with(name));
+        let told: Vec<_> = told
+            .flatten()
+            .filter(of)
+            .map(|one| one["type"].clone())
+            .collect();
+        told
+    };
+    std::fs::write(src.join("mé.rs"), "fn é(n: u8) {}\n")?;
+    service.wrote(&folder.root, &[]);
+    until("the write is heard past the other files", || {
+        told("m%C3%A9.rs") == [json!(2)]
+    })?;
+    // It comes before the one that is no longer reached, and one more is past the limit.
+    let (first, last) = (src.join("a.rs"), src.join("z.rs"));
+    std::fs::write(&first, "fn a() {}\n")?;
+    std::fs::write(&last, "fn z() {}\n")?;
+    service.wrote(&folder.root, std::slice::from_ref(&last));
+    until("the file a call names is heard of", || {
+        told("z.rs") == [json!(1)]
+    })?;
+    assert_eq!(
+        (told("a.rs"), told("m%C3%A9.rs")),
+        (vec![json!(1)], vec![json!(2)])
+    );
+    std::fs::remove_file(&last)?;
+    service.wrote(&folder.root, &[last]);
+    until("and once it is gone", || {
+        told("z.rs") == [json!(1), json!(3)]
+    })?;
+    std::fs::write(src.join("y.rs"), "fn y() {}\n")?;
+    service.wrote(&folder.root, &[src.join("y.rs")]);
+    until("a last look is over", || told("y.rs") == [json!(1)])?;
+    let part = "Only 2 of the 4 files fake reads here are watched for changes (limits: 2 files, \
+                200000 folder entries). Restart Language Servers reads the rest.";
+    let [note, row, source] = says()?;
+    assert_eq!(note.as_deref(), Some(part));
+    assert!(row.is_some_and(|row| row.ends_with(part)));
+    assert!(source.is_some_and(|source| source.ends_with(&format!(" [… {part}]"))));
+    Ok(())
 }
 
 #[test]

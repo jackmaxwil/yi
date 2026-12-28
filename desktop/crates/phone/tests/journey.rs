@@ -1300,7 +1300,7 @@ fn tested(root: &Path) -> Check {
              "failureMessages": ["AssertionError: expected 3 to be 4 // Object.is equality"]}]}]});
     std::fs::write(root.join("report.json"), report.to_string())?;
     let script = "#!/bin/sh\ntouch ran\nif [ -f hold ]; then\n  \
-        (while :; do echo . >> beats; sleep 0.1; done) &\n  wait\nfi\n\
+        (for n in $(seq 60); do echo . >> beats; sleep 0.1; done) &\n  wait\nfi\n\
         for arg in \"$@\"; do case \"$arg\" in --outputFile*) cat report.json > \"${arg#*=}\";; esac; done\n\
         exit 1\n";
     std::fs::write(&bin, script)?;

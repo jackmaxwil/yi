@@ -317,6 +317,28 @@ fn the_reading_cards_fix_can_be_reached_and_pressed() -> Check {
     Ok(())
 }
 
+/// Dies with a server that starts putting a line over a file nobody asked about, or with silence
+/// for a person who did ask, whatever it was they asked.
+#[test]
+fn a_server_that_starts_says_so_to_the_person_who_asks() -> Check {
+    const SAYS: &str = "gopls is starting";
+    for command in [lsp::PROBLEMS, lsp::OUTLINE] {
+        let mut desk = Desk::open(|_, host| {
+            for what in ["diagnostics", "symbols"] {
+                host.find(what, &format!(r#"{{"state":"starting","note":"{SAYS}"}}"#));
+            }
+        })?;
+        desk.pass(300)?;
+        assert!(!desk.says(SAYS), "{command:?}: nobody asked");
+        desk.rt.update(|win, tx| {
+            assert!(super::super::carry(win, tx, command, &Target::App));
+        });
+        desk.pass(300)?;
+        assert!(desk.says(SAYS), "{command:?}: {:?}", desk.host.code_asks);
+    }
+    Ok(())
+}
+
 /// Dies with a server's failure written over the file, where it pushed the lines down as it came.
 #[test]
 fn a_server_that_fails_marks_the_menu_and_moves_no_line() -> Check {

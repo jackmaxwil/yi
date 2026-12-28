@@ -15,7 +15,10 @@ use yi_types::settle_screen::{
     Clashes, NOT_BY_LINE, Row, Screen, Tint, Whose, ago, flush, held_text, lines_of,
 };
 
+use crate::commit::UNSEEN;
 use crate::model::{Drawn, Editor};
+
+const OVER: &str = "y starts over and drops every answer for this file · any other key cancels";
 
 const OLDER: &str = "this Yi server is older and cannot settle clashes one by one; restart it, or keep one text whole";
 
@@ -23,8 +26,9 @@ pub(crate) struct Settling {
     pub clashes: Clashes,
     /// The file's text is up and takes the keys: the person's own words for one clash.
     pub writing: bool,
-    /// `0` was pressed once; the second throws the answers away.
+    /// `0` was pressed: a `y` throws the answers away, once the question was drawn.
     pub armed: bool,
+    seen: bool,
     pub top: usize,
     /// The clash on screen changed, so the next draw brings its texts into view.
     moved: bool,
@@ -62,6 +66,7 @@ impl Editor {
             clashes: Clashes::new(),
             writing: false,
             armed: false,
+            seen: false,
             top: 0,
             moved: true,
             turn: 0,
@@ -151,14 +156,17 @@ impl Editor {
                 settling.drew();
                 return None;
             }
+            KeyCode::Char('y') if armed && !settling.seen => {
+                settling.armed = true;
+                return Some(Asked::Said(UNSEEN.to_owned()));
+            }
             KeyCode::Char('y') if armed => {
                 settling.clashes.start_over();
                 return None;
             }
             KeyCode::Char('0') => {
-                settling.armed = true;
-                let said = "y starts over and drops every answer for this file";
-                return Some(Asked::Said(said.to_owned()));
+                (settling.armed, settling.seen) = (true, false);
+                return None;
             }
             KeyCode::Char('a') => return screen.question().map(Asked::Yi),
             _ => return None,
@@ -221,12 +229,15 @@ pub(crate) fn view(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Ro
     }
     settling.cards = cards;
     settling.top = settling.top.min(all.len().saturating_sub(height));
-    let rows = all
-        .iter()
-        .skip(settling.top)
-        .take(height)
-        .cloned()
-        .collect();
+    let rows = all.iter().skip(settling.top).take(height);
+    let mut rows: Vec<Line<'static>> = rows.cloned().collect();
+    if settling.armed {
+        let room = (width, usize::from(inner.height));
+        let (asked, whole) = crate::commit::question(OVER, room, theme);
+        settling.seen = whole;
+        rows.resize(height.saturating_sub(asked.len()), Line::default());
+        rows.extend(asked);
+    }
     let extent = (all.len() > height).then_some((all.len(), settling.top));
     settling.drawn = drawn;
     Some((rows, extent))

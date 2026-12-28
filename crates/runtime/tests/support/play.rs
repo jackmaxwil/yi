@@ -81,7 +81,7 @@ exit 1"#,
 
     /// Where a runner is found, and the folder of the project it is of: Python and the scripts in the
     /// project, the others on `PATH`.
-    fn place(&self, name: &str) -> (PathBuf, &'static str) {
+    pub fn place(&self, name: &str) -> (PathBuf, &'static str) {
         match name {
             "python" => (self.root.join("py/.venv/bin/python"), "py"),
             "vitest" => (self.root.join("js/node_modules/.bin/vitest"), "js"),
@@ -92,7 +92,7 @@ exit 1"#,
     }
 
     /// From here on `name` prints the recorded `run`, writes `report` where it is asked for one,
-    /// and ends with `code`.
+    /// and ends with `code`. Cargo asked for names says those of the run.
     pub fn replay(
         &self,
         name: &str,
@@ -114,6 +114,7 @@ exit 1"#,
         let script = format!(
             r#"for arg in "$@"; do case "$arg" in
   --junitxml=*|--outputFile*=*) [ -s '{report}' ] && cat '{report}' > "${{arg#*=}}";;
+  --list) sed 's/^test \(.*\) \.\.\. .*/\1: test/' '{run}'; exit;;
 esac; done
 cat '{run}'
 exit {code}"#,

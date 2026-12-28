@@ -863,14 +863,15 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
 #[test]
 fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
     let (context, session) = (context(), SessionRules::new());
-    let targets = [PathBuf::from("/home/user/.yi/seals/0f3e")];
-    let write = ToolCall {
+    let targets =
+        ["seals/0f3e", "test-runs/7-1/job"].map(|at| PathBuf::from("/home/user/.yi").join(at));
+    let [write, run] = [&targets[..1], &targets[1..]].map(|targets| ToolCall {
         tool_name: "write",
         reads_only: false,
         canonical: "write-canonical",
         display: "write file",
-        ..read_call(&targets)
-    };
+        ..read_call(targets)
+    });
     let remove = bash_call("rm -r ~/.yi/seals", "c1");
     let modes = [
         PermissionMode::Ask,
@@ -879,7 +880,7 @@ fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
     ];
     for (mode, call) in modes
         .iter()
-        .flat_map(|mode| [(mode, &write), (mode, &remove)])
+        .flat_map(|mode| [(mode, &write), (mode, &run), (mode, &remove)])
     {
         let decision = decide(call, *mode, &[], &session, &[], &context);
         assert!(
@@ -893,6 +894,30 @@ fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
             command_reads_credentials(command, &context).is_some(),
             "{command}"
         );
+    }
+}
+
+/// Dies with an agent in a chat on the home folder that puts its own program where Yi keeps the
+/// language servers it runs, or answers for a folder in the person's place.
+#[test]
+fn no_file_tool_writes_the_servers_yi_runs_or_what_a_person_trusted() {
+    let (context, session) = (context(), SessionRules::new());
+    for at in ["lsp/typescript-language-server/cli.mjs", "trust.json"] {
+        let targets = [PathBuf::from("/home/user/.yi").join(at)];
+        let write = ToolCall {
+            tool_name: "write",
+            reads_only: false,
+            in_workspace: true,
+            ..read_call(&targets)
+        };
+        for mode in [PermissionMode::Auto, PermissionMode::NoClip] {
+            let decision = decide(&write, mode, &[], &session, &[], &context);
+            assert!(matches!(decision, Decision::Deny { .. }), "{mode:?} {at}");
+        }
+        // A server's box has to read its own program.
+        let read = read_call(&targets);
+        let decision = decide(&read, PermissionMode::Auto, &[], &session, &[], &context);
+        assert!(matches!(decision, Decision::Allow { .. }), "{at}");
     }
 }
 

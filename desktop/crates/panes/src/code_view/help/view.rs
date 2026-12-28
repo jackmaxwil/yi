@@ -22,7 +22,7 @@ use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
 use yd_ui::win::{Hub, Win};
 
 use super::super::bars::{bar, words_field};
-use super::super::edit::{editing, text_of, typing};
+use super::super::edit::{editing, id_of, text_of, typing};
 use super::{
     Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, tell, with,
 };
@@ -303,8 +303,15 @@ fn called(tokens: &Tokens, key: &str, item: &Item) -> El {
 /// What help says of itself after a question found nothing, or while it lacks something.
 pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let help = help_of(pane.hub, pane.pane)?;
-    // A question with no answer says so here; a server that starts says nothing.
-    let help = Some(help).filter(|help| help.state() == "ready" || help.older())?;
+    // What was asked, or has no answer, says so here. A server that starts says it only to one who
+    // asked about this file; one that failed says why in the menu.
+    let file = id_of(pane.hub, pane.pane);
+    let asked = pane
+        .state::<Shows>()
+        .is_some_and(|shows| shows.asked == file);
+    let starts = help.state() == "starting" && asked;
+    let here = help.state() == "ready" || help.older() || help.refusal().is_some() || starts;
+    let help = here.then_some(help)?;
     let said = text(help.note()?).key(format!("{key}.help.note"));
     Some(said.font(META).color(colour(pane.tokens().faint)))
 }

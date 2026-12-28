@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use super::ask::UNCHANGED;
 use super::text::shifted;
 use super::{Ask, Found, Help, MOVED, word};
 use crate::acp_method::LspItem;
@@ -130,9 +131,30 @@ impl Help {
     /// What to send to make the lines kept or, with `back`, to put back what was made.
     pub fn make(&mut self, session: &str, back: bool) -> Option<EditsParams> {
         let change = self.change.as_mut()?;
-        match back {
+        if self.offline && (change.changing() || change.said().is_some_and(|said| said.failed)) {
+            return None;
+        }
+        let sent = match back {
             true => change.undo(session),
             false => change.replace(session),
+        };
+        if self.offline {
+            change.changed(Err(UNCHANGED.to_owned()));
+            return None;
+        }
+        sent
+    }
+
+    /// Lets go of what a person waits for and tells them: they look elsewhere by the time it could
+    /// be sent again.
+    pub(super) fn lose_asked(&mut self) {
+        let asked = (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|w| &w.1));
+        let asked: Vec<Ask> = asked.filter(|ask| ask.by_hand()).cloned().collect();
+        self.out.retain(|out| !out.ask.by_hand());
+        self.wants.retain(|(_, ask, _)| !ask.by_hand());
+        for ask in &asked {
+            self.refusal = Some("The connection was lost. Ask again.".to_owned());
+            self.renamed(ask);
         }
     }
 

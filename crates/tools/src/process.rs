@@ -83,7 +83,7 @@ pub enum HostRefused {
 /// A program Yi itself runs on the host, by absolute path. Incident: bare names resolved through
 /// PATH, so a tree's `bin` on it (direnv, an activated venv) ran a contained write on the host.
 pub fn host_command(program: &str, cwd: &Path) -> Result<Command, HostRefused> {
-    let resolved = host_program(program, cwd).ok_or_else(|| HostRefused::Missing {
+    let (_, resolved) = host_program(program, cwd).ok_or_else(|| HostRefused::Missing {
         program: program.to_owned(),
     })?;
     let mut process = keyless_command(resolved);
@@ -108,26 +108,73 @@ pub fn person_git(cwd: &Path) -> Result<Command, HostRefused> {
     Ok(process)
 }
 
-/// The first executable `program` on PATH outside a tree a contained process writes. Temp roots
-/// stay searched: nothing puts one on PATH in the field, and every git shim in the suite lives there.
-fn host_program(program: &str, cwd: &Path) -> Option<PathBuf> {
+/// A program Yi found, for a command of a person's own to start the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPath {
+    /// As PATH has it: rustup's `cargo` is a link to a program that goes by the name it is called.
+    pub path: PathBuf,
+    /// No other stands before it, so whatever looks for the name itself comes to this one.
+    pub first: bool,
+}
+
+/// What [`host_command`] starts for `program`.
+pub fn host_path(program: &str, cwd: &Path) -> Option<HostPath> {
+    host_program(program, cwd).map(|(found, _)| found)
+}
+
+/// The first executable `program` on PATH outside a tree a contained process writes, and its target.
+/// Temp roots stay searched: no PATH in the field has one, and the suite's git shims live there.
+fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
     let home = crate::plugin::home();
     let search = (home.as_deref())
         .and_then(crate::plugin::search_path)
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_else(|| "/usr/bin:/bin".into());
-    host_program_on(program, cwd, home.as_deref(), &search)
+    let own = std::env::current_dir().ok();
+    host_program_on(program, cwd, own.as_deref(), home.as_deref(), &search)
 }
 
+/// The folder in another repository that the `.git` file of a linked worktree names. An agent can
+/// write that file, so it is a file alone, of a bounded length, and only ever adds a project.
+fn made_from(repo: &Path) -> Option<PathBuf> {
+    use std::os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _};
+    // `O_NONBLOCK`: a pipe that is put there would hold the open until something writes to it.
+    const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.read(true).custom_flags(NONBLOCK);
+    let (file, mut said) = (options.open(repo.join(".git")).ok()?, Vec::new());
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    file.take(8 << 10).read_to_end(&mut said).ok()?;
+    let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
+    Some(repo.join(std::ffi::OsStr::from_bytes(named)))
+}
+
+/// `own` is this process's folder, a project as `cwd` is one.
 fn host_program_on(
     program: &str,
     cwd: &Path,
+    own: Option<&Path>,
     home: Option<&Path>,
     search: &std::ffi::OsStr,
-) -> Option<PathBuf> {
-    let cwds = [Some(cwd.to_path_buf()), std::env::current_dir().ok()];
-    let trees: Vec<PathBuf> = (cwds.into_iter().flatten())
-        .map(|dir| git_root(&dir).unwrap_or(dir))
+) -> Option<(HostPath, PathBuf)> {
+    let real = |dir: &Path| dir.canonicalize().ok();
+    let tree = |dir: &Path| git_root(dir).unwrap_or_else(|| dir.to_path_buf());
+    let person = home.and_then(real);
+    // Incident: a server started from the home folder said that no cargo is installed. That folder
+    // holds the person's own programs; any other the server was started in is a project.
+    let server = own.filter(|dir| real(dir) != person).map(tree);
+    // A worktree or a nested repository is in another, whose programs are a project's as well.
+    let up = |dir: PathBuf| {
+        std::iter::successors(git_root(&dir), |repo| git_root(repo.parent()?)).collect::<Vec<_>>()
+    };
+    let over = real(cwd).map(up).unwrap_or_default();
+    // Incident: a chat's own checkout under `~/.yi/lanes` ran a planted `git` of its project.
+    let made = over.iter().filter_map(|repo| made_from(repo)).flat_map(up);
+    let over = (made.chain(over.iter().cloned()))
+        .filter(|repo| !person.as_ref().is_some_and(|home| home.starts_with(repo)));
+    let trees: Vec<PathBuf> = std::iter::once(tree(cwd))
+        .chain(server)
+        .chain(over)
         .chain(
             home.iter()
                 .flat_map(|home| [home.join(".yi/lanes"), home.join(".yi/forks")]),
@@ -137,19 +184,39 @@ fn host_program_on(
         .collect();
     // A path someone configured (`lanes.land`) is no PATH lookup, and is held to the same rule: a
     // relative one resolves in the lane, and the canonical target is judged, never the spelling.
-    let outside = |real: &Path| {
-        crate::exec::is_executable_file(real) && !trees.iter().any(|tree| real.starts_with(tree))
+    let clear = |real: &Path| !trees.iter().any(|tree| real.starts_with(tree));
+    let found = |path: PathBuf, first: bool| {
+        let real = path.canonicalize().ok()?;
+        let outside = crate::exec::is_executable_file(&real) && clear(&real);
+        outside.then_some((HostPath { path, first }, real))
+    };
+    // On PATH a link in a project gives a program outside it whatever name it likes. One in the home
+    // folder is the person's own, but not in a chat's folder or the server's below it.
+    let within = |at: &Path, dir: Option<&Path>| {
+        let dir = dir
+            .and_then(real)
+            .filter(|dir| Some(dir) != person.as_ref());
+        dir.is_some_and(|dir| at.starts_with(dir))
+    };
+    let theirs = |at: &Path, tree: &Path| {
+        let home = person.as_ref().filter(|home| home.starts_with(tree));
+        home.is_some_and(|home| at.starts_with(home)) && !within(at, Some(cwd)) && !within(at, own)
+    };
+    let named = |path: &Path| {
+        let at = path.parent().and_then(real);
+        at.is_some_and(|at| !(trees.iter()).any(|tree| at.starts_with(tree) && !theirs(&at, tree)))
     };
     if program.contains('/') {
-        let real = cwd.join(program).canonicalize().ok()?;
-        return outside(&real).then_some(real);
+        return found(cwd.join(program), true);
     }
-    std::env::split_paths(search)
-        .filter(|dir| dir.is_absolute())
+    let all = std::env::split_paths(search).filter(|dir| dir.is_absolute());
+    let there = all
         .map(|dir| dir.join(program))
-        .filter(|path| path.exists())
-        .filter_map(|path| path.canonicalize().ok())
-        .find(|real| outside(real))
+        .filter(|path| path.exists());
+    there
+        .enumerate()
+        .filter(|(_, path)| named(path))
+        .find_map(|(at, path)| found(path, at == 0))
 }
 
 /// Config the host's git takes from nobody: most of these run code, and a contained process can
@@ -696,35 +763,195 @@ mod tests {
 
     /// A PATH entry that is missing, dangling, relative, inside the tree, or a link into it must
     /// never win; only the real program outside the tree does.
+    /// Dies with a chat that never opens as its agent put a pipe where `.git` was.
     #[test]
-    fn host_program_skips_every_path_entry_that_is_not_an_outside_program() -> Fallible {
+    fn a_pipe_named_git_is_not_waited_for() -> Fallible {
+        let scratch = crate::scratch::Scratch::new("yi-git-pipe")?;
+        let repo = scratch.to_path_buf();
+        let made = command("mkfifo").arg(repo.join(".git")).status()?;
+        assert!(made.success());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(made_from(&repo)));
+        let named = told.recv_timeout(std::time::Duration::from_secs(5))?;
+        assert_eq!(named, None);
+        Ok(())
+    }
+
+    /// Dies with a project's own `git` run on the host as a chat in it is opened, or with the
+    /// person's cargo said to be missing.
+    #[test]
+    fn a_program_is_found_only_outside_every_project() -> Fallible {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
-        let base = crate::scratch::Scratch::new("yi-host-program")?;
-        let join = |name: &str| base.join(name);
-        let (tree, bin, outside, links) = (join("tree"), join("tree/bin"), join("out"), join("ln"));
-        let relative = join("rel");
-        for dir in [&bin, &outside, &links, &join("dangling"), &relative] {
-            std::fs::create_dir_all(dir)?;
+        let scratch = crate::scratch::Scratch::new("yi-host-program")?;
+        let base = &scratch.canonicalize()?;
+        for repo in ["home/p", "home/p/sub", "other", "dots", "dots/repo"] {
+            std::fs::create_dir_all(base.join(repo).join(".git"))?;
         }
-        for dir in [&bin, &outside, &relative] {
-            std::fs::write(dir.join("prog"), "#!/bin/sh\n")?;
-            std::fs::set_permissions(dir.join("prog"), std::fs::Permissions::from_mode(0o755))?;
+        std::fs::create_dir_all(base.join("home/p/wt"))?;
+        std::fs::write(base.join("home/p/wt/.git"), "gitdir: ../.git/worktrees/wt")?;
+        let real = [
+            "out",
+            "relative",
+            "other/bin",
+            "home/bin",
+            "home/p/bin",
+            "home/plain/bin",
+            "dots/bin",
+            "home/.yi/lanes/x",
+            "home/.yi/forks/x",
+        ];
+        let links = [
+            ("called", "out"),
+            ("home/.local", "out"),
+            ("home/p/links", "out"),
+            ("into", "home/p/bin"),
+            ("dots/.local", "out"),
+            ("dots/plain/bin", "out"),
+            ("dangling", "gone"),
+        ];
+        for dir in real.iter().chain(links.iter().map(|(dir, _)| dir)) {
+            std::fs::create_dir_all(base.join(dir))?;
         }
-        symlink(bin.join("prog"), links.join("prog"))?;
-        symlink(join("gone"), join("dangling/prog"))?;
-        // Spelled from the process cwd, so it resolves to a real outside program if the walk follows it.
+        for dir in real {
+            let at = base.join(dir).join("prog");
+            std::fs::write(&at, "#!/bin/sh\n")?;
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755))?;
+        }
+        for (dir, to) in links {
+            symlink(base.join(to).join("prog"), base.join(dir).join("prog"))?;
+        }
+        // A chat's own checkout names what it was made from; an agent can write any name in it.
+        for (lane, of) in [
+            ("p", "home/p"),
+            ("sub", "home/p/sub"),
+            ("out", "other"),
+            ("none", "gone"),
+        ] {
+            let lane = base.join("home/.yi/lanes").join(lane);
+            std::fs::create_dir_all(&lane)?;
+            let of = base.join(of).join(".git/worktrees/x");
+            std::fs::write(lane.join(".git"), format!("gitdir: {}\n", of.display()))?;
+        }
+        std::fs::create_dir_all(base.join("home/plain/x"))?;
+        std::fs::create_dir_all(base.join("far"))?;
+        symlink(base.join("home/p/wt"), base.join("near"))?;
+        // Spelled from the process cwd, so it is a real outside program if the walk follows it.
         let up = std::env::current_dir()?.components().count() - 1;
-        let spelled = (0..up)
-            .fold(PathBuf::new(), |path, _| path.join(".."))
-            .join(relative.strip_prefix("/")?);
-        let near = [join("missing"), join("dangling"), bin, links, spelled];
-        let on = |dirs: &[PathBuf]| {
-            let search = std::env::join_paths(dirs)?;
-            Ok::<_, Box<dyn std::error::Error>>(host_program_on("prog", &tree, None, &search))
+        let up = (0..up).fold(PathBuf::new(), |path, _| path.join(".."));
+        let spelled = up.join(base.join("relative").strip_prefix("/")?);
+
+        // Where the server was started, the home folder, the chat's folder, PATH, and which folder
+        // of it gives the program: as the first that has the name, or after others.
+        let table = "
+            # What a project holds is not run, nor what a link outside it leads to in it.
+            far         home  home/p        missing:dangling:home/p/bin:into:REL      no
+            far         home  home/p        missing:dangling:home/p/bin:into:REL:out  later out
+            far         home  home/p        home/.yi/lanes/x:home/.yi/forks/x         no
+            far         home  far           home/p/bin                                first home/p/bin
+            # By the name it is called: a program with many of them does what that one says.
+            far         home  home/p        called                                    first called
+            # A link in a project gives any program any name.
+            far         home  home/p        home/p/links:called                       later called
+            # The folder the server was started in is a project.
+            other       home  home/p        other/bin                                 no
+            other       home  far           other/bin                                 no
+            .           home  far           home/bin                                  no
+            home        -     far           home/bin                                  no
+            # The home folder is not, nor is the one over all.
+            home        home  home/p        home/bin                                  first home/bin
+            home        home  far           home/bin                                  first home/bin
+            home        home  home/p        home/.local                               first home/.local
+            /           home  /             home/bin                                  first home/bin
+            /           home  /             home/.local                               first home/.local
+            # A project over the chat's folder stays one, wherever the server was started.
+            home/p      home  home/p        home/p/bin                                no
+            home/p      home  home/p/wt     home/p/bin                                no
+            home/p      home  home/p/sub    home/p/bin                                no
+            home/plain  home  home/plain/x  home/plain/bin                            no
+            home        home  home/p/wt     home/p/bin                                no
+            home        home  home/p/sub    home/p/bin                                no
+            home        home  near          home/p/bin                                no
+            far         home  home/p/wt     home/p/links                              no
+            far         home  home/p/wt     home/bin                                  first home/bin
+            # So it does for a checkout made from it, which lies elsewhere.
+            home        home  home/.yi/lanes/p    home/p/bin                          no
+            home        home  home/.yi/lanes/p    home/p/links:called                 later called
+            home        home  home/.yi/lanes/sub  home/p/bin                          no
+            home        home  home/.yi/lanes/p    home/bin                            first home/bin
+            # Whatever such a checkout says it was made from, it is a project itself.
+            home        home  home/.yi/lanes/out  other/bin                           no
+            home        home  home/.yi/lanes/out  home/.yi/lanes/x:home/.yi/forks/x   no
+            home        home  home/.yi/lanes/none  home/.yi/lanes/x:home/bin           later home/bin
+            home/p      home  home/.yi/lanes/none  home/p/bin                          no
+            # A link in the home folder is the person's own, also in a chat there.
+            far         home  home          home/.local                               first home/.local
+            far         home  home          home/bin                                  no
+            far         -     home          home/.local                               no
+            # So it is where that is a repository, but not in the folder of a chat or server below it.
+            far         dots  dots/plain    dots/.local                               first dots/.local
+            far         dots  dots/plain    dots/plain/bin                            no
+            dots        dots  dots/plain    dots/plain/bin                            no
+            dots/plain  dots  far           dots/plain/bin                            no
+            dots/plain  dots  far           dots/bin                                  no
+            far         dots  dots/plain    dots/bin                                  no
+            far         dots  dots          dots/.local                               first dots/.local
+            far         dots  dots/repo     dots/bin                                  first dots/bin
+            dots        dots  dots/repo     dots/bin                                  first dots/bin
+            dots        dots  far           dots/bin                                  first dots/bin
+        ";
+        let found = |path: PathBuf, first| {
+            let real = path.canonicalize()?;
+            Ok::<_, std::io::Error>((HostPath { path, first }, real))
         };
-        assert_eq!(on(&near)?, None);
-        let all = [near.as_slice(), std::slice::from_ref(&outside)].concat();
-        assert_eq!(on(&all)?, Some(outside.join("prog").canonicalize()?));
+        let mut wrong = Vec::new();
+        for row in
+            (table.lines().map(str::trim)).filter(|row| !row.is_empty() && !row.starts_with('#'))
+        {
+            let cells: Vec<&str> = row.split_whitespace().collect();
+            let [own, home, chat, on, wanted @ ..] = cells.as_slice() else {
+                return Err(row.into());
+            };
+            let search = std::env::join_paths(on.split(':').map(|dir| match dir {
+                "REL" => spelled.clone(),
+                dir => base.join(dir),
+            }))?;
+            let home = (*home != "-").then(|| base.join(home));
+            let (own, chat) = (base.join(own), base.join(chat));
+            let is = host_program_on("prog", &chat, Some(&own), home.as_deref(), &search);
+            let wanted = match wanted {
+                [at, dir] => Some(found(base.join(dir).join("prog"), *at == "first")?),
+                _ => None,
+            };
+            if is != wanted {
+                wrong.push(format!("{row}: {is:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // One with a path is what a person wrote: only what it leads to is judged, by the same rule.
+        let (home, chat) = (base.join("home"), base.join("home/p/wt"));
+        for (program, runs) in [
+            ("../links/prog", true),
+            ("../../../called/prog", true),
+            ("../bin/prog", false),
+            ("../../../into/prog", false),
+            ("../../../other/bin/prog", false),
+            ("../../../gone/prog", false),
+        ] {
+            let of = |name: &str| {
+                let own = base.join("other");
+                host_program_on(
+                    name,
+                    &chat,
+                    Some(&own),
+                    Some(&home),
+                    std::ffi::OsStr::new(""),
+                )
+            };
+            let at = chat.join(program);
+            let wanted = runs.then(|| found(at.clone(), true)).transpose()?;
+            assert_eq!(of(program), wanted, "{program}");
+            assert_eq!(of(&at.to_string_lossy()), wanted, "{at:?}");
+        }
         Ok(())
     }
 

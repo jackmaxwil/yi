@@ -6,18 +6,23 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Env, Runtime, col};
 use yd_core::address::attach::MAX_ATTACHED;
+use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
 use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{Millis, ThreadId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
 use yd_core::reduce::benches::{
-    AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAct, TestsAsk, TestsOf,
+    AcpTestsChanged, RunState, Test, TestFile, TestPlace, TestProblem, TestRun, TestState,
+    TestsAct, TestsAsk, TestsOf,
 };
+use yd_core::reduce::langs::{Ask, LangAct, LangMsg};
 use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
-use yd_ui::grid_view::view::alone;
+use yd_ui::grid_view::view::{alone, open_here};
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
 use yd_ui::shown;
 use yd_ui::theme::scale::{phone, wide, zoom};
@@ -25,7 +30,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::DEF;
 use super::rows::test_key;
-use super::scenes::{CALC, LIMIT, edited, failed, folder, moved, opened};
+use super::scenes::{CALC, LIMIT, done, edited, failed, folder, moved, opened, run, told};
 use crate::code_view;
 use crate::code_view::edit::scenes::signed;
 use crate::test_support::tap;
@@ -173,6 +178,26 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     Ok(())
 }
 
+/// Dies with a run whose program no person can see, or its words on more than the one line there is
+/// for them on a phone.
+#[test]
+fn the_command_of_a_run_is_one_line_under_how_it_stands() -> Check {
+    let mut heights = Vec::new();
+    for width in [700.0, 390.0] {
+        let desk = Desk::sized(PaneKind::Tests, (width, 620.0), failed)?;
+        assert!(desk.says("tools/.venv/bin/python -m pytest"));
+        let line = desk.rect("tests-0.command").ok_or("no command")?;
+        let head = desk.rect("tests-0.headline").ok_or("no headline")?;
+        assert!(line[1] >= head[1] + head[3], "{line:?} {head:?}");
+        assert!(line[0] + line[2] <= width, "{line:?}");
+        heights.push(line[3]);
+    }
+    assert_eq!(heights.first(), heights.last());
+    let desk = Desk::open(|hub| opened(hub, folder()))?;
+    assert!(desk.rect("tests-0.command").is_none(), "nothing ran");
+    Ok(())
+}
+
 /// Dies with a result of an earlier text that reads, or sounds, as one of the text on the disk.
 #[test]
 fn a_result_from_before_an_edit_reads_as_one() -> Check {
@@ -262,7 +287,9 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
         let [thing] = hub.model.attached.things.as_slice() else {
             return Err(format!("{:?}", hub.model.attached.things).into());
         };
-        assert_eq!(thing.address.to_string(), "yi://lines/src/limit.rs#L58");
+        assert_eq!(thing.address.id(), "src/limit.rs");
+        let whose = "L58 src/limit.rs tests::refuses_past_it";
+        assert_eq!(thing.address.part_text(), Some(whose));
         let said = thing.excerpt.as_deref().unwrap_or_default();
         for part in [
             "src/limit.rs#L52 test tests::refuses_past_it failed",
@@ -273,6 +300,50 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
         }
     }
     assert!(desk.host.asked.is_empty());
+    // Two that fail on one line of a helper are two, and so are two problems at no line.
+    let place = |line| TestPlace {
+        path: LIMIT.to_owned(),
+        line,
+    };
+    let mut other = done("tests::refills", 66, TestState::Failed, 3);
+    other.at = Some(place(58));
+    let problem = |text: &str| TestProblem {
+        text: text.to_owned(),
+        at: None,
+    };
+    desk.told(|host, hub| {
+        host.tell(&mut hub.model, moved(LIMIT, vec![other]));
+        let run = TestRun {
+            problems: vec![problem("no module a"), problem("no module b")],
+            ..run(RunState::Done, 310)
+        };
+        let run = AcpTestsChanged {
+            run: Some(run),
+            ..AcpTestsChanged::default()
+        };
+        host.tell(&mut hub.model, run);
+        told(
+            hub,
+            host,
+            TestsAct::Go(LIMIT.to_owned(), "tests::refills".to_owned()),
+        );
+    })?;
+    desk.tap("tests-0.add")?;
+    assert!(desk.says("Added to the chat.") && !desk.says("again"));
+    for at in [0, 1] {
+        desk.told(|host, hub| told(hub, host, TestsAct::Pick(at)))?;
+        desk.tap("tests-0.add")?;
+    }
+    let labels = |things: &[Thing]| -> Vec<String> {
+        things.iter().map(|thing| thing.label.clone()).collect()
+    };
+    let names = [
+        "test tests::refuses_past_it",
+        "test tests::refills",
+        "test problem",
+        "test problem",
+    ];
+    assert_eq!(labels(&hub.try_borrow()?.model.attached.things), names);
     // One more than a message holds is refused in words.
     {
         let mut hub = hub.try_borrow_mut()?;
@@ -393,6 +464,53 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
     assert_ne!(reads(&desk).as_deref(), Some("Run this test, passed"));
     desk.told(|host, hub| host.tell(&mut hub.model, moved(&path, vec![passed])))?;
     assert_eq!(reads(&desk).as_deref(), Some("Run this test, passed"));
+    // The host ran nothing for the first press: a second is refused here, and said here.
+    let going = "Tests are running. Stop them first.";
+    assert!(!desk.says(going));
+    desk.told(|host, hub| {
+        let run = TestRun {
+            id: 3,
+            ..TestRun::default()
+        };
+        let began = AcpTestsChanged {
+            run: Some(run),
+            ..moved(&path, Vec::new())
+        };
+        host.tell(&mut hub.model, began);
+    })?;
+    desk.tap(&signs[1])?;
+    assert!(desk.says(going));
+    let why = Down::NoServer;
+    let gone = Msg::Wire(WireEvent::Down {
+        at: Millis(20_000),
+        why,
+    });
+    desk.told(|_, hub| _ = step(&mut hub.model, gone))?;
+    desk.tap(&signs[1])?;
+    assert!(desk.says("Not connected, so nothing was run."));
+    // What the language help says stands in the file's own line, so neither hides the other.
+    desk.told(|_, hub| {
+        let file = code_view::edit::id_of(hub, SCENE_PANE);
+        let ask = LangAct::Ask(Ask::Problems, 0);
+        let asked = file.map(|file| Msg::Lang(LangMsg::Act(file, ask)));
+        _ = asked.map(|asked| step(&mut hub.model, asked));
+    })?;
+    for said in [
+        "Not connected, so nothing was run.",
+        "Not connected, so nothing was asked.",
+    ] {
+        assert!(desk.says(said), "{said}");
+    }
+    let [run, help] = ["code-0.unrun", "code-0.help.note"].map(|key| desk.rect(key));
+    let (run, help) = (run.ok_or("no bar")?, help.ok_or("no note")?);
+    assert!(help[1] + help[3] <= run[1], "{help:?} over {run:?}");
+    // It is of the file it was pressed in: another one in the same pane says nothing of it.
+    let other = Address::new(Kind::File, "src/été.rs")?;
+    desk.rt.update(|win, tx| open_here(win, tx, other));
+    desk.settle()?;
+    let shown = shown_path(&desk.rt.state.hub.try_borrow()?.model, SCENE_PANE).map(str::to_owned);
+    assert_eq!(shown.as_deref(), Some("src/été.rs"));
+    assert!(!desk.says("Not connected, so nothing was run."));
     Ok(())
 }
 

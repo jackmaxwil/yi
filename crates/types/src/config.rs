@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+mod lsp;
+pub use lsp::{LspConfig, LspProvider, LspServerConfig, LspTrust};
+
 /// Design §5 model roles. Each role names a `provider/id`. An unset summarizer falls back to the
 /// primary; the advisor, auto reviewer and classifier do nothing until a role names them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,54 +39,6 @@ pub struct ModelRoles {
     /// TUI writes it as models are picked; editing it reorders `/model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recent: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LspConfig {
-    pub enabled: Option<bool>,
-    pub provider: Option<LspProvider>,
-    pub trust: Option<LspTrust>,
-    pub max_servers: Option<usize>,
-    pub multi_server: Option<bool>,
-    /// The apps' language help, on unless `false`; `enabled` is the model's tool.
-    pub apps: Option<bool>,
-    pub servers: Option<Vec<LspServerConfig>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LspServerConfig {
-    pub name: String,
-    pub language: String,
-    pub id: String,
-    pub extensions: Vec<String>,
-    pub program: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub inherit: Vec<String>,
-    #[serde(default)]
-    pub quiescent: bool,
-    #[serde(default)]
-    pub offline: std::collections::BTreeMap<String, String>,
-    pub options: Option<serde_json::Value>,
-    pub restricted_options: Option<serde_json::Value>,
-    pub convenient_options: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LspProvider {
-    Ripwire,
-    Lsp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LspTrust {
-    Restricted,
-    Convenient,
 }
 
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
@@ -145,6 +100,9 @@ pub struct UserConfig {
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
     pub local: Option<LocalConfig>,
     /// `yi`: where Yi's own code is on this machine.
+    /// `claude`: authorize parameters for `yi login claude` when no flag overrides them.
+    pub claude: Option<ClaudeConfig>,
+    /// `yi`: where Yi's own code is on this machine.
     pub yi: Option<YiConfig>,
 }
 
@@ -153,6 +111,16 @@ pub struct UserConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct YiConfig {
     pub source: Option<String>,
+}
+
+/// `claude.orgUuid`, `claude.loginHint` and `claude.loginMethod`: authorize parameters sent by
+/// `yi login claude` when the matching flag is absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaudeConfig {
+    pub org_uuid: Option<String>,
+    pub login_hint: Option<String>,
+    pub login_method: Option<String>,
 }
 
 /// `local.autoStart` (on unless false) starts an engine when a session picks one of its models

@@ -4,6 +4,8 @@ use super::text::shifted;
 use super::{Ask, Found};
 use crate::draft::Splice;
 
+pub(super) const UNCHANGED: &str = "Not connected, so nothing was changed.";
+
 impl Ask {
     pub(super) fn operation(&self) -> &'static str {
         match self {
@@ -38,6 +40,15 @@ impl Ask {
         )
     }
 
+    /// What is said of it where it cannot be sent.
+    pub(super) fn unsent(&self) -> &'static str {
+        match self {
+            Self::Trust(_) | Self::Restart => UNCHANGED,
+            ask if ask.changes() => UNCHANGED,
+            _ => "Not connected, so nothing was asked.",
+        }
+    }
+
     /// This question about the byte `at` once `splice` was made: one about a selection ends where
     /// its words do now. No place is left where the change went through it.
     pub(super) fn after(self, at: usize, splice: &Splice) -> (Self, Option<usize>) {
@@ -60,7 +71,7 @@ impl Ask {
     }
 
     /// What an empty answer means.
-    pub(super) fn none(&self) -> &'static str {
+    pub fn none(&self) -> &'static str {
         match self {
             Self::Hover => "Nothing is known about this.",
             Self::Definition => "No definition found.",

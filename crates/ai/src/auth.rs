@@ -60,6 +60,12 @@ fn custom_key(provider: &str) -> Option<&'static CustomKey> {
         .map(|(_, key)| key)
 }
 
+/// The variables a person's own providers keep their keys in, by each `apiKeyEnv`.
+pub fn custom_key_vars() -> impl Iterator<Item = &'static str> {
+    let keys = CUSTOM_KEYS.get().into_iter().flatten();
+    keys.filter_map(|(_, key)| key.env.as_deref())
+}
+
 pub fn is_custom(provider: &str) -> bool {
     custom_key(provider).is_some()
 }

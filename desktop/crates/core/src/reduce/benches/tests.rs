@@ -141,6 +141,8 @@ fn a_press_with_no_connection_starts_nothing_later() -> Check {
     }))?;
     let run = TestsAct::Press(TestsAsk::Run(TestsOf::All));
     assert!(app.act(run)?.is_empty());
+    let said = app.bench()?.said();
+    assert_eq!(said, Some("Not connected, so nothing was run."));
     let again = app.up(3_000)?;
     let doing: Vec<&Value> = again.iter().map(|ask| &ask["params"]["do"]).collect();
     assert_eq!(doing, ["open"]);

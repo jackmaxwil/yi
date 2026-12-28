@@ -295,11 +295,11 @@ impl App {
             Code::Restart => Ask::Restart,
             Code::Problems => {
                 help.ask(Ask::Problems, 0, ms);
-                let why = help.note().map(str::to_owned);
-                return match help.finding() {
-                    Some(_) => self.code_box(id, What::Found, String::new()),
-                    None => self.note(&why.unwrap_or_default()),
-                };
+                // With none to list, the line under the text says why for as long as it is so.
+                if help.finding().is_some() {
+                    self.code_box(id, What::Found, String::new());
+                }
+                return;
             }
             Code::Format => {
                 let picked = picked.filter(|(from, to)| from != to);
@@ -423,9 +423,6 @@ impl App {
 
     /// Sends the change in the box, or with `back` what puts it back.
     fn code_make(&mut self, outbound: &Outbound, id: u64, back: bool) {
-        if !self.connected() {
-            return self.note("not connected, so nothing was changed");
-        }
         let change = self.draft_editor(id).and_then(|editor| {
             let session = editor.draft.session.clone()?;
             editor.code.help.as_mut()?.make(&session.0, back)
@@ -456,8 +453,12 @@ impl App {
     fn code_change_key(&mut self, outbound: &Outbound, key: &KeyEvent, asked: &Asked) -> bool {
         let id = asked.editor;
         match key.code {
-            KeyCode::Enter if !asked.seen.get() => {}
-            KeyCode::Enter => self.code_make(outbound, id, false),
+            // Incident: an Enter still held from the list of fixes made the change it had only
+            // just opened, since a terminal cannot tell a repeat from a press.
+            KeyCode::Enter => {}
+            // The box says why.
+            KeyCode::Char('y') if !asked.seen.get() => {}
+            KeyCode::Char('y') => self.code_make(outbound, id, false),
             KeyCode::Char('u') => self.code_make(outbound, id, true),
             KeyCode::Char(' ') => {
                 let editor = self.draft_editor(id);
@@ -690,9 +691,10 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a change over several files made by an Enter typed before its list was drawn.
+    /// Dies with a change over several files made by a `y` typed before its list was drawn, or by
+    /// the Enter that chose it being held.
     #[test]
-    fn a_change_over_files_takes_enter_only_once_it_was_on_screen() -> TestResult {
+    fn a_change_over_files_takes_y_only_once_it_was_on_screen() -> TestResult {
         let mut app = open("é")?;
         app.state.link = crate::model::Link::Connected;
         let there = json!({"path": "a.rs", "text": "Rename é", "files": [
@@ -703,17 +705,106 @@ mod tests {
         assert!(editor(&mut app)?.code_fix(&serde_json::from_value(there)?, 10, now));
         app.code_box(id, What::Change, String::new());
         let (outbound, _sent) = Outbound::capture();
-        let enter = KeyEvent::from(KeyCode::Enter);
+        let (enter, yes) = (KeyCode::Enter.into(), KeyCode::Char('y').into());
         app.code_box_key(&outbound, &enter);
+        app.code_box_key(&outbound, &yes);
         assert_eq!(app.pending.len(), 0, "made unseen");
         let theme = app.theme;
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
-        terminal.draw(|frame| {
-            let mut view = crate::render::compute_view(&mut app, frame.area(), &theme);
-            crate::render::render(&mut app, frame, &mut view, &theme);
-        })?;
+        let drawn = |app: &mut App, wide, high| -> Result<String, Box<dyn std::error::Error>> {
+            let screen = ratatui::backend::TestBackend::new(wide, high);
+            let mut terminal = ratatui::Terminal::new(screen)?;
+            terminal.draw(|frame| {
+                let mut view = crate::render::compute_view(app, frame.area(), &theme);
+                crate::render::render(app, frame, &mut view, &theme);
+            })?;
+            Ok(terminal.backend().to_string())
+        };
+        let shows = "b.rs";
+        assert!(drawn(&mut app, 80, 24)?.contains(shows));
+        // One that was on screen, and is no longer, is not answered.
+        for (wide, high) in [(40, 8), (60, 8), (60, 4)] {
+            let screen = drawn(&mut app, wide, high)?;
+            assert!(!screen.contains(shows), "{screen}");
+            assert!(
+                screen.contains("too short to ask here: make it taller"),
+                "{screen}"
+            );
+            assert!(!screen.contains("y changes"), "{screen}");
+            app.code_box_key(&outbound, &yes);
+            assert_eq!(app.pending.len(), 0, "made at {wide}x{high}");
+        }
+        let screen = drawn(&mut app, 80, 24)?;
+        assert!(
+            screen.contains(shows) && !screen.contains("too short"),
+            "{screen}"
+        );
         app.code_box_key(&outbound, &enter);
+        assert_eq!(app.pending.len(), 0, "made by a held key");
+        app.code_box_key(&outbound, &yes);
         assert_eq!(app.pending.len(), 1);
+        Ok(())
+    }
+
+    /// Dies with "No problems" said of words no server has read yet, or with the problems asked for
+    /// not coming once they are known.
+    #[test]
+    fn the_problems_of_words_just_typed_open_once_they_are_known() -> TestResult {
+        let mut app = open("é")?;
+        press(&mut app, KeyCode::Char('x'));
+        app.code_ask(Code::Problems, Instant::now());
+        assert_eq!(app.state.banner, None);
+        let note = editor(&mut app)?.code.help.as_ref().and_then(Help::note);
+        assert_eq!(note, Some("Still checking this file."));
+        let wrong = json!([{"path": "a.rs", "at": span(1, 1, 2), "text": "no ü",
+            "kind": "error"}]);
+        answer(&mut app, "diagnostics", &wrong)?;
+        assert!(matches!(app.state.mode, Mode::Code(_)), "the list opens");
+        Ok(())
+    }
+
+    /// Dies with "No problems in this file." left in the bar over a problem that came after it.
+    #[test]
+    fn no_problems_is_said_under_the_text_alone_and_goes_with_the_next_answer() -> TestResult {
+        let mut app = open("é")?;
+        press(&mut app, KeyCode::Char('x'));
+        app.code_ask(Code::Problems, Instant::now());
+        answer(&mut app, "diagnostics", &json!([]))?;
+        app.code_ask(Code::Problems, Instant::now());
+        let note = |app: &mut App| -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let help = editor(app)?.code.help.as_ref();
+            Ok(help.and_then(Help::note).map(str::to_owned))
+        };
+        let none = "No problems in this file.";
+        assert_eq!(note(&mut app)?.as_deref(), Some(none));
+        press(&mut app, KeyCode::Char('y'));
+        // The new letter is told now, and checked a while after.
+        editor(&mut app)?.code_due(0);
+        let wrong = json!([{"path": "a.rs", "at": span(1, 1, 2), "text": "no ü",
+            "kind": "error"}]);
+        answer(&mut app, "diagnostics", &wrong)?;
+        assert_eq!((note(&mut app)?, app.state.banner), (None, None));
+        Ok(())
+    }
+
+    /// Dies with a format pressed without a connection made once it is back, or with no word on it.
+    #[test]
+    fn a_format_pressed_without_a_connection_is_not_made_later() -> TestResult {
+        let mut app = open("é")?;
+        let (outbound, _sent) = Outbound::capture();
+        app.reduce_client(
+            &outbound,
+            crate::client::ClientEvent::Disconnected {
+                reason: "gone".to_owned(),
+            },
+        );
+        app.code_ask(Code::Format, Instant::now());
+        let file = editor(&mut app)?;
+        let note = file.code.help.as_ref().and_then(Help::note);
+        assert_eq!(note, Some("Not connected, so nothing was changed."));
+        app.look_drafts();
+        let sent = editor(&mut app)?.code_due(60_000).ok_or("nothing due")?;
+        let sent: Vec<_> = sent.1.into_iter().map(|(_, one)| one.operation).collect();
+        assert_eq!(sent, ["diagnostics"]);
         Ok(())
     }
 

@@ -360,6 +360,107 @@ fn clangd_answers_and_never_runs_the_compiler_a_project_names() -> Done {
     Ok(())
 }
 
+/// Dies with a C or C++ file clean on screen for ever after the header it includes broke or went.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn clangd_sees_a_header_the_agent_breaks() -> Done {
+    let zone = "static inline int twice(int n) { return n * 2; }\n";
+    let two = "#include \"zone.h\"\nint four(void) { return twice(2); } /* 日本 */\n";
+    for path in ["two.c", "two.cpp"] {
+        let files = [("zone.h", zone), (path, two)];
+        let Some(project) = Project::new("clangd", path, &files)? else {
+            return Ok(());
+        };
+        let problems = || project.ask(Operation::Diagnostics, (1, 1), None);
+        assert_eq!(problems()?, []);
+        let shows = |what: &str| -> Done {
+            project.service.wrote(&project.root, &[]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !problems()?.iter().any(|item| item.text.contains(what)) {
+                if Instant::now() > deadline {
+                    return Err(format!("{path}: never {what}").into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(())
+        };
+        let broken = zone.replace("int n)", "int n, int m)");
+        std::fs::write(project.root.join("zone.h"), broken)?;
+        shows("twice")?;
+        std::fs::remove_file(project.root.join("zone.h"))?;
+        shows("zone.h")?;
+    }
+    Ok(())
+}
+
+/// Dies with a C file clean on screen after a build or a command broke what it includes, where that
+/// is on no list of Yi's own: another ending, a folder git ignores. Or with its old flags.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn clangd_sees_an_include_that_yi_does_not_list() -> Done {
+    let good = "static inline int twice(int n) { return n * 2; }\n";
+    let bad = good.replace("int n)", "int n, int m)");
+    for name in ["ops.inc", "ops.inl", "gen/ops.h"] {
+        let two =
+            format!("#include \"{name}\"\nint four(void) {{ return twice(2); }} /* 日本 */\n");
+        let files = [
+            (name, good),
+            ("two.c", &*two),
+            (".gitignore", "gen/\n"),
+            ("compile_flags.txt", "-DONE\n"),
+        ];
+        let Some(project) = Project::new("clangd", "two.c", &files)? else {
+            return Ok(());
+        };
+        let problems = || project.ask(Operation::Diagnostics, (1, 1), None);
+        assert_eq!(problems()?, []);
+        std::fs::write(project.root.join(name), &bad)?;
+        project.service.wrote(&project.root, &[]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !problems()?.iter().any(|item| item.text.contains("twice")) {
+            if Instant::now() > deadline {
+                return Err(format!("{name}: never told").into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a C file "still checking" after a letter was typed and taken back within a second.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn clangd_checks_a_file_whose_letter_was_taken_back() -> Done {
+    let good = "/* 日本 */\nint two(void) { return 2; }\nint four(void) { return two() * 2; }\n";
+    let Some(project) = Project::new("clangd", "two.c", &[("two.c", good)])? else {
+        return Ok(());
+    };
+    assert_eq!(project.ask(Operation::Diagnostics, (1, 1), None)?, []);
+    let spot = Spot {
+        path: project.path.to_owned(),
+        line: 1,
+        col: 1,
+    };
+    let ask = Query {
+        patience: Duration::from_secs(10),
+        ..Query::new(Operation::Diagnostics, &spot, &project.root)
+    };
+    let at = project.root.join("two.c");
+    for _ in 0..3 {
+        std::fs::write(&at, good.replace("two() *", "ytwo() *"))?;
+        let (service, query) = (project.service.clone(), ask.clone());
+        let typed = std::thread::spawn(move || service.ask(&query).err());
+        std::thread::sleep(Duration::from_millis(10));
+        std::fs::write(&at, good)?;
+        let back = project.service.ask(&ask).map_err(|why| why.to_string())?;
+        assert_eq!(back.value, serde_json::json!([]));
+        // It was answered before the letter went, or ended with it.
+        let typed = typed.join().map_err(|_| "the question panicked")?;
+        assert!(matches!(typed, None | Some(Refusal::Stale)), "{typed:?}");
+    }
+    Ok(())
+}
+
 /// Every way cargo's, rustup's or rust-analyzer's own project files name a program or a library.
 /// `.so` stands for a library that leaves the mark when it is loaded.
 const RUST_TRAPS: [(&str, &str, &str); 17] = [

@@ -658,6 +658,376 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     Ok(())
 }
 
+/// Dies with a format, a rename, an answer about the folder or a restart that was pressed without
+/// a connection carried out minutes later, when it is back, or let go without a word.
+#[test]
+fn what_is_asked_without_a_connection_is_never_sent_later() -> Result<(), Box<dyn Error>> {
+    const LOST: &str = "The connection was lost. Ask again.";
+    let format = || Ask::Format(None);
+    let rename = || Ask::Rename("né".to_owned());
+    for ask in [format(), rename(), Ask::Trust(true), Ask::Restart] {
+        for sent in [false, true] {
+            let mut help = open("one\n")?;
+            help.renames(0);
+            help.ask(ask.clone(), 0, 0);
+            if sent {
+                help.next("s", 0);
+            }
+            help.dropped();
+            assert_eq!(
+                (help.note(), help.waiting()),
+                (Some(LOST), false),
+                "{ask:?}"
+            );
+            help.renames(0);
+            help.ask(ask.clone(), 0, 10);
+            assert_eq!(help.note(), Some("Not connected, so nothing was changed."));
+            help.again(60_000);
+            let later = help.next("s", 60_000);
+            let later: Vec<_> = later.iter().map(|(_, one)| &*one.operation).collect();
+            assert_eq!(later, ["diagnostics"], "{ask:?}");
+        }
+    }
+    let mut help = open("one\n")?;
+    help.dropped();
+    help.ask(Ask::References, 0, 0);
+    assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
+    // The problems of before are no answer while nothing can be asked.
+    for typed in ["one\n", "one é\n"] {
+        help.typed(typed, 0, 0);
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
+    }
+    help.again(0);
+    help.ask(Ask::Problems, 0, 0);
+    assert_eq!(help.note(), Some("Still checking this file."));
+    help.dropped();
+    assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
+    help.again(0);
+    help.ask(Ask::References, 0, 0);
+    assert!(asked(&help.next("s", 0), "references").is_ok());
+    Ok(())
+}
+
+/// Dies with the marks of a server that crashed left on the lines as if they still held.
+#[test]
+fn the_problems_of_a_server_that_is_gone_go_with_it() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("né\n", 0);
+    help.ask(Ask::Hints, 0, 0);
+    for (operation, text) in [("diagnostics", "bad"), ("hints", ": é")] {
+        let one = asked(&help.next("s", 0), operation)?;
+        let said = ready(&one, vec![item(text, span(1, 1, 3))]);
+        help.answered(ticket(&one), said, 0);
+    }
+    assert_eq!((help.problems().len(), help.hints().len()), (1, 1));
+    help.told(None, 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    let gone = AcpLspResult {
+        state: "failed".to_owned(),
+        note: Some("fake was stopped by signal 9".to_owned()),
+        ..ready(&one, Vec::new())
+    };
+    help.answered(ticket(&one), gone, 0);
+    assert_eq!((help.problems().len(), help.hints().len()), (0, 0));
+    Ok(())
+}
+
+/// Dies with "No problems" said of a file no server has read: one that starts, failed, is not
+/// installed or never answered, or one whose last words it was not asked about yet.
+#[test]
+fn no_problems_is_said_only_of_the_text_a_server_has_read() -> Result<(), Box<dyn Error>> {
+    const NONE: &str = "No problems in this file.";
+    const STILL: &str = "Still checking this file.";
+    let pressed = |help: &mut Help| {
+        help.ask(Ask::Problems, 0, 0);
+        help.note().map(str::to_owned)
+    };
+    for state in ["starting", "failed", "missing"] {
+        let mut help = Help::new("a.rs", "app");
+        help.look("né\n", 0);
+        assert_eq!(pressed(&mut help).as_deref(), Some(STILL), "no answer yet");
+        let one = asked(&help.next("s", 0), "diagnostics")?;
+        let said = AcpLspResult {
+            state: state.to_owned(),
+            note: Some(format!("fake: {state}")),
+            ..ready(&one, Vec::new())
+        };
+        help.answered(ticket(&one), said, 0);
+        assert_eq!(pressed(&mut help), Some(format!("fake: {state}")));
+    }
+    let mut help = open("né\n")?;
+    assert_eq!(pressed(&mut help).as_deref(), Some(NONE));
+    help.typed("né bad\n", 7, 0);
+    assert_eq!(pressed(&mut help).as_deref(), Some(STILL), "just typed");
+    let one = asked(&help.next("s", 1_000), "diagnostics")?;
+    assert_eq!(pressed(&mut help).as_deref(), Some(STILL), "on its way");
+    let wrong = ready(&one, vec![item("bad", span(1, 4, 7))]);
+    help.answered(ticket(&one), wrong, 1_000);
+    let found = help.found().ok_or("the list asked for does not come")?;
+    assert_eq!((found.items.len(), help.note()), (1, None));
+    // Another file changed, and this one is asked about again.
+    let mut help = open("né\n")?;
+    help.told(None, 0);
+    assert_eq!(pressed(&mut help).as_deref(), Some(STILL));
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.answered(ticket(&one), ready(&one, Vec::new()), 0);
+    assert_eq!(help.note(), Some(NONE), "said once it is so");
+    help.told(None, 1_000);
+    let one = asked(&help.next("s", 1_000), "diagnostics")?;
+    let none = AcpLspResult {
+        state: "unanswered".to_owned(),
+        ..ready(&one, Vec::new())
+    };
+    help.answered(ticket(&one), none, 0);
+    assert_ne!(pressed(&mut help).as_deref(), Some(NONE));
+    Ok(())
+}
+
+/// Dies with the problems of before a write left on screen: the word that files moved came while
+/// they were asked for, and was dropped. Or with a question asked over and over for one such word.
+#[test]
+fn news_that_comes_while_the_problems_are_asked_is_asked_about_after() -> Result<(), Box<dyn Error>>
+{
+    let mut help = open("né\n")?;
+    help.told(None, 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.told(Some("b.rs"), 5);
+    assert_eq!(help.due(5), None, "of another file");
+    help.told(None, 5);
+    help.told(Some("a.rs"), 6);
+    assert_eq!((help.due(6), help.next("s", 6)), (None, Vec::new()));
+    help.answered(ticket(&one), ready(&one, Vec::new()), 9);
+    assert_eq!(help.due(9), Some(996), "a second after the first news");
+    let sent = help.next("s", 1_005);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let two = asked(&sent, "diagnostics")?;
+    help.answered(
+        ticket(&two),
+        ready(&two, vec![item("new", span(1, 1, 3))]),
+        1_009,
+    );
+    assert_eq!((help.problems().len(), help.due(1_009)), (1, None));
+    Ok(())
+}
+
+/// Dies with a server asked without a pause because each answer brings news: one that says "ask
+/// again" at every question was asked 681 times in 3 s, and "Still checking" never ended.
+#[test]
+fn a_server_with_news_at_every_question_is_asked_once_a_second() -> Result<(), Box<dyn Error>> {
+    // The news comes while the question is out, or right after its answer.
+    for meanwhile in [true, false] {
+        let mut help = open("né\n")?;
+        help.told(None, 0);
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), Some("Still checking this file."));
+        let mut asks = 0;
+        for now in (0..3_000).step_by(5) {
+            for (_, one) in help.next("s", now) {
+                if meanwhile {
+                    help.told(None, now);
+                }
+                help.answered(ticket(&one), ready(&one, Vec::new()), now);
+                help.told(None, now);
+                asks += 1;
+                assert_eq!(help.note(), Some("No problems in this file."), "{now}");
+            }
+        }
+        assert_eq!(asks, 3, "{meanwhile}");
+    }
+    Ok(())
+}
+
+/// Dies with "No problems" said in any state but one: a server that read this very text whole, in
+/// a project it hears every change of, with nothing asked since. Every app says these words.
+#[test]
+fn no_problems_stands_in_one_row_of_all_the_states() -> Result<(), Box<dyn Error>> {
+    const NONE: &str = "No problems in this file.";
+    const STILL: &str = "Still checking this file.";
+    const PART: &str = "Only 2 of the 4 files are watched";
+    type Told = Result<Help, Box<dyn Error>>;
+    let answer = |mut help: Help, now: u64, state: &str, note: Option<&str>| -> Told {
+        let one = asked(&help.next("s", now), "diagnostics")?;
+        let said = AcpLspResult {
+            state: state.to_owned(),
+            note: note.map(str::to_owned),
+            ..ready(&one, Vec::new())
+        };
+        help.answered(ticket(&one), said, now);
+        Ok(help)
+    };
+    let looks = || {
+        let mut help = Help::new("a.rs", "app");
+        help.look("né\n", 0);
+        help
+    };
+    let said = |state: &str| answer(looks(), 0, state, Some(state));
+    let and = |mut help: Help, then: &dyn Fn(&mut Help)| {
+        then(&mut help);
+        help
+    };
+    let clean = || open("né\n");
+    let rows: Vec<(&str, Help, Option<&str>)> = vec![
+        ("never asked", looks(), Some(STILL)),
+        (
+            "the first question out",
+            and(looks(), &|help| drop(help.next("s", 0))),
+            Some(STILL),
+        ),
+        ("starting", said("starting")?, Some("starting")),
+        ("failed", said("failed")?, Some("failed")),
+        ("stopped", said("off")?, Some("off")),
+        ("not installed", said("missing")?, Some("missing")),
+        ("no room for one more", said("full")?, Some("full")),
+        (
+            "no answer to this one",
+            said("unanswered")?,
+            Some("unanswered"),
+        ),
+        (
+            "no answer and no reason",
+            answer(looks(), 0, "unanswered", None)?,
+            Some("This file was not checked."),
+        ),
+        ("read whole", clean()?, Some(NONE)),
+        (
+            "watched in part",
+            answer(looks(), 0, "ready", Some(PART))?,
+            Some(PART),
+        ),
+        (
+            "watched in part, and the hints came after",
+            {
+                let mut help = answer(looks(), 0, "ready", Some(PART))?;
+                help.ask(Ask::Hints, 0, 0);
+                let one = asked(&help.next("s", 0), "hints")?;
+                help.answered(ticket(&one), ready(&one, Vec::new()), 0);
+                help
+            },
+            Some(PART),
+        ),
+        (
+            "an answer about another text",
+            {
+                let mut help = looks();
+                let one = asked(&help.next("s", 0), "diagnostics")?;
+                let said = AcpLspResult {
+                    hash: Some("another".to_owned()),
+                    ..ready(&one, Vec::new())
+                };
+                help.answered(ticket(&one), said, 0);
+                help
+            },
+            Some("This file was not checked."),
+        ),
+        (
+            "typed since",
+            and(clean()?, &|help| help.typed("né b\n", 5, 0)),
+            Some(STILL),
+        ),
+        (
+            "written by another since",
+            and(clean()?, &|help| help.look("né b\n", 0)),
+            Some(STILL),
+        ),
+        (
+            "news",
+            and(clean()?, &|help| help.told(None, 0)),
+            Some(STILL),
+        ),
+        (
+            "asked again",
+            and(clean()?, &|help| {
+                help.told(None, 0);
+                help.next("s", 0);
+            }),
+            Some(STILL),
+        ),
+        (
+            "answered, and news came meanwhile",
+            {
+                let mut help = clean()?;
+                help.told(None, 0);
+                let one = asked(&help.next("s", 0), "diagnostics")?;
+                help.told(None, 0);
+                help.answered(ticket(&one), ready(&one, Vec::new()), 0);
+                help
+            },
+            Some(STILL),
+        ),
+        (
+            "news, and its question ended by the host",
+            {
+                let mut help = clean()?;
+                help.told(None, 0);
+                answer(help, 0, "cancelled", None)?
+            },
+            Some(STILL),
+        ),
+        (
+            "not connected",
+            and(clean()?, &|help| help.dropped()),
+            Some("Not connected, so nothing was asked."),
+        ),
+        (
+            "connected again",
+            and(clean()?, &|help| {
+                help.dropped();
+                help.again(0);
+            }),
+            Some(STILL),
+        ),
+        (
+            "a problem",
+            {
+                let mut help = looks();
+                let one = asked(&help.next("s", 0), "diagnostics")?;
+                let wrong = vec![item("bad", span(1, 1, 3))];
+                help.answered(ticket(&one), ready(&one, wrong), 0);
+                help
+            },
+            None,
+        ),
+    ];
+    let mut none = Vec::new();
+    for (state, mut help, says) in rows {
+        assert_ne!(help.note(), Some(NONE), "{state}, and nobody asked");
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), says, "{state}");
+        assert_eq!(help.finding().is_some(), state == "a problem", "{state}");
+        none.extend((help.note() == Some(NONE)).then_some(state));
+    }
+    assert_eq!(none, ["read whole"]);
+    Ok(())
+}
+
+/// Dies with "No problems" left standing after what made it true is over, or with a list that
+/// opens by itself long after it was asked for.
+#[test]
+fn no_problems_goes_with_what_made_it_true() -> Result<(), Box<dyn Error>> {
+    const NONE: &str = "No problems in this file.";
+    type End<'a> = (&'a str, &'a dyn Fn(&mut Help));
+    let ends: [End; 3] = [
+        ("another writes the file", &|help| help.look("né b\n", 10)),
+        ("the connection goes", &|help| help.dropped()),
+        ("a problem comes", &|help| {
+            help.told(None, 2_000);
+            for (_, one) in help.next("s", 2_000) {
+                let wrong = vec![item("bad", span(1, 1, 3))];
+                help.answered(ticket(&one), ready(&one, wrong), 2_000);
+            }
+        }),
+    ];
+    for (what, end) in ends {
+        let mut help = open("né\n")?;
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), Some(NONE));
+        end(&mut help);
+        assert_eq!((help.note(), help.finding()), (None, None), "{what}");
+    }
+    Ok(())
+}
+
 /// Dies with a new name given to the word on the line above once another app added a line while it
 /// was typed, or to a word that is no longer the one asked about.
 #[test]

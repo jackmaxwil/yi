@@ -33,7 +33,10 @@ pub(super) fn launch(
     built: Option<(String, String)>,
     stop: u64,
 ) -> Result<Launch, String> {
-    let words = unit.program.clone()?;
+    let mut words = unit.program.clone()?;
+    if let (Some(first), Some(found)) = (words.first_mut(), &unit.found) {
+        first.clone_from(found);
+    }
     let mut argv = Vec::new();
     let mut folder = unit.dir.clone();
     let file = under(&unit.dir, &pick.path).to_owned();

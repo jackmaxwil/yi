@@ -12,6 +12,7 @@ use yd_core::command::tools::lsp;
 use yd_core::ids::{CommandId, Millis, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::reduce::drafts::DraftId;
 use yd_core::reduce::langs::{Ask, Help, Item, LangAct, LangMsg, rows, word};
 use yd_core::reduce::state::Link;
 use yd_core::row::Value;
@@ -95,6 +96,8 @@ pub(super) struct Shows {
     to: Option<usize>,
     /// The text has more than one caret, as of the last poll.
     many: bool,
+    /// The file a person asked something about: a server that starts says so over it.
+    pub(super) asked: Option<DraftId>,
 }
 
 impl Shows {
@@ -312,6 +315,8 @@ fn ask(
         Some((at.start, help.text().get(at)?.to_owned(), shut))
     });
     drop(hub);
+    let file = win.hub.try_borrow().ok().and_then(|hub| id_of(&hub, pane));
+    with(win, pane, |shows| shows.asked = file);
     let refused = command == lsp::COMPLETE && many_carets(win, pane);
     let Some((at, name, shut)) = named.filter(|_| !refused) else {
         return false;
@@ -555,7 +560,10 @@ pub(super) fn list_keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut 
             return true;
         }
         Key::Enter if change.is_some() => {
-            tell(win, pane, LangAct::Make { back: false }, tx);
+            // The Enter that chose the fix may still be down as the files it reaches are shown.
+            if !tx.key_repeat() {
+                tell(win, pane, LangAct::Make { back: false }, tx);
+            }
             return true;
         }
         Key::Text(typed) if typed == " " && change.is_some() => {
@@ -587,6 +595,8 @@ pub(super) fn take(win: &mut Win, pane: PaneId, row: usize, tx: &mut Tx) {
         Some((true, _)) => {
             tell(win, pane, LangAct::Pick(row), tx);
             focus(tx, &key_of(pane));
+            // The files it reaches are a list of their own, which takes the keyboard.
+            with(win, pane, |shows| shows.listed = false);
         }
         Some((false, place)) => {
             close(win, pane, tx);

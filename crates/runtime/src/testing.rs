@@ -12,7 +12,7 @@ mod tail;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::draft::{Stamps, kept, stamps, unsaved_under};
@@ -48,6 +48,8 @@ pub type Start = Arc<dyn Fn(Launch) -> Result<(), String> + Send + Sync>;
 
 /// Set as the host ends. Held while a job starts, so that each is one the end stops or none.
 static ENDING: Mutex<bool> = Mutex::new(false);
+/// Where this host's runs have their folders, once there is a session that may start one.
+static HOME: OnceLock<PathBuf> = OnceLock::new();
 static BENCHES: Mutex<Option<HashMap<JobOwner, Arc<Bench>>>> = Mutex::new(None);
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -56,6 +58,7 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The tests of the session `owner`, which tells its apps through `tell`.
 pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> {
+    HOME.get_or_init(|| home.to_path_buf());
     let mut benches = locked(&BENCHES);
     let bench = benches.get_or_insert_default().entry(owner);
     Arc::clone(bench.or_insert_with(|| {
@@ -102,7 +105,11 @@ pub(crate) fn retire(owner: JobOwner) {
     let gone = locked(&BENCHES)
         .as_mut()
         .and_then(|benches| benches.remove(&owner));
-    if let Some(stop) = gone.and_then(|bench| locked(&bench.book).stop.clone()) {
+    let Some(bench) = gone else { return };
+    let mut book = locked(&bench.book);
+    // A press may be between its scan and its start.
+    book.over = true;
+    if let Some(stop) = &book.stop {
         stop.store(true, Ordering::SeqCst);
     }
 }
@@ -120,8 +127,8 @@ pub(crate) fn halt() {
 
 /// Removes what the runs left on the disk, those of a session that is over too.
 pub(crate) fn tidy() {
-    if locked(&BENCHES).is_some() {
-        orphaned(std::process::id());
+    if let Some(home) = HOME.get() {
+        orphaned(home, std::process::id());
     }
 }
 
@@ -140,6 +147,10 @@ struct Step {
     picks: Vec<Pick>,
     /// Whose words its output is read as.
     reads: Kind,
+    /// It asks only for the names of its tests, which a command of their own then runs.
+    names: bool,
+    /// It is of the doc tests, which the command before it left out.
+    docs: bool,
     command: String,
 }
 
@@ -190,19 +201,6 @@ fn unknown(path: &str, name: &str) -> String {
     format!("{path} has no test named {name}. Save the file first if you just wrote it.")
 }
 
-/// Why the runner of `unit` cannot be started, where it is not there.
-fn missing(unit: &Unit) -> Option<String> {
-    let install = unit.program.as_ref().err()?;
-    let place = match unit.dir.as_str() {
-        "" => String::new(),
-        dir => format!(" for {dir}"),
-    };
-    Some(format!(
-        "{} is not installed{place}. To install it: {install}",
-        unit.kind.name()
-    ))
-}
-
 /// What there is to build before the one test `name` of `path` runs under the debugger.
 fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Result<Plan, String> {
     let pick = book.one(path, name).ok_or_else(|| unknown(path, name))?;
@@ -212,7 +210,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
     if let Some(why) = one::refused(unit.kind) {
         return Err(why.to_owned());
     }
-    if let Some(why) = missing(unit) {
+    if let Some(why) = book::runner(unit).wanting() {
         return Err(why);
     }
     let cargo = matches!(unit.kind, Kind::Nextest | Kind::Cargo);
@@ -224,6 +222,8 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
         unit: at,
         picks: Vec::new(),
         reads: Kind::Cargo,
+        names: false,
+        docs: false,
         command: one::listed(&package),
     };
     Ok(Plan {
@@ -279,7 +279,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         let Some(unit) = scan.units.get(at) else {
             continue;
         };
-        if let Some(text) = missing(unit) {
+        if let Some(text) = book::runner(unit).wanting() {
             problems.push(TestProblem { text, at: None });
             continue;
         }
@@ -295,19 +295,44 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             problems.push(TestProblem { text, at: None });
         }
         let report = report(dir, at);
+        let picks = book.fulls(&picks);
+        let alone = picks.first().is_some_and(Pick::doc);
+        let few = !alone && (1..=NAMED).contains(&picks.len());
+        if few && unit.kind == Kind::Cargo && marks.programs(&picks).is_none() {
+            let text = "Every test program of the package is started: its files do not say which one has the test.";
+            problems.push(TestProblem {
+                text: text.to_owned(),
+                at: None,
+            });
+        }
+        let names = runners::names(&marks, unit, &picks);
+        let asks = names.is_some();
         let command = match of {
-            Some(_) => runners::run(&marks, unit, &picks, file, &report),
-            None => runners::list(unit, &report),
+            Some(_) => names.or_else(|| runners::run(&marks, unit, &picks, file, &report)),
+            None => runners::list(&marks, unit, &report),
         };
+        let docs = all
+            .then(|| runners::docs(&marks, unit, of.is_none()))
+            .flatten();
         if let Some(command) = command {
             runs.insert(at);
             steps.push(Step {
                 unit: at,
                 picks,
-                reads: unit.kind,
+                reads: if alone { Kind::Cargo } else { unit.kind },
+                names: asks,
+                docs: alone,
                 command,
             });
         }
+        steps.extend(docs.map(|command| Step {
+            unit: at,
+            picks: Vec::new(),
+            reads: Kind::Cargo,
+            names: false,
+            docs: true,
+            command,
+        }));
     }
     if steps.is_empty() {
         let why = problems.into_iter().map(|problem| problem.text).next();
@@ -347,7 +372,7 @@ impl Bench {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         match ask {
             TestsAsk::Open => {
-                let scan = scan(&root);
+                let scan = self.scan(&root);
                 let mut book = locked(&self.book);
                 // A run's rows are of the files it began on.
                 if !book.going() {
@@ -368,6 +393,11 @@ impl Bench {
             TestsAsk::Run(of) => self.go(root, Goal::Run(of)),
             TestsAsk::Debug { path, name } => self.debug(&root, path, name),
         }
+    }
+
+    fn scan(&self, root: &Path) -> Scan {
+        let held = locked(&self.book).held(root);
+        scan(root, &held)
     }
 
     /// The words of a file that are not saved yet.
@@ -452,10 +482,13 @@ impl Bench {
         if locked(&self.book).going() {
             return Err(GOING.to_owned());
         }
-        let scan = scan(root);
-        let dir = Folder::new()
+        let scan = self.scan(root);
+        let dir = Folder::new(&self.home)
             .map_err(|error| format!("the run's folder could not be made: {error}"))?;
         let mut book = locked(&self.book);
+        if book.over {
+            return Err("The chat was closed.".to_owned());
+        }
         if book.going() {
             return Err(GOING.to_owned());
         }
@@ -519,9 +552,14 @@ impl Bench {
                 kind: step.reads,
                 ..unit.clone()
             };
+            // What did not build before does not now, and that is said.
+            if step.docs && locked(&self.book).unbuilt.contains(&step.unit) {
+                continue;
+            }
             let mut step = step.clone();
             loop {
-                let places = Places::new(scan, &marks, step.unit, &unit, &step.picks);
+                let mut places = Places::new(scan, &marks, step.unit, &unit, &step.picks);
+                places.docs = step.docs;
                 let Some(left) = self.step(&marks, &places, &step, begun) else {
                     return false;
                 };
@@ -532,7 +570,7 @@ impl Bench {
                 let Some(command) = again else {
                     break;
                 };
-                (step.command, step.picks) = (command, left);
+                (step.command, step.picks, step.names) = (command, left, false);
             }
         }
         !stop.load(Ordering::SeqCst)
@@ -543,7 +581,8 @@ impl Bench {
         let stopped = !whole;
         let mut book = locked(&self.book);
         book.settle();
-        let (results, unbuilt) = (book.results, book.unbuilt);
+        book.say_beside();
+        let (results, unbuilt) = (book.results, !book.unbuilt.is_empty());
         if let Some(run) = &mut book.run {
             let lists = run.state == RunState::Listing;
             run.state = if stopped {
@@ -609,8 +648,8 @@ impl Bench {
         true
     }
 
-    /// One runner from its start to its end, and the tests to run after all, where it ran none
-    /// for one it does not know; none when something else ended it.
+    /// One runner from its start to its end, and the tests to run after all, where it ran none for
+    /// one it does not know or was asked for their names; none when something else ended it.
     fn step(
         &self,
         marks: &Marks<'_>,
@@ -638,7 +677,7 @@ impl Bench {
             } else {
                 String::new()
             },
-            step.command,
+            unit.started(&step.command),
             quoted(&output)
         );
         let flag = Arc::clone(stop);
@@ -659,8 +698,11 @@ impl Bench {
                 return Some(Vec::new());
             }
         };
-        let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner);
-        let mut behind = false;
+        let lists =
+            (locked(&self.book).run.as_ref()).is_some_and(|run| run.state == RunState::Listing);
+        let lists = lists || step.names;
+        let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner, lists);
+        let (mut behind, mut none) = (false, false);
         let ended = loop {
             if !behind {
                 registry().wait_settled(Some(job), TICK);
@@ -679,10 +721,6 @@ impl Bench {
                 let file = std::fs::File::options().write(true).open(&output);
                 let _full_disk_or_not = file.and_then(|file| file.set_len(PRINTED));
             }
-            // What a stopped run printed and nobody read yet is not waited for.
-            if stop.load(Ordering::SeqCst) && state != Some(JobState::Running) {
-                break state;
-            }
             let mut events = Vec::new();
             let mut raw = Vec::new();
             let mut read = 0_usize;
@@ -691,14 +729,17 @@ impl Bench {
             {
                 read = read.saturating_add(line.len()).saturating_add(1);
                 let line = yi_tools::reduce::strip_ansi(&line);
-                if !reader.line(&line, gone, &mut events) {
+                if step.docs && step.picks.is_empty() && line.starts_with(runners::NO_LIBRARY) {
+                    none = true;
+                } else if !reader.line(&line, gone, &mut events) {
                     raw.push((line, gone));
                 }
             }
             reader.partial(&tail.left(), &mut events);
-            self.heard(root, places, events, &raw, begun);
+            self.heard(root, places, lists, events, &raw, begun);
             behind = read >= PASS;
-            if !behind && state != Some(JobState::Running) {
+            // Of what a stopped run printed no more than this is read.
+            if state != Some(JobState::Running) && (!behind || stop.load(Ordering::SeqCst)) {
                 break state;
             }
         };
@@ -711,6 +752,15 @@ impl Bench {
             }
             _ => return None,
         };
+        if none {
+            // Those of a library that was there before are gone with it.
+            locked(&self.book).over(places, "no library", Some(true), true, before);
+            return Some(Vec::new());
+        }
+        // A build that failed: nextest has a code of its own for tests that did.
+        if unit.kind == Kind::Nextest && code == Some(101) {
+            locked(&self.book).unbuilt.insert(places.at);
+        }
         let mut events = Vec::new();
         let rest = tail.left();
         if !rest.is_empty() && !reader.line(&rest, 0, &mut events) {
@@ -726,10 +776,16 @@ impl Bench {
                 "[… no file of a run may pass {FILE} bytes (FILE {FILE}), nor what a test prints while pytest keeps it; run pytest in a terminal for the whole]"
             ));
         }
-        let report = report::read(unit.kind, &report);
+        let report = report::read(unit.kind, &report, &root.join(&unit.dir));
         let wrote = report.is_some();
         events.extend(report.into_iter().flatten());
-        self.heard(root, places, events, &[], begun);
+        self.heard(root, places, lists, events, &[], begun);
+        if step.names && code == Some(0) {
+            let mut book = locked(&self.book);
+            // A name is no result.
+            book.results = before.0;
+            return Some(book.fulls(&step.picks));
+        }
         // pytest ran nothing at all.
         if code == Some(4)
             && let Some(left) = locked(&self.book).left(&step.picks)
@@ -752,11 +808,13 @@ impl Bench {
         locked(&self.book).problem(TestProblem { text, at: None });
     }
 
-    /// Takes what a runner said into the book and tells the apps, when anything was said.
+    /// Takes what a runner said into the book and tells the apps, when anything was said. One that
+    /// `lists` says names.
     fn heard(
         &self,
         root: &Path,
         places: &Places,
+        lists: bool,
         events: Vec<Event>,
         raw: &[(String, usize)],
         begun: Instant,
@@ -765,14 +823,16 @@ impl Bench {
             return;
         }
         // Placed before the lock: a jest title is matched as a pattern over its file's tests.
-        let placed: Vec<(Event, Option<Placed>)> = (events.into_iter())
+        let placed: Vec<(Event, Vec<Placed>)> = (events.into_iter())
             .map(|event| {
                 let at = match &event {
                     Event::Found(name) | Event::Started(name) | Event::Gone(name) => {
-                        Some(places.place(root, name))
+                        places.place(root, name)
                     }
-                    Event::Done(done) => Some(places.place(root, &done.name)),
-                    Event::Problem(_) | Event::Unbegun(..) | Event::Said(_) => None,
+                    Event::Done(done) => places.place(root, &done.name),
+                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => {
+                        Vec::new()
+                    }
                 };
                 (event, at)
             })
@@ -780,13 +840,24 @@ impl Bench {
         let mut book = locked(&self.book);
         raw.iter().for_each(|(line, gone)| book.say(line, *gone));
         let mut told = !raw.is_empty();
-        let (id, lists) = book
-            .run
-            .as_ref()
-            .map_or((0, false), |run| (run.id, run.state == RunState::Listing));
-        for (event, at) in placed {
+        let id = book.run.as_ref().map_or(0, |run| run.id);
+        let placed = placed.into_iter().flat_map(|(event, mut at)| {
+            let asked = |at: &Placed| book.asked(at) && places.asks(&at.path);
+            if at.iter().any(asked) {
+                at.retain(asked);
+            }
+            let last = (event.clone(), at.pop());
+            let others = at.into_iter().map(move |at| (event.clone(), Some(at)));
+            others.chain([last]).collect::<Vec<_>>()
+        });
+        for (event, at) in placed.collect::<Vec<_>>() {
+            let strange = |at: &&Placed| !at.loose && !places.holds(&at.path);
+            if let Some(at) = at.as_ref().filter(strange) {
+                book.strange.insert(at.path.clone());
+            }
             match (event, at) {
-                (Event::Found(_), Some(at)) if lists => {
+                // A list says no result, whatever a program prints that is asked for one.
+                (Event::Found(_) | Event::Done(_), Some(at)) if lists => {
                     book.results = book.results.saturating_add(1);
                     let _listed = book.put(at, None, None, id);
                 }
@@ -795,7 +866,7 @@ impl Bench {
                 }
                 (Event::Done(mut done), Some(at)) => {
                     if !book.asked(&at) || !places.asks(&at.path) {
-                        book.aside |= done.state == TestState::Failed;
+                        book.beside(&at, &done.state);
                         continue;
                     }
                     if done.output.is_some() {
@@ -811,6 +882,7 @@ impl Bench {
                     book.results = book.results.saturating_add(usize::from(result));
                 }
                 (Event::Gone(_), Some(at)) => book.gone.add(at.path, at.test.name),
+                (Event::Part, _) => book.part = true,
                 (Event::Unbegun(suite, said), _) if !lists => {
                     told |= book.unbegun(places.of(root, &suite), &suite, &said);
                 }
@@ -824,7 +896,9 @@ impl Bench {
                         Some(TestPlace { path, ..at })
                     });
                     let compiles = [Kind::Nextest, Kind::Cargo, Kind::Go];
-                    book.unbuilt |= problem.at.is_some() && compiles.contains(&places.unit.kind);
+                    if problem.at.is_some() && compiles.contains(&places.unit.kind) {
+                        book.unbuilt.insert(places.at);
+                    }
                     told |= book.problem(problem);
                 }
                 _ => {}
@@ -848,7 +922,7 @@ mod tests {
     #[test]
     fn a_file_ends_at_its_limit_to_the_byte() -> Result<(), Box<dyn std::error::Error>> {
         const LIMIT: u64 = 1 << 20;
-        let dir = super::Folder::new()?;
+        let dir = super::Folder::new(&std::env::temp_dir())?;
         for asked in [LIMIT, LIMIT + 1, LIMIT * 3] {
             let script = format!("{}exec head -c {asked} /dev/zero", super::capped(LIMIT));
             let at = dir.0.join("held");

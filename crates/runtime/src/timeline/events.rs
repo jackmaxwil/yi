@@ -51,10 +51,21 @@ fn record(
     what: Option<&EditsKind>,
 ) -> Result<(), String> {
     let (_, path) = crate::draft::placed(root, path)?;
+    record_at(home, root, store, (&path, saved), what)
+}
+
+/// [`record_save`] of the file `path` names under `root`, itself where it is a link.
+pub(crate) fn record_at(
+    home: &Path,
+    root: &Path,
+    store: &yi_session::SharedSession,
+    (path, saved): (&str, &Saved),
+    what: Option<&EditsKind>,
+) -> Result<(), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let kept = Checkpoints::open(&crate::checkpoint::checkpoint_root(home), &root)
         .map_err(|error| error.to_string())?;
-    let path = kept.spelled(&path);
+    let path = kept.spelled(path);
     let keep = |bytes: &[u8]| match kept.keep(&path, bytes) {
         Ok(id) => Ok(id.as_str().to_owned()),
         Err(error) => Err(error.to_string()),

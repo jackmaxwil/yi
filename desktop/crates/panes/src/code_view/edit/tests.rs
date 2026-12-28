@@ -1188,7 +1188,10 @@ fn find_leaves_the_file_in_sight_over_the_keyboard_and_reaches_every_press() -> 
         desk.pass(300)?;
         desk.tap("code-0.find.swap")?;
         desk.pass(300)?;
-        assert!(whole(&desk, "code-0.find.with")?, "{size}: shown by itself");
+        for part in ["with", "one"] {
+            let key = format!("code-0.find.{part}");
+            assert!(whole(&desk, &key)?, "{size}: {part} shown by itself");
+        }
         for part in [
             "query", "back", "next", "close", "here", "Aa", "swap", "with", "one", "all",
         ] {

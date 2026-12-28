@@ -53,9 +53,11 @@ impl AcpState {
                 .command(&argv, Some(cwd), stop)
                 .map(|_told_to_every_app| ())
         });
-        let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
+        let sink = Arc::clone(&self.sink);
+        // Before the chat can close: one made after that would be nobody's to stop.
+        let bench = of(owner, &self.home, tell, start);
         tokio::task::spawn_blocking(move || {
-            let stands = of(owner, &home, tell, start).ask(&root, &asked.ask);
+            let stands = bench.ask(&root, &asked.ask);
             let answer = stands
                 .and_then(|stands| serde_json::to_value(stands).map_err(|error| error.to_string()));
             crate::respond(&sink, request, answer.map_err(|why| (INTERNAL_ERROR, why)));

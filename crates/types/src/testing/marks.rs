@@ -31,13 +31,9 @@ impl Bench {
         self.run.as_ref().filter(ended).is_some_and(of_it)
     }
 
-    /// Why the last run gave the tests of `path` no result, for the file itself to say: a run
-    /// that did not build, or a press that was refused.
+    /// Why the last run gave the tests of `path` no result, for the file itself to say.
     #[must_use]
     pub fn unmade(&self, path: &str) -> Option<String> {
-        if let Some(said) = self.said().filter(|_| self.synced) {
-            return Some(said.to_owned());
-        }
         let file = self.files.iter().find(|file| file.path == path)?;
         let missed = file.tests.iter().any(|test| self.missed(path, test));
         missed.then(|| self.headline())

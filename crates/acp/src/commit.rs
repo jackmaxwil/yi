@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use yi_runtime::commit as work;
-use yi_runtime::timeline::record_save;
 use yi_types::commit::{
     CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesParams,
     CommitParams, CommitResult, CommitRun, Doing, PUSH_METHOD, PushParams,
@@ -194,15 +193,14 @@ impl AcpState {
                 let (store, lsp) = (session.store(), session.lsp_tool());
                 let work = move || {
                     let id = asked.id.as_deref().unwrap_or_default();
-                    let done = work::put_back(&home, &root, &asked.path, id);
-                    let done = done.map_err(|why| (INVALID_PARAMS, why))?;
+                    let failed = |why| (INVALID_PARAMS, why);
+                    let back = work::put_back(&home, &root, &asked.path, id);
+                    // One that failed may have changed the file by then.
                     if let Some(lsp) = lsp {
                         lsp.service().changed(&root);
                     }
-                    if let Some((store, (file, saved))) = store.zip(done) {
-                        // The piece is back by now, so a record that fails is only not listed.
-                        let _unlisted =
-                            record_save(&home, &root, &store, &file.to_string_lossy(), &saved);
+                    if let Some((store, back)) = store.zip(back.map_err(failed)?) {
+                        back.record(&home, &store).map_err(failed)?;
                     }
                     Ok(crate::method::empty())
                 };

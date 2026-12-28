@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use yi_lsp::model::{LanguageRef, Spot};
@@ -104,13 +104,13 @@ fn servers(json: bool) -> i32 {
         let rows: Vec<Value> = languages
             .iter()
             .map(|language| {
-                let program = resolved(language);
+                let (program, installed) = resolved(language);
                 json!({
                     "server": language.server(),
                     "language": language.language(),
                     "extensions": language.extensions(),
                     "program": language.program(),
-                    "installed": program.is_some(),
+                    "installed": installed == INSTALLED,
                     "resolvedProgram": program,
                 })
             })
@@ -119,16 +119,12 @@ fn servers(json: bool) -> i32 {
         return 0;
     }
     for language in languages {
-        let program = resolved(&language);
+        let (program, installed) = resolved(&language);
         println!(
             "{} · {} · {} · {}",
             language.server(),
             language.language(),
-            if program.is_some() {
-                "installed"
-            } else {
-                "missing"
-            },
+            installed,
             program.as_deref().map_or_else(
                 || language.program().to_owned(),
                 |path| path.display().to_string()
@@ -138,12 +134,23 @@ fn servers(json: bool) -> i32 {
     0
 }
 
-fn resolved(language: &LanguageRef) -> Option<PathBuf> {
-    yi_lsp::server::which(
-        language.program(),
-        &std::env::current_dir().unwrap_or_default(),
-    )
-    .or_else(|| yi_runtime::lsp_distribution::managed_program(crate::home(), language))
+const INSTALLED: &str = "installed";
+
+/// The program of a server and how it stands. One of a project's own is not installed: it runs
+/// for that project alone, once its folder is trusted.
+fn resolved(language: &LanguageRef) -> (Option<PathBuf>, &'static str) {
+    let here = std::env::current_dir().unwrap_or_default();
+    // The home folder is no project, so what stands in it is judged from the root.
+    let outside = |at: &Path| yi_lsp::server::outside(at, Path::new("/"));
+    let found = yi_lsp::server::find(language.program(), &here, outside)
+        .or_else(|| yi_runtime::lsp_distribution::managed_program(crate::home(), language));
+    if found.is_some() {
+        return (found, INSTALLED);
+    }
+    match yi_lsp::server::which(language.program(), &here) {
+        Some(own) => (Some(own), "a project's own"),
+        None => (None, "missing"),
+    }
 }
 
 fn spot(address: &str, operation: Operation) -> Result<Spot, String> {

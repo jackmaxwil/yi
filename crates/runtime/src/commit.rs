@@ -19,7 +19,8 @@ mod push;
 
 use ask::{OWN, asked, common, git, git_upto, own_reason, own_words};
 pub(crate) use ask::{let_run, steady, surely};
-pub use back::put_back;
+pub use back::{Back, put_back};
+pub(crate) use back::{held, keeping, not_kept};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
 pub(crate) use make::{changed_since, let_write, put_right};
 use make::{inode, kept, real, repo_of, running_in, sweep};
@@ -381,6 +382,21 @@ fn add(
         "--pathspec-file-nul",
     ];
     let add = [set, &add[..], more].concat();
+    if !fresh.is_empty() {
+        // Invariant: no name goes to git that the index has a repository under, whatever is on disk:
+        // git runs a status in each, and a filter an agent wrote there is in no sandbox.
+        let held = git(top, Some(index), &["ls-files", "-s", "-z"], None)?;
+        let at = |row: &[u8]| row.iter().position(|byte| *byte == b'\t');
+        let nested: Vec<&[u8]> = names(&held)
+            .filter(|row| row.starts_with(b"160000 "))
+            .filter_map(|row| row.get(at(row)?.checked_add(1)?..))
+            .collect();
+        let over = |name: &[u8]| {
+            let mut under = nested.iter().filter_map(|at| at.strip_prefix(name));
+            under.any(|rest| matches!(rest.first(), None | Some(b'/')))
+        };
+        fresh.retain(|name| !over(name));
+    }
     for _ in 0..3 {
         if fresh.is_empty() {
             return Ok(());

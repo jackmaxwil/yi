@@ -23,10 +23,11 @@ pub const WORDS: Words = Words {
     ),
 };
 
-/// The problems list: the servers' own state is said above it, so it says only what it lacks.
+/// The problems list with no file in front whose help could say more. It knows only that no row
+/// came, never that there is nothing wrong.
 pub const NO_PROBLEMS: Words = Words {
     loading: said("Waiting for the servers' problems", "", None),
-    empty: said("No problems", "", None),
-    offline: said("No problems while the servers are stopped", "", None),
-    error: said("No problems could be read", "", None),
+    empty: said("No problems reported", "", None),
+    offline: said("No problems reported", "", None),
+    error: said("No problems reported", "", None),
 };

@@ -30,6 +30,8 @@ pub(super) struct Known {
     pub package: Option<String>,
     /// The program it was built into, once a build for the debugger named it.
     pub program: Option<String>,
+    /// The text its file had as its runner last named it.
+    pub text: Option<u64>,
 }
 
 /// The project as its files say it is.
@@ -59,7 +61,12 @@ pub(super) fn text(root: &Path, path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub(super) fn scan(root: &Path) -> Scan {
+/// The files with rows, and the names of those of them with a result.
+pub(super) type Held = BTreeMap<String, HashSet<String>>;
+
+/// The tests under `root`, and the files `held`, in which a runner named tests, whatever is read in
+/// them: their names, their size and their own words may say nothing of a test.
+pub(super) fn scan(root: &Path, held: &Held) -> Scan {
     let gate = CatastrophicContext::detect(root);
     let gate = ReadGate::new(&gate);
     let paths = yi_tools::list_files(root, FILES);
@@ -81,17 +88,21 @@ pub(super) fn scan(root: &Path) -> Scan {
     let (mut files, mut marks) = (BTreeMap::new(), BTreeMap::new());
     let mut texts = HashMap::new();
     let (mut listed, mut dropped, mut large) = (0_usize, 0_usize, 0_usize);
-    for path in paths.into_iter().filter(|path| !foreign(path)) {
+    let paths = (paths.into_iter()).filter(|path| !foreign(path) && !held.contains_key(path));
+    // Before the others, which would take their places under the limit.
+    for path in held.keys().cloned().chain(paths) {
+        let finished = held.get(&path);
+        let kept = finished.is_some();
         let name = path.rsplit('/').next().unwrap_or(&path);
         let mark = MARKS.contains(&name);
-        if !mark && !may_test(&path) {
+        if !mark && !kept && !may_test(&path) {
             continue;
         }
         let Ok(file) = gate.open(&root.join(&path), &[]) else {
             continue;
         };
         let size = file.metadata().map_or(0, |meta| meta.len());
-        if size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
+        if !kept && size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
             large = large.saturating_add(1);
             continue;
         }
@@ -121,7 +132,8 @@ pub(super) fn scan(root: &Path) -> Scan {
             if !names.insert(found.name.clone()) {
                 continue;
             }
-            if listed >= TESTS_LISTED {
+            let finished = finished.is_some_and(|names| names.contains(&found.name));
+            if listed >= TESTS_LISTED && !finished {
                 dropped = dropped.saturating_add(1);
             } else {
                 listed = listed.saturating_add(1);
@@ -132,7 +144,7 @@ pub(super) fn scan(root: &Path) -> Scan {
                 });
             }
         }
-        if !tests.is_empty() {
+        if kept || !tests.is_empty() {
             texts.insert(path.clone(), hash(&text));
             files.insert(
                 path.clone(),
@@ -197,12 +209,16 @@ impl Scan {
 /// Where the tests of one unit are in the files, looked up by the last of their names.
 pub(super) struct Places {
     pub(super) unit: Unit,
+    /// Which of the scan's units it is.
+    pub(super) at: usize,
     packages: Vec<String>,
     places: Vec<Place>,
     by_name: HashMap<String, Vec<usize>>,
     by_path: HashMap<String, Range<usize>>,
     /// The rows the command is of, none for every one of the unit.
     only: Option<HashSet<String>>,
+    /// It is of the doc tests alone.
+    pub(super) docs: bool,
 }
 
 pub(super) struct Place {
@@ -213,6 +229,8 @@ pub(super) struct Place {
     modules: Vec<String>,
     tests: bool,
     package: Option<String>,
+    /// Its file under the package's folder.
+    file: String,
     /// For a title with holes in it: what its cases are called.
     cases: OnceCell<Option<Regex>>,
 }
@@ -245,10 +263,8 @@ impl Places {
             }
             let rust = matches!(unit.kind, Kind::Nextest | Kind::Cargo);
             let package = rust.then(|| marks.package(path)).flatten();
-            let (modules, tests) = match &package {
-                Some((dir, _)) => modules(under(dir, path)),
-                None => (Vec::new(), false),
-            };
+            let under = package.as_ref().map_or("", |(dir, _)| under(dir, path));
+            let (modules, tests) = modules(under);
             let package = package.map(|(_, name)| name);
             packages.extend(package.clone());
             let from = places.len();
@@ -267,6 +283,7 @@ impl Places {
                     modules: modules.clone(),
                     tests,
                     package: package.clone(),
+                    file: under.to_owned(),
                     cases: OnceCell::new(),
                 });
             }
@@ -274,17 +291,24 @@ impl Places {
         }
         Self {
             unit: unit.clone(),
+            at,
             packages: packages.into_iter().collect(),
             places,
             by_name,
             by_path,
             only,
+            docs: false,
         }
     }
 
-    /// Whether the command is of tests at `path`.
+    /// Whether the command is of tests at `path`. Nextest's own is of no doc test.
     pub(super) fn asks(&self, path: &str) -> bool {
-        self.only.as_ref().is_none_or(|only| only.contains(path))
+        let only = self.only.as_ref();
+        let kind = match path.ends_with(" doc tests") {
+            true => self.unit.kind != Kind::Nextest,
+            false => !self.docs,
+        };
+        kind && only.is_none_or(|only| only.contains(path))
     }
 
     /// The rows a program's tests are in, whether the reading found them or only their runner.
@@ -293,7 +317,8 @@ impl Places {
             suite: suite.clone(),
             name: String::new(),
         };
-        let mut paths = BTreeSet::from([self.place(root, &name).path]);
+        let own = self.place(root, &name).into_iter().map(|at| at.path);
+        let mut paths: BTreeSet<String> = own.collect();
         if let Suite::Binary {
             package, binary, ..
         } = suite
@@ -330,13 +355,26 @@ impl Places {
         own.filter_map(|at| self.places.get(*at))
     }
 
-    /// The test in the files that `full` names, by how many of its last names are the place's.
-    pub(super) fn rust(&self, package: Option<&str>, binary: &str, full: &str) -> Option<&Place> {
+    /// The test in the files that `full` names, by how many of its last names are the place's. More
+    /// than one where a library and a program have it and `source`, where that began, is not said.
+    pub(super) fn rust(&self, suite: &Suite, full: &str) -> Vec<&Place> {
+        let Suite::Binary {
+            package,
+            binary,
+            source,
+            ..
+        } = suite
+        else {
+            return Vec::new();
+        };
         let names: Vec<&str> = full.split("::").collect();
-        let held = self.named(names.last()?);
+        let held = self.named(names.last().unwrap_or(&full));
         let fits = held.filter_map(|place| {
             let own = place.package.as_deref().unwrap_or_default();
-            if package.is_some_and(|package| !same_package(package, own)) {
+            if package
+                .as_ref()
+                .is_some_and(|package| !same_package(package, own))
+            {
                 return None;
             }
             let whole: Vec<&str> = (place.modules.iter().map(String::as_str))
@@ -358,20 +396,28 @@ impl Places {
                 .len()
                 .saturating_sub(same)
                 .saturating_sub(usize::from(own_binary));
+            // `src/bin/aa.rs` and `src/bin/aa/main.rs` are the program `aa`.
+            let program = place.file.strip_prefix("src/bin/").map(|file| {
+                let name = file.split('/').next().unwrap_or(file);
+                same_package(name.trim_end_matches(".rs"), binary)
+            });
             let in_tests = !same_package(binary, own);
-            Some((
-                (
-                    usize::from(place.tests == in_tests),
-                    same,
-                    std::cmp::Reverse(missed),
-                ),
-                place,
-            ))
+            let fit = (
+                program.unwrap_or(place.tests == in_tests),
+                same,
+                std::cmp::Reverse(missed),
+                source.as_ref() == Some(&place.file),
+            );
+            Some((fit, place))
         });
-        fits.max_by_key(|(fit, _)| *fit).map(|(_, place)| place)
+        let fits: Vec<_> = fits.collect();
+        let best = fits.iter().map(|(fit, _)| *fit).max();
+        let fits = fits.into_iter().filter(|(fit, _)| Some(*fit) == best);
+        fits.map(|(_, place)| place).collect()
     }
 
-    pub(super) fn place(&self, root: &Path, name: &Name) -> Placed {
+    /// The row of the test `name`; two where they share it and its runner does not say whose it is.
+    pub(super) fn place(&self, root: &Path, name: &Name) -> Vec<Placed> {
         let between = self.unit.kind.between();
         let full = name.name.as_str();
         // The case `adds::case_1`, `test_each[2]` or `TestTable/small` is of the test before it.
@@ -385,11 +431,13 @@ impl Places {
                 package,
                 binary,
                 program,
+                ..
             } => {
-                let find = |full: &str| self.rust(package.as_deref(), binary, full);
-                let own = find(full).map(|place| (place, false));
-                let found =
-                    own.or_else(|| Some((find(bases().find(|base| find(base).is_some())?)?, true)));
+                let find =
+                    |full: &str| Some(self.rust(&name.suite, full)).filter(|all| !all.is_empty());
+                let own = find(full);
+                let case = own.is_none();
+                let found = own.or_else(|| bases().find_map(find)).unwrap_or_default();
                 let package = package.as_ref().map(|name| {
                     let known = self.packages.iter().find(|known| same_package(known, name));
                     known.unwrap_or(name).clone()
@@ -401,20 +449,21 @@ impl Places {
                 };
                 let known = Known {
                     full: Some(full.to_owned()),
-                    package: found
-                        .and_then(|(place, _)| place.package.clone())
+                    package: (found.first())
+                        .and_then(|place| place.package.clone())
                         .or(package),
                     program: program.clone(),
-                    read: false,
+                    ..Known::default()
                 };
-                return match found {
-                    Some((place, case)) => {
-                        let last = |base: &str| base.rsplit("::").next().unwrap_or(base).to_owned();
-                        let case = case.then(|| [place.name.as_str(), "::", &last(full)].concat());
-                        placed(place, case, known)
-                    }
-                    None => loose(title, full, known),
+                if found.is_empty() {
+                    return vec![loose(title, full, known)];
+                }
+                let last = full.rsplit("::").next().unwrap_or(full);
+                let at = |place: &Place| {
+                    let case = case.then(|| [place.name.as_str(), "::", last].concat());
+                    placed(place, case, known.clone())
                 };
+                return found.into_iter().map(at).collect();
             }
             Suite::File(file) => {
                 // Where the runner is started, or a folder over it: pytest names a file by the
@@ -461,7 +510,7 @@ impl Places {
             }
         };
         let known = Known::default();
-        match (found, of) {
+        vec![match (found, of) {
             (Some(place), _) => placed(place, None, known),
             (None, Some(place)) => placed(place, Some(full.to_owned()), known),
             // A file the reading found no test in is still the file its runner names.
@@ -469,7 +518,7 @@ impl Places {
                 loose: matches!(name.suite, Suite::Dir(_)),
                 ..loose(title, full, known)
             },
-        }
+        }]
     }
 }
 

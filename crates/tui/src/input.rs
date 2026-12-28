@@ -16,6 +16,27 @@ use crate::tree::TreeResult;
 
 pub(crate) const ESC_WINDOW: Duration = Duration::from_secs(1);
 
+/// Writes `text` into the prompt on a line of its own, for a press made outside the chat. False, with
+/// nothing written, while a question, a secret, a picker or a search takes what is typed.
+pub fn add_to_prompt(app: &mut App, text: &str) -> bool {
+    let held = app.composer.text();
+    let covered = app.tree.is_some() || app.plan_tree.is_some() || app.bottom.is_some();
+    if covered || app.composer.search_active() || app.composer.rewrite.locked(&held) {
+        return false;
+    }
+    let gap = match held.is_empty() || held.ends_with(char::is_whitespace) {
+        true => "",
+        false => "\n",
+    };
+    app.bind_reply();
+    app.recap.touch(app.clock.now());
+    app.composer.suggest.cancel();
+    app.composer.handle_paste(&[gap, text].concat());
+    app.sync_assist();
+    app.scheduler.request();
+    true
+}
+
 pub fn handle_terminal_event(
     app: &mut App,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,

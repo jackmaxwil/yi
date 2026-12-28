@@ -1,0 +1,60 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 5 items
+
+tests/test_aa.py::test_other PASSED                                      [ 20%]
+tests/test_rows.py::test_each[1] FAILED                                  [ 40%]
+tests/test_rows.py::test_each[2] FAILED                                  [ 60%]
+tests/test_rows.py::test_read FAILED                                     [ 80%]
+tests/test_rows.py::TestKin::test_kin FAILED                             [100%]
+
+=================================== FAILURES ===================================
+_________________________________ test_each[1] _________________________________
+
+n = 1
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_each(n):
+>       assert n == 0
+E       assert 1 == 0
+
+tests/test_rows.py:7: AssertionError
+_________________________________ test_each[2] _________________________________
+
+n = 2
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_each(n):
+>       assert n == 0
+E       assert 2 == 0
+
+tests/test_rows.py:7: AssertionError
+__________________________________ test_read ___________________________________
+
+    @pytest.mark.slow
+    def test_read():
+>       assert 0
+E       assert 0
+
+tests/test_rows.py:12: AssertionError
+_______________________________ TestKin.test_kin _______________________________
+
+self = <test_rows.TestKin object at 0x107544290>
+
+    def test_kin(self):
+>       assert self.n
+               ^^^^^^
+E       AssertionError
+
+tests/shop.py:5: AssertionError
+---- generated xml file: @ROOT@/pytest-ends-before.xml -----
+=========================== short test summary info ============================
+FAILED tests/test_rows.py::test_each[1] - assert 1 == 0
+FAILED tests/test_rows.py::test_each[2] - assert 2 == 0
+FAILED tests/test_rows.py::test_read - assert 0
+FAILED tests/test_rows.py::TestKin::test_kin - AssertionError
+========================= 4 failed, 1 passed in 0.02s ==========================

@@ -22,7 +22,9 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
 }
 
 pub fn install_typescript(home: &Path) -> Result<PathBuf, String> {
-    let npm = yi_lsp::server::which("npm", home).ok_or("npm was not found on PATH")?;
+    // The folder it is typed in is judged as any other, and the home folder is no project.
+    let npm = yi_lsp::server::which_outside("npm", Path::new("/"));
+    let npm = npm.ok_or("npm was not found on PATH, outside a project")?;
     install_npm(&npm, home)
 }
 
@@ -131,7 +133,7 @@ fn fetch_verified(npm: &Path, home: &Path, spec: &str) -> Result<PathBuf, String
 }
 
 fn run(npm: &Path, args: &[&str], cwd: &Path) -> Result<String, String> {
-    let mut command = yi_tools::command(npm);
+    let mut command = yi_tools::keyless_command(npm);
     command.args(args).current_dir(cwd);
     let capture = yi_tools::run_captured_until(
         command,
@@ -234,6 +236,7 @@ mod tests {
             language: "TypeScript".to_owned(),
             id: "typescript".to_owned(),
             quiescent: false,
+            saves: false,
             extensions: vec!["ts".to_owned()],
             program: "not-typescript-language-server".to_owned(),
             args: Vec::new(),

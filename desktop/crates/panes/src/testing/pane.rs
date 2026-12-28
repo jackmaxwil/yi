@@ -154,16 +154,23 @@ fn add(win: &mut Win, pane: PaneId) {
         let bench = bench_of(&hub, pane)?;
         let (_, row) = bench.picked()?;
         let excerpt = bench.for_chat(row)?;
-        let label = match bench.test(row) {
-            Some((_, test)) => format!("test {}", test.name),
-            None => "test problem".to_owned(),
+        let (label, own) = match (bench.test(row), bench.problem(row)) {
+            (Some((file, test)), _) => (
+                format!("test {}", test.name),
+                format!("{} {}", file.path, test.name),
+            ),
+            (None, problem) => {
+                let own = problem?.text.chars().take(200).collect();
+                ("test problem".to_owned(), own)
+            }
         };
+        // The line alone is of every test that fails in one helper, so the address says whose.
         let address = match bench.place(row) {
             Some(at) => {
                 let lines = Address::new(Kind::Lines, at.path.as_str()).ok()?;
-                lines.part(format!("L{}", at.line))
+                lines.part(format!("L{} {own}", at.line))
             }
-            None => Address::new(Kind::Problem, label.as_str()).ok()?,
+            None => Address::new(Kind::Problem, own).ok()?,
         };
         let attached = &hub.model.attached;
         let there = attached.number(&address).is_some();
@@ -196,9 +203,7 @@ fn add(win: &mut Win, pane: PaneId) {
 /// The tab, with the counts of the last run as its meta.
 fn tab(pane: &PaneCx<'_>) -> Tabs {
     let bench = bench_of(pane.hub, pane.pane);
-    let meta = bench
-        .map(|bench| bench.counts().words())
-        .unwrap_or_default();
+    let meta = bench.map(Bench::tally).unwrap_or_default();
     let tab = Tab {
         meta,
         ..Tab::of(PaneKind::Tests)
@@ -291,7 +296,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
     let counts = bench.counts();
     let ink = match bench.run().map(|run| &run.state) {
         Some(RunState::Done) if counts.failed > 0 => tokens.bad,
-        Some(RunState::Done) if counts.passed > 0 => tokens.ok,
+        _ if bench.passed() => tokens.ok,
         _ => tokens.fg,
     };
     let head = text(bench.headline()).font(WORDS).color(colour(ink));
@@ -307,22 +312,16 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         .center_y()
         .child(head.truncate().min_w(0.0))
         .children(what);
+    let command = bench.command().map(|command| {
+        let line = text(command.to_owned()).font(META);
+        let line = line.color(colour(tokens.faint)).truncate();
+        line.key(format!("{key}.command")).w_full().min_w(0.0)
+    });
     let said = |words: String, ink| {
         let words = text(words).font(LABEL).color(colour(ink));
         words.wrap().w_full()
     };
-    let missing = bench.runners().iter().filter_map(|runner| {
-        let install = runner.missing.as_deref()?;
-        let place = match runner.dir.as_str() {
-            "" => String::new(),
-            dir => format!(" for {dir}"),
-        };
-        let name = &runner.name;
-        Some(said(
-            format!("{name} is not installed{place}. To install it: {install}"),
-            tokens.dim,
-        ))
-    });
+    let missing = bench.wanting().map(|words| said(words, tokens.dim));
     col()
         .key(format!("{key}.standing"))
         .w_full()
@@ -331,6 +330,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         .gap(3.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
         .child(line)
+        .children(command)
         .children(bench.said().map(|why| said(why.to_owned(), tokens.warn)))
         .children(bench.unsaved().map(|words| said(words, tokens.warn)))
         .children(missing)
@@ -351,7 +351,7 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         (None, None) => {
             let log = bench.run().map(|run| run.log.as_str());
             let log = log.filter(|log| !log.is_empty())?;
-            ("What the run printed", [Some(log), None], true)
+            ("Output", [Some(log), None], true)
         }
     };
     let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());

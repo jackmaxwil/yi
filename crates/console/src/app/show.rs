@@ -11,6 +11,7 @@ use yi_types::acp::{
 
 use super::diffs::SideKind;
 use super::{App, Outbound};
+use crate::commit::Armed;
 use crate::model::{PaneContent, SessionId};
 
 /// The owner's rule for `front`: "Front only if you are idle there"; this long without input.
@@ -116,24 +117,19 @@ impl App {
             matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
         if press || click || matches!(event, Event::Paste(_)) {
             for diff in self.state.diffs.values_mut() {
-                let armed = &mut diff.commit.armed;
-                let owed = matches!(armed, Some(crate::commit::Armed::Owed(_)));
-                let stays = if owed {
-                    typed == Some(KeyCode::Char('p'))
-                } else {
-                    yes
+                let commit = &mut diff.commit;
+                // The one question no key asked: it may come while its review is out of sight.
+                let stays = match commit.armed {
+                    Some(Armed::Owed(_)) => !commit.seen || typed == Some(KeyCode::Char('p')),
+                    _ => yes,
                 };
-                self.dirty |= !stays && armed.take().is_some();
-                diff.bring.armed &= yes;
-                if !yes && diff.land_armed.take().is_some() {
-                    diff.rev = diff.rev.saturating_add(1);
-                    self.dirty = true;
-                }
+                self.dirty |= !stays && commit.armed.take().is_some();
             }
             for pane in self.state.panes.values_mut() {
                 if let PaneContent::Editor(editor) = &mut pane.content
                     && let Some(settling) = &mut editor.draft.settling
                 {
+                    self.dirty |= settling.armed && !yes;
                     settling.armed &= yes;
                 }
             }

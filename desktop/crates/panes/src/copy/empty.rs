@@ -6,7 +6,11 @@ use yd_ui::pane::PaneCx;
 use yd_ui::states::status::{Said, Status, Words};
 
 /// One state's words: what is so, what to do, and the button that does it.
-pub const fn said(what: &'static str, next: &'static str, button: Option<CommandId>) -> Said {
+pub const fn said(
+    what: &'static str,
+    next: &'static str,
+    button: Option<CommandId>,
+) -> Said<'static> {
     Said { what, next, button }
 }
 
@@ -39,7 +43,7 @@ pub const THREADLESS: Words = Words {
 
 /// What a pane that reads the shown thread draws while there is none: Yi's link while it is
 /// not up, else that there is no thread. Nothing once a thread shows.
-pub fn threadless(pane: &PaneCx<'_>) -> Option<(Status, &'static Words)> {
+pub fn threadless(pane: &PaneCx<'_>) -> Option<(Status, &'static Words<'static>)> {
     if pane.thread().is_some() {
         return None;
     }

@@ -15,20 +15,23 @@ pub(super) fn checked<'a>(
     answer: &Answer,
     root: &Path,
     edit: &'a Value,
-) -> Result<Files<'a>, EditError> {
+) -> Result<Files<'a>, Refusal> {
     if edit.is_null() {
-        return Err(EditError::Shape);
+        return Err(refused(EditError::Shape));
     }
-    versions(answer, root, edit)?;
-    let files = files(root, edit)?;
+    versions(answer, root, edit).map_err(refused)?;
+    let files = files(root, edit).map_err(refused)?;
     for (path, edits) in &files {
         if answer.view.hides(path) {
-            return Err(EditError::Outside);
+            return Err(refused(EditError::Outside));
         }
-        let text = answer.view.text(path).map_err(|_| EditError::Stale)?;
-        let _whole = applied(&text, edits)?;
+        let _whole = applied(&answer.text_of(root, path)?, edits).map_err(refused)?;
     }
     Ok(files)
+}
+
+pub(super) fn refused(why: EditError) -> Refusal {
+    Refusal::Other(why.to_string())
 }
 
 fn versions(answer: &Answer, root: &Path, edit: &Value) -> Result<(), EditError> {
@@ -46,8 +49,8 @@ fn versions(answer: &Answer, root: &Path, edit: &Value) -> Result<(), EditError>
         let path = path.strip_prefix(root).map_err(|_| EditError::Outside)?;
         // Incident: gopls numbers files nobody opened, and a rename over one was refused as stale;
         // the text a person is shown is checked again where it is written.
-        let held = answer.versions.get(path.to_string_lossy().as_ref());
-        if held.is_some_and(|held| *held != version) {
+        let held = answer.held.get(path.to_string_lossy().as_ref());
+        if held.is_some_and(|(held, _)| *held != version) {
             return Err(EditError::Stale);
         }
     }
@@ -60,8 +63,7 @@ pub fn proposed(query: &Query, answer: &Answer) -> Result<Value, Refusal> {
     let edit = &answer.value;
     match query.operation {
         Operation::Rename => {
-            let files = checked(answer, &root, edit);
-            let files = files.map_err(|why| Refusal::Other(why.to_string()))?;
+            let files = checked(answer, &root, edit)?;
             let mut proposal = json!({"applied": false, "checkedFiles": files.len(), "edit": edit});
             if answer.server.starts_with("clangd") {
                 proposal["note"] = json!(super::items::UNREAD);

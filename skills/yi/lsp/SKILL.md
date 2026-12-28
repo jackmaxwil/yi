@@ -3,6 +3,21 @@ name: lsp
 description: Compiler-backed navigation and diagnostics when text search is not enough
 covers: tool:lsp
 needs: lsp
+match_phrases: |
+  ask: lsp | rust-analyzer | clangd | language server | go to definition
+  ask: jump to definition | find references | hover info | what type is this
+  ask: type of this variable | show inferred type | what type does this return
+  ask: compiler diagnostics | diagnostics for this file | problems in this file
+  ask: rename the symbol | semantic rename | code actions | list the quick fixes
+  ask: resolve the symbol | which overload is called
+near_miss: |
+  Search the code for the word server.
+  Set a breakpoint where this variable changes.
+  Which tests cover this file?
+  What language should the website be in?
+  List the references at the end of the paper.
+  The button jumps when I hover over it.
+  Just do a quick fix for this bug.
 ---
 
 # lsp
@@ -80,7 +95,8 @@ complete executable; a failed install does not displace a valid one.
 
 `lsp.servers` is a strict list of user-owned definitions with `name`, `language`, `id`, `extensions`,
 `program`, optional `args`, `inherit`, `quiescent`, `offline`, and trust-specific `options` (plus
-`restrictedOptions` and `convenientOptions`). Programs may be absolute paths or resolved on PATH;
+`restrictedOptions` and `convenientOptions`). Programs may be absolute paths or resolved on PATH
+(one inside a project runs only for that project, once its folder is trusted);
 a definition never comes from the repository. Custom/built-in name collisions, duplicate custom
 names, empty required fields, and more than 32 definitions are refused. `lsp.multiServer=true`
 queries every applicable definition and

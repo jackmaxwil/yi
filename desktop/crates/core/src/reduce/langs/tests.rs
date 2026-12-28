@@ -279,6 +279,55 @@ fn a_rename_past_this_file_waits_to_be_looked_at_and_is_never_sent_twice() -> Ch
     Ok(())
 }
 
+/// Dies with a format or a restart pressed without a connection made once it is back, or with no
+/// word on it, here or from a phone.
+#[test]
+fn a_format_pressed_without_a_connection_is_not_made_later() -> Check {
+    for (far, server) in [(None, true), (Some("studio"), true), (None, false)] {
+        without_a_connection(far, server)?;
+    }
+    Ok(())
+}
+
+fn without_a_connection(far: Option<&str>, server: bool) -> Check {
+    let mut desk = Desk::open(|_| {});
+    desk.model.wire.far = far.map(str::to_owned);
+    desk.tell(Msg::Wire(WireEvent::Down {
+        at: Millis(desk.now),
+        why: Down::Closed("gone".to_owned()),
+    }));
+    desk.sent.clear();
+    if server {
+        let server = Address::new(Kind::LanguageServer, "server:rust-analyzer")?;
+        desk.run(lsp::RESTART, server);
+    } else {
+        desk.act(LangAct::Ask(Ask::Format(None), 0));
+    }
+    let help = desk.model.wire.langs.get(&desk.id).ok_or("no help")?;
+    assert_eq!(help.note(), Some("Not connected, so nothing was changed."));
+    assert!(
+        !desk.sent.iter().any(|method| method == "_yi/lsp"),
+        "{:?}",
+        desk.sent
+    );
+    desk.model.wire.link = Link::Up {
+        server: "1".to_owned(),
+        since: Millis(desk.now),
+        latency: None,
+    };
+    let mut out = Vec::new();
+    let now = Millis(desk.now);
+    desk.model.wire.look_langs(None, now, &mut out);
+    let sent: Vec<_> = out.iter().map(|one| one.line.as_str()).collect();
+    assert!(
+        sent.iter().any(|line| line.contains("diagnostics")),
+        "{sent:?}"
+    );
+    let asked = |what: &str| sent.iter().any(|line| line.contains(what));
+    assert!(!asked("format") && !asked("restart"), "{sent:?}");
+    Ok(())
+}
+
 /// Dies with a rename over several files that undo in the open one does not take back.
 #[test]
 fn a_rename_made_in_every_file_is_the_persons_own_edit_in_the_open_one() -> Check {

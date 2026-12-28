@@ -37,7 +37,7 @@ impl Sandbox {
             deny_read: yi_permission::credential_stores(home),
             deny_write: Vec::new(),
             sealed: Vec::new(),
-            host_owned: vec![home.join(".yi/sessions")],
+            host_owned: super::host_owned(home),
             spared: Vec::new(),
             walled: Vec::new(),
             scope: None,

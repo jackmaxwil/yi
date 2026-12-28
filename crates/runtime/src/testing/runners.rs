@@ -10,9 +10,6 @@ use yi_tools::quoted;
 /// Tests named one by one in a command; past it their whole files or packages are run.
 pub(super) const NAMED: usize = 400;
 
-/// Else cargo takes only the package at the root of a workspace that has one there.
-const WORKSPACE: &str = " --workspace";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Kind {
     Nextest,
@@ -52,6 +49,8 @@ pub(super) struct Unit {
     pub dir: String,
     /// The words that start it, or the command that would install it.
     pub program: Result<Vec<String>, String>,
+    /// Where the first of them is, for one that is on PATH and goes by its name in what is shown.
+    pub found: Option<String>,
     /// Go's module path.
     pub module: String,
 }
@@ -60,9 +59,17 @@ impl Unit {
     /// Whether it runs a test that is in no file the reading found.
     pub(super) fn owns(&self, loose: &Pick) -> bool {
         match (&loose.package, self.kind) {
-            (Some(_), Kind::Nextest) => !loose.doc(),
-            (Some(_), kind) => kind == Kind::Cargo,
+            (Some(_), kind) => matches!(kind, Kind::Nextest | Kind::Cargo),
             (None, kind) => kind == Kind::Go && loose.path.starts_with(&self.dir),
+        }
+    }
+
+    /// `command` as it is run: with the program that was found, where another of its name on PATH may
+    /// be the project's own.
+    pub(super) fn started(&self, command: &str) -> String {
+        match (self.shell(), &self.found) {
+            (Some(name), Some(found)) => command.replacen(&name, &quoted(found), 1),
+            _ => command.to_owned(),
         }
     }
 
@@ -123,8 +130,11 @@ impl Marks<'_> {
         self.root.join(dir).join(name).exists()
     }
 
-    fn on_path(&self, program: &str) -> bool {
-        yi_tools::host_command(program, self.root).is_ok()
+    /// Where `program` is on PATH, past any the project holds, whole: a command that named it would
+    /// start the first there is. With `alone`, only where that is the first.
+    fn found(&self, program: &str, alone: bool) -> Option<String> {
+        let found = yi_tools::host_path(program, self.root)?;
+        (found.first || !alone).then(|| found.path.to_string_lossy().into_owned())
     }
 
     /// The package a Rust file is in: its folder and its name.
@@ -133,6 +143,76 @@ impl Marks<'_> {
             let name = package_name(self.text(dir, "Cargo.toml")?)?;
             Some((dir.to_owned(), name))
         })
+    }
+
+    /// The program cargo builds of the file `path` alone, after its kind: `tests/x.rs`,
+    /// `tests/x/main.rs`, or a file of `src/bin` or `src/main.rs`; none where the manifest names its own.
+    fn binary(&self, path: &str) -> Option<(&'static str, String)> {
+        let (dir, package) = self.package(path)?;
+        let file = under(&dir, path);
+        let (kind, over) = match file.starts_with("tests/") {
+            true => ("test", "tests/"),
+            false => ("bin", "src/bin/"),
+        };
+        if (self.text(&dir, "Cargo.toml")?).contains(&["[[", kind, "]]"].concat()) {
+            return None;
+        }
+        if file == "src/main.rs" {
+            return Some((kind, package));
+        }
+        let own = file.strip_prefix(over)?;
+        let name = match own.split_once('/') {
+            None => own.strip_suffix(".rs"),
+            Some((name, _)) => {
+                let main = [over, name, "/main.rs"].concat();
+                Some(name).filter(|_| self.there(&dir, &main))
+            }
+        };
+        name.map(|name| (kind, name.to_owned()))
+    }
+
+    /// The package of `pick`. A doc test says its crate's name, in which each `-` is a `_`.
+    fn package_of(&self, pick: &Pick) -> Option<String> {
+        let named = |name: &String| self.named(name).unwrap_or_else(|| name.clone());
+        let own = || Some(self.package(&pick.path)?.1);
+        pick.package.as_ref().map(named).or_else(own)
+    }
+
+    /// The options that keep cargo to the packages of `picks`.
+    fn packages(&self, picks: &[Pick]) -> String {
+        let names: BTreeSet<String> = picks
+            .iter()
+            .filter_map(|pick| self.package_of(pick))
+            .collect();
+        let names = names.iter().map(|name| format!(" -p {}", quoted(name)));
+        names.collect()
+    }
+
+    /// Those that keep `cargo test` to the programs of `picks`, none where a file does not say which.
+    pub(super) fn programs(&self, picks: &[Pick]) -> Option<String> {
+        let mut own = BTreeSet::new();
+        for pick in picks {
+            if let Some((kind, name)) = self.binary(&pick.path) {
+                own.insert(format!(" --{kind} {}", quoted(&name)));
+                continue;
+            }
+            let (dir, _) = self.package(&pick.path)?;
+            if under(&dir, &pick.path).strip_prefix("src/")? != "lib.rs" {
+                own.insert(" --bins".to_owned());
+            }
+            // Cargo refuses the word where there is no library.
+            let named = self.text(&dir, "Cargo.toml")?.contains("[lib]");
+            if named || self.there(&dir, "src/lib.rs") {
+                own.insert(" --lib".to_owned());
+            }
+        }
+        Some(own.into_iter().collect())
+    }
+
+    /// The packages of `picks` and their programs, all there are where none can be told.
+    fn narrowed(&self, picks: &[Pick]) -> String {
+        let programs = self.programs(picks);
+        self.packages(picks) + &programs.unwrap_or_else(|| " --tests".to_owned())
     }
 
     /// The package whose crate is called `name`.
@@ -163,21 +243,37 @@ impl Marks<'_> {
         }
     }
 
+    /// Whether the manifest in `dir` is a workspace's.
+    fn workspace(&self, dir: &str) -> bool {
+        let mut lines = self.text(dir, "Cargo.toml").unwrap_or_default().lines();
+        lines.any(|line| line.trim() == "[workspace]")
+    }
+
+    /// The option by which cargo takes all there is in `dir`: without it only the package at the root
+    /// of a workspace, and with it, in a package of one, those outside the chat's folder too.
+    fn every(&self, dir: &str) -> &'static str {
+        if self.workspace(dir) {
+            " --workspace"
+        } else {
+            ""
+        }
+    }
+
     fn rust(&self, path: &str) -> Option<Unit> {
         let holds = |dir: &&str| self.text(dir, "Cargo.toml").is_some();
-        let whole = |dir: &&str| {
-            let mut lines = self.text(dir, "Cargo.toml").unwrap_or_default().lines();
-            lines.any(|line| line.trim() == "[workspace]")
-        };
-        let dir = over(path).find(whole).or_else(|| over(path).find(holds))?;
-        let nextest = self.on_path("cargo-nextest");
+        let whole = over(path).find(|dir| self.workspace(dir));
+        let dir = whole.or_else(|| over(path).find(holds))?;
+        // Cargo looks for it itself.
+        let nextest = self.found("cargo-nextest", true).is_some();
+        let found = self.found("cargo", false);
         Some(Unit {
             kind: if nextest { Kind::Nextest } else { Kind::Cargo },
             dir: dir.to_owned(),
-            program: match self.on_path("cargo") {
-                true => Ok(vec!["cargo".to_owned()]),
-                false => Err("curl https://sh.rustup.rs -sSf | sh".to_owned()),
+            program: match found {
+                Some(_) => Ok(vec!["cargo".to_owned()]),
+                None => Err("curl https://sh.rustup.rs -sSf | sh".to_owned()),
             },
+            found,
             module: String::new(),
         })
     }
@@ -188,13 +284,15 @@ impl Marks<'_> {
         let module = text
             .lines()
             .find_map(|line| line.trim().strip_prefix("module "));
+        let found = self.found("go", false);
         Some(Unit {
             kind: Kind::Go,
             dir: dir.to_owned(),
-            program: match self.on_path("go") {
-                true => Ok(vec!["go".to_owned()]),
-                false => Err("install Go from https://go.dev/dl".to_owned()),
+            program: match found {
+                Some(_) => Ok(vec!["go".to_owned()]),
+                None => Err("install Go from https://go.dev/dl".to_owned()),
             },
+            found,
             module: module.unwrap_or_default().trim().to_owned(),
         })
     }
@@ -203,33 +301,48 @@ impl Marks<'_> {
         let [_, _, _, marks @ ..] = MARKS;
         let marked = |dir: &&str| marks.iter().any(|name| self.text(dir, name).is_some());
         let dir = over(path).find(marked).unwrap_or_default();
-        // The project's own environment, in its folder or one over it, before anything on PATH.
-        let environments = ["bin", "Scripts"].into_iter().flat_map(|bin| {
-            over(path).flat_map(move |dir| [".venv", "venv"].map(|name| (dir, name, bin)))
+        // The project's own environment, in its folder or one over it. One over the session's folder
+        // may be anyone's, and is of the project where it has pytest.
+        let at = self.root.join(path);
+        let own = at.ancestors().skip(1).flat_map(|dir| {
+            let names = [".venv/bin", "venv/bin", ".venv/Scripts", "venv/Scripts"];
+            names.map(|name| dir.join(name))
         });
-        let mut own = environments
-            .filter(|(dir, name, bin)| self.there(dir, &[name, "/", bin].concat()))
-            .map(|(dir, name, bin)| join(dir, &[name, "/", bin].concat()));
-        let program = match own.next() {
-            Some(bin) if self.there(&bin, "pytest") || self.there(&bin, "pytest.exe") => Ok(vec![
-                self.root
-                    .join(&bin)
-                    .join("python")
-                    .to_string_lossy()
-                    .into_owned(),
-                "-m".to_owned(),
-                "pytest".to_owned(),
-            ]),
+        let has = |bin: &Path| bin.join("pytest").exists() || bin.join("pytest.exe").exists();
+        let own = own
+            .into_iter()
+            .find(|bin| has(bin) || (bin.starts_with(self.root) && bin.is_dir()));
+        // Then the one the person was in as they started Yi, which may be the project's under a name
+        // of its own; what stands on PATH from the project without that is passed over.
+        let active = || {
+            let active = std::path::PathBuf::from(std::env::var_os("VIRTUAL_ENV")?);
+            let mut bins = ["bin", "Scripts"].map(|bin| active.join(bin)).into_iter();
+            bins.find(|bin| active.is_absolute() && has(bin))
+        };
+        let within = |bin: &Path| {
+            let python = bin.join("python").to_string_lossy().into_owned();
+            vec![python, "-m".to_owned(), "pytest".to_owned()]
+        };
+        let own = own.or_else(active);
+        let found = own.is_none().then(|| self.found("pytest", false)).flatten();
+        let program = match own {
+            Some(bin) if has(&bin) => Ok(within(&bin)),
             Some(_) if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
-            Some(bin) => Err(format!("{bin}/python -m pip install pytest")),
-            None if self.on_path("pytest") => Ok(vec!["pytest".to_owned()]),
-            None if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
-            None => Err("python3 -m pip install pytest".to_owned()),
+            Some(bin) => {
+                let bin = bin.strip_prefix(self.root).unwrap_or(&bin);
+                Err(format!("{}/python -m pip install pytest", bin.display()))
+            }
+            None => match found {
+                Some(_) => Ok(vec!["pytest".to_owned()]),
+                None if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
+                None => Err("python3 -m pip install pytest".to_owned()),
+            },
         };
         Unit {
             kind: Kind::Pytest,
             dir: dir.to_owned(),
             program,
+            found,
             module: String::new(),
         }
     }
@@ -277,6 +390,7 @@ impl Marks<'_> {
                 .map(|bin| vec![bin.to_string_lossy().into_owned()])
                 .ok_or_else(|| install().to_owned()),
             dir,
+            found: None,
             module: String::new(),
         })
     }
@@ -344,10 +458,26 @@ fn escaped(text: &str) -> String {
     regex::escape(text)
 }
 
-/// The pattern that finds a Rust test by its place in the files, before its runner named it.
+/// The pattern that finds a Rust test, by its place in the files before its runner named it. One
+/// name may be in more than one package and program.
 fn rust_pattern(marks: &Marks<'_>, pick: &Pick) -> String {
+    let within = |of: &str, name: Option<String>| {
+        let name = name.map(|name| format!("{of}(={name}) & "));
+        name.unwrap_or_default()
+    };
+    let package = within("package", marks.package_of(pick));
+    let (kind, binary) = marks.binary(&pick.path).unzip();
+    // The library has the name of the package's own program.
+    let kind = match pick.path.ends_with("src/lib.rs") {
+        true => "not kind(=bin) & ".to_owned(),
+        false => within(
+            "kind",
+            kind.filter(|kind| *kind == "bin").map(str::to_owned),
+        ),
+    };
+    let within = package + &within("binary", binary) + &kind;
     if let Some(full) = &pick.full {
-        return format!("test(={full})");
+        return format!("({within}test(={full}))");
     }
     let dir = marks
         .package(&pick.path)
@@ -361,7 +491,10 @@ fn rust_pattern(marks: &Marks<'_>, pick: &Pick) -> String {
         })
         .collect();
     // A test with cases (`rstest`) is a module of them to its runner.
-    format!("test(/^{modules}{}(::.*)?$/)", escaped(&pick.name))
+    format!(
+        "({within}test(/^{modules}{}(::.*)?$/))",
+        escaped(&pick.name)
+    )
 }
 
 /// A title with `%i` or `$name` in it, as a pattern of what each case is called.
@@ -428,20 +561,9 @@ pub(super) fn run(
     };
     Some(match unit.kind {
         Kind::Nextest | Kind::Cargo => {
-            let package = |pick: &Pick| {
-                // A doc test says its crate's name, in which each `-` is a `_`.
-                let named = |name: &String| marks.named(name).unwrap_or_else(|| name.clone());
-                let own = || Some(marks.package(&pick.path)?.1);
-                pick.package.as_ref().map(named).or_else(own)
-            };
-            let of = |picks: &[Pick]| -> String {
-                let names: BTreeSet<String> = picks.iter().filter_map(package).collect();
-                let names = names.iter().map(|name| format!(" -p {}", quoted(name)));
-                names.collect()
-            };
             let packages = match picks.is_empty() {
-                true => WORKSPACE.to_owned(),
-                false => of(picks),
+                true => marks.every(&unit.dir).to_owned(),
+                false => marks.packages(picks),
             };
             if picks.first().is_some_and(Pick::doc) {
                 return Some(format!(
@@ -458,17 +580,14 @@ pub(super) fn run(
                     "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 {program} nextest run --no-fail-fast --color never --status-level none --final-status-level none --failure-output never --message-format libtest-json-plus{packages}{filter}"
                 )
             } else {
-                let exact = picks.iter().all(|pick| pick.full.is_some());
-                let names = picks
-                    .iter()
-                    .map(|pick| pick.full.clone().unwrap_or_else(|| pick.name.clone()));
-                let names = list(names.collect());
-                let filter = match (picks.is_empty() || !named, exact) {
-                    (true, _) => String::new(),
-                    (false, true) => format!(" -- --exact{names}"),
-                    (false, false) => format!(" --{names}"),
+                // One its runner never named has no name to be found by, which is then said.
+                let names = (picks.iter()).map(|pick| pick.full.as_ref().unwrap_or(&pick.name));
+                let names = list(names.cloned().collect());
+                let of = match picks.is_empty() || !named {
+                    true => packages,
+                    false => format!("{} -- --exact{names}", marks.narrowed(picks)),
                 };
-                format!("{program} test --no-fail-fast --color never{packages}{filter}")
+                format!("{program} test --no-fail-fast --color never{of}")
             }
         }
         Kind::Pytest => {
@@ -477,7 +596,7 @@ pub(super) fn run(
                 false => format!("{}::{}", file(pick), pick.name),
             });
             format!(
-                "{program} -v --color=no --continue-on-collection-errors -o junit_family=xunit1 -o junit_logging=all -o junit_log_passing_tests=false --junitxml={report}{}",
+                "{program} --verbosity=1 --color=no --continue-on-collection-errors -o junit_family=xunit1 -o junit_logging=all -o junit_log_passing_tests=false --junitxml={report}{}",
                 list(ids.collect())
             )
         }
@@ -537,15 +656,46 @@ pub(super) fn run(
     })
 }
 
+/// The command that asks `cargo test` for the whole names of `picks`, where one has none yet: it
+/// runs every test whose name holds the words it is given, but for one that is named whole.
+pub(super) fn names(marks: &Marks<'_>, unit: &Unit, picks: &[Pick]) -> Option<String> {
+    let unnamed = picks.iter().any(|pick| pick.full.is_none()) && picks.len() <= NAMED;
+    let program = (unit.kind == Kind::Cargo && unnamed).then(|| unit.shell())??;
+    let of = marks.narrowed(picks);
+    Some(format!(
+        "{program} test --color never{of} -- --list --format terse"
+    ))
+}
+
+/// The command that runs the doc tests of `unit`, or `lists` them: nextest leaves them out, and
+/// plain cargo does not.
+pub(super) fn docs(marks: &Marks<'_>, unit: &Unit, lists: bool) -> Option<String> {
+    let program = (unit.kind == Kind::Nextest).then(|| unit.shell())??;
+    let every = marks.every(&unit.dir);
+    let lists = if lists {
+        " -- --list --format terse"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{program} test --doc --no-fail-fast --color never{every}{lists}"
+    ))
+}
+
+/// What cargo says and ends with where no package has a library, and so none has a doc test.
+pub(super) const NO_LIBRARY: &str = "error: no library targets found";
+
 /// The command that asks `unit` for its own names, none for a runner that has none to give.
-pub(super) fn list(unit: &Unit, report: &Path) -> Option<String> {
+pub(super) fn list(marks: &Marks<'_>, unit: &Unit, report: &Path) -> Option<String> {
     let program = unit.shell()?;
+    let every = marks.every(&unit.dir);
     Some(match unit.kind {
         Kind::Nextest => {
-            format!("{program} nextest list --color never --message-format json{WORKSPACE}")
+            format!("{program} nextest list --color never --message-format json{every}")
         }
-        Kind::Cargo => format!("{program} test --color never{WORKSPACE} -- --list --format terse"),
-        Kind::Pytest => format!("{program} --collect-only -q --color=no"),
+        Kind::Cargo => format!("{program} test --color never{every} -- --list --format terse"),
+        // Not `-q`: with one more in the project's settings a count stands in place of the names.
+        Kind::Pytest => format!("{program} --collect-only --verbosity=-1 --color=no"),
         Kind::Vitest => format!(
             "{program} list --json={}",
             quoted(&report.to_string_lossy())

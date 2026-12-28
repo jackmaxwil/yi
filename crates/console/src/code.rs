@@ -17,6 +17,7 @@ use yi_types::lang::{self, Ask, Found, Help, Offer};
 use yi_types::search::Finder;
 
 use crate::app::App;
+use crate::commit::TOO_SHORT;
 use crate::editor_view::{Tabs, cell, cursor_cell};
 use crate::model::{Editor, Mode, PaneContent};
 use crate::palette::{DISMISS, popup_in};
@@ -191,7 +192,12 @@ impl Code {
                 let style = Style::default().fg(ink(&mark.kind, theme));
                 (format!("● {says}"), style)
             }
-            (None, Some(note)) => (note.to_owned(), theme.muted_style()),
+            (None, Some(note)) => {
+                // What a person asked or did is answered alone.
+                let counts = counts.into_iter().filter(|_| help.refusal().is_none());
+                let said: Vec<_> = counts.chain([note.to_owned()]).collect();
+                (said.join(" · "), theme.muted_style())
+            }
             (None, None) => (counts.join(", "), theme.muted_style()),
         };
         let server = help.server().unwrap_or_default().to_owned();
@@ -497,7 +503,7 @@ pub(crate) fn asked(
     let inner = usize::from(width.saturating_sub(4));
     let help = app.code_help(asked.editor);
     let found = help.and_then(Help::finding);
-    let title = match (asked.what, found) {
+    let mut title = match (asked.what, found) {
         (What::Rename(_), _) => "Rename",
         (What::Symbols, _) => "Go to a symbol",
         (What::Found, Some(found)) => head(found).0,
@@ -525,8 +531,14 @@ pub(crate) fn asked(
         (What::Change, _) => {
             let change = help.and_then(Help::change);
             let shown = change.map(|it| changes(it, asked.selected, inner, tall, theme));
-            lines.extend(shown.into_iter().flatten());
-            asked.seen.set(true);
+            let (shown, seen) = shown.unwrap_or_default();
+            lines.extend(shown);
+            asked.seen.set(seen);
+            let asks = change.is_some_and(|it| it.said().is_none() && !it.changing());
+            if asks && !seen {
+                // In the box's edge, the one part of it that every height has room for.
+                (title, lines) = (TOO_SHORT, Vec::new());
+            }
         }
         (_, Some(found)) => lines.extend(rows(found, asked.selected, inner, tall, theme)),
         (_, None) => {
@@ -605,14 +617,15 @@ fn rows(
     lines
 }
 
-/// A change that reaches several files: a tick for each line it touches and for each file.
+/// The rows of a change over files, a tick for each line and each file, with their foot, and
+/// whether any of the rows has room.
 fn changes(
     change: &Finder,
     selected: usize,
     width: usize,
     tall: usize,
     theme: &Theme,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, bool) {
     let all: Vec<_> = lang::rows(change).collect();
     let picked = selected.min(all.len().saturating_sub(1));
     let (chosen, found) = (change.chosen(), change.found());
@@ -626,7 +639,7 @@ fn changes(
         Some(said) => said.text.clone(),
         None => cut.unwrap_or_else(|| {
             format!(
-                "{} of {} in {} file{s} · {} · ↵ changes them",
+                "{} of {} in {} file{s} · {} · y changes them",
                 chosen.matches,
                 found.matches,
                 chosen.files,
@@ -661,8 +674,9 @@ fn changes(
         }
     };
     let seen = seen(shown.len(), here, tall, foot.len());
-    let rows = shown.iter().skip(seen.start).take(seen.len()).map(row);
-    rows.chain(foot).collect()
+    let shown = shown.iter().skip(seen.start).take(seen.len());
+    let any = shown.clone().any(Option::is_some);
+    (shown.map(row).chain(foot).collect(), any)
 }
 
 impl App {
@@ -786,6 +800,38 @@ mod tests {
             let shown = words(&code.lines(0, 60, &theme));
             assert!(shown[0].starts_with(says), "{shown:?}");
         }
+    }
+
+    /// Dies with how many problems a file has gone from its foot, for a server that has more to say.
+    #[test]
+    fn what_a_server_lacks_stands_beside_the_count() {
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut help = Help::new("a.rs", "test");
+        help.look(TEXT, 0);
+        for (_, sent) in help.next("s", 0) {
+            let part = AcpLspResult {
+                state: "ready".to_owned(),
+                note: Some("Only 2 of the 3 é".to_owned()),
+                ..AcpLspResult::default()
+            };
+            help.answered(&sent.ticket.unwrap_or_default(), part, 0);
+        }
+        let mark = |row| Mark {
+            row,
+            cols: 0..1,
+            kind: "error".to_owned(),
+            says: "é".to_owned(),
+        };
+        let code = Code {
+            help: Some(help),
+            marks: vec![mark(1), mark(2)],
+            ..Code::default()
+        };
+        let shown = words(&code.lines(0, 60, &theme));
+        assert!(
+            shown[0].starts_with("2 errors · Only 2 of the 3 é"),
+            "{shown:?}"
+        );
     }
 
     /// Dies with a card that is cut without a word on it, or cut a line early.

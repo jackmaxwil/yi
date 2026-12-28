@@ -118,6 +118,8 @@ pub struct Editor {
     pub(super) asked: bool,
     /// F9 was pressed over a text that is covered: why it set nothing shows.
     pub(super) unmarked: bool,
+    /// The file a test's sign was pressed in last: why that ran nothing shows over it.
+    pub(crate) pressed: Option<String>,
     /// How far down each file it showed was read.
     pub(super) tops: Rc<RefCell<Tops>>,
     /// The file it was seen to show last, [`place::follow`]'s.
@@ -143,7 +145,7 @@ pub struct Editor {
 struct Left(Vec<(DraftId, TextEdit)>);
 
 /// Changes `pane`'s editor in place.
-pub(super) fn with<R>(win: &Win, pane: PaneId, change: impl FnOnce(&mut Editor) -> R) -> Option<R> {
+pub(crate) fn with<R>(win: &Win, pane: PaneId, change: impl FnOnce(&mut Editor) -> R) -> Option<R> {
     let mut hub = win.hub.try_borrow_mut().ok()?;
     hub.panes.get_mut::<Editor>(Some(pane)).map(change)
 }

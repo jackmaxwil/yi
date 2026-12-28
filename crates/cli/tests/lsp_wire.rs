@@ -9,7 +9,7 @@ use yi_types::draft::hash;
 use yi_types::lang::{Ask, Help};
 
 use crate::acp_protocol::git_in;
-use crate::daemon::spawn_daemon;
+use crate::daemon::{spawn_daemon, spawn_daemon_from};
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
 
@@ -492,7 +492,25 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     git_in(&root, &["config", "user.name", "t"])?;
     git_in(&root, &["config", "user.email", "t@example.invalid"])?;
     commit(&root)?;
-    let (daemon, socket) = spawn_daemon(&dir)?;
+    // A git that says, once `broken` is there, that it failed at a piece it did put back.
+    let (bin, broken, path) = (dir.join("bin"), dir.join("broken"), std::env::var("PATH")?);
+    std::fs::create_dir_all(&bin)?;
+    let git = format!(
+        "#!/bin/sh\nPATH='{path}' git \"$@\"\ncode=$?\ncase \"$*\" in *'apply -R'*)\n  \
+         [ ! -e '{}' ] || {{ echo broken >&2; exit 1; }};;\nesac\nexit $code\n",
+        broken.display()
+    );
+    std::fs::write(bin.join("git"), git)?;
+    let runs = |at: &Path| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(at, mode)
+    };
+    runs(&bin.join("git"))?;
+    let home = dir.join("home");
+    let mut command = crate::yi_bin::yi_command(&home);
+    command.env("PATH", format!("{}:{path}", bin.display()));
+    let model = ["--model", "faux/faux-1"];
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &model)?;
     let _daemon = crate::reaped::Reaped(daemon);
     let mut mac = App::join(&socket, &root)?;
     let hover = json!({"operation": "hover", "line": 2, "col": 9});
@@ -535,12 +553,15 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
 
     std::fs::write(root.join("src/theirs.rs"), "fn theirs() {}\n")?;
     commit(&root)?;
-    let bring = mac.with(json!({"do": "start"}))?;
-    mac.client.request("bring", "_yi/bring", bring)?;
-    let bring = mac.with(json!({"do": "finish"}))?;
-    let bring = mac.client.request("finish", "_yi/bring", bring)?;
-    assert!(lane.join("src/theirs.rs").exists(), "{bring}");
-    told_of(&lane, "src/theirs.rs", 1)?;
+    // A forge runner's git is too old to bring main in.
+    if crate::settle_wire::too_old(&root)?.is_none() {
+        let bring = mac.with(json!({"do": "start"}))?;
+        mac.client.request("bring", "_yi/bring", bring)?;
+        let bring = mac.with(json!({"do": "finish"}))?;
+        let bring = mac.client.request("finish", "_yi/bring", bring)?;
+        assert!(lane.join("src/theirs.rs").exists(), "{bring}");
+        told_of(&lane, "src/theirs.rs", 1)?;
+    }
 
     // A session that works in the project folder itself, which has a server of its own.
     let mut client = DaemonClient::connect(&socket)?;
@@ -562,7 +583,7 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     // A person's commit, whose hook writes a file of its own, and a piece put back after it.
     let hook = root.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho 'fn hooked() {}' > src/hooked.rs\n")?;
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    runs(&hook)?;
     let piece = |mac: &mut App, text: &str| -> Result<Value, Box<dyn Error>> {
         std::fs::write(lane.join("src/ours.rs"), text)?;
         let look = mac.with(json!({}))?;
@@ -577,13 +598,168 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     let done = mac.client.request("commit", "_yi/commit", asked)?;
     assert!(done["result"]["sha"].is_string(), "{done}");
     told_of(&lane, "src/hooked.rs", 1)?;
-    let second = piece(&mut mac, "fn ours() {}\n")?;
-    let second = json!({"path": "src/ours.rs", "id": second["hunks"][0]});
-    let asked = mac.with(second)?;
-    let back = mac.client.request("piece", "_yi/revert_hunk", asked)?;
-    let kept = std::fs::read_to_string(lane.join("src/ours.rs"))?;
-    assert_eq!(kept, "fn ours() {}\nfn 二() {}\n", "{back}");
-    told_of(&lane, "src/ours.rs", 2)
+    for (told, fails) in [(2, false), (3, true)] {
+        if fails {
+            std::fs::write(&broken, "")?;
+        }
+        let second = piece(&mut mac, "fn ours() {}\n")?;
+        let second = json!({"path": "src/ours.rs", "id": second["hunks"][0]});
+        let asked = mac.with(second)?;
+        let back = mac.client.request("piece", "_yi/revert_hunk", asked)?;
+        assert_eq!(back.get("error").is_some(), fails, "{back}");
+        let kept = std::fs::read_to_string(lane.join("src/ours.rs"))?;
+        assert_eq!(kept, "fn ours() {}\nfn 二() {}\n", "{back}");
+        told_of(&lane, "src/ours.rs", told)?;
+    }
+    Ok(())
+}
+
+/// Dies with `yi lsp install typescript` typed in the home folder blind to the npm that nvm keeps
+/// there, with one a project brings run by it, or with such a program listed as installed.
+#[test]
+fn the_command_line_takes_npm_from_the_home_folder_and_none_of_a_project() -> TestResult {
+    let dir = Scratch::new("yi-lsp-npm")?;
+    let home = dir.home()?;
+    let config = json!({"lsp": {"servers": [{"name": "test", "language": "Test", "id": "test",
+        "extensions": ["test"], "program": "yi-test-server"}]}});
+    std::fs::create_dir_all(home.join(".yi"))?;
+    std::fs::write(home.join(".yi/config.json"), config.to_string())?;
+    let project = home.join("wörk/app");
+    let nvm = home.join(".nvm/versions/node/v22/bin");
+    let own = project.join("node_modules/.bin");
+    git_in(&dir, &["init", "-q", project.to_str().ok_or("a path")?])?;
+    for bin in [&nvm, &own] {
+        std::fs::create_dir_all(bin)?;
+        for name in ["npm", "yi-test-server"] {
+            let at = bin.join(name);
+            std::fs::write(&at, "#!/bin/sh\necho \"ran $0\" >&2\nexit 9\n")?;
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&at, mode)?;
+        }
+    }
+    let run = |bins: &[&Path], at: &Path, args: &[&str]| -> Result<String, Box<dyn Error>> {
+        let mut command = crate::yi_bin::yi_command(&home);
+        let system = [Path::new("/bin")];
+        command.env("PATH", std::env::join_paths(bins.iter().chain(&system))?);
+        let out = command.current_dir(at).arg("lsp").args(args).output()?;
+        let said = [out.stdout, out.stderr].concat();
+        Ok(String::from_utf8_lossy(&said).into_owned())
+    };
+    let ran = format!("ran {}", nvm.join("npm").display());
+    for (bins, at) in [(vec![&*nvm], &home), (vec![&*own, &*nvm], &project)] {
+        let said = run(&bins, at, &["install", "typescript"])?;
+        assert!(said.contains(&ran), "{}: {said}", at.display());
+        let said = run(&bins, at, &["servers"])?;
+        assert!(said.contains("test · Test · installed"), "{said}");
+    }
+    let said = run(&[&own], &project, &["servers"])?;
+    assert!(said.contains("test · Test · a project's own"), "{said}");
+    Ok(())
+}
+
+/// Dies with the key of a provider the person named themselves in a trusted folder's server, which
+/// runs the folder's own build scripts.
+#[test]
+fn a_providers_own_key_variable_does_not_reach_a_server() -> TestResult {
+    let dir = Scratch::new("yi-lsp-keys")?;
+    let root = folder(&dir, json!({}), "convenient")?;
+    let at = dir.join("home/.yi/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&at)?)?;
+    config["providers"] = json!({"mine": {"baseUrl": "http://127.0.0.1:9/v1",
+        "api": "openai-completions", "apiKeyEnv": "MY_OWN_SECRET",
+        "models": [{"id": "small"}]}});
+    let args = config["lsp"]["servers"][0]["args"]
+        .as_array()
+        .ok_or("no args")?
+        .clone();
+    let run = "env > \"$0\"; exec python3 \"$@\"";
+    let seen = dir.join("seen.env");
+    let mut all = vec![json!("-c"), json!(run), json!(seen)];
+    all.extend(args);
+    config["lsp"]["servers"][0]["program"] = json!("sh");
+    config["lsp"]["servers"][0]["args"] = json!(all);
+    std::fs::write(&at, config.to_string())?;
+    let mut command = crate::yi_bin::yi_command(&dir.join("home"));
+    command.env(yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST);
+    command
+        .env("MY_OWN_SECRET", "né-secret")
+        .env("NOT_A_KEY", "né-plain");
+    let model = ["--model", "faux/faux-1"];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
+    client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request("new", "session/new", json!({"cwd": root}))?;
+    let session = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
+    let ask = json!({"sessionId": session, "path": FILE, "operation": "diagnostics"});
+    client.request("lang", "_yi/lsp", ask)?;
+    let until = Instant::now() + Duration::from_secs(20);
+    let has = |text: &str| {
+        std::fs::read_to_string(&seen)
+            .unwrap_or_default()
+            .contains(text)
+    };
+    while !has("né-plain") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(has("né-plain"), "the server's environment was read");
+    assert!(!has("né-secret"));
+    client.finish()
+}
+
+/// Dies with a file still clean on screen after the agent broke it from another one: nothing told
+/// the servers of the agent's own writes, and nothing told the apps to ask again.
+#[test]
+fn what_the_agent_writes_reaches_the_server_and_the_apps() -> TestResult {
+    let dir = Scratch::new("yi-lsp-agent")?;
+    let script = json!({
+        "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
+        "textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}],
+    });
+    let root = folder(&dir, script, "convenient")?;
+    // No look at the project comes by there: the calls name the files.
+    std::fs::write(root.join(".gitignore"), "made/\n")?;
+    let write = |path: &str| json!({"path": path, "content": "fn é() {}\n"});
+    let turns = [
+        json!({"id": "c1", "tool": "write", "args": write("src/née.rs")}),
+        json!({"id": "c2", "tool": "bash", "args": {"command": "echo '//' > src/shell.rs"}}),
+        json!({"id": "c3", "tool": "write", "args": write("made/né.rs")}),
+        json!({"id": "c4", "tool": "edit",
+            "args": {"patch": "[made/né.rs]\nMV made/mové.rs"}}),
+        json!({"text": "written"}),
+    ];
+    let turns = crate::acp_protocol::faux_script(&dir, &turns)?;
+    let mut command = crate::yi_bin::yi_command(&dir.join("home"));
+    command.env(yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST);
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &turns];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
+    client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request("new", "session/new", json!({"cwd": root}))?;
+    let session = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
+    let session = session.as_str().ok_or("no session")?;
+    let hover = json!({"sessionId": session, "path": FILE, "operation": "hover",
+        "line": 2, "col": 9});
+    loop {
+        let said = client.request("lang", "_yi/lsp", hover.clone())?;
+        if said.last().ok_or("no answer")?["result"]["state"] == "ready" {
+            break;
+        }
+    }
+    let kind = |frame: &Value| frame["params"]["update"]["sessionUpdate"].clone();
+    let mut heard = crate::acp_protocol::prompt_until_idle(&mut client, "go", session, "write")?;
+    assert!(root.join("src/shell.rs").exists(), "{heard:?}");
+    // The last look at the files may come a second after the last write.
+    told_of(&root, "n%C3%A9e.rs", 1)?;
+    told_of(&root, "src/shell.rs", 1)?;
+    told_of(&root, "made/n%C3%A9.rs", 1)?;
+    told_of(&root, "made/mov%C3%A9.rs", 1)?;
+    if !heard.iter().any(|frame| kind(frame) == "_yi/lsp_changed") {
+        heard = client.read_until(|frame| kind(frame) == "_yi/lsp_changed")?;
+    }
+    assert_eq!(
+        heard.last().map(|frame| &frame["params"]["sessionId"]),
+        Some(&json!(session))
+    );
+    client.finish()
 }
 
 /// Dies with a file a chat was started without shown by the chat's language server. The wall is

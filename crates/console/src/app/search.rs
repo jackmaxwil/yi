@@ -4,10 +4,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{Event as CtEvent, KeyEvent};
+use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Direction;
 use serde_json::Value;
-use yi_tui::input::handle_terminal_event;
 use yi_types::draft::{DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 use yi_types::edits::{EDITS_METHOD, EditsParams, EditsResult};
 use yi_types::search::{BUSY, RESTARTING, SEARCH_ADD, SEARCH_METHOD, refusal};
@@ -225,17 +224,7 @@ impl App {
             ),
             false => format!("added {count} to the chat"),
         };
-        let Some(chat) = self.state.chats_mut(&session).into_iter().next() else {
-            return self.note("open the chat of this folder to add lines to it");
-        };
-        let gap = match chat.app.composer_text() {
-            text if text.is_empty() || text.ends_with(char::is_whitespace) => "",
-            _ => "\n",
-        };
-        let words = CtEvent::Paste([gap, &lines.concat()].concat());
-        handle_terminal_event(&mut chat.app, &chat.commands.0, words);
-        self.flash = Some((said, self.clock.now()));
-        self.dirty = true;
+        self.add_to_chat(&session, &lines.concat(), said);
     }
 
     /// Sends what each pane is due: its next page, and the file of the line it has picked.

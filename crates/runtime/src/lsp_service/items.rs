@@ -11,6 +11,7 @@ use yi_types::draft::hash;
 use yi_types::lang::{rank, word_start};
 use yi_types::search::SearchFile;
 
+use super::edits::{checked, refused};
 use super::files::rel_of;
 use super::{Answer, LspService, Operation, Query, Refusal};
 
@@ -61,6 +62,8 @@ struct Texts<'a> {
     root: PathBuf,
     answer: &'a Answer,
     held: BTreeMap<PathBuf, Vec<String>>,
+    /// Why the answer is not shown: a place in it is in other words than the asker reads.
+    refused: Option<Refusal>,
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -70,10 +73,21 @@ fn lines(text: &str) -> Vec<String> {
 impl Texts<'_> {
     fn line(&mut self, abs: &Path, line: u64) -> String {
         let nth = usize::try_from(line).unwrap_or(usize::MAX);
-        let view = &self.answer.view;
-        let read = || lines(&view.text(abs).unwrap_or_default());
-        let held = self.held.entry(abs.to_path_buf()).or_insert_with(read);
-        held.get(nth).cloned().unwrap_or_default()
+        if !self.held.contains_key(abs) {
+            let text = self.answer.text_of(&self.root, abs);
+            let text = text.unwrap_or_else(|why| self.refuse(why));
+            self.held.insert(abs.to_path_buf(), lines(&text));
+        }
+        let held = self.held.get(abs).and_then(|lines| lines.get(nth));
+        held.cloned().unwrap_or_default()
+    }
+
+    /// A file that cannot be read, or a fix that cannot be made, leaves the rest of the answer.
+    fn refuse(&mut self, why: Refusal) -> String {
+        if matches!(why, Refusal::Stale | Refusal::Unanswered(_)) {
+            self.refused.get_or_insert(why);
+        }
+        String::new()
     }
 
     fn span(&mut self, abs: &Path, range: &Value) -> Option<LspSpan> {
@@ -142,8 +156,7 @@ impl Texts<'_> {
         asked: &Path,
         edit: &Value,
     ) -> Result<(Vec<LspEdit>, Vec<SearchFile>), Refusal> {
-        let refused = |why: yi_lsp::edit::EditError| Refusal::Other(why.to_string());
-        let files = super::edits::checked(self.answer, &self.root, edit).map_err(refused)?;
+        let files = checked(self.answer, &self.root, edit)?;
         let past = files.iter().any(|(abs, _)| abs != asked);
         let (mut all, mut each) = (Vec::new(), Vec::new());
         for (abs, edits) in files {
@@ -152,22 +165,21 @@ impl Texts<'_> {
                 all.push(edit.ok_or_else(|| refused(yi_lsp::edit::EditError::Shape))?);
             }
             if past && !edits.is_empty() {
-                each.push(self.file(&abs, &edits).map_err(refused)?);
+                each.push(self.file(&abs, &edits)?);
             }
         }
         Ok((all, each))
     }
 
-    fn file(&self, abs: &Path, edits: &[&Value]) -> Result<SearchFile, yi_lsp::edit::EditError> {
-        let view = &self.answer.view;
-        let text = view.text(abs);
-        let text = text.map_err(|_| yi_lsp::edit::EditError::Stale)?;
-        let home = view.drafts.as_ref();
+    fn file(&self, abs: &Path, edits: &[&Value]) -> Result<SearchFile, Refusal> {
+        let text = self.answer.text_of(&self.root, abs)?;
+        let home = self.answer.view.drafts.as_ref();
+        let spans = yi_lsp::edit::spans(&text, edits).map_err(refused)?;
         Ok(SearchFile {
             path: self.name(abs).0,
             hash: hash(text.as_bytes()),
             unsaved: home.is_some_and(|home| crate::draft::unsaved_text(home, abs).is_some()),
-            hits: super::preview::hits(&text, &yi_lsp::edit::spans(&text, edits)?),
+            hits: super::preview::hits(&text, &spans),
         })
     }
 }
@@ -222,6 +234,7 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
         root,
         answer,
         held: BTreeMap::from([(asked.clone(), lines(&answer.text))]),
+        refused: None,
     };
     let value = &answer.value;
     let mut note = None;
@@ -247,10 +260,12 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             });
             places.collect()
         }
-        Operation::Diagnostics => list(value)
-            .into_iter()
-            .filter_map(|problem| texts.problem(&asked, problem))
-            .collect(),
+        Operation::Diagnostics => {
+            note.clone_from(&answer.part);
+            let problems = list(value).into_iter();
+            let problems = problems.filter_map(|problem| texts.problem(&asked, problem));
+            problems.collect()
+        }
         Operation::Completion => {
             let raw = value.get("items").unwrap_or(value);
             let typed = typed_so_far(&answer.text, query);
@@ -292,7 +307,10 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             let kept = keep(raw.clone());
             let fixes = raw.iter().enumerate();
             let fixes: Vec<LspItem> = fixes
-                .filter_map(|(at, fix)| texts.fix(&asked, fix, Some(format!("{kept}:{at}"))).ok())
+                .filter_map(|(at, fix)| {
+                    let fix = texts.fix(&asked, fix, Some(format!("{kept}:{at}")));
+                    fix.map_err(|why| _ = texts.refuse(why)).ok()
+                })
                 .collect();
             note = left_out(raw.len().saturating_sub(fixes.len()));
             fixes
@@ -344,6 +362,9 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
         }
         Operation::Servers => Vec::new(),
     };
+    if let Some(why) = texts.refused {
+        return Err(why);
+    }
     let total = items.len();
     Ok(Typed {
         items: items.into_iter().take(ITEMS).collect(),
