@@ -12,7 +12,7 @@ use yi_types::testing::{
 };
 
 use super::read::{self, Done, Suite};
-use super::runners::{Pick, Unit, join};
+use super::runners::{Kind, Pick, Unit, join};
 use super::scan::{Held, Known, Placed, Places, Scan};
 
 pub(super) const OUTPUT: &str = "output.txt";
@@ -719,17 +719,20 @@ impl Book {
         let died = has(&files, TestState::Running)
             || clean.is_none_or(|clean| !clean && !failed && broken.is_empty());
         let closed = closed && !died;
-        let kept = died | std::mem::take(&mut self.part);
+        let kept = !closed | std::mem::take(&mut self.part);
         // Those of a file run whole, and those asked for by name.
         let (mut left, mut missed) = (0_usize, 0_usize);
         for file in &mut files {
             let whole = self.whole.as_ref().is_none_or(|of| of.contains(&file.path));
-            let done = file
-                .tests
-                .iter()
-                .filter(|test| test.run == id && test.state.finished());
-            let done = done.flat_map(|test| test.of.iter().chain([&test.name]));
-            let done: HashSet<String> = done.cloned().collect();
+            // A test of Go's goes through its cases itself, and may stop at one that failed.
+            let go = places.unit.kind == Kind::Go;
+            let done = file.tests.iter().filter(|test| {
+                let failed = go && test.state == TestState::Failed;
+                test.run == id && test.state.finished() && !failed
+            });
+            let of = |test: &Test| test.of.clone().filter(|_| !go);
+            let done = done.flat_map(|test| of(test).into_iter().chain([test.name.clone()]));
+            let done: HashSet<String> = done.collect();
             let held = file.tests.len();
             // No result alone says nothing: `-x` stops a run in the middle of a file, and `-m` leaves
             // tests out. One is gone where its file reads otherwise since its runner last named it.
@@ -748,9 +751,14 @@ impl Book {
             };
             let answered = whole && closed && !broken.contains(&file.path);
             // Neither the reading nor a run of all there is names it.
+            let read = |name: &String| {
+                let known = self.known.get(&(file.path.clone(), name.clone()));
+                known.is_some_and(|known| known.read)
+            };
             let unknown = |test: &Test| {
-                let known = self.known.get(&(file.path.clone(), test.name.clone()));
-                let read = known.is_some_and(|known| known.read);
+                // Nor is there word of a case whose test, there still, has no result.
+                let unrun = |of: &String| !done.contains(of) && read(of);
+                let read = read(&test.name) || test.of.as_ref().is_some_and(unrun);
                 let out = answered && !read && test.run == id && test.state.waits();
                 out && (file.loose || edited(test))
             };

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="0.016" timestamp="2026-12-27T18:33:46.829869-08:00" hostname="host"><testcase classname="tests.test_aa" name="test_other" file="tests/test_aa.py" line="0" time="0.000" /><testcase classname="tests.test_rows" name="test_each[1]" file="tests/test_rows.py" line="4" time="0.000"><failure message="assert 0">n = 1
+
+    @pytest.mark.parametrize("n", [1])
+    def test_each(n):
+&gt;       assert 0
+E       assert 0
+
+tests/test_rows.py:7: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

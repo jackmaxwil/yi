@@ -65,11 +65,18 @@ fn script(text: &str, kind: Kind) -> Vec<Event> {
         let tests = file.get("assertionResults").and_then(Value::as_array);
         let tests = tests.map(Vec::as_slice).unwrap_or_default();
         let failed = |of: &Value| string(of, "status").as_deref() == Some("failed");
+        // vitest says it of a test it was stopped before, and jest of one it skipped.
+        let ended = |test: &&Value| {
+            kind == Kind::Jest || string(test, "status").as_deref() != Some("pending")
+        };
+        if !tests.iter().all(|test| ended(&test)) {
+            out.push(Event::Part);
+        }
         // It did not load, a hook of it threw, or its process was killed.
         if failed(file) && !tests.iter().any(failed) {
             let said = string(file, "message").filter(|said| !said.trim().is_empty());
             let said = said.unwrap_or_else(|| {
-                "This file failed and no test of it did. What was said of it is below.".to_owned()
+                "No test of this file ended. What was said of it is below.".to_owned()
             });
             let text = yi_tools::reduce::strip_ansi(&said);
             // jest names the place in its text, vitest only the file.
@@ -82,10 +89,6 @@ fn script(text: &str, kind: Kind) -> Vec<Event> {
                 at,
             }));
         }
-        // vitest says it of a test that never ended, and jest of one it skipped.
-        let ended = |test: &&Value| {
-            kind == Kind::Jest || string(test, "status").as_deref() != Some("pending")
-        };
         for test in tests.iter().filter(ended) {
             let titles = test.get("ancestorTitles").and_then(Value::as_array);
             let mut names: Vec<&str> = titles
@@ -198,7 +201,11 @@ fn testcase((case, gone): (String, usize), from: &Path) -> Option<Event> {
     });
     if class.as_deref() == Some("") {
         // A file that does not load is a case with no class, and none of its tests are known.
-        let (_, _, text) = failure?;
+        let (tag, _, text) = failure?;
+        // One that skips itself is no fault, and its tests are left out.
+        if tag == "skipped" {
+            return Some(Event::Part);
+        }
         let mut places = text.lines().filter_map(place);
         let own = places.find(|(at, _)| at.path == file);
         let whole = TestPlace {

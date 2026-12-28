@@ -1,0 +1,31 @@
+{"Action":"start","Package":"example.com/ends/b"}
+{"Action":"run","Package":"example.com/ends/b","Test":"TestOther"}
+{"Action":"output","Package":"example.com/ends/b","Test":"TestOther","Output":"=== RUN   TestOther\n"}
+{"Action":"output","Package":"example.com/ends/b","Test":"TestOther","Output":"--- PASS: TestOther (0.00s)\n"}
+{"Action":"pass","Package":"example.com/ends/b","Test":"TestOther","Elapsed":0}
+{"Action":"output","Package":"example.com/ends/b","Output":"PASS\n"}
+{"Action":"output","Package":"example.com/ends/b","Output":"ok  \texample.com/ends/b\t(cached)\n"}
+{"Action":"pass","Package":"example.com/ends/b","Elapsed":0}
+{"Action":"start","Package":"example.com/ends/calc"}
+{"Action":"run","Package":"example.com/ends/calc","Test":"TestFirst"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"=== RUN   TestFirst\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"--- FAIL: TestFirst (0.00s)\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"panic: no [recovered]\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\tpanic: no\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"goroutine 34 [running]:\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"testing.tRunner.func1.2({0x1048083e0, 0x1048373e0})\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\t/usr/local/go/src/testing/testing.go:1734 +0x1ac\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"testing.tRunner.func1()\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\t/usr/local/go/src/testing/testing.go:1737 +0x334\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"panic({0x1048083e0?, 0x1048373e0?})\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\t/usr/local/go/src/runtime/panic.go:792 +0x124\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"example.com/ends/calc.TestFirst(0x140001a4380?)\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\t@ROOT@/calc/rows_test.go:8 +0x2c\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"testing.tRunner(0x140001a4380, 0x104836990)\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\t/usr/local/go/src/testing/testing.go:1792 +0xe4\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"\t/usr/local/go/src/testing/testing.go:1851 +0x374\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Test":"TestFirst","Elapsed":0}
+{"Action":"output","Package":"example.com/ends/calc","Output":"FAIL\texample.com/ends/calc\t0.127s\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Elapsed":0.127}

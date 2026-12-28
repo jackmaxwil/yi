@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Bench, RunState, Test, TestState, took};
+use super::{Bench, RunState, Test, TestRun, TestState, took};
 
 impl Bench {
     /// Says why a press came to nothing: one an app could not send is said as one a host refused.
@@ -32,11 +32,12 @@ impl Bench {
         }
     }
 
-    /// Whether the last run ended well and leaves no failure of an earlier one.
+    /// Whether the last run ended well, with nothing said against it, and leaves no failure of an
+    /// earlier one.
     #[must_use]
     pub fn passed(&self) -> bool {
-        let done = self.run.as_ref().map(|run| &run.state) == Some(&RunState::Done);
-        done && self.counts.passed > 0 && !self.failed
+        let good = |run: &TestRun| run.state == RunState::Done && run.problems.is_empty();
+        self.run.as_ref().is_some_and(good) && self.counts.passed > 0 && !self.failed
     }
 
     /// The command of the run that goes on, or of the last one, as it was started.

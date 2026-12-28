@@ -81,7 +81,7 @@ exit 1"#,
 
     /// Where a runner is found, and the folder of the project it is of: Python and the scripts in the
     /// project, the others on `PATH`.
-    fn place(&self, name: &str) -> (PathBuf, &'static str) {
+    pub fn place(&self, name: &str) -> (PathBuf, &'static str) {
         match name {
             "python" => (self.root.join("py/.venv/bin/python"), "py"),
             "vitest" => (self.root.join("js/node_modules/.bin/vitest"), "js"),

@@ -1472,6 +1472,283 @@ fn a_run_that_leaves_tests_out_drops_none_of_their_failures() -> TestResult {
     Ok(())
 }
 
+/// How a recorded run ended: its name, its exit code, whether it says of each test there is that it
+/// ran, so that one it does not name may go, and whether it is told of as one that went well.
+type End = (&'static str, u8, bool, bool);
+
+/// What names a test that has no result of the last run.
+#[derive(Clone, Copy, PartialEq)]
+enum Named {
+    /// The text of its file, after the edit too.
+    Read,
+    /// That text before the edit and not after it: the test goes with it.
+    Unread,
+    /// An earlier run alone.
+    Told,
+}
+
+/// A file with rows to lose: its path, its text before an edit and after one, the files beside it,
+/// and its tests that failed before.
+struct Rows<'a> {
+    path: &'a str,
+    texts: [&'a str; 2],
+    beside: &'a [(&'a str, &'a str)],
+    failed: &'a [(&'a str, Named)],
+}
+
+/// Holds each way `runner` can end against each kind of row: a failure goes only with the text that
+/// named it, or where a run of all there is does not name it, and a run in which one failed or was
+/// lost is never green.
+fn ends(folder: &str, runner: &str, report: &str, rows: &Rows, table: &[End]) -> TestResult {
+    let (mut wrong, dirs) = (Vec::new(), ["py/tests", "rs/crates", "js/src", "go/calc"]);
+    let play = |desk: &Desk, end: &str, code| {
+        let stopped = end == "stopped";
+        let end = if stopped { "clean" } else { end };
+        let wrote = match report {
+            "" => String::new(),
+            report => format!("{runner}-ends-{end}.{report}"),
+        };
+        let there = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/testing"
+        ));
+        let wrote = if there.join(&wrote).exists() {
+            &*wrote
+        } else {
+            ""
+        };
+        let program = if runner == "pytest" { "python" } else { runner };
+        let text = format!("{runner}-ends-{end}.txt");
+        desk.play.replay(program, &text, wrote, code)?;
+        let own = desk.play.place(program).0;
+        if stopped {
+            // Five seconds and fifty programs at most, should the test end before it.
+            let script = std::fs::read_to_string(&own)?;
+            let waits = "i=0; while [ $i -lt 50 ]; do i=$((i+1)); sleep 0.1; done";
+            write(&own, &script.replace("\nexit 0", &format!("\n{waits}")))?;
+        }
+        if own.starts_with(&desk.play.bin) {
+            let path = std::env::var_os("PATH").ok_or("no PATH")?;
+            let first = std::env::split_paths(&path).next().ok_or("no PATH")?;
+            std::fs::copy(own, first.join(program))?;
+        }
+        TestResult::Ok(())
+    };
+    // Those that failed before and still stand so.
+    let standing = |desk: &Desk| {
+        let failed = rows.failed.iter().map(|(name, _)| *name);
+        let tests = || desk.app.files().iter().flat_map(|file| &file.tests);
+        let stands = |name: &&str| tests().any(|test| test.name == *name && test.state == Failed);
+        failed.filter(stands).collect::<Vec<_>>()
+    };
+    for &(end, code, whole, green) in table {
+        for (earlier, edited) in [(true, true), (true, false), (false, false)] {
+            let mut desk = Desk::new(&[folder])?;
+            for old in dirs {
+                let _of_another_runner = std::fs::remove_dir_all(desk.play.root.join(old));
+            }
+            write(&desk.play.root.join(rows.path), rows.texts[0])?;
+            for (path, text) in rows.beside {
+                write(&desk.play.root.join(path), text)?;
+            }
+            if earlier {
+                play(&desk, "before", 1)?;
+                desk.run(TestsOf::All)?;
+                assert_eq!(
+                    standing(&desk).len(),
+                    rows.failed.len(),
+                    "{:#?}",
+                    desk.app.files()
+                );
+            }
+            if edited {
+                write(&desk.play.root.join(rows.path), rows.texts[1])?;
+            }
+            play(&desk, end, code)?;
+            if end == "stopped" {
+                desk.app.want();
+                desk.press(TestsAsk::Run(TestsOf::All));
+                desk.until(|app| app.going() && app.counts().passed > 0)?;
+                let run = desk.app.run().ok_or("no run")?.id;
+                desk.press(TestsAsk::Stop { run });
+                desk.until(|app| !app.going())?;
+            } else {
+                desk.run(TestsOf::All)?;
+            }
+            desk.listed()?;
+            let of = format!("{runner} {end}, edited {edited}");
+            let stands = |named| match named {
+                Named::Read => true,
+                Named::Unread => !edited,
+                Named::Told => !(edited && whole),
+            };
+            let wanted = rows.failed.iter().filter(|(_, named)| stands(*named));
+            let wanted = wanted.map(|(name, _)| *name).filter(|_| earlier);
+            let (wanted, stood) = (wanted.collect::<Vec<_>>(), standing(&desk));
+            if stood != wanted {
+                wrong.push(format!("{of}: {stood:?} stand and not {wanted:?}"));
+            }
+            let mut tests = desk.app.files().iter().flat_map(|file| &file.tests);
+            let failed = tests.any(|test| test.state == Failed);
+            let said = desk.app.headline();
+            if desk.app.passed() != (green && !failed) {
+                wrong.push(format!("{of}: told of as {said}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// Dies with a failure that stands gone from the list, or a run told of as passed, because of the
+/// way pytest ended.
+#[test]
+fn each_way_pytest_ends_leaves_the_rows_it_should() -> TestResult {
+    const EACH: &str = "import pytest\nfrom shop import Kin\n\n\n@pytest.mark.parametrize(\"n\", [1])\ndef test_each(n): ...\n";
+    let before = format!("{EACH}def test_read(): ...\nclass TestKin(Kin): ...\n");
+    let rows = Rows {
+        path: "py/tests/test_rows.py",
+        texts: [&before, EACH],
+        beside: &[
+            ("py/tests/test_aa.py", "def test_other(): ...\n"),
+            (
+                "py/tests/shop.py",
+                "class Kin:\n    def test_kin(self): ...\n",
+            ),
+        ],
+        failed: &[
+            ("test_each[2]", Named::Told),
+            ("test_read", Named::Unread),
+            ("TestKin::test_kin", Named::Told),
+        ],
+    };
+    let table = [
+        ("clean", 0, true, true),
+        ("failed", 1, true, false),
+        ("exit", 1, false, false),
+        ("cut", 1, false, false),
+        ("left", 0, false, true),
+        ("again", 0, false, true),
+        ("skipped", 0, false, true),
+        // The same with a plug-in that failed the run, which the skipped file does not hide.
+        ("skipped", 1, false, false),
+        ("broken", 1, false, false),
+        ("crashed", 3, false, false),
+        ("worker", 1, false, false),
+        ("stopped", 0, false, false),
+    ];
+    ends("py", "pytest", "xml", &rows, &table)
+}
+
+/// Puts a new folder before the system's own on PATH, where `test` is alone in its process; none in
+/// the process that started that one, whose test is over with it.
+fn own_path(test: &str) -> Result<Option<Scratch>, Box<dyn Error>> {
+    if crate::commit::alone(&format!("testing::{test}"))? {
+        return Ok(None);
+    }
+    let bin = Scratch::new("yi-bin")?;
+    let path = std::env::join_paths([&*bin, "/usr/bin".as_ref(), "/bin".as_ref()])?;
+    // SAFETY: `alone` left this test the only one of its process, and nothing has read it yet.
+    unsafe { std::env::set_var("PATH", path) };
+    Ok(Some(bin))
+}
+
+/// Dies with the same after `cargo test`, where one program can die beside another that failed.
+#[test]
+fn each_way_cargo_ends_leaves_the_rows_it_should() -> TestResult {
+    let Some(_bin) = own_path("each_way_cargo_ends_leaves_the_rows_it_should")? else {
+        return Ok(());
+    };
+    let text = "#[test]\n#[cfg(any())]\nfn adds() {}\n#[test]\n#[cfg(any())]\nfn read() {}\n";
+    let rows = Rows {
+        path: "rs/tests/b_rows.rs",
+        texts: [text, &format!("{text}// edited\n")],
+        beside: &[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"ends\"\nversion = \"0.1.0\"\n",
+            ),
+            ("rs/src/lib.rs", ""),
+            ("rs/tests/a_first.rs", "#[test]\nfn first() {}\n"),
+        ],
+        failed: &[
+            ("adds::case_2", Named::Told),
+            // No text names it, and `cargo test` not its package: it is of no file, and stays.
+            ("made", Named::Read),
+            ("read", Named::Read),
+        ],
+    };
+    let table = [
+        ("clean", 0, true, true),
+        ("failed", 101, true, false),
+        ("died", 101, false, false),
+        ("crashed", 101, false, false),
+        ("broken", 101, false, false),
+        ("stopped", 0, false, false),
+    ];
+    ends("rs", "cargo", "", &rows, &table)
+}
+
+/// Dies with the same after `go test`, where a panic ends the package's other tests, and a test that
+/// failed may have left the rest of its cases out.
+#[test]
+fn each_way_go_ends_leaves_the_rows_it_should() -> TestResult {
+    let Some(_bin) = own_path("each_way_go_ends_leaves_the_rows_it_should")? else {
+        return Ok(());
+    };
+    const EACH: &str = "package calc\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) {}\n\n\
+                        func TestEach(t *testing.T) {}\n";
+    let before = format!("{EACH}\nfunc TestRead(t *testing.T) {{}}\n");
+    let rows = Rows {
+        path: "go/calc/rows_test.go",
+        texts: [&before, EACH],
+        beside: &[
+            ("go/go.mod", "module example.com/ends\n\ngo 1.24\n"),
+            (
+                "go/b/b_test.go",
+                "package b\n\nfunc TestOther(t *testing.T) {}\n",
+            ),
+        ],
+        failed: &[("TestEach/two", Named::Told), ("TestRead", Named::Unread)],
+    };
+    let table = [
+        ("clean", 0, true, true),
+        ("failed", 1, true, false),
+        ("died", 1, false, false),
+        ("exited", 1, false, false),
+        ("stopped", 0, false, false),
+        ("broken", 1, false, false),
+        ("cut", 1, false, false),
+    ];
+    ends("go", "go", "", &rows, &table)
+}
+
+/// Dies with the same after vitest, whose `bail` ends a run at a failure.
+#[test]
+fn each_way_vitest_ends_leaves_the_rows_it_should() -> TestResult {
+    let before = "import { test } from 'vitest'\ntest.each([1, 2])('takes %i', () => {})\n\
+                  test('read', () => {})\nfor (const n of [1]) test('made ' + n, () => {})\n";
+    let rows = Rows {
+        path: "js/b.test.js",
+        texts: [
+            before,
+            "import { test } from 'vitest'\ntest.each([1])('takes %i', () => {})\n",
+        ],
+        beside: &[("js/a.test.js", "test('other', () => {})\n")],
+        failed: &[
+            ("takes 2", Named::Told),
+            ("read", Named::Unread),
+            ("made 1", Named::Told),
+        ],
+    };
+    let table = [
+        ("clean", 0, true, true),
+        ("cut", 1, false, false),
+        ("stopped", 0, false, false),
+    ];
+    ends("js", "vitest", "json", &rows, &table)
+}
+
 /// Dies with what a test said lost to a row of another file, whose class it has it from: that row
 /// is of no test, and the failure counts twice.
 #[test]
@@ -1649,7 +1926,7 @@ fn a_file_that_failed_with_no_failed_test_says_why() -> TestResult {
         // jest fails each test of a file whose `beforeAll` threw, with its message on the test.
         assert_eq!(told[1].contains("ba"), runner == "vitest", "{told:?}");
         assert_eq!(told[2], "", "{told:?}");
-        let killed = ["This file failed and no test of it did.", "signal=SIGKILL"];
+        let killed = ["No test of this file ended.", "signal=SIGKILL"];
         assert!(killed.iter().any(|said| told[3].contains(said)), "{told:?}");
         let test = desk.test(&format!("{folder}/src/killed.test.js"), "k")?;
         assert_eq!(test.state, Idle, "{runner}");

@@ -249,12 +249,18 @@ impl<'a> Reader<'a> {
             }
             Kind::Go => self.go(line, gone, out),
             Kind::Pytest => {
-                // `!!!! stopping after 1 failures !!!!`, `==== 1 passed, 4 deselected in 0.01s ====`.
-                let part = [("!!!", "stopping after "), ("===", "deselected")];
-                if part
-                    .iter()
-                    .any(|(bar, word)| line.starts_with(bar) && line.contains(word))
-                {
+                // `!!!! stopping after 1 failures !!!!`, `= 1 passed, 4 deselected in 0.01s =`: as many
+                // as the line has room for.
+                let part = [
+                    ("!", "stopping after "),
+                    ("=", "deselected"),
+                    ("=", " xdist: "),
+                ];
+                let bar = |(bar, word): &(&str, &str)| line.starts_with(bar) && line.contains(word);
+                // `--lf` of the project's own; `--ff` runs the others too, after those that failed.
+                let again =
+                    line.starts_with("run-last-failure: rerun ") && !line.ends_with("first");
+                if again || part.iter().any(bar) {
                     out.push(Event::Part);
                 }
                 // What the failures printed follows, and may read as anything.

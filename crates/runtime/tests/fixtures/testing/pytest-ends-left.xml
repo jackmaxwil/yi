@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="2" tests="5" time="0.017" timestamp="2026-12-27T18:33:47.065570-08:00" hostname="host"><testcase classname="tests.test_aa" name="test_other" file="tests/test_aa.py" line="5" time="0.000" /><testcase classname="tests.test_aa" name="test_waits" file="tests/test_aa.py" line="9" time="0.000"><skipped type="pytest.skip" message="not now">@ROOT@/tests/test_aa.py:11: not now</skipped><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_aa" name="test_owed" file="tests/test_aa.py" line="13" time="0.000"><skipped type="pytest.xfail" message="" /></testcase><testcase classname="tests.test_aa" name="test_paid" file="tests/test_aa.py" line="18" time="0.000" /><testcase classname="tests.test_rows" name="test_each[1]" file="tests/test_rows.py" line="4" time="0.000" /></testsuite></testsuites>
