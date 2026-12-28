@@ -153,6 +153,7 @@ pub mod steps;
 pub mod subagent;
 pub mod task;
 pub mod telemetry;
+pub mod testing;
 pub mod text;
 pub mod todo;
 pub mod todo_row;

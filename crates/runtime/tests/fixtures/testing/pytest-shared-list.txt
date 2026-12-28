@@ -1,0 +1,6 @@
+shop/tests.py::test_total
+tests/test_large.py::test_large
+tests/test_ok.py::test_adds
+tests/test_sub.py::TestSub::test_sells
+
+4 tests collected in 0.01s

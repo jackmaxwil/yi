@@ -87,6 +87,11 @@ impl Draft {
         }
     }
 
+    /// Whether keys were pressed whose pause has not run out.
+    pub(crate) fn typing(&self) -> bool {
+        self.since.is_some() && self.stopped.is_none()
+    }
+
     fn hurry(&mut self, at: Instant) {
         self.due = Some(at);
     }
@@ -224,6 +229,7 @@ impl Editor {
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(row);
+        self.signs.moved(row, self.text.lines().len());
         (self.found, self.wrote, self.wrote_row) = (None, None, None);
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
         self.draft.due = Some(latest.min(at + PAUSE));
@@ -446,6 +452,7 @@ impl Editor {
             now.get(..one.at).unwrap_or_default().matches('\n').count()
         });
         self.primes.edited(first);
+        self.signs.moved(first, self.text.lines().len());
         lost
     }
 }
@@ -458,13 +465,17 @@ mod tests {
     use yi_tui::colors::{ColorTier, Theme};
 
     fn opened() -> Tabs {
+        opened_as("a.txt", "before\nline")
+    }
+
+    fn opened_as(path: &str, text: &str) -> Tabs {
         let now = Instant::now();
-        let mut editor = Editor::new("a.txt", "before\nline", "/repo".to_owned());
+        let mut editor = Editor::new(path, text, "/repo".to_owned());
         editor.hurry(now);
         editor.next_ask(now);
         editor.answered(
             Ok(DraftResult {
-                text: Some("before\nline".to_owned()),
+                text: Some(text.to_owned()),
                 ..DraftResult::default()
             }),
             now,
@@ -625,6 +636,32 @@ mod tests {
             }
             file.step_history(true);
             assert!(!file.text.lines().join("\n").contains('Q'));
+        }
+    }
+
+    /// Dies with a margin that loses a test's sign, a breakpoint or the bar to another of them, or
+    /// that slides off with a long line.
+    #[test]
+    fn a_test_a_breakpoint_and_an_unsaved_line_share_the_margin_of_a_long_line() {
+        let text = "fn 長い() { let long = 1; }\n";
+        let mut tabs = opened_as("src/a.rs", text);
+        tabs.draft.place = Some("src/a.rs".to_owned());
+        tabs.text.insert_str("#[test] ");
+        tabs.touched(0, Instant::now());
+        tabs.debug.breakpoints = vec![yi_types::debug::Breakpoint {
+            line: 1,
+            ..Default::default()
+        }];
+        tabs.sign(None);
+        assert_eq!(tabs.gutter(), "▷ 1●▎".chars().count());
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (slid, wanted) in [(0, "▷ 1●▎#[test] fn 長い()"), (8, "▷ 1●▎fn 長い()")]
+        {
+            tabs.scroll_left = slid;
+            let area = Rect::new(0, 0, 80, 20);
+            let (_, rows, _) = crate::editor_view::view(&mut tabs, area, &theme, false);
+            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            assert!(rows.iter().any(|row| row.starts_with(wanted)), "{rows:#?}");
         }
     }
 }

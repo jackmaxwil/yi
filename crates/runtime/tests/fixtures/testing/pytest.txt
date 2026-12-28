@@ -1,0 +1,66 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 8 items / 1 error
+
+tests/test_calc.py::test_adds PASSED                                     [ 12%]
+tests/test_calc.py::test_adds_wrong FAILED                               [ 25%]
+tests/test_calc.py::test_skipped SKIPPED (needs a network)               [ 37%]
+tests/test_calc.py::test_each[1] PASSED                                  [ 50%]
+tests/test_calc.py::test_each[2] FAILED                                  [ 62%]
+tests/test_calc.py::TestGroup::test_inside PASSED                        [ 75%]
+tests/test_calc.py::Old::test_old PASSED                                 [ 87%]
+tests/test_calc.py::test_uses_broken ERROR                               [100%]
+
+==================================== ERRORS ====================================
+______________________ ERROR collecting tests/test_bad.py ______________________
+ImportError while importing test module '@ROOT@/tests/test_bad.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../../.local/share/uv/python/cpython-3.11.11-macos-aarch64-none/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_bad.py:1: in <module>
+    import nowhere
+E   ModuleNotFoundError: No module named 'nowhere'
+______________________ ERROR at setup of test_uses_broken ______________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("the fixture broke")
+E       RuntimeError: the fixture broke
+
+tests/test_calc.py:41: RuntimeError
+=================================== FAILURES ===================================
+_______________________________ test_adds_wrong ________________________________
+
+    def test_adds_wrong():
+        print("printed before: 日本語")
+>       assert add(1, 2) == 4, "the sum is off by one"
+E       AssertionError: the sum is off by one
+E       assert 3 == 4
+E        +  where 3 = add(1, 2)
+
+tests/test_calc.py:16: AssertionError
+----------------------------- Captured stdout call -----------------------------
+printed before: 日本語
+_________________________________ test_each[2] _________________________________
+
+n = 2
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_each(n):
+>       assert n == 1
+E       assert 2 == 1
+
+tests/test_calc.py:26: AssertionError
+- generated xml file: /out/pytest.xml -
+=========================== short test summary info ============================
+FAILED tests/test_calc.py::test_adds_wrong - AssertionError: the sum is off b...
+FAILED tests/test_calc.py::test_each[2] - assert 2 == 1
+ERROR tests/test_bad.py
+ERROR tests/test_calc.py::test_uses_broken - RuntimeError: the fixture broke
+=============== 2 failed, 4 passed, 1 skipped, 2 errors in 0.37s ===============

@@ -1,0 +1,11 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+collecting ... collected 5 items / 4 deselected / 1 selected
+
+tests/test_ok.py::test_adds PASSED                                       [100%]
+
+------ generated xml file: @ROOT@/pytest-big-marked.xml ------
+======================= 1 passed, 4 deselected in 0.01s ========================

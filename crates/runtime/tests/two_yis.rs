@@ -384,8 +384,8 @@ fn a_merge_puts_right_what_a_killed_commit_left() -> TestResult {
         .find(|git| git.is_file())
         .ok_or("nothing was left")?;
     std::fs::write(own.join("go"), "")?;
-    let ran = std::fs::read_to_string(git_file)?;
-    wait("git's end", || Ok(!yi_tools::still_runs(ran.trim())))?;
+    let ran = yi_tools::Program::said(&std::fs::read_to_string(git_file)?).ok_or("no start")?;
+    wait("git's end", || Ok(!ran.runs()))?;
     assert!(own.join("index.lock").exists(), "nothing is locked");
     std::fs::remove_file(&hook)?;
     let merged = merge(&repo, "merge");

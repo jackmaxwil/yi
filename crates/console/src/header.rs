@@ -27,10 +27,11 @@ fn tab_label(index: usize, zoomed: bool) -> String {
     format!(" {}{zoom} ", index.saturating_add(1))
 }
 
-const HEADER_BUTTONS: [(&str, &str, keys::Action); 5] = [
+const HEADER_BUTTONS: [(&str, &str, keys::Action); 6] = [
     (">_", "Terminal", keys::Action::OpenTerminal),
     ("±", "Diff", keys::Action::ToggleDiff),
     ("⌕", "Search", keys::Action::Search),
+    ("▷", "Tests", keys::Action::Tests),
     ("◉", "Browser", keys::Action::OpenBrowser),
     ("▤", "Files", keys::Action::OpenEditor),
 ];

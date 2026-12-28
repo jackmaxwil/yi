@@ -1,0 +1,57 @@
+
+ RUN  v5.1.2 @ROOT@
+
+stdout | src/calc.test.ts > sums (all) > is off by one
+printed before: 日本語
+
+ ✓ src/calc.test.ts > adds 2ms
+ × src/calc.test.ts > sums (all) > is off by one 7ms
+   → expected 3 to be 4 // Object.is equality
+ ↓ src/calc.test.ts > sums (all) > needs a network
+ ✓ src/calc.test.ts > sums (all) > inner > takes 1 80ms
+ ✓ src/calc.test.ts > sums (all) > inner > takes 2 7ms
+ □ src/calc.test.ts > sums (all) > later
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/broken.test.ts [ src/broken.test.ts ]
+Error: Cannot find module './nowhere' imported from @ROOT@/src/broken.test.ts
+ ❯ src/broken.test.ts:1:1
+      1| import { gone } from './nowhere'
+       | ^
+      2| import { test } from 'vitest'
+      3| test('never runs', () => gone())
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'ERR_MODULE_NOT_FOUND' }
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/calc.test.ts > sums (all) > is off by one
+AssertionError: expected 3 to be 4 // Object.is equality
+
+- Expected
++ Received
+
+- 4
++ 3
+
+ ❯ src/calc.test.ts:12:23
+     10|   it('is off by one', () => {
+     11|     console.log('printed before: 日本語')
+     12|     expect(add(1, 2)).toBe(4)
+       |                       ^
+     13|   })
+     14|   it.skip('needs a network', () => {})
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  1 failed | 3 passed | 1 skipped | 1 todo (6)
+   Start at  16:46:47
+   Duration  973ms (tests 65%, worker 18%, import 12%, transform 5%)
+
+JSON report written to /out/vitest.json

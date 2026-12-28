@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="0.019" timestamp="2026-12-25T04:40:39.413096-08:00" hostname="host"><testcase classname="tests.test_slow" name="test_quick" file="tests/test_slow.py" line="3" time="0.000" /><testcase classname="tests.test_slow" name="test_bad" file="tests/test_slow.py" line="7" time="0.000"><failure message="assert 0">def test_bad():
+&gt;       assert 0
+E       assert 0
+
+tests/test_slow.py:9: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

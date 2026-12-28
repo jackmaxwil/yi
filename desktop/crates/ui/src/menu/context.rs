@@ -11,7 +11,7 @@ use rune::{
     col, el, row, spacer, text,
 };
 use yd_core::address::attach::AttachMsg;
-use yd_core::address::thing::Thing;
+use yd_core::address::thing::{Thing, lines};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
     self, AGENT_STOP, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE,
@@ -187,11 +187,7 @@ pub fn press(_win: &mut Win, event: PointerEvent, tx: &mut Tx) {
 /// What the header calls the thing: a line of a file by its number, else the thing's label.
 pub fn heading(thing: &Thing) -> String {
     let address = &thing.address;
-    let lines = address.part_text().and_then(|part| {
-        let (first, last) = part.split_once('-').unwrap_or((part, part));
-        Some((first.strip_prefix('L')?, last.strip_prefix('L')?))
-    });
-    match (address.kind(), lines) {
+    match (address.kind(), address.part_text().and_then(lines)) {
         (Kind::Lines, Some((first, last))) => {
             let name = address.id().rsplit('/').next().unwrap_or(address.id());
             if first == last {

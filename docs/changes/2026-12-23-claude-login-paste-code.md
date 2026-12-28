@@ -1,4 +1,5 @@
 ---
+version: 0.1634.0
 issue: Closes #3217
 raise: tests +671, crate oauth +370, crate types +13
 growth: +383 Claude Code OAuth parity: profile endpoints and scopes, PKCE shape, wire body and header bytes, paste loop and optional authorize parameters, fixture-backed tests; weighed deleting the claude config section and the dedicated gzip waiver, kept both for parity and decoder safety

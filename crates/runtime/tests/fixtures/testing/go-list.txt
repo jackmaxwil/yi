@@ -1,0 +1,7 @@
+{"Time":"2026-12-24T16:46:26.47143-08:00","Action":"start","Package":"example.com/shop/calc"}
+{"Time":"2026-12-24T16:46:26.546854-08:00","Action":"output","Package":"example.com/shop/calc","Output":"TestAdd\n"}
+{"Time":"2026-12-24T16:46:26.546947-08:00","Action":"output","Package":"example.com/shop/calc","Output":"TestAddWrong\n"}
+{"Time":"2026-12-24T16:46:26.54696-08:00","Action":"output","Package":"example.com/shop/calc","Output":"TestSkipped\n"}
+{"Time":"2026-12-24T16:46:26.547113-08:00","Action":"output","Package":"example.com/shop/calc","Output":"TestTable\n"}
+{"Time":"2026-12-24T16:46:26.54725-08:00","Action":"output","Package":"example.com/shop/calc","Output":"ok  \texample.com/shop/calc\t0.073s\n"}
+{"Time":"2026-12-24T16:46:26.547284-08:00","Action":"pass","Package":"example.com/shop/calc","Elapsed":0.076}

@@ -1,0 +1,11 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 5 items
+
+tests/test_aa.py::test_other PASSED                                      [ 20%]
+tests/test_rows.py::test_each[1] PASSED                                  [ 40%]
+tests/test_rows.py::test_dies 

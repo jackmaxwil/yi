@@ -14,6 +14,7 @@ use yd_core::tokens::Tokens;
 use super::doc::{Lang, LineNo};
 use super::marks::GutterMark;
 use super::view::Look;
+use crate::kit::signs::Sign;
 use crate::theme::look::{NONE, colour, kit};
 use crate::theme::scale::code_line;
 use crate::win::{Field, Win};
@@ -31,6 +32,8 @@ pub struct Over {
     pub at: usize,
     /// Bytes with a wavy line under them, each in the colour of its tone.
     pub waves: Vec<(Range<usize>, Tone)>,
+    /// The tests, each by its 0-based line and its name.
+    pub tests: Vec<(usize, String, Sign)>,
     /// Breakpoints by 0-based line; none when there is no room kept for them.
     pub breakpoints: Option<Vec<(usize, GutterMark)>>,
     /// The bytes of the line the program stands on.
@@ -42,11 +45,14 @@ pub struct Over {
 /// The key of the match shown, which [`reveal`] scrolls to.
 const FOUND: &str = "found";
 
-/// Who hears `pane`'s editor: `typed` after each change, `keys` before the editor's own keys.
+/// Who hears `pane`'s editor: `typed` after each change, `keys`
+/// before the editor's own keys.
 pub struct Hears {
     pub pane: PaneId,
     pub typed: fn(&mut Win, PaneId, &mut Tx),
     pub keys: fn(&mut Win, PaneId, &KeyEvent, &mut Tx) -> bool,
+    /// The sign of the test named so was pressed.
+    pub test: fn(&mut Win, PaneId, &str),
     /// A press beside a line's number, on the room kept for breakpoints.
     pub gutter: fn(&mut Win, PaneId, LineNo),
 }
@@ -106,11 +112,19 @@ pub fn editor(
         let fill = LineFill::new(bytes.start, bytes.end).bg(look.need.alpha(0.16));
         fill.left_bar(BAR, look.need)
     };
-    let lanes = usize::from(over.breakpoints.is_some());
+    let breaks = over.breakpoints.is_some();
+    let lanes = usize::from(breaks).saturating_add(usize::from(!over.tests.is_empty()));
+    let sign = |(line, name, sign): (usize, String, Sign)| {
+        GutterMarker::new(format!("test:{name}"), line, sign.icon())
+            .lane(u8::from(breaks))
+            .color(look.tone(sign.tone()))
+            .label(format!("Run {name}"))
+    };
     let Hears {
         pane,
         typed,
         keys,
+        test,
         gutter,
     } = hears;
     // The numbers stand on the pane as the viewer's do, so a press does not redraw the file.
@@ -133,16 +147,22 @@ pub fn editor(
         .internal_scroll(false)
         .gutter_line_fills(over.changed.iter().map(bar))
         .gutter_marker_lanes(lanes)
-        .markers(over.breakpoints.into_iter().flatten().map(mark))
+        .markers(
+            (over.breakpoints.into_iter().flatten().map(mark))
+                .chain(over.tests.into_iter().map(sign)),
+        )
         .line_fills(over.stop.map(stop))
-        .on_marker_press(move |win: &mut Win, event: MarkerEvent, _: &mut Tx| {
-            gutter(win, pane, LineNo::from_index(event.line));
+        .on_marker_press(move |win: &mut Win, at: MarkerEvent, _: &mut Tx| {
+            match at.id.strip_prefix("test:") {
+                Some(name) => test(win, pane, name),
+                None => gutter(win, pane, LineNo::from_index(at.line)),
+            }
         })
         .on_gutter_press(move |win: &mut Win, event: GutterEvent, _: &mut Tx| {
-            if lanes > 0 && event.phase == GutterPhase::Up && event.line == event.anchor_line {
+            if breaks && event.phase == GutterPhase::Up && event.line == event.anchor_line {
                 gutter(win, pane, LineNo::from_index(event.line));
             }
-            lanes > 0
+            breaks
         })
         .read_only(over.read_only)
         .text_decorations(over.waves.into_iter().map(wave))

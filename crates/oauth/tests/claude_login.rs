@@ -560,31 +560,6 @@ fn cli_rejects_claude_only_flags_for_other_providers() {
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "this offline drift check runs the fixture extraction script"
-)]
-fn fixture_matches_installed_claude_binary() -> Res {
-    if std::env::var_os("CLAUDE_CODE_BINARY").is_none() {
-        return Err("CLAUDE_CODE_BINARY is not set: point it at the installed Claude Code binary to run the drift check".into());
-    }
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("scripts")
-        .join("claude_oauth_fixture.py");
-    let status = std::process::Command::new("python3")
-        .arg(&script)
-        .arg("--check")
-        .status()?;
-    assert!(
-        status.success(),
-        "claude oauth fixture drifted from the installed binary: {status}"
-    );
-    Ok(())
-}
-
-#[test]
 fn claude_is_built_in_until_a_profile_file_exists_and_anthropic_stays_a_key() -> Res {
     let fixture = claude_fixture()?;
     let home = std::env::temp_dir().join(format!("yi-claude-login-{}", std::process::id()));

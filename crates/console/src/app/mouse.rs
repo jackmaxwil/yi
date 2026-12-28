@@ -192,7 +192,10 @@ impl App {
         let Some(pane_id) = self.hits.as_ref().and_then(|hits| hits.pane_at(x, y)) else {
             return;
         };
-        if self.settings_wheel(pane_id, delta) || self.search_wheel(pane_id, delta) {
+        if self.settings_wheel(pane_id, delta)
+            || self.search_wheel(pane_id, delta)
+            || self.tests_wheel(pane_id, delta)
+        {
             return;
         }
         if let Some(pane) = self.state.panes.get_mut(&pane_id) {
@@ -290,6 +293,8 @@ impl App {
             Some((_, crate::render::Hit::Finder(pane, spot))) => {
                 self.search_press(pane, spot);
             }
+            Some((_, crate::render::Hit::Tests(pane, spot))) => self.tests_press(pane, spot),
+            Some((_, crate::render::Hit::Sign(pane, at))) => self.press_sign(pane, at),
             Some((_, crate::render::Hit::Review(pane, pick))) => {
                 self.review_pick(pane, pick);
             }
