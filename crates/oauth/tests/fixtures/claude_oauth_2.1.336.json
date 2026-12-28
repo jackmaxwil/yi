@@ -1,0 +1,109 @@
+{
+  "provenance": {
+    "client": "claude-code",
+    "version": "2.1.336",
+    "source": "installed binary",
+    "captured_at": "2026-12-24"
+  },
+  "flow": {
+    "authorize_url": "https://claude.com/cai/oauth/authorize",
+    "token_url": "https://platform.claude.com/v1/oauth/token",
+    "redirect_uri": "https://platform.claude.com/oauth/code/callback",
+    "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+    "login_scopes": "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload user:plugins user:privacy_consents:write",
+    "refresh_scopes": "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload user:plugins",
+    "authorize_query_order": [
+      "code",
+      "client_id",
+      "response_type",
+      "redirect_uri",
+      "scope",
+      "code_challenge",
+      "code_challenge_method",
+      "state",
+      "orgUUID",
+      "login_hint",
+      "login_method"
+    ],
+    "authorize_url_example": "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite&code_challenge=challenge&code_challenge_method=S256&state=our-state&orgUUID=org-1&login_hint=user%40example.com&login_method=sso",
+    "exchange_body_order": [
+      "grant_type",
+      "code",
+      "redirect_uri",
+      "client_id",
+      "code_verifier",
+      "state"
+    ],
+    "refresh_body_order": [
+      "grant_type",
+      "refresh_token",
+      "client_id",
+      "scope"
+    ],
+    "token_headers": [
+      [
+        "Content-Type",
+        "application/json"
+      ],
+      [
+        "User-Agent",
+        "axios/1.15.2"
+      ],
+      [
+        "Accept",
+        "application/json, text/plain, */*"
+      ],
+      [
+        "Accept-Encoding",
+        "gzip, compress, deflate, br"
+      ]
+    ]
+  },
+  "prompts": {
+    "prompt": "Paste code here if prompted > ",
+    "empty_line_behavior": "silent_reprompt",
+    "refusals": {
+      "local_address": "That address only works in a browser on this machine. Open the sign-in address shown above instead, and paste the code its last page shows.",
+      "web_address": "That's a web address, not the code. If it's a sign-in link, open it in your browser. If the last page shows a code, paste it here.",
+      "verification_code": "That looks like a verification code. Enter it in your browser, on the page that asks for it. If a page then shows a longer code, paste it here.",
+      "incomplete": "That doesn't look like the full code. Copy all of it, including the # in the middle."
+    }
+  },
+  "pkce": {
+    "verifier_bytes": 32,
+    "state_bytes": 32,
+    "encoding": "base64url-nopad",
+    "challenge": "S256",
+    "example": {
+      "verifier": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "challenge": "ZtNPunH49FD35FWYhT5Tv8I7vRKQJ8uxMaL0_9eHjNA"
+    }
+  },
+  "responses": {
+    "success": {
+      "access_token": "sk-ant-oat01-access",
+      "refresh_token": "sk-ant-ort01-refresh",
+      "expires_in": 28800,
+      "account": {
+        "uuid": "acct-1"
+      },
+      "organization": {
+        "uuid": "org-1"
+      }
+    },
+    "error": {
+      "status": 400,
+      "body": {
+        "error_code": null,
+        "error": "invalid_grant",
+        "error_description": "Invalid 'code' in request."
+      }
+    }
+  },
+  "deliberate": {
+    "accept_encoding_waiver": "gzip",
+    "tengu_valiant_quilt": "pinned default claude.com/cai/oauth/authorize",
+    "console_login": "out of scope",
+    "managed_settings": "yi config plus CLI flags"
+  }
+}
