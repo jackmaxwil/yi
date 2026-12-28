@@ -675,12 +675,16 @@ fn apply_fragment(url: &Url, text: String) -> Result<String, FetchError> {
         .map(|span| span.join("\n"))
         .ok_or_else(|| FetchError::BadAddress {
             url: url.to_string(),
-            detail: format!(
-                "line range {}-{} is beyond the {} lines of the file",
-                fragment.start(),
-                fragment.end(),
-                lines.len()
-            ),
+            detail: {
+                let (first, last) = (fragment.start(), lines.len());
+                let end = fragment.end();
+                let beyond =
+                    format!("line range {first}-{end} is beyond the {last} lines of the file");
+                match start < last {
+                    true => format!("{beyond}; use #L{first}-{last}"),
+                    false => beyond,
+                }
+            },
         })
 }
 
@@ -697,6 +701,29 @@ mod tests {
     use crate::scratch::Scratch;
     use crate::wall::Wall;
     use yi_types::message::{AgentMessage, HostSource};
+
+    /// Incident: `encode.rs#L400-500` of 495 lines was refused with no range that would work.
+    #[test]
+    fn a_range_past_the_end_names_the_range_that_reads() -> Result<(), Box<dyn std::error::Error>> {
+        let text = "a line\n".repeat(495);
+        let read = |range: &str| {
+            let url: Url = format!("local://encode.rs{range}").parse()?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                apply_fragment(&url, text.clone()).map_err(|error| error.to_string()),
+            )
+        };
+        assert!(read("#L400-495")?.is_ok());
+        let refused = read("#L400-500")?.err().unwrap_or_default();
+        let (_, remedy) = refused.split_once("; use ").ok_or(refused.clone())?;
+        assert_eq!(remedy, "#L400-495");
+        let kept = read(remedy)?.map(|span| span.lines().count());
+        assert_eq!(kept, Ok(96));
+        let last = read("#L495-496")?.err().unwrap_or_default();
+        assert!(last.ends_with("; use #L495-495"), "{last}");
+        let past = read("#L496-500")?.err().unwrap_or_default();
+        assert!(past.ends_with("beyond the 495 lines of the file"), "{past}");
+        Ok(())
+    }
 
     struct StubKernel;
 
