@@ -70,6 +70,14 @@ pub fn keychain_dir(home: &Path) -> PathBuf {
     home.join("Library/Keychains")
 }
 
+/// Chrome's flags for `home`: a mock keychain when the home has none to store sign-ins in.
+pub fn keychain_flags(home: &Path) -> Vec<String> {
+    (!keychain_dir(home).is_dir())
+        .then(|| "--use-mock-keychain".to_owned())
+        .into_iter()
+        .collect()
+}
+
 /// `--layout` builds the frames a screencast sends; without it Moli paints nothing.
 /// Incident: without `--resource` Moli fetches no image, font, audio or video, and an `<img>` still fires `load` at 0x0.
 const MOLI_FLAGS: [&str; 6] = [

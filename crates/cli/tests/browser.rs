@@ -57,25 +57,22 @@ fn frames(seen: &[Update]) -> usize {
         .filter(|u| matches!(u, Update::Frame(_)))
         .count()
 }
-fn scratch_chrome_flags(home: &std::path::Path) -> Vec<String> {
-    (!yi_browser::keychain_dir(home).is_dir())
-        .then(|| "--use-mock-keychain".to_owned())
-        .into_iter()
-        .collect()
-}
 
 #[test]
 fn only_a_home_with_no_keychain_gets_the_mock_one() -> TestResult {
     let dir = crate::scratch::Scratch::new("yi-keychain")?;
     let home = dir.home()?;
-    assert_eq!(scratch_chrome_flags(&home), ["--use-mock-keychain"]);
+    assert_eq!(yi_browser::keychain_flags(&home), ["--use-mock-keychain"]);
     let test_home = dir.join("target/yi-home");
-    assert_eq!(scratch_chrome_flags(&test_home), ["--use-mock-keychain"]);
+    assert_eq!(
+        yi_browser::keychain_flags(&test_home),
+        ["--use-mock-keychain"]
+    );
     std::fs::create_dir_all(yi_browser::keychain_dir(&home))?;
-    assert!(scratch_chrome_flags(&home).is_empty());
+    assert!(yi_browser::keychain_flags(&home).is_empty());
     std::fs::remove_dir(yi_browser::keychain_dir(&home))?;
     std::fs::write(yi_browser::keychain_dir(&home), "")?;
-    assert_eq!(scratch_chrome_flags(&home), ["--use-mock-keychain"]);
+    assert_eq!(yi_browser::keychain_flags(&home), ["--use-mock-keychain"]);
     Ok(())
 }
 
@@ -145,7 +142,7 @@ fn a_click_on_a_served_link_brings_its_page_and_a_new_frame() -> TestResult {
         &url,
         (320, 200),
         1,
-        &scratch_chrome_flags(&home),
+        &yi_browser::keychain_flags(&home),
     )?;
     until(&mut browser, |seen| frames(seen) > 0)?;
     browser.router.mouse(&press(MouseKind::MousePressed, 1));
