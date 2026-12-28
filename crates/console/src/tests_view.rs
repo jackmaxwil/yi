@@ -55,6 +55,7 @@ pub struct TestsPane {
     past: usize,
     room: usize,
     wrapped: Option<(WrapKey, Vec<Line<'static>>)>,
+    log: Option<(String, usize)>,
     pub(crate) drawn: Vec<(Rect, Spot)>,
 }
 
@@ -82,6 +83,7 @@ impl TestsPane {
             past: 0,
             room: 0,
             wrapped: None,
+            log: None,
             drawn: Vec::new(),
         }
     }
@@ -331,9 +333,10 @@ impl Page<'_> {
         if let Some(problem) = bench.problem(row) {
             let text = problem.text.lines().next().unwrap_or_default().to_owned();
             let error = Style::default().fg(theme.error);
-            let at = problem.at.as_ref();
-            let at = at
-                .map(|at| format!("{}:{}", at.path, at.line))
+            let at = problem
+                .at
+                .as_ref()
+                .map(ToString::to_string)
                 .unwrap_or_default();
             let left = Line::from(vec![Span::styled("! ", error), Span::styled(text, bold)]);
             return (beside(left, at, width, theme), None);
@@ -411,7 +414,7 @@ fn picked_row(mut line: Line<'static>, width: usize, theme: &Theme) -> Line<'sta
 /// whether its end is the part to show.
 type Said<'a> = (&'a str, Vec<Cow<'a, str>>, bool);
 
-type WrapKey = (Option<(u64, usize)>, Option<Row>, usize, usize);
+type WrapKey = (Option<(u64, usize)>, Option<Row>, usize, usize, u64);
 
 fn told(bench: &Bench) -> Option<Said<'_>> {
     let row = bench.picked().map(|(_, row)| row);
@@ -419,10 +422,7 @@ fn told(bench: &Bench) -> Option<Said<'_>> {
         return Some(("problem", vec![Cow::Borrowed(problem.text.as_str())], false));
     }
     if let Some((_, test)) = row.and_then(|row| bench.test(row)) {
-        let place = test
-            .at
-            .as_ref()
-            .map(|at| Cow::Owned(format!("failed at {}:{}", at.path, at.line)));
+        let place = test.at.as_ref().map(|at| Cow::Owned(at.failed_at()));
         let parts: Vec<Cow<'_, str>> = [
             place,
             test.message.as_deref().map(Cow::Borrowed),
@@ -460,7 +460,48 @@ fn wrap_said(parts: &[Cow<'_, str>], width: usize, theme: &Theme) -> Vec<Line<'s
 fn wrap_key(bench: &Bench, (name, parts, _): &Said<'_>, width: usize) -> WrapKey {
     let run = bench.run().map(|run| (run.id, run.log.len()));
     let bytes = name.len() + parts.iter().map(|part| part.len()).sum::<usize>();
-    (run, bench.picked().map(|(_, row)| row), width, bytes)
+    (
+        run,
+        bench.picked().map(|(_, row)| row),
+        width,
+        bytes,
+        bench.stamp(),
+    )
+}
+
+fn wrap_log(pane: &mut TestsPane, key: WrapKey, log: &str, theme: &Theme) {
+    let same = pane.wrapped.as_ref().is_some_and(|(old, _)| *old == key) && pane.log.is_some();
+    if same {
+        return;
+    }
+    let reuse = pane
+        .log
+        .as_ref()
+        .zip(pane.wrapped.as_ref())
+        .filter(|((old, _), (at, _))| {
+            log.starts_with(old)
+                && at.0.map(|(id, _)| id) == key.0.map(|(id, _)| id)
+                && at.1 == key.1
+                && at.2 == key.2
+        });
+    let (start, kept) = reuse.map_or((0, 0), |((old, kept), _)| {
+        (old.rfind('\n').map_or(0, |at| at.saturating_add(1)), *kept)
+    });
+    if reuse.is_none() {
+        pane.wrapped = Some((key, Vec::new()));
+    }
+    if let Some((at, rows)) = &mut pane.wrapped {
+        *at = key;
+        rows.truncate(kept);
+        let rest = log.get(start..).unwrap_or(log);
+        let split = rest.rfind('\n').map_or(0, |at| at.saturating_add(1));
+        let complete = rest.get(..split).unwrap_or_default();
+        rows.extend(wrap_said(&[Cow::Borrowed(complete)], key.2, theme));
+        let kept = rows.len();
+        let partial = rest.get(split..).unwrap_or_default();
+        rows.extend(wrap_said(&[Cow::Borrowed(partial)], key.2, theme));
+        pane.log = Some((log.to_owned(), kept));
+    }
 }
 
 fn rows_of(pane: &TestsPane) -> &[Line<'static>] {
@@ -537,8 +578,14 @@ impl Page<'_> {
         self.out.push(head);
         let room = end.saturating_sub(self.out.len());
         let key = wrap_key(bench, said, width);
-        if self.pane.wrapped.as_ref().is_none_or(|(at, _)| *at != key) {
-            self.pane.wrapped = Some((key, wrap_said(&said.1, width, theme)));
+        if *ends {
+            let log = said.1.first().map_or("", AsRef::as_ref);
+            wrap_log(self.pane, key, log, theme);
+        } else {
+            self.pane.log = None;
+            if self.pane.wrapped.as_ref().is_none_or(|(at, _)| *at != key) {
+                self.pane.wrapped = Some((key, wrap_said(&said.1, width, theme)));
+            }
         }
         let total = rows_of(self.pane).len();
         if whole {
@@ -710,5 +757,136 @@ mod tests {
             (row("    ✓ été", "edited since"), grey),
         ];
         assert_eq!(drawn(true), wanted);
+    }
+
+    #[test]
+    fn appended_output_keeps_completed_wrapped_rows() {
+        use yi_types::testing::TestRun;
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut bench = Bench::default();
+        bench.want();
+        let mut log = "finished 日本語\tline with several words\n".repeat(2_000);
+        log.push_str("partial\r");
+        let run = |log: &str| TestRun {
+            id: 1,
+            log: log.to_owned(),
+            ..TestRun::default()
+        };
+        if let Some((ask, _)) = bench.ask("s") {
+            bench.answered(
+                ask,
+                Ok(AcpTestsChanged {
+                    rev: 1,
+                    full: true,
+                    run: Some(run(&log)),
+                    ..AcpTestsChanged::default()
+                }),
+            );
+        }
+        let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+        pane.toggle_whole();
+        let area = Rect::new(0, 0, 60, 30);
+        view(&mut pane, Some(&bench), area, &theme, true);
+        let first = rows_of(&pane)
+            .first()
+            .and_then(|row| row.spans.first())
+            .map(|span| span.content.as_ptr());
+        log.push_str("\nnext line\nunfinished é");
+        bench.changed(AcpTestsChanged {
+            rev: 2,
+            run: Some(run(&log)),
+            ..AcpTestsChanged::default()
+        });
+        view(&mut pane, Some(&bench), area, &theme, true);
+        let reused = rows_of(&pane)
+            .first()
+            .and_then(|row| row.spans.first())
+            .map(|span| span.content.as_ptr());
+        assert!(first.is_some());
+        assert_eq!(first, reused, "completed output was wrapped again");
+        assert_eq!(
+            rows_of(&pane),
+            wrap_said(&[Cow::Borrowed(&log)], 60, &theme)
+        );
+        log.replace_range(..1, "F");
+        bench.changed(AcpTestsChanged {
+            rev: 3,
+            run: Some(run(&log)),
+            ..AcpTestsChanged::default()
+        });
+        view(&mut pane, Some(&bench), area, &theme, true);
+        assert_eq!(
+            rows_of(&pane),
+            wrap_said(&[Cow::Borrowed(&log)], 60, &theme)
+        );
+        let narrower = Rect::new(0, 0, 31, 30);
+        view(&mut pane, Some(&bench), narrower, &theme, true);
+        assert_eq!(
+            rows_of(&pane),
+            wrap_said(&[Cow::Borrowed(&log)], 31, &theme)
+        );
+        let clipped = "[… earlier output omitted]\nnew tail\n";
+        bench.changed(AcpTestsChanged {
+            rev: 4,
+            run: Some(run(clipped)),
+            ..AcpTestsChanged::default()
+        });
+        view(&mut pane, Some(&bench), narrower, &theme, true);
+        assert_eq!(
+            rows_of(&pane),
+            wrap_said(&[Cow::Borrowed(clipped)], 31, &theme)
+        );
+    }
+
+    #[test]
+    fn failure_place_matches_chat() {
+        use yi_types::testing::TestPlace;
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let test = Test {
+            name: "broken".to_owned(),
+            state: TestState::Failed,
+            at: Some(TestPlace {
+                path: "src/été.rs".to_owned(),
+                line: 21,
+            }),
+            ..Test::default()
+        };
+        let mut bench = Bench::default();
+        bench.want();
+        if let Some((ask, _)) = bench.ask("s") {
+            let files = vec![TestFile {
+                path: "src/a.rs".to_owned(),
+                tests: vec![test],
+                ..TestFile::default()
+            }];
+            bench.answered(
+                ask,
+                Ok(AcpTestsChanged {
+                    rev: 1,
+                    full: true,
+                    files,
+                    ..AcpTestsChanged::default()
+                }),
+            );
+        }
+        bench.go("src/a.rs", "broken");
+        let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+        let (_, lines, _) = view(
+            &mut pane,
+            Some(&bench),
+            Rect::new(0, 0, 60, 30),
+            &theme,
+            true,
+        );
+        let wanted = "failed at src/été.rs#L21";
+        assert!(
+            lines.iter().any(|line| line.to_string() == wanted),
+            "failure place missing from pane: {lines:?}"
+        );
+        let chat = bench.picked().and_then(|(_, row)| bench.for_chat(row));
+        assert!(
+            chat.as_deref()
+                .is_some_and(|text| text.lines().any(|line| line == wanted))
+        );
     }
 }
