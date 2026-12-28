@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Check Claude Code OAuth constants against the installed binary and the fixture."""
+"""Check Claude Code OAuth constants against the installed binary and the fixture.
+
+Run by hand, as no test lane has the binary, and it fails without one:
+CLAUDE_CODE_BINARY=<path of the claude program> python3 scripts/claude_oauth_fixture.py --check"""
 
 import argparse
 import os
