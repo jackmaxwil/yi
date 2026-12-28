@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use yi_lsp::model::{CustomLanguage, Language, LanguageRef, Spot, TrustProfile};
 use yi_runtime::lsp_semantic::LspSemanticProvider;
 use yi_runtime::lsp_service::{Admission, LspService, Operation, Query};
+use yi_runtime::lsp_tool::LspTool;
 use yi_tools::{SemanticProvider, ToolContext};
 
 const FAKE: &str = concat!(
@@ -251,6 +252,13 @@ fn hover_definition_references_and_diagnostics_use_the_shared_protocol()
         diagnostics.pointer("/0/message").and_then(Value::as_str),
         Some("unused variable: `x`")
     );
+    // A place is asked for from one and answered from zero, so the answer has to say so.
+    let asked =
+        json!({"operation": "definition", "path": spot.path, "line": spot.line, "col": spot.col});
+    let asked = asked.as_object().ok_or("no question")?;
+    let said = LspTool::new(service).query(asked, &root, &[], None)?;
+    let said = serde_json::to_string(&said.result)?;
+    assert!(said.contains(" places=zero-based root="), "{said}");
     Ok(())
 }
 

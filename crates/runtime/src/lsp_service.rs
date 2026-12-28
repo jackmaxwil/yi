@@ -589,7 +589,7 @@ impl LspService {
                     return Ok(Answer {
                         value,
                         provenance: format!(
-                            "server={} generation={} revision={revision} root={}{}",
+                            "server={} generation={} revision={revision} places=zero-based root={}{}",
                             language.server(),
                             about.generation,
                             root.display(),
