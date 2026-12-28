@@ -210,6 +210,48 @@ fn typing_asked_for_before_the_host_answers_begins_when_it_does() -> Check {
     Ok(())
 }
 
+/// Dies with a tap or a letter over a file the host has not answered for that is held without a
+/// word, one that flickers for an answer that is on its way, or one that stays once it has come.
+#[test]
+fn a_file_the_host_has_not_answered_for_says_so_when_it_is_typed_at() -> Check {
+    let up = |on: bool| match on {
+        true => Link::Up {
+            server: "1".to_owned(),
+            since: Millis(0),
+            latency: None,
+        },
+        false => Link::Starting,
+    };
+    for (link, tap) in [(true, true), (true, false), (false, true), (false, false)] {
+        let at = format!("link: {link}, tap: {tap}");
+        let mut desk = read(true)?;
+        desk.late = true;
+        let id = other(&mut desk, 9)?;
+        desk.rt.state.hub.try_borrow_mut()?.model.wire.link = up(link);
+        desk.pass(500)?;
+        assert!(!desk.says("Not open yet"), "{at}: nobody has asked");
+        if tap {
+            desk.finger_line(3)?;
+        } else {
+            desk.typed("é");
+        }
+        desk.pass(400)?;
+        assert_eq!(desk.says("Not open yet: no connection"), !link, "{at}");
+        assert_eq!(desk.says("Not open yet"), !link, "{at}: at once");
+        desk.pass(1_200)?;
+        assert!(desk.says("Not open yet"), "{at}: a slow answer");
+        desk.rt.state.hub.try_borrow_mut()?.model.wire.link = up(true);
+        desk.host = Host::on(&id, OTHER, &"let ñ = 1;\n".repeat(9));
+        desk.late = false;
+        desk.pass(500)?;
+        assert!(!desk.says("Not open yet"), "{at}: it is open");
+        desk.typed("t");
+        desk.pass(400)?;
+        assert_eq!(desk.text().matches('t').count(), 10, "{at}");
+    }
+    Ok(())
+}
+
 /// Dies with a file that begins at its top because it had to be read again.
 #[test]
 fn a_file_read_again_shows_the_lines_it_was_left_at() -> Check {

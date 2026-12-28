@@ -26,6 +26,9 @@ use crate::compact;
 /// letters wait this long for a tap to say where they go.
 const TAP: Millis = Millis(250);
 
+/// How long a host that is there may take to open a file before the pane says that it waits.
+const SLOW: Millis = Millis(1_000);
+
 /// What a person did over a file that is only read so far.
 #[derive(Debug, Default)]
 pub(super) struct Owed {
@@ -35,6 +38,8 @@ pub(super) struct Owed {
     words: String,
     /// A finger asked to type, or its wait is over: only the host's answer is still to come.
     asks: bool,
+    /// That answer has been a while.
+    late: bool,
     /// Keys after the first letters, until the text has the keyboard to take them.
     keys: Option<Vec<KeyEvent>>,
     till: Option<Millis>,
@@ -43,6 +48,15 @@ pub(super) struct Owed {
 impl Owed {
     fn waits(&self) -> bool {
         self.asks || self.keys.is_some() || !self.words.is_empty()
+    }
+
+    /// What holds up a file somebody typed at, to say in its bar: `up` is whether the host is there.
+    pub(super) fn unopened(&self, up: bool) -> Option<&'static str> {
+        match (self.asks, up) {
+            (true, false) => Some("Not open yet: no connection"),
+            (true, true) if self.late => Some("Not open yet: waiting for an answer"),
+            _ => None,
+        }
     }
 }
 
@@ -246,7 +260,12 @@ fn begin(win: &mut Win, pane: PaneId, tx: &mut Tx) {
         // A field that kept the keyboard would look as if the person had gone back to it.
         tx.blur();
         edit::with(win, pane, |editor| {
-            editor.owed = Owed { asks: true, ..owed }
+            editor.owed = Owed {
+                asks: true,
+                till: None,
+                late: false,
+                ..owed
+            }
         });
     }
 }
@@ -279,13 +298,25 @@ pub(super) fn owed(win: &mut Win, pane: PaneId, tx: &mut Tx, now: Millis) -> boo
     let answered = answered(win, pane);
     let typing = edit::has_keys(pane, tx);
     let elsewhere = !typing && tx.focused().is_some();
+    let mut turned = false;
     let next = edit::with(win, pane, |editor| {
         let owed = &mut editor.owed;
         // The person went to type in another field, and the answer must not take them out of it.
         if owed.asks && elsewhere {
             *owed = Owed::default();
         }
-        if !owed.waits() || (owed.asks && !answered) {
+        if !owed.waits() {
+            return None;
+        }
+        if owed.asks && !answered {
+            let till = *owed
+                .till
+                .get_or_insert(Millis(now.0.saturating_add(SLOW.0)));
+            turned = !owed.late && now >= till;
+            owed.late |= turned;
+            if !owed.late {
+                tx.wake_after(Duration::from_millis(till.0.saturating_sub(now.0)));
+            }
             return None;
         }
         let till = *owed.till.get_or_insert(Millis(now.0.saturating_add(TAP.0)));
@@ -302,7 +333,7 @@ pub(super) fn owed(win: &mut Win, pane: PaneId, tx: &mut Tx, now: Millis) -> boo
         None
     });
     match next.flatten() {
-        None => false,
+        None => turned,
         Some(Some(keys)) => {
             keys.into_iter().for_each(|key| tx.send_key(key));
             false

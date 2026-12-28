@@ -8,6 +8,7 @@ use yd_core::ids::CommandId;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
 use yd_core::reduce::langs::Help;
+use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::code::edit::{self, code_input};
@@ -75,13 +76,16 @@ pub(super) fn bar(tokens: &Tokens, key: String) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
 }
 
-/// Why the file only shows, once a press asked to type into it; or, for a while, that undo skips
-/// an edit.
+/// Why the file only shows, or is not open yet, once a press asked to type into it; or, for a
+/// while, that undo skips an edit.
 pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let editor = pane.state::<Editor>()?;
+    let up = matches!(pane.model().wire.link, Link::Up { .. });
     let said = if editor.skips > 0 {
         "Undo skips some of your edits.".to_owned()
+    } else if let Some(why) = editor.owed.unopened(up) {
+        why.to_owned()
     } else {
         let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
         let why = draft.read_only().or(draft.refused.as_deref())?;
