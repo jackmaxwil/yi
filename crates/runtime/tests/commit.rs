@@ -1411,9 +1411,10 @@ fn a_killed_host_leaves_nothing_the_next_look_does_not_put_right() -> TestResult
                 .join("git");
             let was = std::fs::read_to_string(&git)?;
             repo.put(".git/go", "")?;
-            wait("git's end", || Ok(!yi_tools::still_runs(was.trim())))?;
-            let began = was.trim().split_once(' ').ok_or("no start")?.1;
-            std::fs::write(&git, format!("{} {began}0", std::process::id()))?;
+            let gits = yi_tools::Program::said(&was).ok_or("no start")?;
+            wait("git's end", || Ok(!gits.runs()))?;
+            let began = was.trim().split_once('\n').ok_or("no start")?.1;
+            std::fs::write(&git, format!("{}\n{began}0", std::process::id()))?;
             std::fs::remove_file(repo.root.join(".git/index.lock"))?;
         }
         repo.put(".git/go", "")?;
@@ -2022,7 +2023,7 @@ fn a_folder_git_cannot_read_says_why_in_gits_words() -> TestResult {
 /// Runs `test` once more, in a process with no other test in it; false in that process. What Yi
 /// seals is the whole process's, so another test's git put this folder's settings back, and told of
 /// it, before the look that was to find them changed.
-fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
     if std::env::var(AGAIN).is_ok_and(|asked| asked == "alone") {
         return Ok(false);
     }
@@ -2031,7 +2032,7 @@ fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
         reason = "the process with one test in it is this test binary, run again"
     )]
     let ran = Command::new(std::env::current_exe()?)
-        .args([test, "--exact"])
+        .args([test, "--exact", "--include-ignored"])
         .env(AGAIN, "alone")
         .output()?;
     let said = String::from_utf8_lossy(&ran.stdout);

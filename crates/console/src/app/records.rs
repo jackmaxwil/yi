@@ -347,14 +347,15 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a press in one pane working another's control: the lists, the review and the
-    /// debugger side by side, each scrolled or cut to its own room, in tall and short windows.
+    /// Dies with a press in one pane working another's control: the lists, the reviews, the
+    /// debugger and the tests side by side, each scrolled or cut to its own room, in tall and short windows.
     #[test]
     fn each_press_lands_on_what_its_own_pane_drew_there() -> Check {
         use crate::debugger::Press;
         use crate::hit::Hit;
         use crate::model::{FileDiff, ReviewScope};
         use crate::panes::ReviewPick;
+        use crate::tests_view::Spot;
         let mut app = listing(80, 10)?;
         let (outbound, _sent) = Outbound::capture();
         listed(&mut app)?.show(List::Trace);
@@ -405,6 +406,18 @@ mod tests {
         let debugger = crate::debugger::Debugger::new(session.clone());
         app.state.focused_pane_mut().ok_or("a pane")?.content =
             PaneContent::Debugger(Box::new(debugger));
+        app.split_share(Direction::Horizontal, 0.5);
+        let tests = crate::tests_view::TestsPane::new(session.clone(), "/repo".to_owned());
+        app.state.focused_pane_mut().ok_or("a pane")?.content = PaneContent::Tests(Box::new(tests));
+        let found: Vec<Value> = (1..=30)
+            .map(|at| json!({"name": format!("été_{at}"), "line": at, "state": "idle"}))
+            .collect();
+        let found = json!({"path": "src/é.rs", "tests": found});
+        let bench = app.tests.benches.entry(session.clone()).or_default();
+        bench.want();
+        let (ask, _) = bench.ask(&session.0).ok_or("nothing is asked")?;
+        let list = json!({"sessionId": "s1", "rev": 1, "full": true, "files": [found]});
+        bench.answered(ask, Ok(serde_json::from_value(list)?));
         let state = json!({"began": 1, "rev": 1, "status": "paused",
             "frames": [{"name": "take", "line": 3}]});
         app.debug_answered(&session, true, &json!({"result": {"state": state}}));
@@ -413,6 +426,9 @@ mod tests {
         for tall in 8..50 {
             for pane in app.state.panes.values_mut() {
                 pane.scroll_from_bottom = 20;
+            }
+            if let Some(bench) = app.tests.benches.get_mut(&session) {
+                bench.walk(1);
             }
             let screen = ratatui::backend::TestBackend::new(180, tall);
             let mut terminal = ratatui::Terminal::new(screen)?;
@@ -443,10 +459,17 @@ mod tests {
                         };
                         (own, "box", words)
                     }
-                    Hit::Debug(own, Press::Key('x')) => (own, "control", "stop".to_owned()),
-                    Hit::Record(own, _) | Hit::Review(own, _) | Hit::Debug(own, _) => {
-                        (own, "", String::new())
+                    Hit::Tests(own, Spot::Row(row) | Spot::Run(row)) => {
+                        let bench = &app.tests.benches[&session];
+                        let test = bench.rows().get(*row).and_then(|row| bench.test(*row));
+                        let words = test.map_or("src/é.rs", |(_, test)| &test.name);
+                        (own, "test", words.to_owned())
                     }
+                    Hit::Debug(own, Press::Key('x')) => (own, "control", "stop".to_owned()),
+                    Hit::Record(own, _)
+                    | Hit::Review(own, _)
+                    | Hit::Debug(own, _)
+                    | Hit::Tests(own, _) => (own, "", String::new()),
                     _ => continue,
                 };
                 let (_, room) = (hits.panes.iter())
@@ -460,7 +483,7 @@ mod tests {
                 seen.insert(kind);
             }
         }
-        for kind in ["row", "line", "box", "control"] {
+        for kind in ["row", "line", "box", "test", "control"] {
             assert!(seen.contains(kind), "no {kind} was looked for");
         }
         Ok(())

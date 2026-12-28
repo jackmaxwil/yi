@@ -71,6 +71,7 @@ pub struct App {
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
     pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
+    pub(crate) tests: testing::Tests,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -144,6 +145,7 @@ impl App {
             version: String::new(),
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
+            tests: testing::Tests::default(),
             debugs: Default::default(),
             editor_drag: false,
             pending_close: None,
@@ -274,6 +276,7 @@ impl App {
         self.tick_records(outbound, now);
         self.pump_drafts(outbound, now);
         self.pump_searches(outbound, now);
+        self.pump_tests(outbound, now);
         self.pump_debug(outbound, now.saturating_duration_since(self.born));
         self.poll_terminals();
         self.pump_watches(outbound);
@@ -468,6 +471,7 @@ impl App {
             | RequestKind::Log(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
+            | RequestKind::Tests(..)
             | RequestKind::Debug(..)
             | RequestKind::History(_)
             | RequestKind::WhoWrote(..)
@@ -716,6 +720,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Search => self.open_search(),
+            Action::Tests => self.open_tests(),
             Action::OpenDebugger => self.toggle_debugger(outbound),
             Action::Find => self.open_navigator("/"),
             Action::Timeline => self.toggle_timeline(),
@@ -862,6 +867,9 @@ impl App {
             if self.on_search() {
                 return self.found_key(outbound, key);
             }
+            if self.on_tests() {
+                return self.tests_key(key);
+            }
             return self.chat_event(CtEvent::Key(key));
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -910,6 +918,7 @@ impl App {
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
             Zone::Panes if self.on_search() => self.found_key(outbound, key),
+            Zone::Panes if self.on_tests() => self.tests_key(key),
             Zone::Panes if self.on_records() => self.records_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
@@ -967,6 +976,7 @@ mod show;
 pub(crate) mod snap;
 mod suggest;
 mod terminal;
+mod testing;
 mod watch;
 
 pub use debug::FileMarks;

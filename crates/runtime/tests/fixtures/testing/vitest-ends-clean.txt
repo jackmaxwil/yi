@@ -1,0 +1,12 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ ✓ b.test.js > takes 1 1ms
+ ✓ a.test.js > other 1ms
+
+ Test Files  2 passed (2)
+      Tests  2 passed (2)
+   Start at  18:34:23
+   Duration  126ms (transform 40%, import 37%, worker 13%, tests 9%, environment 1%)
+
+JSON report written to @ROOT@/r.json

@@ -54,6 +54,8 @@ pub enum RequestKind {
     Edits(u64),
     /// The file of a search pane's picked line.
     SearchFile(u64, String),
+    /// A session's tests, and the number its answer is read by.
+    Tests(SessionId, u64),
 }
 
 /// An ask about an unsaved text; an editor goes by its draft's id, as its tab may move meanwhile.

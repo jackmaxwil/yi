@@ -1,0 +1,23 @@
+   Compiling gamma v0.1.0 (@ROOT@/crates/c)
+   Compiling delta v0.1.0 (@ROOT@/crates/d)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+────────────
+ Nextest run ID 39aa16d4-25bd-4e77-9692-e520bac1986d with nextest profile: default
+    Starting 2 tests across 2 binaries (2 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"delta","test_binary":"delta","kind":"lib"}}
+{"type":"test","event":"started","name":"delta::delta$tests::waits"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":1,"measured":0,"filtered_out":0,"exec_time":0,"nextest":{"crate":"delta","test_binary":"delta","kind":"lib"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"gamma","test_binary":"gamma","kind":"lib"}}
+{"type":"test","event":"started","name":"gamma::gamma$tests::waits"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":1,"measured":0,"filtered_out":0,"exec_time":0,"nextest":{"crate":"gamma","test_binary":"gamma","kind":"lib"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"gamma","test_binary":"gamma","kind":"lib"}}
+{"type":"test","event":"started","name":"gamma::gamma$tests::runs"}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"delta","test_binary":"delta","kind":"lib"}}
+{"type":"test","event":"started","name":"delta::delta$tests::dies"}
+{"type":"test","event":"ok","name":"gamma::gamma$tests::runs","exec_time":0.00767475}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":1,"measured":0,"filtered_out":0,"exec_time":0.00767475,"nextest":{"crate":"gamma","test_binary":"gamma","kind":"lib"}}
+{"type":"test","event":"failed","name":"delta::delta$tests::dies","exec_time":0.009362833,"stdout":""}
+{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":1,"measured":0,"filtered_out":0,"exec_time":0.009362833,"nextest":{"crate":"delta","test_binary":"delta","kind":"lib"}}
+────────────
+     Summary [   0.015s] 2 tests run: 1 passed, 1 failed, 2 skipped
+error: test run failed

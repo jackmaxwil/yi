@@ -798,6 +798,44 @@ fn a_command_line_stops_at_a_line_nobody_marked() -> TestResult {
     Ok(())
 }
 
+/// Dies with the stop of one run left among the person's own once its program came to its end, or
+/// one that the person takes away there still set.
+#[test]
+fn the_stop_of_one_run_goes_with_it_and_a_persons_own_stays() -> TestResult {
+    let rig = Rig::new(BARE)?;
+    let act = format!("exec python3 '{}' act", fixture("adapter.py"));
+    own_python(&rig, "exit 0", &act)?;
+    let run = || {
+        let words = [".venv/bin/python", "take.py"].map(str::to_owned);
+        rig.debug.command(&words, None, ("take.py".to_owned(), 4))?;
+        rig.until("a whole stop", stands)
+    };
+    let marks = |view: &DebugView| -> Vec<u64> {
+        let marks = view.state.breakpoints.iter();
+        marks.map(|mark| mark.line).collect()
+    };
+    let leaves = |wanted: &[u64]| -> TestResult {
+        rig.ask(DebugAsk::Eval {
+            text: "exit".to_owned(),
+        })?;
+        rig.until("the end", |view| {
+            view.state.status == DebugStatus::Exited && marks(view) == wanted
+        })?;
+        Ok(())
+    };
+    rig.mark("take.py", 6)?;
+    assert_eq!(marks(&run()?), [6, 4]);
+    leaves(&[6])?;
+    run()?;
+    let path = "take.py".to_owned();
+    rig.ask(DebugAsk::Unbreak { path, line: 4 })?;
+    rig.until("the stop taken away", |view| marks(view) == [6])?;
+    leaves(&[6])?;
+    rig.mark("take.py", 4)?;
+    assert_eq!(marks(&run()?), [6, 4]);
+    leaves(&[6, 4])
+}
+
 #[test]
 fn what_the_model_reads_moves_nothing() -> TestResult {
     let rig = Rig::new(fake("lldb-probe"))?;

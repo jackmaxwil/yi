@@ -50,6 +50,7 @@ impl App {
             PaneContent::SessionDiff { session, .. } => Some(session.clone()),
             PaneContent::Debugger(pane) => Some(pane.session.clone()),
             PaneContent::Records(records) => Some(records.session.clone()),
+            PaneContent::Tests(tests) => Some(tests.session.clone()),
             _ => pane.session().cloned(),
         }
     }

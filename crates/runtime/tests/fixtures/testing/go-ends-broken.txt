@@ -1,0 +1,14 @@
+{"ImportPath":"example.com/ends/calc [example.com/ends/calc.test]","Action":"build-output","Output":"# example.com/ends/calc [example.com/ends/calc.test]\n"}
+{"ImportPath":"example.com/ends/calc [example.com/ends/calc.test]","Action":"build-output","Output":"calc/rows_test.go:8:32: undefined: nowhere\n"}
+{"ImportPath":"example.com/ends/calc [example.com/ends/calc.test]","Action":"build-fail"}
+{"Action":"start","Package":"example.com/ends/b"}
+{"Action":"run","Package":"example.com/ends/b","Test":"TestOther"}
+{"Action":"output","Package":"example.com/ends/b","Test":"TestOther","Output":"=== RUN   TestOther\n"}
+{"Action":"start","Package":"example.com/ends/calc"}
+{"Action":"output","Package":"example.com/ends/calc","Output":"FAIL\texample.com/ends/calc [build failed]\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Elapsed":0,"FailedBuild":"example.com/ends/calc [example.com/ends/calc.test]"}
+{"Action":"output","Package":"example.com/ends/b","Test":"TestOther","Output":"--- PASS: TestOther (0.00s)\n"}
+{"Action":"pass","Package":"example.com/ends/b","Test":"TestOther","Elapsed":0}
+{"Action":"output","Package":"example.com/ends/b","Output":"PASS\n"}
+{"Action":"output","Package":"example.com/ends/b","Output":"ok  \texample.com/ends/b\t(cached)\n"}
+{"Action":"pass","Package":"example.com/ends/b","Elapsed":0}

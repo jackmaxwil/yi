@@ -274,6 +274,8 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
+                    benches: &app.tests.benches,
+                    up: app.state.link == crate::model::Link::Connected,
                 };
                 pane_view_content(pane, view, inner, theme)
             }
@@ -366,6 +368,7 @@ fn offer_panes(app: &mut App) {
     crate::past_view::offer(app);
     crate::search_view::offer(app);
     crate::records::offer(app);
+    crate::tests_view::offer(app);
 }
 
 fn session_notes(app: &App) -> std::collections::BTreeMap<SessionId, String> {
@@ -476,6 +479,8 @@ struct PaneData<'a> {
     cmd: bool,
     kitty: bool,
     settings: String,
+    benches: &'a std::collections::BTreeMap<SessionId, yi_types::testing::Bench>,
+    up: bool,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -545,8 +550,9 @@ fn pane_view_content(
             (format!("Δ {}", short_path(path)), lines, scroll)
         }
         PaneContent::Editor(editor) => {
-            let session = editor.draft.session.as_ref();
-            let held = session.and_then(|session| view.debugs.get(session));
+            let session = editor.draft.session.clone();
+            editor.sign(session.as_ref().and_then(|id| view.benches.get(id)));
+            let held = session.and_then(|id| view.debugs.get(&id));
             let marks = crate::app::FileMarks::of(held, editor);
             if marks != editor.debug {
                 (editor.debug, editor.drawn) = (marks, None);
@@ -554,6 +560,10 @@ fn pane_view_content(
             crate::editor_view::view(editor, inner, theme, view.cmd)
         }
         PaneContent::Search(search) => crate::search_view::view(search, inner, theme, view.cmd),
+        PaneContent::Tests(tests) => {
+            let bench = view.benches.get(&tests.session);
+            crate::tests_view::view(tests, bench, inner, theme, view.up)
+        }
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)

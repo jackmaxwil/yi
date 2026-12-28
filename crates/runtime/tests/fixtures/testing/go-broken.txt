@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/shop/calc [example.com/shop/calc.test]","Action":"build-output","Output":"# example.com/shop/calc [example.com/shop/calc.test]\n"}
+{"ImportPath":"example.com/shop/calc [example.com/shop/calc.test]","Action":"build-output","Output":"calc/calc_test.go:33:33: undefined: nowhere\n"}
+{"ImportPath":"example.com/shop/calc [example.com/shop/calc.test]","Action":"build-fail"}
+{"Time":"2026-12-24T16:46:27.16749-08:00","Action":"start","Package":"example.com/shop/calc"}
+{"Time":"2026-12-24T16:46:27.167589-08:00","Action":"output","Package":"example.com/shop/calc","Output":"FAIL\texample.com/shop/calc [build failed]\n"}
+{"Time":"2026-12-24T16:46:27.16761-08:00","Action":"fail","Package":"example.com/shop/calc","Elapsed":0,"FailedBuild":"example.com/shop/calc [example.com/shop/calc.test]"}

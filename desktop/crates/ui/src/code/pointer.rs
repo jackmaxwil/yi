@@ -27,6 +27,8 @@ pub enum CodeEvent {
     CommandPress(Token),
     /// A press left of the code: on a line's number or its mark column.
     GutterPress(LineNo),
+    /// A press of the sign of the test that begins on a line.
+    TestPress(LineNo),
     /// A right-click on a line: the token under it, and where in the window a menu opens.
     SecondaryPress {
         line: LineNo,

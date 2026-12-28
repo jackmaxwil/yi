@@ -13,6 +13,7 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::Mark;
 use yd_core::reduce::debug::{UNDER_CLASHES, UNDER_TIMELINE};
 use yd_core::reduce::drafts::clashes::Screen;
 use yd_core::reduce::drafts::{
@@ -23,6 +24,7 @@ use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
 use yd_ui::code::marks::GutterMark;
 use yd_ui::grid_view::view::focused;
+use yd_ui::kit::signs::Sign;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::shown;
 use yd_ui::theme::scale::{code_line, touch};
@@ -33,6 +35,7 @@ use super::find::{self, Find, Found};
 use super::past;
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
+use crate::testing::signs::{self, Signs, Text};
 
 pub(crate) mod scenes;
 mod steps;
@@ -99,6 +102,8 @@ pub struct Editor {
     pub(super) asked: bool,
     /// F9 was pressed over a text that is covered: why it set nothing shows.
     pub(super) unmarked: bool,
+    /// The file a test's sign was pressed in last: why that ran nothing shows over it.
+    pub(crate) pressed: Option<String>,
     /// How far down its viewport is scrolled.
     top: Rc<Cell<f32>>,
     /// How many seconds more the pane says that undo skips some of the person's edits.
@@ -106,6 +111,7 @@ pub struct Editor {
     /// The time as the last poll that changed what the pane says had it.
     pub(super) now: Millis,
     changed: RefCell<Option<Changed>>,
+    pub(super) signs: Signs,
 }
 
 /// Files typed into and left, so coming back finds the undo history.
@@ -113,7 +119,7 @@ pub struct Editor {
 struct Left(Vec<(DraftId, TextEdit)>);
 
 /// Changes `pane`'s editor in place.
-pub(super) fn with<R>(win: &Win, pane: PaneId, change: impl FnOnce(&mut Editor) -> R) -> Option<R> {
+pub(crate) fn with<R>(win: &Win, pane: PaneId, change: impl FnOnce(&mut Editor) -> R) -> Option<R> {
     let mut hub = win.hub.try_borrow_mut().ok()?;
     hub.panes.get_mut::<Editor>(Some(pane)).map(change)
 }
@@ -499,6 +505,8 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
+        // What is worked out once for a text is kept in the pane's state, so there is one.
+        with(win, pane, |_| ());
         let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
         if open.is_ok_and(|over| over.is_none()) {
             let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
@@ -621,6 +629,9 @@ pub(super) fn surface(
         waves: disk
             .map(|disk| waves(pane, path, disk, edit))
             .unwrap_or_default(),
+        tests: draft
+            .map(|draft| tests(pane, editor_state, draft))
+            .unwrap_or_default(),
         breakpoints: marked(pane.hub, id, path, wide),
         stop: stop.map(|line| lined(&edit.text, line)),
         read_only: held.is_none() || !draft.is_some_and(Draft::writable),
@@ -629,12 +640,28 @@ pub(super) fn surface(
         pane: id,
         typed,
         keys,
+        test: signs::press,
         gutter,
     };
     let top = Rc::clone(&editor_state.top);
     let lang = Lang::for_path(path);
     let drawn = editor(pane.tokens(), key, text_of(id), edit, lang, over, hears);
     Some(drawn.on_scroll_offset(move |at: ScrollPos| top.set(at.offset[1])))
+}
+
+/// The tests in the words as they are typed, by their 0-based lines.
+fn tests(pane: &PaneCx<'_>, editor: &Editor, draft: &Draft) -> Vec<(usize, String, Sign)> {
+    let at = Text::Draft(draft.stamp, draft.dirty());
+    let marks = signs::marks(pane.hub, pane.pane, &editor.signs, at, &draft.text);
+    let sign = |mark: &Mark| {
+        let line = mark.found.line.saturating_sub(1);
+        (
+            line,
+            mark.found.name.clone(),
+            Sign::of(&mark.state, mark.old),
+        )
+    };
+    marks.iter().map(sign).collect()
 }
 
 /// The bytes of `line` in `text`.

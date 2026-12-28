@@ -1,0 +1,37 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ × b.test.js > takes 1 3ms
+   → expected 1 to be 2 // Object.is equality
+ · b.test.js > takes 2
+ · b.test.js > read
+ · b.test.js > made 1
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  b.test.js > takes 1
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ b.test.js:4:13
+      2|
+      3| test.each([1, 2])("takes %i", (n) => {
+      4|   expect(n).toBe(2);
+       |             ^
+      5| });
+      6|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (2)
+      Tests  1 failed (4)
+   Start at  18:34:23
+   Duration  74ms (transform 46%, import 26%, tests 18%, worker 9%)
+
+JSON report written to @ROOT@/r.json

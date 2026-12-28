@@ -41,6 +41,10 @@ pub enum Hit {
     EditorClose(PaneId, usize),
     /// A search pane's field, switch, tick or line.
     Finder(PaneId, crate::search_view::Spot),
+    /// A Tests pane's button, row or sign.
+    Tests(PaneId, crate::tests_view::Spot),
+    /// The sign before a test in an open file, by the test's place among them.
+    Sign(PaneId, usize),
     /// A notebook row that says the view was cut: the pane whose press shows every row.
     Cut(PaneId),
     /// A debugger's control or row.

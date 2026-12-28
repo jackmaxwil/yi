@@ -1,0 +1,35 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ ✓ src/deep.test.ts > adds 1ms
+ × src/deep.test.ts > sums > adds 2ms
+   → expected 1 to be 2 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/deep.test.ts > sums > adds
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ src/deep.test.ts:6:32
+      4|
+      5| describe('sums', () => {
+      6|   test('adds', () => expect(1).toBe(2))
+       |                                ^
+      7| })
+      8|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  04:40:37
+   Duration  86ms (transform 59%, import 20%, tests 14%, worker 7%)
+
+JSON report written to @REPORT@

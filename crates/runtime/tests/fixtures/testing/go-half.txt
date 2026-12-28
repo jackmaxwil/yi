@@ -1,0 +1,29 @@
+{"Time":"2026-12-25T02:44:15.844523-08:00","Action":"start","Package":"example.com/shop/half"}
+{"Time":"2026-12-25T02:44:15.949041-08:00","Action":"run","Package":"example.com/shop/half","Test":"TestOne"}
+{"Time":"2026-12-25T02:44:15.949076-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestOne","Output":"=== RUN   TestOne\n"}
+{"Time":"2026-12-25T02:44:15.949133-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestOne","Output":"--- PASS: TestOne (0.00s)\n"}
+{"Time":"2026-12-25T02:44:15.949143-08:00","Action":"pass","Package":"example.com/shop/half","Test":"TestOne","Elapsed":0}
+{"Time":"2026-12-25T02:44:15.94915-08:00","Action":"run","Package":"example.com/shop/half","Test":"TestTwo"}
+{"Time":"2026-12-25T02:44:15.949154-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"=== RUN   TestTwo\n"}
+{"Time":"2026-12-25T02:44:15.949171-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"--- FAIL: TestTwo (0.00s)\n"}
+{"Time":"2026-12-25T02:44:15.952093-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"panic: unexpected call to os.Exit(0) during test [recovered]\n"}
+{"Time":"2026-12-25T02:44:15.95211-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\tpanic: unexpected call to os.Exit(0) during test\n"}
+{"Time":"2026-12-25T02:44:15.952144-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\n"}
+{"Time":"2026-12-25T02:44:15.952148-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"goroutine 7 [running]:\n"}
+{"Time":"2026-12-25T02:44:15.952154-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"testing.tRunner.func1.2({0x1028cc300, 0x1028fac48})\n"}
+{"Time":"2026-12-25T02:44:15.952155-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t/usr/local/go/src/testing/testing.go:1734 +0x1ac\n"}
+{"Time":"2026-12-25T02:44:15.95218-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"testing.tRunner.func1()\n"}
+{"Time":"2026-12-25T02:44:15.952182-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t/usr/local/go/src/testing/testing.go:1737 +0x334\n"}
+{"Time":"2026-12-25T02:44:15.952183-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"panic({0x1028cc300?, 0x1028fac48?})\n"}
+{"Time":"2026-12-25T02:44:15.952185-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t/usr/local/go/src/runtime/panic.go:792 +0x124\n"}
+{"Time":"2026-12-25T02:44:15.952186-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"os.Exit(0x0)\n"}
+{"Time":"2026-12-25T02:44:15.952187-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t/usr/local/go/src/os/proc.go:67 +0x58\n"}
+{"Time":"2026-12-25T02:44:15.952188-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"example.com/shop/half.TestTwo(0x14000003a40?)\n"}
+{"Time":"2026-12-25T02:44:15.952189-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t@ROOT@/half/half_test.go:10 +0x20\n"}
+{"Time":"2026-12-25T02:44:15.95219-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"testing.tRunner(0x14000003a40, 0x1028fa4b8)\n"}
+{"Time":"2026-12-25T02:44:15.952191-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t/usr/local/go/src/testing/testing.go:1792 +0xe4\n"}
+{"Time":"2026-12-25T02:44:15.9522-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-25T02:44:15.952202-08:00","Action":"output","Package":"example.com/shop/half","Test":"TestTwo","Output":"\t/usr/local/go/src/testing/testing.go:1851 +0x374\n"}
+{"Time":"2026-12-25T02:44:15.952481-08:00","Action":"fail","Package":"example.com/shop/half","Test":"TestTwo","Elapsed":0}
+{"Time":"2026-12-25T02:44:15.952495-08:00","Action":"output","Package":"example.com/shop/half","Output":"FAIL\texample.com/shop/half\t0.108s\n"}
+{"Time":"2026-12-25T02:44:15.952505-08:00","Action":"fail","Package":"example.com/shop/half","Elapsed":0.108}

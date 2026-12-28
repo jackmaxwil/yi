@@ -1,0 +1,16 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/alpha_one-52c6abafa4f7dde8)
+deep::tests::adds: test
+deep::tests::panics: test
+tests::adds: test
+tests::adds_wrong: test
+tests::returns_an_error: test
+tests::waits: test
+     Running tests/whole.rs (target/debug/deps/whole-3373056633c9fdf2)
+from_outside: test
+     Running unittests src/lib.rs (target/debug/deps/beta-4dc2df3853217520)
+tests::adds: test
+   Doc-tests alpha_one
+crates/a/src/lib.rs - (line 1): test
+all doctests ran in 1.68s; merged doctests compilation took 1.56s
+   Doc-tests beta

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use yi_tools::{HostRefused, LiveOutput, OUTPUT_CAP};
+use yi_tools::{HostRefused, LiveOutput, OUTPUT_CAP, Program};
 use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing, FileState};
 
 use super::push::{branch, hidden};
@@ -301,33 +301,15 @@ pub(super) fn told(
         since.elapsed() > HOOK_GRACE
     };
     let (code, killed) = yi_tools::run_told(command, &cancelled, &run.live)?;
-    if let Some((git, since)) = asked.get() {
-        ended(*git, *since);
+    if let Some((git, since)) = asked.get().filter(|_| !killed) {
+        // A hook may outlive its git.
+        let _told_by_what_it_left =
+            yi_tools::end_group(*git, HOOK_GRACE.saturating_sub(since.elapsed()));
     }
     let stopped = killed || asked.get().is_some();
     // What a hook changed is named in the result; the gits that see to the rest go on.
     let _the_result_names_it = yi_tools::restore_sealed();
     Ok(Ran { code, stopped })
-}
-
-/// Waits until nothing of a stopped git's group runs, its hook outliving it, and ends what does
-/// after [`HOOK_GRACE`].
-fn ended(git: u32, since: Instant) {
-    let gone = |within: Duration| {
-        while yi_tools::alive(git, &[]) {
-            if since.elapsed() > within {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        true
-    };
-    if !gone(HOOK_GRACE) {
-        let _gone_since = yi_tools::group_signal("TERM", git);
-        if !gone(since.elapsed().saturating_add(Duration::from_secs(2))) {
-            let _gone_since = yi_tools::group_signal("KILL", git);
-        }
-    }
 }
 
 /// [`let_run`] for the git that writes what a person pressed for: refused too when this repository's
@@ -490,9 +472,9 @@ fn gate(repo: &Repo, scratch: &Scratch, head: Option<&str>, on: Option<&str>) ->
     let on = on.map_or_else(String::new, |on| {
         yi_tools::quoted(&format!("refs/heads/{on}"))
     });
-    let started = yi_tools::STARTED;
+    let began = yi_tools::BEGAN;
     format!(
-        "{started}; yi_gate() {{ p=$PATH; PATH=/usr/bin:/bin:$PATH; yi_started $PPID > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; PATH=$p; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ] && [ \"$(git symbolic-ref -q HEAD)\" = \"\"{on} ]; }}; yi_gate"
+        "yi_gate() {{ w=$PATH; PATH=/usr/bin:/bin:$PATH; p=$PPID; {{ echo $p; {began}; }} > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; PATH=$w; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ] && [ \"$(git symbolic-ref -q HEAD)\" = \"\"{on} ]; }}; yi_gate"
     )
 }
 
@@ -513,7 +495,7 @@ pub(super) fn sweep(repo: &Repo) {
         let (lock, ours) = (lock_of(repo), at.join("taken"));
         let _taken_before = std::fs::rename(at.join("lock"), &ours);
         let read = |name: &str| std::fs::read_to_string(at.join(name)).ok();
-        if read("git").is_some_and(|git| yi_tools::still_runs(git.trim())) {
+        if read("git").is_some_and(|git| Program::said(&git).is_some_and(|git| git.runs())) {
             continue;
         }
         let holding = inode(&lock).is_some_and(|it| Some(it) == inode(&ours));

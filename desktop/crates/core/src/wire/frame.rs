@@ -192,6 +192,8 @@ pub enum Update {
     Notice(String),
     /// A file being edited, or its unsaved text, moved on the server.
     Drafted(Box<yi_types::draft::AcpDraftChanged>),
+    /// The session's tests moved: a run, a result, a list.
+    Tested(Box<yi_types::testing::AcpTestsChanged>),
     /// The thread's debugger, its breakpoints or its output moved on the server.
     Debugged(Box<yi_types::debug::AcpDebugChanged>),
     /// How the commit or push in the session's folder stands.
@@ -390,6 +392,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         "_yi/subagent_update" => Update::Child(Box::new(ChildUpdate::deserialize(&*fields).ok()?)),
         yi_types::draft::DRAFT_CHANGED => {
             Update::Drafted(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
+        yi_types::testing::TESTS_CHANGED => {
+            Update::Tested(Box::new(Deserialize::deserialize(&*fields).ok()?))
         }
         yi_types::debug::DEBUG_CHANGED => {
             Update::Debugged(Box::new(Deserialize::deserialize(&*fields).ok()?))

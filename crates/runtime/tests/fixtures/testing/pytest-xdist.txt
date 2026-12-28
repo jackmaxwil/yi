@@ -1,0 +1,79 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+created: 2/2 workers
+2 workers [8 items]
+
+scheduling tests via LoadScheduling
+
+tests/test_calc.py::test_adds 
+[gw0] [ 12%] PASSED tests/test_calc.py::test_adds 
+tests/test_calc.py::test_adds_wrong 
+[gw0] [ 25%] FAILED tests/test_calc.py::test_adds_wrong 
+tests/test_calc.py::test_each[2] 
+tests/test_calc.py::test_skipped 
+[gw1] [ 37%] SKIPPED tests/test_calc.py::test_skipped 
+[gw0] [ 50%] FAILED tests/test_calc.py::test_each[2] 
+tests/test_calc.py::TestGroup::test_inside 
+[gw0] [ 62%] PASSED tests/test_calc.py::TestGroup::test_inside 
+tests/test_calc.py::test_each[1] 
+tests/test_calc.py::test_uses_broken 
+[gw1] [ 75%] PASSED tests/test_calc.py::test_each[1] 
+[gw0] [ 87%] ERROR tests/test_calc.py::test_uses_broken 
+tests/test_calc.py::Old::test_old 
+[gw1] [100%] PASSED tests/test_calc.py::Old::test_old 
+
+==================================== ERRORS ====================================
+______________________ ERROR collecting tests/test_bad.py ______________________
+ImportError while importing test module '@ROOT@/tests/test_bad.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../../.local/share/uv/python/cpython-3.11.11-macos-aarch64-none/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_bad.py:1: in <module>
+    import nowhere
+E   ModuleNotFoundError: No module named 'nowhere'
+______________________ ERROR at setup of test_uses_broken ______________________
+[gw0] darwin -- Python 3.11.11 @ROOT@/.venv/bin/python
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("the fixture broke")
+E       RuntimeError: the fixture broke
+
+tests/test_calc.py:41: RuntimeError
+=================================== FAILURES ===================================
+_______________________________ test_adds_wrong ________________________________
+[gw0] darwin -- Python 3.11.11 @ROOT@/.venv/bin/python
+
+    def test_adds_wrong():
+        print("printed before: 日本語")
+>       assert add(1, 2) == 4, "the sum is off by one"
+E       AssertionError: the sum is off by one
+E       assert 3 == 4
+E        +  where 3 = add(1, 2)
+
+tests/test_calc.py:16: AssertionError
+----------------------------- Captured stdout call -----------------------------
+printed before: 日本語
+_________________________________ test_each[2] _________________________________
+[gw0] darwin -- Python 3.11.11 @ROOT@/.venv/bin/python
+
+n = 2
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_each(n):
+>       assert n == 1
+E       assert 2 == 1
+
+tests/test_calc.py:26: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_calc.py::test_adds_wrong - AssertionError: the sum is off b...
+FAILED tests/test_calc.py::test_each[2] - assert 2 == 1
+ERROR tests/test_bad.py - ImportError while importing test module '/srv/play...
+ERROR tests/test_calc.py::test_uses_broken - RuntimeError: the fixture broke
+=============== 2 failed, 4 passed, 1 skipped, 2 errors in 6.06s ===============

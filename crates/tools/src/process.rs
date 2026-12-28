@@ -4,12 +4,17 @@ use std::path::Component::ParentDir;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::jobs::LiveOutput;
 use crate::spill::{Spill, Stream};
 use crate::tool::CancelFlag;
+
+mod tree;
+
+use tree::kill_tree;
+pub use tree::{BEGAN, Program, cwds_of, descendants, end_group, group_signal};
 
 pub const OUTPUT_CAP: usize = 30_000;
 
@@ -78,7 +83,7 @@ pub enum HostRefused {
 /// A program Yi itself runs on the host, by absolute path. Incident: bare names resolved through
 /// PATH, so a tree's `bin` on it (direnv, an activated venv) ran a contained write on the host.
 pub fn host_command(program: &str, cwd: &Path) -> Result<Command, HostRefused> {
-    let resolved = host_program(program, cwd).ok_or_else(|| HostRefused::Missing {
+    let (_, resolved) = host_program(program, cwd).ok_or_else(|| HostRefused::Missing {
         program: program.to_owned(),
     })?;
     let mut process = keyless_command(resolved);
@@ -103,26 +108,73 @@ pub fn person_git(cwd: &Path) -> Result<Command, HostRefused> {
     Ok(process)
 }
 
-/// The first executable `program` on PATH outside a tree a contained process writes. Temp roots
-/// stay searched: nothing puts one on PATH in the field, and every git shim in the suite lives there.
-fn host_program(program: &str, cwd: &Path) -> Option<PathBuf> {
+/// A program Yi found, for a command of a person's own to start the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPath {
+    /// As PATH has it: rustup's `cargo` is a link to a program that goes by the name it is called.
+    pub path: PathBuf,
+    /// No other stands before it, so whatever looks for the name itself comes to this one.
+    pub first: bool,
+}
+
+/// What [`host_command`] starts for `program`.
+pub fn host_path(program: &str, cwd: &Path) -> Option<HostPath> {
+    host_program(program, cwd).map(|(found, _)| found)
+}
+
+/// The first executable `program` on PATH outside a tree a contained process writes, and its target.
+/// Temp roots stay searched: no PATH in the field has one, and the suite's git shims live there.
+fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
     let home = crate::plugin::home();
     let search = (home.as_deref())
         .and_then(crate::plugin::search_path)
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_else(|| "/usr/bin:/bin".into());
-    host_program_on(program, cwd, home.as_deref(), &search)
+    let own = std::env::current_dir().ok();
+    host_program_on(program, cwd, own.as_deref(), home.as_deref(), &search)
 }
 
+/// The folder in another repository that the `.git` file of a linked worktree names. An agent can
+/// write that file, so it is a file alone, of a bounded length, and only ever adds a project.
+fn made_from(repo: &Path) -> Option<PathBuf> {
+    use std::os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _};
+    // `O_NONBLOCK`: a pipe that is put there would hold the open until something writes to it.
+    const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.read(true).custom_flags(NONBLOCK);
+    let (file, mut said) = (options.open(repo.join(".git")).ok()?, Vec::new());
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    file.take(8 << 10).read_to_end(&mut said).ok()?;
+    let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
+    Some(repo.join(std::ffi::OsStr::from_bytes(named)))
+}
+
+/// `own` is this process's folder, a project as `cwd` is one.
 fn host_program_on(
     program: &str,
     cwd: &Path,
+    own: Option<&Path>,
     home: Option<&Path>,
     search: &std::ffi::OsStr,
-) -> Option<PathBuf> {
-    let cwds = [Some(cwd.to_path_buf()), std::env::current_dir().ok()];
-    let trees: Vec<PathBuf> = (cwds.into_iter().flatten())
-        .map(|dir| git_root(&dir).unwrap_or(dir))
+) -> Option<(HostPath, PathBuf)> {
+    let real = |dir: &Path| dir.canonicalize().ok();
+    let tree = |dir: &Path| git_root(dir).unwrap_or_else(|| dir.to_path_buf());
+    let person = home.and_then(real);
+    // Incident: a server started from the home folder said that no cargo is installed. That folder
+    // holds the person's own programs; any other the server was started in is a project.
+    let server = own.filter(|dir| real(dir) != person).map(tree);
+    // A worktree or a nested repository is in another, whose programs are a project's as well.
+    let up = |dir: PathBuf| {
+        std::iter::successors(git_root(&dir), |repo| git_root(repo.parent()?)).collect::<Vec<_>>()
+    };
+    let over = real(cwd).map(up).unwrap_or_default();
+    // Incident: a chat's own checkout under `~/.yi/lanes` ran a planted `git` of its project.
+    let made = over.iter().filter_map(|repo| made_from(repo)).flat_map(up);
+    let over = (made.chain(over.iter().cloned()))
+        .filter(|repo| !person.as_ref().is_some_and(|home| home.starts_with(repo)));
+    let trees: Vec<PathBuf> = std::iter::once(tree(cwd))
+        .chain(server)
+        .chain(over)
         .chain(
             home.iter()
                 .flat_map(|home| [home.join(".yi/lanes"), home.join(".yi/forks")]),
@@ -132,19 +184,39 @@ fn host_program_on(
         .collect();
     // A path someone configured (`lanes.land`) is no PATH lookup, and is held to the same rule: a
     // relative one resolves in the lane, and the canonical target is judged, never the spelling.
-    let outside = |real: &Path| {
-        crate::exec::is_executable_file(real) && !trees.iter().any(|tree| real.starts_with(tree))
+    let clear = |real: &Path| !trees.iter().any(|tree| real.starts_with(tree));
+    let found = |path: PathBuf, first: bool| {
+        let real = path.canonicalize().ok()?;
+        let outside = crate::exec::is_executable_file(&real) && clear(&real);
+        outside.then_some((HostPath { path, first }, real))
+    };
+    // On PATH a link in a project gives a program outside it whatever name it likes. One in the home
+    // folder is the person's own, but not in a chat's folder or the server's below it.
+    let within = |at: &Path, dir: Option<&Path>| {
+        let dir = dir
+            .and_then(real)
+            .filter(|dir| Some(dir) != person.as_ref());
+        dir.is_some_and(|dir| at.starts_with(dir))
+    };
+    let theirs = |at: &Path, tree: &Path| {
+        let home = person.as_ref().filter(|home| home.starts_with(tree));
+        home.is_some_and(|home| at.starts_with(home)) && !within(at, Some(cwd)) && !within(at, own)
+    };
+    let named = |path: &Path| {
+        let at = path.parent().and_then(real);
+        at.is_some_and(|at| !(trees.iter()).any(|tree| at.starts_with(tree) && !theirs(&at, tree)))
     };
     if program.contains('/') {
-        let real = cwd.join(program).canonicalize().ok()?;
-        return outside(&real).then_some(real);
+        return found(cwd.join(program), true);
     }
-    std::env::split_paths(search)
-        .filter(|dir| dir.is_absolute())
+    let all = std::env::split_paths(search).filter(|dir| dir.is_absolute());
+    let there = all
         .map(|dir| dir.join(program))
-        .filter(|path| path.exists())
-        .filter_map(|path| path.canonicalize().ok())
-        .find(|real| outside(real))
+        .filter(|path| path.exists());
+    there
+        .enumerate()
+        .filter(|(_, path)| named(path))
+        .find_map(|(at, path)| found(path, at == 0))
 }
 
 /// Config the host's git takes from nobody: most of these run code, and a contained process can
@@ -256,271 +328,6 @@ pub fn spill_path(pointer: &str) -> Option<(&str, &str)> {
     Some((clip.strip_prefix(", ").unwrap_or("every byte"), path))
 }
 
-/// Incident: a `git commit` killed outright at its time limit left `index.lock`, and three
-/// sessions stopped for the user to remove it. A stop is asked for first; this long is waited.
-const STOP_GRACE: Duration = Duration::from_secs(2);
-
-/// Walk the descendants, ask all to stop, then kill the group, the shell and each walked pid: a
-/// live grandchild holds the capture pipes. The group dies before the shell (macOS, EPERM).
-fn kill_tree(child: &mut Child) -> Result<(), String> {
-    // Walked before any signal, while a re-grouped child (GNU timeout's) still has its parent.
-    // ponytail: one orphaned before the cancel escapes; a subreaper or cgroup needs libc (§18.3).
-    #[cfg(unix)]
-    let tree = descendants(child.id());
-    #[cfg(unix)]
-    let group = if stopped(child, tree.as_deref().unwrap_or_default()) {
-        Ok(())
-    } else {
-        group_signal("KILL", child.id())
-    };
-    let shell = child
-        .kill()
-        .map_err(|error| format!("kill {}: {error}", child.id()));
-    #[cfg(unix)]
-    let tree = tree.and_then(|pids| pid_signal("KILL", &pids));
-    #[cfg(unix)]
-    group?;
-    #[cfg(unix)]
-    tree?;
-    shell
-}
-
-/// True when the group is gone: it and each walked pid were asked to stop and given the grace.
-/// A group that could not be asked is not waited on, and its kill reports why.
-#[cfg(unix)]
-fn stopped(child: &mut Child, pids: &[u32]) -> bool {
-    let pgid = child.id();
-    if group_signal("TERM", pgid).is_err() {
-        return false;
-    }
-    let _asked = pid_signal("TERM", pids);
-    let until = std::time::Instant::now().checked_add(STOP_GRACE);
-    loop {
-        // Reaped here: an exited shell left unreaped keeps its group signalable on Linux.
-        let _reaped = child.try_wait();
-        if !alive(pgid, pids) {
-            return true;
-        }
-        if until.is_none_or(|until| std::time::Instant::now() >= until) {
-            return group_signal("0", pgid).is_err();
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// Whether the group or any walked pid still runs. Incident: a container's pid 1 never reaps, so
-/// a dead process stays a zombie that still takes `kill -0`; a zombie is gone.
-#[cfg(target_os = "linux")]
-pub fn alive(pgid: u32, pids: &[u32]) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            return false;
-        };
-        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
-        let mut after = stat
-            .rsplit(')')
-            .next()
-            .unwrap_or_default()
-            .split_whitespace();
-        let (state, group) = (
-            after.next(),
-            after.nth(1).and_then(|group| group.parse::<u32>().ok()),
-        );
-        state != Some("Z") && (group == Some(pgid) || pids.contains(&pid))
-    })
-}
-
-/// Whether the group or any walked pid still takes a signal.
-#[cfg(all(unix, not(target_os = "linux")))]
-pub fn alive(pgid: u32, pids: &[u32]) -> bool {
-    command("/bin/sh")
-        .arg("-c")
-        .arg(r#"g="-$1"; shift; for p in "$g" "$@"; do kill -0 "$p" 2>/dev/null && exit 0; done; exit 1"#)
-        .arg("kill")
-        .arg(pgid.to_string())
-        .args(pids.iter().map(u32::to_string))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
-/// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
-#[cfg(unix)]
-pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
-    let table = process_table()?;
-    let mut found = Vec::new();
-    let mut frontier = vec![root];
-    while let Some(parent) = frontier.pop() {
-        for &(pid, ppid) in &table {
-            if ppid == parent && !found.contains(&pid) {
-                found.push(pid);
-                frontier.push(pid);
-            }
-        }
-    }
-    Ok(found)
-}
-
-/// `(pid, ppid)` for every visible process. `/proc/<pid>/stat` comm may hold
-/// spaces and parens, and is cut at 15 bytes, maybe inside a letter.
-#[cfg(target_os = "linux")]
-fn process_table() -> Result<Vec<(u32, u32)>, String> {
-    let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
-    Ok(entries
-        .flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let stat = std::fs::read(entry.path().join("stat")).ok()?;
-            let stat = String::from_utf8_lossy(&stat);
-            let (_, rest) = stat.rsplit_once(") ")?;
-            let ppid = rest.split_whitespace().nth(1)?.parse::<u32>().ok()?;
-            Some((pid, ppid))
-        })
-        .collect())
-}
-
-/// macOS has no `/proc`; ps(1) is on every macOS. Slim Linux images that lack
-/// ps are the benchmark target, and those read `/proc` above.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn process_table() -> Result<Vec<(u32, u32)>, String> {
-    let output = command("/bin/ps")
-        .args(["-eo", "pid=,ppid="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|error| format!("/bin/ps: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("/bin/ps -eo pid=,ppid=: {}", output.status));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
-        })
-        .collect())
-}
-
-/// Every running process named `name`, each with its working folder where that can be read.
-#[cfg(target_os = "linux")]
-pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
-    let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
-    Ok(entries
-        .flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let comm = std::fs::read_to_string(entry.path().join("comm")).ok()?;
-            let cwd = std::fs::read_link(entry.path().join("cwd")).ok();
-            // Incident: a container's pid 1 never reaps, and a defunct git has no folder to read.
-            let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
-            let defunct = stat
-                .rsplit(')')
-                .next()
-                .is_some_and(|rest| rest.trim_start().starts_with('Z'));
-            (comm.trim_end() == name && !defunct).then_some((pid, cwd))
-        })
-        .collect())
-}
-
-/// macOS has no `/proc`: ps(1) names the processes and lsof(8) their folders. A pid lsof leaves
-/// out, gone or another user's, comes back with no folder.
-#[cfg(all(unix, not(target_os = "linux")))]
-pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
-    let read = |program: &str, args: &[&str]| {
-        let run = command(program).args(args).stdin(Stdio::null()).output();
-        run.map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-            .map_err(|error| format!("{program}: {error}"))
-    };
-    let listed = read("/bin/ps", &["-axo", "pid=,comm="])?;
-    let pids: Vec<u32> = (listed.lines())
-        .filter_map(|line| line.trim_start().split_once(' '))
-        .filter(|(_, comm)| {
-            Path::new(comm.trim())
-                .file_name()
-                .is_some_and(|base| base == name)
-        })
-        .filter_map(|(pid, _)| pid.parse().ok())
-        .collect();
-    if pids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let wanted = pids
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    // Incident: lsof first closes every descriptor up to its limit, and under an unlimited one
-    // that is two billion calls, so releasing a lane hung.
-    let capped = "ulimit -n 1024; exec /usr/sbin/lsof -a -d cwd -Fn -p \"$1\"";
-    let folders = read("/bin/sh", &["-c", capped, "sh", &wanted])?;
-    let mut found = std::collections::HashMap::new();
-    let mut pid = None;
-    for line in folders.lines() {
-        if let Some(id) = line.strip_prefix('p') {
-            pid = id.parse::<u32>().ok();
-        } else if let (Some(pid), Some(folder)) = (pid, line.strip_prefix('n')) {
-            found.insert(pid, PathBuf::from(folder));
-        }
-    }
-    Ok((pids.into_iter())
-        .map(|pid| (pid, found.remove(&pid)))
-        .collect())
-}
-
-/// A walked pid already killed and reaped fails its own operand, so the exit status says nothing.
-/// ponytail: a pid reused inside the walk-to-kill window, now the grace, takes the signal.
-#[cfg(unix)]
-fn pid_signal(signal: &str, pids: &[u32]) -> Result<(), String> {
-    if pids.is_empty() {
-        return Ok(());
-    }
-    command("/bin/sh")
-        .arg("-c")
-        .arg(r#"s="-$1"; shift; kill "$s" "$@""#)
-        .arg("kill")
-        .arg(signal)
-        .args(pids.iter().map(u32::to_string))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(drop)
-        .map_err(|error| format!("/bin/sh: {error}"))
-}
-
-/// Incident: slim images ship no `kill(1)`, and its dropped ENOENT left timed-out `python3`
-/// jobs running. No `libc` (§18.3): the shell's builtin, in the one form dash and bash parse.
-#[cfg(unix)]
-pub fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
-    let status = command("/bin/sh")
-        .args([
-            "-c",
-            r#"kill "-$1" "-$2""#,
-            "kill",
-            signal,
-            &pgid.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| format!("/bin/sh: {error}"))?;
-    if status.success() {
-        return Ok(());
-    }
-    Err(format!("kill -{signal} -{pgid}: {status}"))
-}
-
 /// Incident: keeping only the first `cap` bytes lost a long build's last lines, where its verdict
 /// is. The first half and a rolling last half are kept, and the middle is counted.
 fn drain_capped(
@@ -568,6 +375,59 @@ fn drain_capped(
         format!("{head}\n[{omitted} bytes omitted from the middle]\n{tail}"),
         Some(cut),
     )
+}
+
+/// A command's pipe, read to its end or, once the command was `ended`, for [`DRAIN`] more.
+/// Incident: on macOS a program started at the same instant can hold it too, and is not ours.
+struct Piped {
+    chunks: std::sync::mpsc::Receiver<Vec<u8>>,
+    ended: Arc<OnceLock<std::time::Instant>>,
+    left: VecDeque<u8>,
+    /// How many chunks that wait at the limit are still taken: someone loud never ends them.
+    spare: usize,
+}
+
+impl Piped {
+    const QUEUE: usize = 8;
+
+    fn new(
+        mut pipe: impl Read + Send + 'static,
+        ended: &Arc<OnceLock<std::time::Instant>>,
+    ) -> Self {
+        let (chunk, chunks) = std::sync::mpsc::sync_channel(Self::QUEUE);
+        std::thread::spawn(move || {
+            let mut bytes = [0_u8; 8192];
+            // It reads on though nobody listens, so what was left behind never meets a dead pipe.
+            while let Ok(n @ 1..) = pipe.read(&mut bytes) {
+                let _not_kept = chunk.send(bytes.get(..n).unwrap_or_default().to_vec());
+            }
+        });
+        Self {
+            chunks,
+            ended: Arc::clone(ended),
+            left: VecDeque::new(),
+            spare: Self::QUEUE,
+        }
+    }
+}
+
+impl Read for Piped {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        while self.left.is_empty() && self.spare > 0 {
+            let ended = self.ended.get();
+            let wait = ended.map_or(DRAIN, |at| DRAIN.saturating_sub(at.elapsed()));
+            if wait.is_zero() {
+                self.spare = self.spare.saturating_sub(1);
+            }
+            match self.chunks.recv_timeout(wait) {
+                Ok(chunk) => self.left = chunk.into(),
+                Err(Timeout) if !wait.is_zero() => {}
+                Err(_) => break,
+            }
+        }
+        self.left.read(bytes)
+    }
 }
 
 /// Incident: waiting under the guard parked the cancel watchdog on the same lock, so an early
@@ -639,22 +499,6 @@ pub fn run_told(
     };
     let _both_ended_or_someone_else_writes = drained.recv_timeout(DRAIN);
     Ok((code, stopped))
-}
-
-/// A shell function that says a process's number and when it began, so that one which got the
-/// number of another, as after a restart, is told from it.
-pub const STARTED: &str = r#"yi_started() { s=$(LC_ALL=C sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC /bin/ps -p "$1" -o lstart= 2>/dev/null); echo $1 $s; }"#;
-
-/// Whether the process [`STARTED`] said this of still runs: a zombie nobody reaps does not.
-pub fn still_runs(said: &str) -> bool {
-    let Some(pid) = said.split(' ').next().and_then(|pid| pid.parse().ok()) else {
-        return false;
-    };
-    let mut now = command("/bin/sh");
-    now.args(["-c", &format!("{STARTED}; yi_started {pid}")]);
-    let same = (now.output()).is_ok_and(|now| String::from_utf8_lossy(&now.stdout).trim() == said);
-    // No process group has this number, so only `pid` is asked for.
-    same && alive(i32::MAX.unsigned_abs(), &[pid])
 }
 
 pub fn run_captured_until(
@@ -743,16 +587,16 @@ pub(crate) fn run_child_captured_live(
 ) -> Result<CommandCapture, String> {
     let _running = yi_types::trace::span("proc.run").arg("program", program);
 
-    let stdin_writer = match (stdin, child.stdin.take()) {
-        (Some(bytes), Some(mut pipe)) => Some(std::thread::spawn(move || {
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        std::thread::spawn(move || {
             let _ignored_broken_pipe = pipe.write_all(&bytes);
-        })),
-        _ => None,
-    };
+        });
+    }
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
     let child: Arc<Mutex<Child>> = Arc::new(Mutex::new(child));
+    let ended = Arc::new(OnceLock::new());
     let done = Arc::new(AtomicBool::new(false));
     let was_cancelled = Arc::new(AtomicBool::new(false));
 
@@ -763,16 +607,19 @@ pub(crate) fn run_child_captured_live(
         let done = Arc::clone(&done);
         let was_cancelled = Arc::clone(&was_cancelled);
         let cancelled = Arc::clone(cancelled);
+        let ended = Arc::clone(&ended);
         std::thread::spawn(move || {
             while !done.load(Ordering::SeqCst) {
                 if cancelled() {
                     was_cancelled.store(true, Ordering::SeqCst);
                     // A poisoned lock surfaces from `wait_polled` below; a reaped pid is not ours.
-                    return child
+                    let error = child
                         .lock()
                         .ok()
                         .filter(|_| !done.load(Ordering::SeqCst))
                         .and_then(|mut child| kill_tree(&mut child).err());
+                    ended.get_or_init(std::time::Instant::now);
+                    return error;
                 }
                 match stopped.recv_timeout(Duration::from_millis(50)) {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -784,6 +631,8 @@ pub(crate) fn run_child_captured_live(
     };
 
     let stderr_live = live.clone();
+    let stderr_pipe = stderr_pipe.map(|pipe| Piped::new(pipe, &ended));
+    let stdout_pipe = stdout_pipe.map(|pipe| Piped::new(pipe, &ended));
     let spill = Arc::new(Mutex::new(Spill::new(spill_dir)));
     let stderr_spill = Arc::clone(&spill);
     let stderr_reader = std::thread::spawn(move || match stderr_pipe {
@@ -809,9 +658,6 @@ pub(crate) fn run_child_captured_live(
     let kill_error = watchdog
         .join()
         .unwrap_or_else(|_| Some("the cancel watchdog panicked".to_owned()));
-    if let Some(writer) = stdin_writer {
-        let _writer_done = writer.join();
-    }
 
     let cut = match (stdout_cut, stderr_cut) {
         (None, None) => None,
@@ -861,6 +707,44 @@ mod tests {
 
     type Fallible = Result<(), Box<dyn std::error::Error>>;
 
+    /// Dies with a stopped command's last words dropped though they were read, with a wait past
+    /// the drain, or with someone loud who holds the pipe read for ever.
+    #[test]
+    fn a_pipe_is_read_for_the_drain_and_what_waits_is_kept() -> Fallible {
+        let long_ago = Instant::now().checked_sub(DRAIN * 2).ok_or("no past")?;
+        let (chunk, chunks) = std::sync::mpsc::sync_channel(Piped::QUEUE);
+        for _ in 0..3 {
+            chunk.send(b"last ".to_vec())?;
+        }
+        let mut waiting = Piped {
+            chunks,
+            ended: Arc::new(OnceLock::from(long_ago)),
+            left: VecDeque::new(),
+            spare: Piped::QUEUE,
+        };
+        let mut text = String::new();
+        waiting.read_to_string(&mut text)?;
+        assert_eq!(text, "last last last ");
+
+        // Some 80 MB, so that no thread reads for ever.
+        let loud = std::io::repeat(b'y').take(80_000_000);
+        let mut loud = Piped::new(loud, &Arc::new(OnceLock::from(long_ago)));
+        assert!(loud.read_to_end(&mut Vec::new())? <= Piped::QUEUE * 8192);
+
+        let (quiet, _held) = std::os::unix::net::UnixStream::pair()?;
+        let ended = Arc::new(OnceLock::new());
+        let mut quiet = Piped::new(quiet, &ended);
+        let begun = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(DRAIN / 5);
+            ended.get_or_init(Instant::now);
+        });
+        quiet.read_to_end(&mut Vec::new())?;
+        // A second whole drain after the first would end at twice that.
+        assert!(begun.elapsed() < DRAIN * 9 / 5, "{:?}", begun.elapsed());
+        Ok(())
+    }
+
     /// Dies with a capture that cannot say which stream was cut: a caller listing stdout read a
     /// cut stderr as a cut list, and called a whole list partial.
     #[test]
@@ -879,35 +763,195 @@ mod tests {
 
     /// A PATH entry that is missing, dangling, relative, inside the tree, or a link into it must
     /// never win; only the real program outside the tree does.
+    /// Dies with a chat that never opens as its agent put a pipe where `.git` was.
     #[test]
-    fn host_program_skips_every_path_entry_that_is_not_an_outside_program() -> Fallible {
+    fn a_pipe_named_git_is_not_waited_for() -> Fallible {
+        let scratch = crate::scratch::Scratch::new("yi-git-pipe")?;
+        let repo = scratch.to_path_buf();
+        let made = command("mkfifo").arg(repo.join(".git")).status()?;
+        assert!(made.success());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(made_from(&repo)));
+        let named = told.recv_timeout(std::time::Duration::from_secs(5))?;
+        assert_eq!(named, None);
+        Ok(())
+    }
+
+    /// Dies with a project's own `git` run on the host as a chat in it is opened, or with the
+    /// person's cargo said to be missing.
+    #[test]
+    fn a_program_is_found_only_outside_every_project() -> Fallible {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
-        let base = crate::scratch::Scratch::new("yi-host-program")?;
-        let join = |name: &str| base.join(name);
-        let (tree, bin, outside, links) = (join("tree"), join("tree/bin"), join("out"), join("ln"));
-        let relative = join("rel");
-        for dir in [&bin, &outside, &links, &join("dangling"), &relative] {
-            std::fs::create_dir_all(dir)?;
+        let scratch = crate::scratch::Scratch::new("yi-host-program")?;
+        let base = &scratch.canonicalize()?;
+        for repo in ["home/p", "home/p/sub", "other", "dots", "dots/repo"] {
+            std::fs::create_dir_all(base.join(repo).join(".git"))?;
         }
-        for dir in [&bin, &outside, &relative] {
-            std::fs::write(dir.join("prog"), "#!/bin/sh\n")?;
-            std::fs::set_permissions(dir.join("prog"), std::fs::Permissions::from_mode(0o755))?;
+        std::fs::create_dir_all(base.join("home/p/wt"))?;
+        std::fs::write(base.join("home/p/wt/.git"), "gitdir: ../.git/worktrees/wt")?;
+        let real = [
+            "out",
+            "relative",
+            "other/bin",
+            "home/bin",
+            "home/p/bin",
+            "home/plain/bin",
+            "dots/bin",
+            "home/.yi/lanes/x",
+            "home/.yi/forks/x",
+        ];
+        let links = [
+            ("called", "out"),
+            ("home/.local", "out"),
+            ("home/p/links", "out"),
+            ("into", "home/p/bin"),
+            ("dots/.local", "out"),
+            ("dots/plain/bin", "out"),
+            ("dangling", "gone"),
+        ];
+        for dir in real.iter().chain(links.iter().map(|(dir, _)| dir)) {
+            std::fs::create_dir_all(base.join(dir))?;
         }
-        symlink(bin.join("prog"), links.join("prog"))?;
-        symlink(join("gone"), join("dangling/prog"))?;
-        // Spelled from the process cwd, so it resolves to a real outside program if the walk follows it.
+        for dir in real {
+            let at = base.join(dir).join("prog");
+            std::fs::write(&at, "#!/bin/sh\n")?;
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755))?;
+        }
+        for (dir, to) in links {
+            symlink(base.join(to).join("prog"), base.join(dir).join("prog"))?;
+        }
+        // A chat's own checkout names what it was made from; an agent can write any name in it.
+        for (lane, of) in [
+            ("p", "home/p"),
+            ("sub", "home/p/sub"),
+            ("out", "other"),
+            ("none", "gone"),
+        ] {
+            let lane = base.join("home/.yi/lanes").join(lane);
+            std::fs::create_dir_all(&lane)?;
+            let of = base.join(of).join(".git/worktrees/x");
+            std::fs::write(lane.join(".git"), format!("gitdir: {}\n", of.display()))?;
+        }
+        std::fs::create_dir_all(base.join("home/plain/x"))?;
+        std::fs::create_dir_all(base.join("far"))?;
+        symlink(base.join("home/p/wt"), base.join("near"))?;
+        // Spelled from the process cwd, so it is a real outside program if the walk follows it.
         let up = std::env::current_dir()?.components().count() - 1;
-        let spelled = (0..up)
-            .fold(PathBuf::new(), |path, _| path.join(".."))
-            .join(relative.strip_prefix("/")?);
-        let near = [join("missing"), join("dangling"), bin, links, spelled];
-        let on = |dirs: &[PathBuf]| {
-            let search = std::env::join_paths(dirs)?;
-            Ok::<_, Box<dyn std::error::Error>>(host_program_on("prog", &tree, None, &search))
+        let up = (0..up).fold(PathBuf::new(), |path, _| path.join(".."));
+        let spelled = up.join(base.join("relative").strip_prefix("/")?);
+
+        // Where the server was started, the home folder, the chat's folder, PATH, and which folder
+        // of it gives the program: as the first that has the name, or after others.
+        let table = "
+            # What a project holds is not run, nor what a link outside it leads to in it.
+            far         home  home/p        missing:dangling:home/p/bin:into:REL      no
+            far         home  home/p        missing:dangling:home/p/bin:into:REL:out  later out
+            far         home  home/p        home/.yi/lanes/x:home/.yi/forks/x         no
+            far         home  far           home/p/bin                                first home/p/bin
+            # By the name it is called: a program with many of them does what that one says.
+            far         home  home/p        called                                    first called
+            # A link in a project gives any program any name.
+            far         home  home/p        home/p/links:called                       later called
+            # The folder the server was started in is a project.
+            other       home  home/p        other/bin                                 no
+            other       home  far           other/bin                                 no
+            .           home  far           home/bin                                  no
+            home        -     far           home/bin                                  no
+            # The home folder is not, nor is the one over all.
+            home        home  home/p        home/bin                                  first home/bin
+            home        home  far           home/bin                                  first home/bin
+            home        home  home/p        home/.local                               first home/.local
+            /           home  /             home/bin                                  first home/bin
+            /           home  /             home/.local                               first home/.local
+            # A project over the chat's folder stays one, wherever the server was started.
+            home/p      home  home/p        home/p/bin                                no
+            home/p      home  home/p/wt     home/p/bin                                no
+            home/p      home  home/p/sub    home/p/bin                                no
+            home/plain  home  home/plain/x  home/plain/bin                            no
+            home        home  home/p/wt     home/p/bin                                no
+            home        home  home/p/sub    home/p/bin                                no
+            home        home  near          home/p/bin                                no
+            far         home  home/p/wt     home/p/links                              no
+            far         home  home/p/wt     home/bin                                  first home/bin
+            # So it does for a checkout made from it, which lies elsewhere.
+            home        home  home/.yi/lanes/p    home/p/bin                          no
+            home        home  home/.yi/lanes/p    home/p/links:called                 later called
+            home        home  home/.yi/lanes/sub  home/p/bin                          no
+            home        home  home/.yi/lanes/p    home/bin                            first home/bin
+            # Whatever such a checkout says it was made from, it is a project itself.
+            home        home  home/.yi/lanes/out  other/bin                           no
+            home        home  home/.yi/lanes/out  home/.yi/lanes/x:home/.yi/forks/x   no
+            home        home  home/.yi/lanes/none  home/.yi/lanes/x:home/bin           later home/bin
+            home/p      home  home/.yi/lanes/none  home/p/bin                          no
+            # A link in the home folder is the person's own, also in a chat there.
+            far         home  home          home/.local                               first home/.local
+            far         home  home          home/bin                                  no
+            far         -     home          home/.local                               no
+            # So it is where that is a repository, but not in the folder of a chat or server below it.
+            far         dots  dots/plain    dots/.local                               first dots/.local
+            far         dots  dots/plain    dots/plain/bin                            no
+            dots        dots  dots/plain    dots/plain/bin                            no
+            dots/plain  dots  far           dots/plain/bin                            no
+            dots/plain  dots  far           dots/bin                                  no
+            far         dots  dots/plain    dots/bin                                  no
+            far         dots  dots          dots/.local                               first dots/.local
+            far         dots  dots/repo     dots/bin                                  first dots/bin
+            dots        dots  dots/repo     dots/bin                                  first dots/bin
+            dots        dots  far           dots/bin                                  first dots/bin
+        ";
+        let found = |path: PathBuf, first| {
+            let real = path.canonicalize()?;
+            Ok::<_, std::io::Error>((HostPath { path, first }, real))
         };
-        assert_eq!(on(&near)?, None);
-        let all = [near.as_slice(), std::slice::from_ref(&outside)].concat();
-        assert_eq!(on(&all)?, Some(outside.join("prog").canonicalize()?));
+        let mut wrong = Vec::new();
+        for row in
+            (table.lines().map(str::trim)).filter(|row| !row.is_empty() && !row.starts_with('#'))
+        {
+            let cells: Vec<&str> = row.split_whitespace().collect();
+            let [own, home, chat, on, wanted @ ..] = cells.as_slice() else {
+                return Err(row.into());
+            };
+            let search = std::env::join_paths(on.split(':').map(|dir| match dir {
+                "REL" => spelled.clone(),
+                dir => base.join(dir),
+            }))?;
+            let home = (*home != "-").then(|| base.join(home));
+            let (own, chat) = (base.join(own), base.join(chat));
+            let is = host_program_on("prog", &chat, Some(&own), home.as_deref(), &search);
+            let wanted = match wanted {
+                [at, dir] => Some(found(base.join(dir).join("prog"), *at == "first")?),
+                _ => None,
+            };
+            if is != wanted {
+                wrong.push(format!("{row}: {is:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // One with a path is what a person wrote: only what it leads to is judged, by the same rule.
+        let (home, chat) = (base.join("home"), base.join("home/p/wt"));
+        for (program, runs) in [
+            ("../links/prog", true),
+            ("../../../called/prog", true),
+            ("../bin/prog", false),
+            ("../../../into/prog", false),
+            ("../../../other/bin/prog", false),
+            ("../../../gone/prog", false),
+        ] {
+            let of = |name: &str| {
+                let own = base.join("other");
+                host_program_on(
+                    name,
+                    &chat,
+                    Some(&own),
+                    Some(&home),
+                    std::ffi::OsStr::new(""),
+                )
+            };
+            let at = chat.join(program);
+            let wanted = runs.then(|| found(at.clone(), true)).transpose()?;
+            assert_eq!(of(program), wanted, "{program}");
+            assert_eq!(of(&at.to_string_lossy()), wanted, "{at:?}");
+        }
         Ok(())
     }
 
@@ -928,22 +972,6 @@ mod tests {
         let wanted = plugin.dir(&home).join("config.json");
         assert_eq!(config, Some(wanted.as_os_str()));
         std::fs::remove_dir_all(&home)?;
-        Ok(())
-    }
-
-    /// Dies with a program whose name Linux cut inside a letter left out of its parent's tree, so
-    /// that a stop never ends it.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_program_with_a_cut_name_is_in_the_table() -> Fallible {
-        let name = std::fs::read("/proc/self/comm")?;
-        std::fs::write("/proc/self/comm", "a) S 1 (日本語の道具")?;
-        let table = process_table();
-        let cut = std::fs::read("/proc/self/comm")?;
-        std::fs::write("/proc/self/comm", name)?;
-        assert!(std::str::from_utf8(&cut).is_err(), "{cut:?}");
-        let own = std::process::id();
-        assert!(table?.iter().any(|(pid, _)| *pid == own));
         Ok(())
     }
 

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="4" skipped="0" tests="5" time="0.019" timestamp="2026-12-27T18:33:46.125537-08:00" hostname="host"><testcase classname="tests.test_aa" name="test_other" file="tests/test_aa.py" line="0" time="0.000" /><testcase classname="tests.test_rows" name="test_each[1]" file="tests/test_rows.py" line="4" time="0.000"><failure message="assert 1 == 0">n = 1
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_each(n):
+&gt;       assert n == 0
+E       assert 1 == 0
+
+tests/test_rows.py:7: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_rows" name="test_each[2]" file="tests/test_rows.py" line="4" time="0.000"><failure message="assert 2 == 0">n = 2
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_each(n):
+&gt;       assert n == 0
+E       assert 2 == 0
+
+tests/test_rows.py:7: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_rows" name="test_read" file="tests/test_rows.py" line="9" time="0.000"><failure message="assert 0">@pytest.mark.slow
+    def test_read():
+&gt;       assert 0
+E       assert 0
+
+tests/test_rows.py:12: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_rows.TestKin" name="test_kin" file="tests/shop.py" line="3" time="0.000"><failure message="AssertionError">self = &lt;test_rows.TestKin object at 0x107544290&gt;
+
+    def test_kin(self):
+&gt;       assert self.n
+               ^^^^^^
+E       AssertionError
+
+tests/shop.py:5: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

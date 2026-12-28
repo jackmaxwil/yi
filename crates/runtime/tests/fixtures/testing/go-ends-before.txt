@@ -1,0 +1,35 @@
+{"Action":"start","Package":"example.com/ends/b"}
+{"Action":"start","Package":"example.com/ends/calc"}
+{"Action":"run","Package":"example.com/ends/calc","Test":"TestFirst"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"=== RUN   TestFirst\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestFirst","Output":"--- PASS: TestFirst (0.00s)\n"}
+{"Action":"pass","Package":"example.com/ends/calc","Test":"TestFirst","Elapsed":0}
+{"Action":"run","Package":"example.com/ends/calc","Test":"TestEach"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach","Output":"=== RUN   TestEach\n"}
+{"Action":"run","Package":"example.com/ends/calc","Test":"TestEach/one"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach/one","Output":"=== RUN   TestEach/one\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach/one","Output":"    rows_test.go:12: no\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach/one","Output":"--- FAIL: TestEach/one (0.00s)\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Test":"TestEach/one","Elapsed":0}
+{"Action":"run","Package":"example.com/ends/calc","Test":"TestEach/two"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach/two","Output":"=== RUN   TestEach/two\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach/two","Output":"    rows_test.go:12: no\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach/two","Output":"--- FAIL: TestEach/two (0.00s)\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Test":"TestEach/two","Elapsed":0}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestEach","Output":"--- FAIL: TestEach (0.00s)\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Test":"TestEach","Elapsed":0}
+{"Action":"run","Package":"example.com/ends/calc","Test":"TestRead"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestRead","Output":"=== RUN   TestRead\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestRead","Output":"    rows_test.go:16: no\n"}
+{"Action":"output","Package":"example.com/ends/calc","Test":"TestRead","Output":"--- FAIL: TestRead (0.00s)\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Test":"TestRead","Elapsed":0}
+{"Action":"output","Package":"example.com/ends/calc","Output":"FAIL\n"}
+{"Action":"output","Package":"example.com/ends/calc","Output":"FAIL\texample.com/ends/calc\t0.118s\n"}
+{"Action":"fail","Package":"example.com/ends/calc","Elapsed":0.119}
+{"Action":"run","Package":"example.com/ends/b","Test":"TestOther"}
+{"Action":"output","Package":"example.com/ends/b","Test":"TestOther","Output":"=== RUN   TestOther\n"}
+{"Action":"output","Package":"example.com/ends/b","Test":"TestOther","Output":"--- PASS: TestOther (0.00s)\n"}
+{"Action":"pass","Package":"example.com/ends/b","Test":"TestOther","Elapsed":0}
+{"Action":"output","Package":"example.com/ends/b","Output":"PASS\n"}
+{"Action":"output","Package":"example.com/ends/b","Output":"ok  \texample.com/ends/b\t0.119s\n"}
+{"Action":"pass","Package":"example.com/ends/b","Elapsed":0.12}

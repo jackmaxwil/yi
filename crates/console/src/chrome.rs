@@ -90,6 +90,7 @@ pub(crate) fn render_hint_buttons(app: &mut App, frame: &mut Frame<'_>, area: Re
         (A::ToggleNotebook, theme.orange),
         (A::ToggleDiff, theme.error),
         (A::Search, theme.warning),
+        (A::Tests, theme.success),
         (A::Keys, theme.magenta),
     ];
     let width_of = |text: &str| Line::raw(text).width();

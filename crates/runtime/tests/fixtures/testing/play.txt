@@ -1,0 +1,224 @@
+=== rs/Cargo.toml
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+=== rs/crates/a/Cargo.toml
+[package]
+name = "alpha-one"
+version = "0.1.0"
+edition = "2024"
+=== rs/crates/a/src/lib.rs
+//! ```
+//! assert_eq!(alpha_one::add(1, 2), 3);
+//! ```
+pub mod deep;
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(1, 2), 3);
+    }
+
+    #[test]
+    fn adds_wrong() {
+        println!("printed before the failure: 日本語");
+        assert_eq!(add(1, 2), 4, "the sum is off by one");
+    }
+
+    #[test]
+    #[ignore = "needs a network"]
+    fn waits() {}
+
+    #[test]
+    fn returns_an_error() -> Result<(), String> {
+        Err("no such café".to_owned())
+    }
+}
+=== rs/crates/a/src/deep/mod.rs
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn adds() {}
+
+    #[test]
+    #[should_panic]
+    fn panics() {
+        panic!("as it should");
+    }
+}
+=== rs/crates/a/tests/whole.rs
+#[test]
+fn from_outside() {
+    assert_eq!(alpha_one::add(2, 2), 4);
+}
+=== rs/crates/b/Cargo.toml
+[package]
+name = "beta"
+version = "0.1.0"
+edition = "2024"
+=== rs/crates/b/src/lib.rs
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn adds() {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+}
+=== go/go.mod
+module example.com/shop
+
+go 1.24
+=== go/calc/calc.go
+package calc
+
+func Add(a, b int) int { return a + b }
+=== go/calc/calc_test.go
+package calc
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("no")
+	}
+}
+
+func TestAddWrong(t *testing.T) {
+	fmt.Println("printed before: 日本語")
+	if got := Add(1, 2); got != 4 {
+		t.Errorf("Add(1, 2) = %d, want 4", got)
+	}
+}
+
+func TestSkipped(t *testing.T) { t.Skip("needs a network") }
+
+func TestTable(t *testing.T) {
+	for _, name := range []string{"one", "two words"} {
+		t.Run(name, func(t *testing.T) {
+			if name != "one" {
+				t.Fatalf("%q is not one", name)
+			}
+		})
+	}
+}
+=== py/pyproject.toml
+[project]
+name = "shop"
+version = "0.1.0"
+requires-python = ">=3.10"
+=== py/tests/test_bad.py
+import nowhere
+
+
+def test_never_runs():
+    pass
+=== py/tests/test_calc.py
+import unittest
+
+import pytest
+
+
+def add(a, b):
+    return a + b
+
+
+def test_adds():
+    assert add(1, 2) == 3
+
+
+def test_adds_wrong():
+    print("printed before: 日本語")
+    assert add(1, 2) == 4, "the sum is off by one"
+
+
+@pytest.mark.skip(reason="needs a network")
+def test_skipped():
+    pass
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_each(n):
+    assert n == 1
+
+
+class TestGroup:
+    def test_inside(self):
+        pass
+
+
+class Old(unittest.TestCase):
+    def test_old(self):
+        self.assertEqual(1, 1)
+
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("the fixture broke")
+
+
+def test_uses_broken(broken):
+    pass
+=== js/package.json
+{ "name": "shop", "type": "module", "devDependencies": { "vitest": "*" } }
+=== js/src/broken.test.ts
+import { gone } from './nowhere'
+import { test } from 'vitest'
+test('never runs', () => gone())
+=== js/src/calc.test.ts
+import { describe, expect, it, test } from 'vitest'
+
+const add = (a: number, b: number) => a + b
+
+test('adds', () => {
+  expect(add(1, 2)).toBe(3)
+})
+
+describe('sums (all)', () => {
+  it('is off by one', () => {
+    console.log('printed before: 日本語')
+    expect(add(1, 2)).toBe(4)
+  })
+  it.skip('needs a network', () => {})
+  describe('inner', () => {
+    it.each([1, 2])('takes %i', (n) => {
+      expect(n).toBeGreaterThan(0)
+    })
+  })
+  it.todo('later')
+})
+=== jest/package.json
+{ "name": "shop-jest", "devDependencies": { "jest": "*" } }
+=== jest/src/broken.test.js
+const gone = require('./nowhere')
+test('never runs', () => gone())
+=== jest/src/calc.test.js
+
+
+const add = (a, b) => a + b
+
+test('adds', () => {
+  expect(add(1, 2)).toBe(3)
+})
+
+describe('sums (all)', () => {
+  it('is off by one', () => {
+    console.log('printed before: 日本語')
+    expect(add(1, 2)).toBe(4)
+  })
+  it.skip('needs a network', () => {})
+  describe('inner', () => {
+    it.each([1, 2])('takes %i', (n) => {
+      expect(n).toBeGreaterThan(0)
+    })
+  })
+  it.todo('later')
+})

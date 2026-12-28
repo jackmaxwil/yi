@@ -32,6 +32,7 @@ pub mod show;
 mod stop;
 mod suggest;
 pub(crate) mod swap;
+mod testing;
 mod trial;
 mod turn;
 pub mod update;
@@ -50,7 +51,7 @@ use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
-    AcpSlashParams, AcpTrackedParams,
+    AcpSlashParams, AcpTrackedParams, REWRITE_LENGTH_METHOD,
 };
 use yi_types::subagent::ChildId;
 
@@ -901,9 +902,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
-                        yi_types::acp_method::REWRITE_LENGTH_METHOD => {
-                            state.set_rewrite_length(&params)
-                        }
+                        REWRITE_LENGTH_METHOD => state.set_rewrite_length(&params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
@@ -911,6 +910,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
                         yi_types::search::SEARCH_METHOD => state.search(id.clone(), &params),
                         yi_types::edits::EDITS_METHOD => state.edits(id.clone(), &params),
+                        yi_types::testing::TESTS_METHOD => state.tests(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         yi_types::settle::SETTLE_METHOD => state.settle_file(id.clone(), &params),
                         yi_types::settle::BRING_METHOD => state.bring(id.clone(), &params),

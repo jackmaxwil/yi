@@ -1,0 +1,44 @@
+FAIL src/broken.test.js
+  ● Test suite failed to run
+
+    Cannot find module './nowhere' from 'src/broken.test.js'
+
+    > 1 | const gone = require('./nowhere')
+        |              ^
+      2 | test('never runs', () => gone())
+      3 |
+
+      at Resolver._throwModNotFoundError (node_modules/jest-resolve/build/index.js:1031:11)
+      at Object.require (src/broken.test.js:1:14)
+
+FAIL src/calc.test.js
+  ● Console
+
+    console.log
+      printed before: 日本語
+
+      at Object.log (src/calc.test.js:11:13)
+
+  ● sums (all) › is off by one
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 4
+    Received: 3
+
+      10 |   it('is off by one', () => {
+      11 |     console.log('printed before: 日本語')
+    > 12 |     expect(add(1, 2)).toBe(4)
+         |                       ^
+      13 |   })
+      14 |   it.skip('needs a network', () => {})
+      15 |   describe('inner', () => {
+
+      at Object.toBe (src/calc.test.js:12:23)
+
+Test Suites: 2 failed, 2 total
+Tests:       1 failed, 1 skipped, 1 todo, 3 passed, 6 total
+Snapshots:   0 total
+Time:        3.54 s
+Ran all test suites.
+Test results written to: ../../../../yi-ide/tests/crates/runtime/tests/fixtures/testing/jest.json

@@ -50,6 +50,10 @@ impl App {
         if self.search_answered(kind, Some(reply)) {
             return true;
         }
+        if let RequestKind::Tests(session, ask) = kind {
+            self.tests_answered(session, *ask, reply);
+            return true;
+        }
         if let RequestKind::Debug(session, look) = kind {
             self.debug_answered(session, *look, reply);
             return true;

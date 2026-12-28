@@ -282,6 +282,7 @@ fn tints_and_gutter_marks_draw_on_their_own_lines() -> Check {
         .tint(line(10), Tint::Removed);
     let gutter = Gutter {
         marks: true,
+        tests: false,
         signs: true,
     };
     let rt = host_of(sample::RATE_LIMIT, Lang::RUST, marks, gutter);

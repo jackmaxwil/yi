@@ -36,6 +36,8 @@ SIZES |= {"code/settle-phone": "402x874", "code/settled-phone": "402x874"}
 SIZES |= {f"code/{name}-phone": "402x874" for name in ["timeline", "timeline-change", "timeline-renamed", "who-wrote"]}
 SIZES |= {f"search/{name}-phone": "402x874" for name in ("chosen", "replaced")}
 SIZES |= {f"{name}-phone": "402x874" for name in ["debugger/mockup", "debugger/not-started", "code/breakpoints", "code/margin"]}
+SIZES |= {f"tests/{name}-phone": "402x874" for name in ("listed", "failed")}
+SIZES |= {"code/test-signs-phone": "402x874"}
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 SIZES |= {"shell/ipad-list-setting": "1024x768", "shell/ipad-update": "1366x1024"}
 

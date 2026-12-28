@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="3" skipped="0" tests="3" time="0.090" timestamp="2026-12-27T14:11:05.495918-08:00" hostname="host"><testcase classname="shop.tests" name="test_total" file="shop/tests.py" line="0" time="0.000"><failure message="assert 1 == 2">def test_total():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+shop/tests.py:2: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_large" name="test_large" file="tests/test_large.py" line="0" time="0.001"><failure message="assert 0">def test_large():
+&gt;       assert 0
+E       assert 0
+
+tests/test_large.py:2: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_sub.TestSub" name="test_sells" file="tests/test_base.py" line="1" time="0.000"><failure message="AssertionError: nothing sold&#10;assert 0&#10; +  where 0 = &lt;test_sub.TestSub object at 0x1096dced0&gt;.n">self = &lt;test_sub.TestSub object at 0x1096dced0&gt;
+
+    def test_sells(self):
+&gt;       assert self.n, "nothing sold"
+E       AssertionError: nothing sold
+E       assert 0
+E        +  where 0 = &lt;test_sub.TestSub object at 0x1096dced0&gt;.n
+
+tests/test_base.py:3: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase></testsuite></testsuites>

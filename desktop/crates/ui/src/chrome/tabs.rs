@@ -10,6 +10,7 @@ use crate::grid_view::drag::{At, Grab, hand};
 use crate::grid_view::view::{Act, act, swipe};
 use crate::kit::button::PRESS_SCALE;
 use crate::kit::icons::{SEARCH, glyph};
+use crate::kit::signs::Sign;
 use crate::line_icon;
 use crate::menu::command_box;
 use crate::pane::Scene;
@@ -127,6 +128,7 @@ pub fn icon_of(kind: PaneKind) -> &'static Icon {
         PaneKind::Chat => &CHAT,
         PaneKind::Files => &FOLDER,
         PaneKind::Search => &SEARCH,
+        PaneKind::Tests => Sign::Passed.icon(),
         PaneKind::Changes => &DIFF,
         PaneKind::Terminal => &TERM,
         PaneKind::Web => &GLOBE,

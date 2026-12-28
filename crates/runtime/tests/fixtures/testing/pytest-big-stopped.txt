@@ -1,0 +1,25 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+collecting ... collected 5 items
+
+tests/test_big.py::TestBig::test_opens FAILED                            [ 20%]
+
+=================================== FAILURES ===================================
+______________________________ TestBig.test_opens ______________________________
+
+self = <test_big.TestBig object at 0x10a97ffd0>
+
+    def test_opens(self):
+>       assert self.n
+E       assert 0
+E        +  where 0 = <test_big.TestBig object at 0x10a97ffd0>.n
+
+tests/test_base.py:3: AssertionError
+----- generated xml file: @ROOT@/pytest-big-stopped.xml ------
+=========================== short test summary info ============================
+FAILED tests/test_big.py::TestBig::test_opens - assert 0
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+============================== 1 failed in 0.01s ===============================
