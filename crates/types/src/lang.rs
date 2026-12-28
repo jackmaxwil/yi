@@ -320,6 +320,9 @@ impl Help {
     /// Incident: "No problems" was said by a server that was starting, missing or had failed, or
     /// had yet to read what was just typed. Nothing here: the note says why.
     fn no_problems(&self) -> Option<&'static str> {
+        if self.offline {
+            return Some(Ask::Problems.unsent());
+        }
         let mut asked =
             (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|want| &want.1));
         let still = asked.any(|ask| *ask == Ask::Problems);
@@ -373,6 +376,9 @@ impl Help {
     pub fn dropped(&mut self) {
         self.offline = true;
         self.lose_asked();
+        if self.checking() {
+            self.refusal = self.no_problems().map(str::to_owned);
+        }
     }
 
     /// The connection or the worker started over: what was out is lost.
@@ -388,9 +394,18 @@ impl Help {
 
     /// The host says a server has something new, about one file or any.
     pub fn told(&mut self, path: Option<&str>, now: u64) {
-        if path.is_none_or(|path| path == self.path) {
-            self.want(Ask::Problems, 0, now);
+        if path.is_none_or(|path| path == self.path) && !self.older {
+            // Incident: news that came while they were asked was dropped, and the answer from
+            // before it stayed: [`Help::next`] asks once more after that answer.
+            self.wants.retain(|(_, ask, _)| *ask != Ask::Problems);
+            self.wants.push((now, Ask::Problems, 0));
         }
+    }
+
+    /// Whether the problems of this very text are asked and not yet answered.
+    fn asking(&self, ask: &Ask) -> bool {
+        let same = |out: &Out| out.ask == *ask && out.over == self.text;
+        *ask == Ask::Problems && self.out.iter().any(same)
     }
 
     /// The text and the caret are now these: a key was pressed, or the caret moved.
@@ -484,7 +499,8 @@ impl Help {
         if !self.cancels.is_empty() {
             return Some(0);
         }
-        let due = self.wants.iter().map(|(due, ..)| due.saturating_sub(now));
+        let free = self.wants.iter().filter(|(_, ask, _)| !self.asking(ask));
+        let due = free.map(|(due, ..)| due.saturating_sub(now));
         due.min()
     }
 
@@ -497,8 +513,8 @@ impl Help {
         };
         let cancels = std::mem::take(&mut self.cancels).into_iter();
         let mut sent: Vec<Sent> = cancels.map(|one| (LSP_CANCEL_METHOD, named(one))).collect();
-        let (due, later) =
-            (std::mem::take(&mut self.wants).into_iter()).partition(|(due, ..)| *due <= now);
+        let (due, later) = (std::mem::take(&mut self.wants).into_iter())
+            .partition(|(due, ask, _)| *due <= now && !self.asking(ask));
         self.wants = later;
         let due: Vec<(u64, Ask, usize)> = due;
         for (_, ask, at) in due {
@@ -864,12 +880,7 @@ impl Help {
             return;
         }
         let same = |old: &Ask| old.operation() == ask.operation();
-        if ask == Ask::Problems
-            && self
-                .out
-                .iter()
-                .any(|out| out.ask == ask && out.over == self.text)
-        {
+        if self.asking(&ask) {
             // The one out answers for this text; what comes after it is told of.
             return;
         }

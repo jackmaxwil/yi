@@ -692,6 +692,17 @@ fn what_is_asked_without_a_connection_is_never_sent_later() -> Result<(), Box<dy
     help.dropped();
     help.ask(Ask::References, 0, 0);
     assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
+    // The problems of before are no answer while nothing can be asked.
+    for typed in ["one\n", "one é\n"] {
+        help.typed(typed, 0, 0);
+        help.ask(Ask::Problems, 0, 0);
+        assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
+    }
+    help.again(0);
+    help.ask(Ask::Problems, 0, 0);
+    assert_eq!(help.note(), Some("Still checking this file."));
+    help.dropped();
+    assert_eq!(help.note(), Some("Not connected, so nothing was asked."));
     help.again(0);
     help.ask(Ask::References, 0, 0);
     assert!(asked(&help.next("s", 0), "references").is_ok());
@@ -770,6 +781,33 @@ fn no_problems_is_said_only_of_the_text_a_server_has_read() -> Result<(), Box<dy
     };
     help.answered(ticket(&one), none, 0);
     assert_ne!(pressed(&mut help).as_deref(), Some(NONE));
+    Ok(())
+}
+
+/// Dies with the problems of before a write left on screen: the word that files moved came while
+/// they were asked for, and was dropped. Or with a question asked over and over for one such word.
+#[test]
+fn news_that_comes_while_the_problems_are_asked_is_asked_about_after() -> Result<(), Box<dyn Error>>
+{
+    let mut help = open("né\n")?;
+    help.told(None, 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.told(Some("b.rs"), 5);
+    assert_eq!(help.due(5), None, "of another file");
+    help.told(None, 5);
+    help.told(Some("a.rs"), 6);
+    assert_eq!((help.due(6), help.next("s", 6)), (None, Vec::new()));
+    help.answered(ticket(&one), ready(&one, Vec::new()), 9);
+    assert_eq!(help.due(9), Some(0));
+    let sent = help.next("s", 9);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let two = asked(&sent, "diagnostics")?;
+    help.answered(
+        ticket(&two),
+        ready(&two, vec![item("new", span(1, 1, 3))]),
+        9,
+    );
+    assert_eq!((help.problems().len(), help.due(9)), (1, None));
     Ok(())
 }
 
