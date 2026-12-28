@@ -9,7 +9,6 @@ pub struct SseDecoder {
     buffer: String,
     event: Option<String>,
     data: Vec<String>,
-    after_cr: bool,
 }
 
 impl SseDecoder {
@@ -54,14 +53,6 @@ impl SseDecoder {
     pub fn feed(&mut self, chunk: &str) -> Vec<SseEvent> {
         // Incident: a chunk ending between `\r` and `\n` read the `\n` as a blank line, which sent
         // the event off before its data arrived.
-        let after_cr = self.after_cr;
-        if !chunk.is_empty() {
-            self.after_cr = chunk.ends_with('\r');
-        }
-        let chunk = match chunk.strip_prefix('\n') {
-            Some(rest) if after_cr => rest,
-            _ => chunk,
-        };
         let mut buffer = std::mem::take(&mut self.buffer);
         buffer.push_str(chunk);
         let mut events = Vec::new();
@@ -70,6 +61,9 @@ impl SseDecoder {
             && let Some(break_index) = rest.find(['\r', '\n'])
         {
             let mut next_index = break_index.saturating_add(1);
+            if rest.as_bytes().get(break_index) == Some(&b'\r') && next_index == rest.len() {
+                break;
+            }
             if rest.as_bytes().get(break_index) == Some(&b'\r')
                 && rest.as_bytes().get(next_index) == Some(&b'\n')
             {

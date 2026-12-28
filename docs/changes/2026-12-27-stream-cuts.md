@@ -1,7 +1,7 @@
 ---
 raise: tests +41
 raise: comments +2
-raise: crate ai +32
+raise: crate ai +26
 raise: crate types +13
 ---
 
