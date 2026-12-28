@@ -1,6 +1,8 @@
 //! The Tests pane: its buttons, the tests by file with their signs, what the picked one said, and
 //! where the last draw put each of them.
 
+use std::borrow::Cow;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -52,6 +54,7 @@ pub struct TestsPane {
     /// Rows scrolled off the top of what the picked test said, while that is all there is.
     past: usize,
     room: usize,
+    wrapped: Option<(WrapKey, Vec<Line<'static>>)>,
     pub(crate) drawn: Vec<(Rect, Spot)>,
 }
 
@@ -78,6 +81,7 @@ impl TestsPane {
             whole: false,
             past: 0,
             room: 0,
+            wrapped: None,
             drawn: Vec::new(),
         }
     }
@@ -405,30 +409,64 @@ fn picked_row(mut line: Line<'static>, width: usize, theme: &Theme) -> Line<'sta
 
 /// What the picked row said, or for a file or none the end of what the run printed; the second is
 /// whether its end is the part to show.
-fn told(bench: &Bench) -> Option<(String, Vec<String>, bool)> {
+type Said<'a> = (&'a str, Vec<Cow<'a, str>>, bool);
+
+type WrapKey = (Option<(u64, usize)>, Option<Row>, usize, usize);
+
+fn told(bench: &Bench) -> Option<Said<'_>> {
     let row = bench.picked().map(|(_, row)| row);
     if let Some(problem) = row.and_then(|row| bench.problem(row)) {
-        return Some(("problem".to_owned(), vec![problem.text.clone()], false));
+        return Some(("problem", vec![Cow::Borrowed(problem.text.as_str())], false));
     }
     if let Some((_, test)) = row.and_then(|row| bench.test(row)) {
         let place = test
             .at
             .as_ref()
-            .map(|at| format!("failed at {}:{}", at.path, at.line));
-        let parts = [place, test.message.clone(), test.output.clone()];
-        let parts: Vec<String> = parts
-            .into_iter()
-            .flatten()
-            .filter(|text| !text.is_empty())
-            .collect();
-        return (!parts.is_empty()).then(|| (test.name.clone(), parts, false));
+            .map(|at| Cow::Owned(format!("failed at {}:{}", at.path, at.line)));
+        let parts: Vec<Cow<'_, str>> = [
+            place,
+            test.message.as_deref().map(Cow::Borrowed),
+            test.output.as_deref().map(Cow::Borrowed),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .collect();
+        return (!parts.is_empty()).then_some((test.name.as_str(), parts, false));
     }
     let run = bench.run().filter(|run| !run.log.is_empty())?;
     Some((
-        "what the run printed".to_owned(),
-        vec![run.log.clone()],
+        "what the run printed",
+        vec![Cow::Borrowed(run.log.as_str())],
         true,
     ))
+}
+
+fn wrap_said(parts: &[Cow<'_, str>], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let text = Style::default().fg(theme.text);
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        if at > 0 {
+            rows.push(Line::default());
+        }
+        for line in part.lines() {
+            let line = yi_tui::markdown::expand_tabs_at(line, 0);
+            rows.extend(wrap_line(&Line::styled(line, text), width, ""));
+        }
+    }
+    rows
+}
+
+fn wrap_key(bench: &Bench, (name, parts, _): &Said<'_>, width: usize) -> WrapKey {
+    let run = bench.run().map(|run| (run.id, run.log.len()));
+    let bytes = name.len() + parts.iter().map(|part| part.len()).sum::<usize>();
+    (run, bench.picked().map(|(_, row)| row), width, bytes)
+}
+
+fn rows_of(pane: &TestsPane) -> &[Line<'static>] {
+    pane.wrapped
+        .as_ref()
+        .map_or(&[][..], |(_, rows)| rows.as_slice())
 }
 
 pub(crate) fn view(
@@ -461,14 +499,14 @@ pub(crate) fn view(
     let extent = match said {
         Some(said) if page.pane.whole => {
             page.rule();
-            page.detail(&said, room.saturating_sub(1), true)
+            page.detail(bench, &said, room.saturating_sub(1), true)
         }
         said => {
             page.rule();
             let below = said.as_ref().map_or(0, |_| (room / 5).saturating_mul(2));
             let extent = page.list(bench, room.saturating_sub(below).saturating_sub(1));
             if let Some(said) = said {
-                page.detail(&said, below, false);
+                page.detail(bench, &said, below, false);
             }
             extent
         }
@@ -482,10 +520,12 @@ impl Page<'_> {
     /// as much as fits with a row for the rest.
     fn detail(
         &mut self,
-        (name, parts, ends): &(String, Vec<String>, bool),
+        bench: &Bench,
+        said: &Said<'_>,
         height: usize,
         whole: bool,
     ) -> Option<(usize, usize)> {
+        let (name, _, ends) = said;
         let (width, theme) = (self.width(), self.theme);
         let end = self.out.len().saturating_add(height);
         let mut head = fit(
@@ -496,36 +536,30 @@ impl Page<'_> {
         head.push_span(Span::styled("─".repeat(rest), theme.dim_style()));
         self.out.push(head);
         let room = end.saturating_sub(self.out.len());
-        let text = Style::default().fg(theme.text);
-        let mut rows: Vec<Line<'static>> = Vec::new();
-        for (at, part) in parts.iter().enumerate() {
-            if at > 0 {
-                rows.push(Line::default());
-            }
-            for line in part.lines() {
-                let line = yi_tui::markdown::expand_tabs_at(line, 0);
-                rows.extend(wrap_line(&Line::styled(line, text), width, ""));
-            }
+        let key = wrap_key(bench, said, width);
+        if self.pane.wrapped.as_ref().is_none_or(|(at, _)| *at != key) {
+            self.pane.wrapped = Some((key, wrap_said(&said.1, width, theme)));
         }
-        let total = rows.len();
+        let total = rows_of(self.pane).len();
         if whole {
             let last = total.saturating_sub(room);
             self.pane.room = room;
             self.pane.past = self.pane.past.min(last);
             let past = self.pane.past;
-            self.out.extend(rows.into_iter().skip(past).take(room));
+            self.out
+                .extend(rows_of(self.pane).iter().skip(past).take(room).cloned());
             self.out.resize(end, Line::default());
             return (total > room).then_some((total, past));
         }
         if total <= room {
-            self.out.extend(rows);
+            self.out.extend(rows_of(self.pane).iter().cloned());
         } else {
             let kept = room.saturating_sub(1);
             let notice =
                 format!("[… {kept} of {total} rows (pane height {room}); space shows all]");
             let notice = fit(Line::styled(notice, theme.muted_style()), width);
             let skip = if *ends { total.saturating_sub(kept) } else { 0 };
-            let shown = rows.into_iter().skip(skip).take(kept);
+            let shown = rows_of(self.pane).iter().skip(skip).take(kept).cloned();
             if *ends {
                 self.out.push(notice);
                 self.out.extend(shown);
