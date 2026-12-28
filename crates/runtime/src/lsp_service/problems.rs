@@ -1,9 +1,9 @@
 //! The problems a server reported, each with the text it was about: one about an older text, or
 //! from before the project's files moved, is never answered as today's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -12,6 +12,9 @@ use yi_lsp::protocol;
 
 use super::files::rel_of;
 
+/// How many of a file's last texts a late word can still be told to be about.
+const GIVEN: usize = 64;
+
 #[derive(Default)]
 struct File {
     pulled: Vec<Value>,
@@ -19,10 +22,26 @@ struct File {
     published: Vec<Value>,
     version: Option<DocumentVersion>,
     /// The text it was published about, where the server named its version.
-    about: Option<Arc<str>>,
+    about: Option<u64>,
+    /// The digests of the last texts the server was given, today's last.
+    given: VecDeque<(DocumentVersion, u64)>,
     at: Option<Instant>,
     /// Whether the text changed since.
     edited: bool,
+}
+
+impl File {
+    /// Incident: clangd says nothing of a text it has checked, and its word on one may come late, so
+    /// a letter typed and taken back stayed "still checking". A word is judged by its text.
+    fn today(&mut self) {
+        let Some((version, text)) = self.given.back() else {
+            return;
+        };
+        self.edited = self.about != Some(*text);
+        if !self.edited {
+            self.version = Some(*version);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -32,15 +51,15 @@ pub(super) struct Problems {
 }
 
 impl Problems {
-    /// Incident: clangd publishes nothing of a text it has checked, so a file whose letter was typed
-    /// and taken back stayed "still checking". What was said of that text counts again.
     pub(super) fn edited(&mut self, path: &str, doc: &Doc) {
-        if let Some(file) = self.files.get_mut(path) {
-            file.edited = file.about.as_ref() != Some(&doc.text);
-            if !file.edited {
-                file.version = Some(doc.version);
-            }
+        let mut text = DefaultHasher::new();
+        doc.text.hash(&mut text);
+        let file = self.files.entry(path.to_owned()).or_default();
+        file.given.push_back((doc.version, text.finish()));
+        if file.given.len() > GIVEN {
+            file.given.pop_front();
         }
+        file.today();
     }
 
     pub(super) fn closed(&mut self, path: &str) {
@@ -81,12 +100,7 @@ impl Problems {
     }
 
     /// Takes a published list; the file's name when it says something new.
-    pub(super) fn told(
-        &mut self,
-        root: &Path,
-        params: &Value,
-        docs: &BTreeMap<String, Doc>,
-    ) -> Option<String> {
+    pub(super) fn told(&mut self, root: &Path, params: &Value) -> Option<String> {
         let abs = protocol::path_of(params.get("uri")?.as_str()?)?;
         let path = rel_of(root, &abs)?;
         let list = params
@@ -101,10 +115,12 @@ impl Problems {
         file.version = (params.get("version"))
             .and_then(Value::as_i64)
             .map(DocumentVersion);
-        let doc = docs
-            .get(&path)
-            .filter(|doc| Some(doc.version) == file.version);
-        file.about = doc.map(|doc| doc.text.clone());
+        let mut given = file.given.iter();
+        let about = given.find(|(version, _)| Some(*version) == file.version);
+        file.about = about.map(|(_, text)| *text);
+        if file.version.is_some() {
+            file.today();
+        }
         news.then_some(path)
     }
 

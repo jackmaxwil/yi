@@ -529,9 +529,7 @@ impl Actor {
             Incoming::Note { method, params } => {
                 match method.as_str() {
                     "textDocument/publishDiagnostics" => {
-                        if let Some(path) =
-                            self.problems.told(&self.root, &params, &self.server.docs)
-                        {
+                        if let Some(path) = self.problems.told(&self.root, &params) {
                             (self.tell)(&Moved::file(&self.root, path));
                         }
                     }

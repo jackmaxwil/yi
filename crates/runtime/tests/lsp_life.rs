@@ -301,6 +301,40 @@ fn what_was_said_of_a_text_counts_again_once_the_text_is_back() -> Done {
     Ok(())
 }
 
+/// Dies with a C file "still checking" for good: a letter was typed, erased and typed again, and
+/// clangd's word on the first of the two equal texts came when it had the second.
+#[test]
+fn a_late_word_on_the_text_that_is_back_counts() -> Done {
+    let folder = Folder::new("late")?;
+    let publish = |message: &str, version: u32| {
+        json!({"notify": [{"jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics", "params": {"uri": "$ROOT/src/lib.rs",
+        "version": version, "diagnostics": [{"message": message, "severity": 1, "range": {
+            "start": {"line": 1, "character": 25}, "end": {"line": 1, "character": 26}}}]}}]})
+    };
+    let service = folder.service(json!({"textDocument/didChange":
+        [{}, publish("of the text between", 1), publish("late", 2)]}))?;
+    let ask = |put: &str, patience| {
+        std::fs::write(folder.root.join("src/lib.rs"), LIB.replace("x = 1", put))?;
+        let query = Query {
+            patience,
+            ..folder.query(Operation::Diagnostics)
+        };
+        Ok::<_, Box<dyn std::error::Error>>(service.ask(&query).map(|answer| answer.value))
+    };
+    let short = Duration::from_millis(700);
+    for put in ["x = 1", "x = 2", "x = 3"] {
+        let refused = ask(put, short)?.err().ok_or("it was not checked")?;
+        assert_eq!(refused.state(), "starting", "{put}: {refused}");
+    }
+    let said = ask("x = 2", Duration::from_secs(20))?.map_err(|why| why.to_string())?;
+    let list = said
+        .pointer("/0/message")
+        .or(said.pointer("/0/diagnostics/0/message"));
+    assert_eq!(list, Some(&json!("late")), "{said}");
+    Ok(())
+}
+
 /// Dies with a file "still checking" after a letter was typed and taken back: the question about
 /// the letter waited on, and put its text back into the server each time that looked at anything.
 #[test]
