@@ -166,10 +166,18 @@ fn host_program_on(
     let clear = |real: &Path| !trees.iter().any(|tree| real.starts_with(tree));
     let found = |path: PathBuf, first: bool| {
         let real = path.canonicalize().ok()?;
-        // A link in the tree gives a program outside it whatever name it likes.
-        let at = path.parent()?.canonicalize().ok()?;
-        let outside = crate::exec::is_executable_file(&real) && clear(&real) && clear(&at);
+        let outside = crate::exec::is_executable_file(&real) && clear(&real);
         outside.then_some((HostPath { path, first }, real))
+    };
+    // On PATH a link in a project gives a program outside it whatever name it likes. Those in the
+    // home folder are the person's own, also in a chat there.
+    let person = home.and_then(|home| home.canonicalize().ok());
+    let planted = |at: &Path, tree: &Path| {
+        at.starts_with(tree) && !person.as_ref().is_some_and(|home| home.starts_with(tree))
+    };
+    let named = |path: &Path| {
+        let at = path.parent().and_then(|at| at.canonicalize().ok());
+        at.is_some_and(|at| !trees.iter().any(|tree| planted(&at, tree)))
     };
     if program.contains('/') {
         return found(cwd.join(program), true);
@@ -180,6 +188,7 @@ fn host_program_on(
         .filter(|path| path.exists());
     there
         .enumerate()
+        .filter(|(_, path)| named(path))
         .find_map(|(at, path)| found(path, at == 0))
 }
 
@@ -782,6 +791,10 @@ mod tests {
             let at = host_program_on("prog", &chat, Some(own), home, &search);
             assert_eq!(at.is_some(), there, "{own:?} {home:?}");
         }
+        // A link the person has in the home folder is found in a chat there too.
+        let (home, search) = (join("called"), std::env::join_paths([&called])?);
+        let at = |home| host_program_on("prog", &called, None, home, &search);
+        assert_eq!((at(None), at(Some(&home))), (None, found(&called, true)?));
         Ok(())
     }
 
