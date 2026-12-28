@@ -496,7 +496,7 @@ class Writes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["shard"] for row in failed], ["local://b.rs"], "that shard is not read, so the next round retries it")
 
     def reading(self, world: World) -> None:
-        world.pages = {"local://a.rs#L1-2": "fn one() {}\nuse b::two;\n", "local://b.rs": "fn two() { retry(3) }\n", "local://b.rs#L1-1": "fn two() { retry(3) }\n"}
+        world.pages = {"local://a.rs#L1-2": "fn one() {}\nuse b::two;\n", "local://a.rs": "fn one() {}\nuse b::two;\n", "local://b.rs": "fn two() { retry(3) }\n", "local://b.rs#L1-1": "fn two() { retry(3) }\n"}
 
     async def test_investigate_reads_only_what_is_new_each_round_and_answers_from_quotes(self) -> None:
         world = self.world()

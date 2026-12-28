@@ -326,7 +326,8 @@ class Reply(dict):
 
 class Answer(dict):
     """A child's reply, whose JSON answer's fields read directly too: ``r["findings"]`` for
-    ``r["json"]["findings"]``. The reply's own keys win."""
+    ``r["json"]["findings"]``. The reply's own keys win, and ``in`` tests those alone, so
+    ``"failed" in item`` still means that ``rlm.map``'s item failed."""
 
     def _said(self) -> dict[str, Any]:
         said = dict.get(self, "json")
@@ -338,11 +339,8 @@ class Answer(dict):
             return said[key]
         raise KeyError(f"{key!r}: the reply has {', '.join(self)}; its json has {', '.join(str(name) for name in said) or 'no fields'}")
 
-    def __contains__(self, key: Any) -> bool:
-        return dict.__contains__(self, key) or key in self._said()
-
     def get(self, key: Any, default: Any = None) -> Any:
-        return self[key] if key in self else default
+        return self[key] if key in self or key in self._said() else default
 
 
 _SHADOWED: set[str] = set()
@@ -350,9 +348,10 @@ _SHADOWED: set[str] = set()
 
 def _answer(reply: dict[str, Any]) -> Answer:
     answer = Answer(reply)
-    for key in [key for key in answer._said() if dict.__contains__(answer, key) and key not in _SHADOWED]:
-        _SHADOWED.add(key)
-        print(f"[the answer's own {key!r} is r['json'][{key!r}]; r[{key!r}] is the reply's]")
+    for key, own in answer._said().items():
+        if key in answer and answer[key] != own and key not in _SHADOWED:
+            _SHADOWED.add(key)
+            print(f"[the answer's own {key!r} is r['json'][{key!r}]; r[{key!r}] is the reply's]")
     return answer
 
 

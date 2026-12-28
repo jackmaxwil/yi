@@ -680,8 +680,9 @@ fn apply_fragment(url: &Url, text: String) -> Result<String, FetchError> {
                 let end = fragment.end();
                 let beyond =
                     format!("line range {first}-{end} is beyond the {last} lines of the file");
+                let pin = (fragment.tag()).map_or(String::new(), |tag| format!("@{tag:04X}"));
                 match start < last {
-                    true => format!("{beyond}; use #L{first}-{last}"),
+                    true => format!("{beyond}; use #L{first}-{last}{pin}"),
                     false => beyond,
                 }
             },
@@ -718,6 +719,12 @@ mod tests {
         assert_eq!(remedy, "#L400-495");
         let kept = read(remedy)?.map(|span| span.lines().count());
         assert_eq!(kept, Ok(96));
+        let pinned = format!("#L400-500@{:04X}", compute_file_hash(&text).0);
+        let refused = read(&pinned)?.err().unwrap_or_default();
+        assert!(
+            refused.ends_with(&pinned.replace("500", "495")),
+            "{refused}"
+        );
         let last = read("#L495-496")?.err().unwrap_or_default();
         assert!(last.ends_with("; use #L495-495"), "{last}");
         let past = read("#L496-500")?.err().unwrap_or_default();

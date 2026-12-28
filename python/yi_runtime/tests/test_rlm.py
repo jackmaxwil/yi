@@ -299,7 +299,7 @@ class ResultSignatureTests(unittest.IsolatedAsyncioTestCase):
             r = await rlm.result("q", schema={"type": "object"})
             await rlm.result("q")
         self.assertEqual((r["findings"], r.get("findings")), ("line 3 calls it", "line 3 calls it"))
-        self.assertTrue("findings" in r and "json" in r and "missing" not in r)
+        self.assertTrue("json" in r and "findings" not in r, "`in` tests the reply's own keys")
         self.assertEqual((r["json"], r["text"], r.get("missing", 0)), (said, reply["text"], 0))
         self.assertEqual(json.loads(json.dumps(r)), reply)
         with self.assertRaisesRegex(KeyError, "the reply has name, text, json; its json has findings, text"):
@@ -307,6 +307,18 @@ class ResultSignatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             out.getvalue(), "[the answer's own 'text' is r['json']['text']; r['text'] is the reply's]\n"
         )
+
+    async def test_an_answer_with_a_failed_field_is_not_a_failed_item(self) -> None:
+        """Dies with ``in`` reading the child's fields: a good answer read as a failed item."""
+        said = {"failed": ["test_a"], "value": 1}
+
+        async def fake_host(kind: str, payload: dict) -> dict:
+            return {"name": "q", "text": json.dumps(said), "json": said, "value": 1}
+
+        out = io.StringIO()
+        with mock.patch.object(rlm, "host_request", fake_host), contextlib.redirect_stdout(out):
+            r = await rlm.result("q")
+        self.assertEqual(("failed" in r, r["failed"], out.getvalue()), (False, ["test_a"], ""))
 
     async def test_a_reply_that_is_prose_or_a_bare_list_reads_as_it_did(self) -> None:
         for reply in ({"name": "q", "text": "prose"}, {"name": "q", "text": "[1]", "json": [1]}):
