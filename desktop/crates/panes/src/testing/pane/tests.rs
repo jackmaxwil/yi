@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Env, Runtime, col};
 use yd_core::address::attach::MAX_ATTACHED;
+use yd_core::address::thing::Thing;
 use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{Millis, ThreadId, WindowId};
@@ -13,7 +14,8 @@ use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
 use yd_core::reduce::benches::{
-    AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAct, TestsAsk, TestsOf,
+    AcpTestsChanged, RunState, Test, TestFile, TestPlace, TestProblem, TestRun, TestState,
+    TestsAct, TestsAsk, TestsOf,
 };
 use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
@@ -25,7 +27,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::DEF;
 use super::rows::test_key;
-use super::scenes::{CALC, LIMIT, edited, failed, folder, moved, opened};
+use super::scenes::{CALC, LIMIT, done, edited, failed, folder, moved, opened, run, told};
 use crate::code_view;
 use crate::code_view::edit::scenes::signed;
 use crate::test_support::tap;
@@ -282,7 +284,9 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
         let [thing] = hub.model.attached.things.as_slice() else {
             return Err(format!("{:?}", hub.model.attached.things).into());
         };
-        assert_eq!(thing.address.to_string(), "yi://lines/src/limit.rs#L58");
+        assert_eq!(thing.address.id(), "src/limit.rs");
+        let whose = "L58 src/limit.rs tests::refuses_past_it";
+        assert_eq!(thing.address.part_text(), Some(whose));
         let said = thing.excerpt.as_deref().unwrap_or_default();
         for part in [
             "src/limit.rs#L52 test tests::refuses_past_it failed",
@@ -293,6 +297,50 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
         }
     }
     assert!(desk.host.asked.is_empty());
+    // Two that fail on one line of a helper are two, and so are two problems at no line.
+    let place = |line| TestPlace {
+        path: LIMIT.to_owned(),
+        line,
+    };
+    let mut other = done("tests::refills", 66, TestState::Failed, 3);
+    other.at = Some(place(58));
+    let problem = |text: &str| TestProblem {
+        text: text.to_owned(),
+        at: None,
+    };
+    desk.told(|host, hub| {
+        host.tell(&mut hub.model, moved(LIMIT, vec![other]));
+        let run = TestRun {
+            problems: vec![problem("no module a"), problem("no module b")],
+            ..run(RunState::Done, 310)
+        };
+        let run = AcpTestsChanged {
+            run: Some(run),
+            ..AcpTestsChanged::default()
+        };
+        host.tell(&mut hub.model, run);
+        told(
+            hub,
+            host,
+            TestsAct::Go(LIMIT.to_owned(), "tests::refills".to_owned()),
+        );
+    })?;
+    desk.tap("tests-0.add")?;
+    assert!(desk.says("Added to the chat.") && !desk.says("again"));
+    for at in [0, 1] {
+        desk.told(|host, hub| told(hub, host, TestsAct::Pick(at)))?;
+        desk.tap("tests-0.add")?;
+    }
+    let labels = |things: &[Thing]| -> Vec<String> {
+        things.iter().map(|thing| thing.label.clone()).collect()
+    };
+    let names = [
+        "test tests::refuses_past_it",
+        "test tests::refills",
+        "test problem",
+        "test problem",
+    ];
+    assert_eq!(labels(&hub.try_borrow()?.model.attached.things), names);
     // One more than a message holds is refused in words.
     {
         let mut hub = hub.try_borrow_mut()?;

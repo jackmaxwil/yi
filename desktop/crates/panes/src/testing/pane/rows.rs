@@ -43,6 +43,7 @@ pub(super) fn list(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
             .child(quiet(tokens, words));
     }
     let (keyed, built) = (rows.clone(), rows);
+    let version = (pane.thread().map(|thread| thread.id.clone()), bench.stamp());
     let stack = col()
         .key(format!("{key}.stack"))
         .w_full()
@@ -52,7 +53,8 @@ pub(super) fn list(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
             tokens.row,
             move |win: &Win, at| Cow::Owned(keyed.key_at(win, at)),
             move |win: &Win, at| built.row_at(win, at),
-        );
+        )
+        .virtual_rows_version(version);
     let scroll = a11y::list(col(), "Tests")
         .key(format!("{key}.rows"))
         .w_full()

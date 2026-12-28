@@ -126,7 +126,7 @@ pub(super) fn done(name: &str, line: usize, state: TestState, ms: u64) -> Test {
     }
 }
 
-fn run(state: RunState, ms: u64) -> TestRun {
+pub(super) fn run(state: RunState, ms: u64) -> TestRun {
     TestRun {
         id: 1,
         what: "all tests".to_owned(),

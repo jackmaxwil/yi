@@ -159,16 +159,23 @@ fn add(win: &mut Win, pane: PaneId) {
         let bench = bench_of(&hub, pane)?;
         let (_, row) = bench.picked()?;
         let excerpt = bench.for_chat(row)?;
-        let label = match bench.test(row) {
-            Some((_, test)) => format!("test {}", test.name),
-            None => "test problem".to_owned(),
+        let (label, own) = match (bench.test(row), bench.problem(row)) {
+            (Some((file, test)), _) => (
+                format!("test {}", test.name),
+                format!("{} {}", file.path, test.name),
+            ),
+            (None, problem) => {
+                let own = problem?.text.chars().take(200).collect();
+                ("test problem".to_owned(), own)
+            }
         };
+        // The line alone is of every test that fails in one helper, so the address says whose.
         let address = match bench.place(row) {
             Some(at) => {
                 let lines = Address::new(Kind::Lines, at.path.as_str()).ok()?;
-                lines.part(format!("L{}", at.line))
+                lines.part(format!("L{} {own}", at.line))
             }
-            None => Address::new(Kind::Problem, label.as_str()).ok()?,
+            None => Address::new(Kind::Problem, own).ok()?,
         };
         let attached = &hub.model.attached;
         let there = attached.number(&address).is_some();
