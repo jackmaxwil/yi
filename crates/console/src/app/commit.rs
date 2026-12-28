@@ -74,7 +74,7 @@ impl App {
             return true;
         }
         let armed = match key.code {
-            KeyCode::Char('y' | 'p') => commit.armed.take(),
+            KeyCode::Char('y') => commit.armed.take(),
             _ => None,
         };
         let running = commit.running().is_some();
