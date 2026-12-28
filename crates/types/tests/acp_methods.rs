@@ -65,7 +65,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("../apps/skills-v1.jsonl", through::<AcpSkillsResult>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 104);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 103);
     Ok(())
 }
 

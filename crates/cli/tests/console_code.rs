@@ -247,12 +247,24 @@ fn a_name_is_followed_to_its_places() -> TestResult {
 fn late(what: &str, steps: &str) -> TestResult {
     let mut script = script();
     script[what][0]["progress"] = json!(7);
-    let one = json!({"range": span(0, 3, 7), "severity": 1, "message": "said after it"});
-    script[what][0]["notify"] = json!([{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-        "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": [one]}}]);
+    script[what][0]["notify"] = marked(0);
+    waited(script, steps)
+}
+
+/// A server's word of a problem at the start of `row`.
+fn marked(row: u32) -> Value {
+    let one = json!({"range": span(row, 0, 1), "severity": 1, "message": "told"});
+    json!([{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": [one]}}])
+}
+
+/// Plays `steps` from the end of the line of `val`, with the server up.
+fn waited(script: Value, steps: &str) -> TestResult {
     let dir = Scratch::new("yi-code")?;
     let root = folder(&dir, script)?;
-    let steps = format!("key down\nkey end\n{steps}");
+    // Asked before its server is up, a question is refused and nothing comes late.
+    let up = "wait-frame 20000 ● no value called val";
+    let steps = format!("key down\nkey end\n{up}\n{steps}");
     played(&dir, &root, &steps)?;
     Ok(())
 }
@@ -273,10 +285,18 @@ fn a_definition_that_comes_late_leaves_the_cursor_where_it_types() -> TestResult
 /// Dies with Escape leaving the question it was pressed for.
 #[test]
 fn escape_ends_a_definition_that_is_on_its_way() -> TestResult {
-    late(
-        "textDocument/definition",
-        "key alt-o\nkey escape\n\
+    let mut script = script();
+    // The server answers in spite of being told to stop, and says so on the first row.
+    script["textDocument/definition"] = json!([{"hold": true, "notify": marked(2)}]);
+    script["$/cancelRequest"] = json!([{"release": [{"uri": "$ROOT/src/lib.rs", "range": span(0, 3, 7)}],
+        "notify": marked(0)}]);
+    waited(
+        script,
+        "key alt-o\n\
+         wait-frame 20000 │ !3\n\
+         key escape\n\
          wait-frame 20000 │ !1 fn main\n\
+         wait-frame 2000 !gave no answer\n\
          type ZZ\n\
          wait-frame 8000 valZZ\n",
     )
