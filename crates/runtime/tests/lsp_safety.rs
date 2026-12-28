@@ -336,6 +336,70 @@ fn the_toolchain_a_proxy_gets_is_never_the_folders_word_for_its_own() -> Done {
     Ok(())
 }
 
+/// Dies with a file of the person's written over by Yi: a server in its box puts a link where the
+/// next start writes. Whatever Yi writes for a server stands where no server can write.
+#[test]
+fn a_link_a_server_leaves_in_its_cache_leads_no_write_of_yis_out_of_it() -> Done {
+    if let Some(dir) = std::env::var_os(COPY).map(PathBuf::from) {
+        let (root, home) = (dir.join("project"), dir.join("home"));
+        let folder = Folder { root, home };
+        let service = LspService::configured(None, &folder.home);
+        let said = service.ask(&folder.query(Operation::Hover));
+        println!("said {:?}", said.err());
+        return Ok(());
+    }
+    if !yi_tools::Sandbox::available() {
+        return Ok(());
+    }
+    let folder = Folder::new("clobber")?;
+    let base = folder.root.parent().ok_or("a parent")?;
+    let victim = folder.home.canonicalize()?.join("precious é");
+    std::fs::write(&victim, "precious\n")?;
+    let bin = base.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    for name in ["rust-analyzer", "cargo", "rustc"] {
+        let at = bin.join(name);
+        std::fs::write(&at, "#!/bin/sh\nexit 7\n")?;
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    }
+    let start = || -> Done {
+        let test = "a_link_a_server_leaves_in_its_cache_leads_no_write_of_yis_out_of_it";
+        let path = std::env::join_paths([&*bin, Path::new("/usr/bin"), Path::new("/bin")])?;
+        let out = copy(test, base)?.env("PATH", path).output()?;
+        let out = String::from_utf8_lossy(&out.stdout);
+        assert!(out.contains("rust-analyzer exited with code 7"), "{out}");
+        Ok(())
+    };
+    start()?;
+    let mut caches = std::fs::read_dir(folder.home.join(".yi/cache/lsp"))?;
+    let cache = caches.next().ok_or("no cache")??.path();
+    let boxed = yi_tools::Sandbox::for_languages(&cache, &folder.home, &folder.root, &[]);
+    let inside = |script: &str| -> Result<bool, Box<dyn Error>> {
+        let (launcher, args) = boxed.wrap_offline("/bin/sh", &["-c", script]);
+        Ok(yi_tools::keyless_command(&launcher)
+            .args(args)
+            .status()?
+            .success())
+    };
+    let quoted = |at: &Path| yi_tools::quoted(&at.to_string_lossy());
+    let (mut wrote, mut dirs) = (Vec::new(), vec![folder.home.join(".yi")]);
+    while let Some(dir) = dirs.pop() {
+        for at in std::fs::read_dir(dir)?.flatten().map(|entry| entry.path()) {
+            let to = if at.is_dir() { &mut dirs } else { &mut wrote };
+            to.push(at);
+        }
+    }
+    assert!(!wrote.is_empty(), "Yi wrote nothing");
+    for at in &wrote {
+        let (at, victim) = (quoted(at), quoted(&victim));
+        let linked = inside(&format!("rm -f {at} && ln -s {victim} {at}"))?;
+        assert!(!linked, "{at} can be made a link");
+    }
+    start()?;
+    assert_eq!(std::fs::read_to_string(&victim)?, "precious\n");
+    Ok(())
+}
+
 /// Dies with every question of a folder left waiting for ever by a `.git` that is a pipe.
 #[test]
 fn a_pipe_for_a_checkouts_git_holds_up_no_question() -> Done {

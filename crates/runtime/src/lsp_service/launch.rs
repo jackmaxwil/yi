@@ -137,7 +137,7 @@ pub(super) fn prepare(
     }
     let mut environment = server::restricted_environment(language, &program, root);
     let cache = home.map(|home| cache(home, language, root, walls));
-    if let Some(cache) = &cache {
+    if let Some((cache, home)) = cache.as_ref().zip(home) {
         let made = std::fs::create_dir_all(cache.join("tmp"));
         made.map_err(|error| Refusal::Failed(format!("{}: {error}", cache.display())))?;
         for (key, folder) in [
@@ -149,7 +149,9 @@ pub(super) fn prepare(
             environment.push((key.into(), cache.join(folder).into()));
         }
         if language.program() == "rust-analyzer" {
-            environment.extend(cargo_outside(cache, &program, root)?);
+            let own = home.join(".yi/lsp/cargo");
+            let own = own.join(cache.file_name().unwrap_or_default());
+            environment.extend(cargo_outside(&own, &program, root)?);
         }
     }
     let confined = confines(home);
@@ -183,10 +185,10 @@ pub(super) fn prepare(
     })
 }
 
-/// Cargo started from Yi's own folder. Cargo reads the settings of the folder it stands in, and
-/// those name programs, libraries and variables for the compiler, some past any override.
+/// Cargo started away from the project, whose settings name programs. Incident: `own` was in the
+/// cache, where a server linked this file elsewhere; only the host writes where it is now.
 fn cargo_outside(
-    cache: &Path,
+    own: &Path,
     program: &Path,
     root: &Path,
 ) -> Result<Vec<(OsString, OsString)>, Refusal> {
@@ -198,7 +200,7 @@ fn cargo_outside(
     let Some((cargo, rustc)) = beside("cargo").zip(beside("rustc")) else {
         return Ok(Vec::new());
     };
-    let bin = cache.join("cargo/bin");
+    let bin = own.join("bin");
     let at = bin.join("cargo");
     let home = std::env::var_os("CARGO_HOME").map_or_else(String::new, |home| {
         format!(
@@ -208,7 +210,7 @@ fn cargo_outside(
     });
     let script = format!(
         "#!/bin/sh\nunset CARGO_HOME\n{home}cd {} || exit 1\nexec {} \"$@\"\n",
-        quoted(&cache.to_string_lossy()),
+        quoted(&own.to_string_lossy()),
         quoted(&cargo.to_string_lossy()),
     );
     let made = std::fs::create_dir_all(&bin)
@@ -218,7 +220,7 @@ fn cargo_outside(
     Ok(vec![
         ("CARGO".into(), at.into()),
         // rust-analyzer looks for cargo here before anywhere else.
-        ("CARGO_HOME".into(), cache.join("cargo").into()),
+        ("CARGO_HOME".into(), own.into()),
         ("RUSTC".into(), rustc.into()),
     ])
 }
