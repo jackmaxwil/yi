@@ -65,6 +65,13 @@ fn no_sandbox(root: bool, chrome: &Path, pinned: Option<&Path>) -> bool {
     root && Some(chrome) == pinned
 }
 
+/// Incident: Chrome under a HOME with no keychain, as a test's scratch one, raised a macOS
+/// "A keychain cannot be found" dialog per launch. A real HOME keeps its saved sign-ins.
+fn mock_keychain(home: Option<&Path>) -> Option<&'static str> {
+    home.filter(|home| !home.join("Library/Keychains").is_dir())
+        .map(|_| "--use-mock-keychain")
+}
+
 /// `--layout` builds the frames a screencast sends; without it Moli paints nothing.
 /// Incident: without `--resource` Moli fetches no image, font, audio or video, and an `<img>` still fires `load` at 0x0.
 const MOLI_FLAGS: [&str; 6] = [
@@ -76,12 +83,18 @@ const MOLI_FLAGS: [&str; 6] = [
     "100",
 ];
 
-fn args(engine: BrowserEngine, no_sandbox: bool, profile: &Path) -> Vec<OsString> {
+fn args(
+    engine: BrowserEngine,
+    no_sandbox: bool,
+    profile: &Path,
+    home: Option<&Path>,
+) -> Vec<OsString> {
     match engine {
         BrowserEngine::Chrome => {
             let mut profile_flag = OsString::from("--user-data-dir=");
             profile_flag.push(profile);
             flags(no_sandbox)
+                .chain(mock_keychain(home))
                 .map(OsString::from)
                 .chain([profile_flag])
                 .collect()
@@ -347,7 +360,12 @@ impl Browser {
         let mut child = std::process::Command::new(shim)
             .arg("__fds")
             .arg(program)
-            .args(args(engine, no_sandbox(root, program, pinned), profile))
+            .args(args(
+                engine,
+                no_sandbox(root, program, pinned),
+                profile,
+                std::env::var_os("HOME").as_deref().map(Path::new),
+            ))
             .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -570,12 +588,27 @@ mod tests {
         assert!(flags(false).all(|flag| flag != "--no-sandbox"));
     }
 
+    #[test]
+    fn only_a_home_with_no_keychain_gets_the_mock_one() -> Result<(), Box<dyn std::error::Error>> {
+        let home = std::env::temp_dir().join(format!("yi-keychain-{}", std::process::id()));
+        let mocked = |home: &Path| {
+            args(BrowserEngine::Chrome, false, Path::new("/p"), Some(home))
+                .contains(&OsString::from("--use-mock-keychain"))
+        };
+        std::fs::create_dir_all(&home)?;
+        assert!(mocked(&home), "a scratch HOME raises no keychain dialog");
+        std::fs::create_dir_all(home.join("Library/Keychains"))?;
+        assert!(!mocked(&home), "a real HOME keeps its saved sign-ins");
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
     /// Dies with Moli launched without `--layout` (no frame ever comes) or `--resource` (no
     /// picture ever draws), a `moli` on PATH preferred to the verified pin, or Chrome's order disturbed.
     #[test]
     fn each_engine_runs_its_own_flags_and_prefers_its_verified_pin() {
         let profile = Path::new("/p");
-        let moli = args(BrowserEngine::Moli, false, profile);
+        let moli = args(BrowserEngine::Moli, false, profile, None);
         assert_eq!(
             moli,
             [
@@ -590,7 +623,7 @@ mod tests {
             ]
             .map(OsString::from)
         );
-        let chrome = args(BrowserEngine::Chrome, false, profile);
+        let chrome = args(BrowserEngine::Chrome, false, profile, None);
         assert_eq!(
             chrome.first(),
             Some(&OsString::from("--remote-debugging-pipe"))
