@@ -936,7 +936,7 @@ fn foot(pane: &SearchPane, width: usize, theme: &Theme, cmd: bool) -> Vec<Line<'
         keys.push(("↓", "to the lines"));
     }
     keys.extend(replace.as_deref().map(|what| (send, what)));
-    if pane.at == Stop::List && found.matches > 0 {
+    if pane.at == Stop::List && found.matches > 0 && !finder.old() {
         keys.push(("@", "add to chat"));
     }
     keys.push(("tab", "fields"));
@@ -964,6 +964,7 @@ pub(crate) fn offer(app: &mut crate::app::App) {
 mod tests {
     use super::*;
     use yi_tui::colors::ColorTier;
+    use yi_types::edits::EditsResult;
     use yi_types::search::{SearchAfter, SearchRange, SearchResult};
 
     /// Dies with a character of the picked row drawn in the colour of its ground: `x = é` read as
@@ -1058,6 +1059,30 @@ mod tests {
         // Held to the same answer with no line cut, so a busy machine slows both.
         let (whole, cut) = (frame(400)?, frame(1_260)?);
         assert!(cut < whole * 4, "{cut:?} for a frame, and {whole:?} whole");
+        Ok(())
+    }
+
+    /// Dies with Add to chat offered for lines that read as they did before a change was made.
+    #[test]
+    fn lines_are_offered_to_the_chat_once_they_are_found_again() -> Result<(), &'static str> {
+        let offers = |pane: &mut SearchPane| {
+            let lines = drawn(pane, 100).1;
+            lines.iter().any(|line| line.to_string().contains("@ add"))
+        };
+        let mut pane = empty();
+        pane.finder.want(Query {
+            query: "LIMIT".to_owned(),
+            replace: Some("é".to_owned()),
+            ..Query::default()
+        });
+        pane.pick(1);
+        answer(&mut pane, page(0..1, 40))?;
+        assert!(offers(&mut pane));
+        pane.finder.replace("s").ok_or("a replace")?;
+        pane.finder.changed(Ok(EditsResult::default()));
+        assert!(!offers(&mut pane));
+        answer(&mut pane, page(0..1, 40))?;
+        assert!(offers(&mut pane));
         Ok(())
     }
 

@@ -47,7 +47,9 @@ A missing server is an installation fact, not a request to install one. `lsp.max
 
 Ask at an identifier's one-based line and character column, not at its keyword or surrounding
 space. Diagnostics need only the file. Results describe the synchronized disk snapshot; they do
-not see unsaved editor buffers. A place outside the folder is marked `outside`; one the read rules
+not see unsaved editor buffers. The ranges in a result are the server's own and count lines and
+UTF-16 characters from zero (`places=zero-based` in the header): add one before you ask there or name
+the line to a person. A place outside the folder is marked `outside`; one the read rules
 wall off is left out and counted.
 
 Results arrive inside an attributed external-data fence. Server markdown and diagnostic text are

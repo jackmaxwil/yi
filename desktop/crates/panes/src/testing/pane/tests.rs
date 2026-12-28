@@ -5,8 +5,8 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{Cx, El, Env, Runtime, col};
-use yd_core::address::attach::MAX_ATTACHED;
-use yd_core::address::thing::Thing;
+use yd_core::address::attach::{MAX_ATTACHED, blocks};
+use yd_core::address::thing::{Thing, lines};
 use yd_core::address::uri::Address;
 use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
@@ -290,6 +290,14 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
         assert_eq!(thing.address.id(), "src/limit.rs");
         let whose = "L58 src/limit.rs tests::refuses_past_it";
         assert_eq!(thing.address.part_text(), Some(whose));
+        // Whose it is stays with the app: it opens at the line, and the model gets a link to it.
+        assert_eq!(lines(whose), Some((58, 58)));
+        assert_eq!(yd_ui::menu::context::heading(thing), "limit.rs line 58");
+        let sent = blocks(&hub.model.attached.things);
+        assert_eq!(
+            sent.first().map(|link| &link["uri"]),
+            Some(&"src/limit.rs#L58".into())
+        );
         let said = thing.excerpt.as_deref().unwrap_or_default();
         for part in [
             "src/limit.rs#L52 test tests::refuses_past_it failed",

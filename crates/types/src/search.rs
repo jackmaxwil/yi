@@ -247,6 +247,8 @@ pub struct Finder {
     changing: Option<Change>,
     /// The lines shown were just replaced: what is typed would be put into them a second time.
     replaced: bool,
+    /// The lines shown read as they did before a change made since.
+    old: bool,
     undo: Vec<FileEdits>,
     said: Option<Said>,
     /// What it changes the lines for, when that is no replace.
@@ -365,6 +367,8 @@ impl Finder {
         };
         if first {
             (self.next, self.ms, self.refused) = (None, 0, None);
+            // With another search owed, this one was sent before the change was made.
+            self.old &= self.due;
             Arc::make_mut(&mut self.files).clear();
             self.cut.clear();
         }
@@ -424,6 +428,7 @@ impl Finder {
                 text: "The connection dropped before the answer came. Search again to see what was replaced.".to_owned(),
                 failed: true,
             });
+            self.old = true;
             self.again();
         }
     }
@@ -521,9 +526,17 @@ impl Finder {
         }
     }
 
-    /// The lines ticked, in the order shown.
+    /// The lines shown may not be in the files any more: a change is being made, or was, and they
+    /// have not been found again.
+    #[must_use]
+    pub fn old(&self) -> bool {
+        (self.old || self.changing.is_some()) && !self.files.is_empty()
+    }
+
+    /// The lines ticked, in the order shown; none while they are [`Finder::old`].
     pub fn picked(&self) -> impl Iterator<Item = (&SearchFile, &SearchHit)> {
-        self.files.iter().flat_map(|file| {
+        let files = self.files.iter().filter(|_| !self.old());
+        files.flat_map(|file| {
             let kept = |hit: &&SearchHit| self.keeps(&file.path, hit.line);
             file.hits.iter().filter(kept).map(move |hit| (file, hit))
         })
@@ -609,6 +622,7 @@ impl Finder {
         let Some(change) = self.changing.take() else {
             return;
         };
+        self.old = true;
         self.again();
         let result = match answer {
             Ok(result) => result,

@@ -193,7 +193,7 @@ fn positive(text: &str, name: &str) -> Result<usize, String> {
     text.parse::<usize>()
         .ok()
         .filter(|value| *value > 0)
-        .ok_or_else(|| format!("{name} must be a positive integer"))
+        .ok_or_else(|| format!("no {name} from 1 in the place; write <path:line:col>, and :<newName> after it for rename"))
 }
 
 fn usage() -> i32 {

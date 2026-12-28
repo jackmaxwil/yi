@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rune::{El, Tx, row};
 use rune_kit::diff::{Hunk, LineKind};
-use yd_core::address::uri::Address;
+use yd_core::address::{thing::lines, uri::Address};
 use yd_core::feed::SourceCmd;
 use yd_core::ids::{PaneId, WindowId};
 use yd_core::msg::Msg;
@@ -151,9 +151,7 @@ fn pressed(hub: &Hub, window: WindowId) -> Option<(PaneId, Option<Pressed<'_>>)>
 /// The hunk that holds the line `at` names, or why that line cannot be put back: of what the pane
 /// it was pressed in shows; elsewhere of what is uncommitted, else of the folder's changes.
 pub(crate) fn hunk_at(hub: &Hub, window: WindowId, at: &Address) -> Result<Back, &'static str> {
-    let part = at.part_text().and_then(|part| part.strip_prefix('L'));
-    let first = part.and_then(|part| part.split(['-', ':']).next());
-    let line: u32 = first.and_then(|n| n.parse().ok()).ok_or(NOTHING)?;
+    let (line, _) = at.part_text().and_then(lines).ok_or(NOTHING)?;
     let place = (at.id(), line);
     let on = pressed(hub, window);
     let told = match &on {

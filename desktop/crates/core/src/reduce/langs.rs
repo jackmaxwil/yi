@@ -12,6 +12,7 @@ use yi_types::edits::EDITS_METHOD;
 use yi_types::lang::UNDER_TIMELINE;
 pub use yi_types::lang::{Ask, Found, Help, LEAVES_OUT, MAY_IT_RUN, OLDER, Offer, rows, word};
 
+use crate::address::thing::lines;
 use crate::command::table::{Run, Target};
 use crate::command::tools::lsp;
 use crate::feed::{FeedEvent, FeedStatus, LSP};
@@ -296,9 +297,10 @@ impl Wire {
             return;
         };
         let part = aim.part_text().unwrap_or_default();
-        let mut part = part.trim_start_matches('L').split(":C");
-        let mut next = || part.next()?.split('-').next()?.parse::<u32>().ok();
-        let (line, col) = (next().unwrap_or(1), next().unwrap_or(1));
+        let (line, _) = lines(part).unwrap_or((1, 1));
+        let place = part.split([' ', '-']).next();
+        let col = place.and_then(|place| place.split_once(":C")?.1.parse().ok());
+        let col = col.unwrap_or(1);
         self.lang_fresh(&id, at.0);
         // A file no pane showed has no text to place the question in.
         let Some(file) = self.langs.files.get_mut(&id) else {

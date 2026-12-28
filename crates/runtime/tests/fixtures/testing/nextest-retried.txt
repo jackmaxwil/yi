@@ -1,0 +1,16 @@
+   Compiling twins v0.1.0 (@ROOT@)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+────────────
+ Nextest run ID e865459e-cff0-4b0e-a115-1b02bd6cfedd with nextest profile: default
+    Starting 2 tests across 2 binaries
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"twins","test_binary":"twins","kind":"bin"}}
+{"type":"test","event":"started","name":"twins::twins$tests::parses"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"twins","test_binary":"twins","kind":"lib"}}
+{"type":"test","event":"started","name":"twins::twins$tests::parses"}
+{"type":"test","event":"failed","name":"twins::twins$tests::parses#2","exec_time":0.009299333,"stdout":"\nthread 'tests::parses' (132393710) panicked at src/lib.rs:4:19:\nthe library\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.009299333,"nextest":{"crate":"twins","test_binary":"twins","kind":"lib"}}
+{"type":"test","event":"ok","name":"twins::twins$tests::parses#2","exec_time":0.012427125}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.012427125,"nextest":{"crate":"twins","test_binary":"twins","kind":"bin"}}
+────────────
+     Summary [   1.034s] 2 tests run: 1 passed (1 flaky), 1 failed, 0 skipped
+error: test run failed

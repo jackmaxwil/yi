@@ -4,7 +4,6 @@ growth: +283 the words the terminal's menu of a file shares with the apps, Chang
 raise: comments +5, crate console +224, crate types +59
 raise: tests +328
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
-shares: #3296 it changes how the host reads a run; this branch only gives the words of a run that did not build a name there, two lines, and whichever lands second keeps both
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
 cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `a_files_menu_shows_the_project_folder_and_one_word_says_it_does` holds the row that took its place

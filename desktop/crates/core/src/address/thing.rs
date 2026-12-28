@@ -132,8 +132,10 @@ fn words(row: &Row) -> String {
     said.join(" · ")
 }
 
-/// The lines a part names: `L13` is 13 to 13, `L13-L20` is 13 to 20.
+/// The lines a part names: `L13` is 13 to 13, `L13-L20` is 13 to 20. What follows them after a
+/// colon or a space, as a column or the test that failed there, is no part of them.
 pub fn lines(part: &str) -> Option<(u32, u32)> {
+    let part = part.split([' ', ':']).next()?;
     let number = |text: &str| text.strip_prefix('L')?.parse::<u32>().ok();
     match part.split_once('-') {
         Some((first, last)) => Some((number(first)?, number(last)?)),
@@ -369,6 +371,21 @@ mod tests {
             assert_eq!(thing.address, address);
         }
         Ok(())
+    }
+
+    /// Dies with a thing opened at the top of its file as more than its lines is in its address.
+    #[test]
+    fn the_lines_of_a_part_are_read_before_what_follows_them() {
+        for (part, wanted) in [
+            ("L13", Some((13, 13))),
+            ("L13-L20", Some((13, 20))),
+            ("L4:C36", Some((4, 4))),
+            ("L58 src/a-b.rs tests::refuses", Some((58, 58))),
+            ("job-13", None),
+            ("div.alert", None),
+        ] {
+            assert_eq!(lines(part), wanted, "{part}");
+        }
     }
 
     #[test]

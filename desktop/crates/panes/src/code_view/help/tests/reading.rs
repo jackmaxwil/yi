@@ -46,7 +46,11 @@ fn tall(high: f32) -> Result<Desk, Box<dyn std::error::Error>> {
 impl Desk {
     /// What a row of the menu over line `n` does where the file is only read.
     fn picks(&mut self, command: CommandId, n: usize) -> Check {
-        let line = Address::new(Kind::Lines, FILE)?.part(format!("L{n}"));
+        self.picks_at(command, format!("L{n}"))
+    }
+
+    fn picks_at(&mut self, command: CommandId, part: String) -> Check {
+        let line = Address::new(Kind::Lines, FILE)?.part(part);
         self.rt.update(move |win, tx| {
             _ = super::super::carry(win, tx, command, &Target::Thing(line));
         });
@@ -57,6 +61,20 @@ impl Desk {
         self.rt.touch(1, phase, x, y, 0.0);
         self.pass(50)
     }
+}
+
+/// Dies with a card for no line, or for another, where the line's address says more than its number.
+#[test]
+fn a_card_is_of_the_line_whatever_follows_its_number() -> Check {
+    let mut desk = held()?;
+    for (part, line) in [
+        ("L3 src/limit.rs tests::refuses", "hover 3:"),
+        ("L4:C36", "hover 4:"),
+    ] {
+        desk.picks_at(lsp::EXPLAIN, part.to_owned())?;
+        assert_eq!(desk.asked(line), 1, "{part}: {:?}", desk.host.code_asks);
+    }
+    Ok(())
 }
 
 /// Dies with a card that stays over the code whatever is touched, or that a touch of the card's

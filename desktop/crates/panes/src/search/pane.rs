@@ -622,7 +622,7 @@ fn foot(pane: &PaneCx<'_>, key: &str, finder: &Finder) -> El {
         .child(count)
         .child(rest.min_w(0.0).shrink())
         .child(spacer())
-        .children((chosen.matches > 0).then_some(chat))
+        .children((chosen.matches > 0 && !finder.old()).then_some(chat))
         .children(replace)
         .children(finder.changing().then(|| {
             let words = text("Replacing…").font(META);

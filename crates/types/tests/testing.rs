@@ -256,7 +256,6 @@ fn a_refusal_is_said_in_plain_words() {
     );
 }
 
-/// Dies with a test read under another name than its runner gives it: its sign then runs nothing.
 /// Dies with a list that was refused said to be looked for still, or with one missing runner told
 /// of twice.
 #[test]
@@ -293,6 +292,7 @@ fn a_refusal_ends_the_look_and_is_said_once() {
     assert_eq!(bench.wanting().collect::<Vec<_>>(), both[1..]);
 }
 
+/// Dies with a test read under another name than its runner gives it: its sign then runs nothing.
 #[test]
 fn the_tests_of_a_file_are_read_as_their_runners_name_them() {
     let read = |path: &str, text: &str| -> Vec<(String, usize)> {

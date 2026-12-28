@@ -1280,6 +1280,42 @@ fn a_whole_run_drops_what_neither_it_nor_the_text_names() -> TestResult {
     Ok(())
 }
 
+/// Dies with a failure gone from the list because its folder's `conftest.py` skipped all of the folder:
+/// pytest then names the folder and none of its files.
+#[test]
+fn a_folder_that_skips_itself_keeps_its_rows() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    std::fs::remove_dir_all(desk.play.root.join("py/tests"))?;
+    let inside = "py/tests/sub/test_in.py";
+    let text = "from shared import Base\n\n\nclass TestA(Base): ...\n\n\ndef test_own(): ...\n";
+    write(
+        &desk.play.root.join("py/test_top.py"),
+        "def test_top(): ...\n",
+    )?;
+    for (said, code, edited) in [
+        ("pytest-folder", 1, ""),
+        ("pytest-folder-skipped", 0, "# edited\n"),
+    ] {
+        write(&desk.play.root.join(inside), &[text, edited].concat())?;
+        desk.play.replay(
+            "python",
+            &format!("{said}.txt"),
+            &format!("{said}.xml"),
+            code,
+        )?;
+        desk.run(TestsOf::All)?;
+        desk.listed()?;
+        assert_eq!(
+            desk.test(inside, "TestA::test_total")?.state,
+            Failed,
+            "{said}"
+        );
+        assert_eq!(desk.test("py/test_top.py", "test_top")?.state, Passed);
+        assert_eq!(problems(&desk), Vec::<&str>::new());
+    }
+    Ok(())
+}
+
 /// A project with tests no reading of their files finds: in a file by a name of its own, in one past
 /// the size that is read, and in a class that has them from another file.
 fn shared(desk: &Desk) -> TestResult {
@@ -1612,6 +1648,10 @@ fn each_way_pytest_ends_leaves_the_rows_it_should() -> TestResult {
         beside: &[
             ("py/tests/test_aa.py", "def test_other(): ...\n"),
             (
+                "py/tests/test_optional.py",
+                "import pytest\n\npytest.importorskip(\"nowhere\")\n",
+            ),
+            (
                 "py/tests/shop.py",
                 "class Kin:\n    def test_kin(self): ...\n",
             ),
@@ -1630,6 +1670,8 @@ fn each_way_pytest_ends_leaves_the_rows_it_should() -> TestResult {
         ("left", 0, false, true),
         ("again", 0, false, true),
         ("skipped", 0, false, true),
+        // Another file that skips itself says nothing of the tests of this one.
+        ("optional", 0, true, true),
         // The same with a plug-in that failed the run, which the skipped file does not hide.
         ("skipped", 1, false, false),
         ("broken", 1, false, false),
@@ -1707,27 +1749,46 @@ fn a_result_is_of_the_program_that_ran_it() -> TestResult {
         ("rs/src/bin/aa.rs", " --bin aa ", "binary(=aa) & kind(=bin)"),
         ("rs/src/bin/bb.rs", " --bin bb ", "binary(=bb) & kind(=bin)"),
     ];
-    for (runner, code, main) in [("cargo", 101, Passed), ("cargo-nextest", 100, Failed)] {
+    // The last is of the library and one program, whose test passed when nextest tried it again.
+    let runs: [(_, _, _, &[TestState]); 3] = [
+        (
+            "cargo",
+            "cargo-twins",
+            101,
+            &[Failed, Passed, Failed, Passed],
+        ),
+        (
+            "cargo-nextest",
+            "nextest-twins",
+            100,
+            &[Failed, Failed, Failed, Passed],
+        ),
+        ("cargo-nextest", "nextest-retried", 100, &[Failed, Failed]),
+    ];
+    for (runner, said, code, states) in runs {
+        let all = all.get(..states.len()).unwrap_or_default();
         let mut desk = Desk::new(&["rs"])?;
         std::fs::remove_dir_all(desk.play.root.join("rs/crates"))?;
         let manifest = "[package]\nname = \"twins\"\nversion = \"0.1.0\"\n";
         write(&desk.play.root.join("rs/Cargo.toml"), manifest)?;
-        for (path, ..) in all {
+        for &(path, ..) in all {
             let text = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn parses() {}\n}\n";
             write(&desk.play.root.join(path), text)?;
         }
-        let said = format!("{}-twins.txt", runner.trim_start_matches("cargo-"));
-        desk.play.replay(runner, &said, "", code)?;
+        desk.play.replay(runner, &format!("{said}.txt"), "", code)?;
         for program in ["cargo", runner] {
             std::fs::copy(desk.play.bin.join(program), bin.join(program))?;
         }
         desk.run(TestsOf::All)?;
-        for ((path, ..), state) in all.into_iter().zip([Failed, main, Failed, Passed]) {
+        for ((path, ..), state) in all.iter().zip(states) {
             let test = desk.test(path, "tests::parses")?;
-            assert_eq!(test.state, state, "{runner} {path}");
-            assert_eq!(test.message.is_some(), state == Failed, "{runner} {path}");
+            assert_eq!(test.state, *state, "{said} {path}");
+            assert_eq!(test.message.is_some(), *state == Failed, "{said} {path}");
         }
-        for (path, option, pattern) in all {
+        if said == "nextest-retried" {
+            continue;
+        }
+        for &(path, option, pattern) in all {
             desk.run(one(path, "tests::parses"))?;
             let ran = desk.play.ran();
             let ran = ran.lines().last().unwrap_or_default();
@@ -1742,6 +1803,40 @@ fn a_result_is_of_the_program_that_ran_it() -> TestResult {
             let rows = problems(&desk);
             assert!(rows.iter().any(|row| row.starts_with(beside)), "{rows:?}");
         }
+    }
+    Ok(())
+}
+
+/// Dies with a test of a module that a library and a program both have shown as passed because the
+/// one passed at its second try, though it failed in the other; or with a test failed for its first try.
+#[test]
+fn a_second_try_hides_no_failure_of_another_program() -> TestResult {
+    let Some(bin) = own_path("a_second_try_hides_no_failure_of_another_program")? else {
+        return Ok(());
+    };
+    let mut desk = Desk::new(&["rs"])?;
+    std::fs::remove_dir_all(desk.play.root.join("rs/crates"))?;
+    let text = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn parses() {}\n    #[test]\n    fn retried() {}\n}\n";
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"twins\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod util;\n"),
+        ("src/main.rs", "mod util;\nfn main() {}\n"),
+        ("src/util.rs", text),
+    ] {
+        write(&desk.play.root.join("rs").join(path), text)?;
+    }
+    desk.play
+        .replay("cargo-nextest", "nextest-module.txt", "", 100)?;
+    for program in ["cargo", "cargo-nextest"] {
+        std::fs::copy(desk.play.bin.join(program), bin.join(program))?;
+    }
+    let wanted = stated(&[("tests::parses", Failed), ("tests::retried", Passed)]);
+    for of in [TestsOf::All, file("rs/src/util.rs")] {
+        desk.run(of)?;
+        assert_eq!(desk.states("rs/src/util.rs"), wanted);
     }
     Ok(())
 }
@@ -1771,6 +1866,8 @@ fn each_way_go_ends_leaves_the_rows_it_should() -> TestResult {
     let table = [
         ("clean", 0, true, true),
         ("failed", 1, true, false),
+        // One case passed, and its test failed before it came to the other.
+        ("stuck", 1, false, false),
         ("died", 1, false, false),
         ("exited", 1, false, false),
         ("stopped", 0, false, false),

@@ -761,8 +761,6 @@ mod tests {
         Ok(())
     }
 
-    /// A PATH entry that is missing, dangling, relative, inside the tree, or a link into it must
-    /// never win; only the real program outside the tree does.
     /// Dies with a chat that never opens as its agent put a pipe where `.git` was.
     #[test]
     fn a_pipe_named_git_is_not_waited_for() -> Fallible {

@@ -104,7 +104,7 @@ pub(super) struct Book {
     whole: Option<BTreeSet<String>>,
     /// How the tests of the run stood before it, for those it comes to no result of.
     before: HashMap<(String, String), Test>,
-    /// Those of them its runners said they skipped.
+    /// Those its runners said they skipped.
     skipped: Moved,
     /// What each file said as each run began.
     texts: BTreeMap<u64, HashMap<String, u64>>,
@@ -678,6 +678,18 @@ impl Book {
         true
     }
 
+    /// The file at `path` skipped itself, so no word of its tests is no sign that they are gone.
+    pub(super) fn skips(&mut self, path: &str) {
+        let tests = self
+            .files
+            .get(path)
+            .into_iter()
+            .flat_map(|file| &file.tests);
+        for test in tests {
+            self.skipped.add(path.to_owned(), test.name.clone());
+        }
+    }
+
     pub(super) fn said(&self) -> (usize, usize) {
         let problems = self.run.as_ref().map_or(0, |run| run.problems.len());
         (self.results, problems)
@@ -751,12 +763,12 @@ impl Book {
                 let then = known.and_then(|known| known.text.as_ref());
                 then.zip(now).is_some_and(|(then, now)| then != now)
             };
+            let skipped = |test: &Test| self.skipped.has(&file.path, &test.name);
             // A case of a test that has a result is of a parameter that is there no more.
             let gone = |test: &Test| {
                 let all = |of: &String| whole || self.named.has(&file.path, of);
                 let of = (test.of.as_ref()).is_some_and(|of| done.contains(of) && all(of));
-                let named = self.skipped.has(&file.path, &test.name);
-                of && !named && test.run == id && test.state.waits() && edited(test)
+                of && !skipped(test) && test.run == id && test.state.waits() && edited(test)
             };
             let answered = whole && closed && !broken.contains(&file.path);
             // Neither the reading nor a run of all there is names it.
@@ -769,7 +781,7 @@ impl Book {
                 let unrun = |of: &String| !done.contains(of) && read(of);
                 let read = read(&test.name) || test.of.as_ref().is_some_and(unrun);
                 let out = answered && !read && test.run == id && test.state.waits();
-                out && (file.loose || edited(test))
+                out && !skipped(test) && (file.loose || edited(test))
             };
             file.tests
                 .retain(|test| kept || !(gone(test) || unknown(test)));
@@ -976,13 +988,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::super::scan::{self, Known, Placed};
-    use super::{Book, Folder, TestState};
+    use super::{Book, TestState};
+    use crate::scratch::Scratch;
 
     /// Dies with a result lost that came between the reading of the files and the list made of it.
     #[test]
     fn a_file_a_runner_named_since_the_reading_is_kept() -> Result<(), Box<dyn std::error::Error>> {
-        let (dir, mut book) = (Folder::new(&std::env::temp_dir())?, Book::new());
-        let (root, path) = (dir.0.as_path(), "shop/tests.py");
+        let (dir, mut book) = (Scratch::new("yi-tests-book")?, Book::new());
+        let (root, path) = (&*dir, "shop/tests.py");
         std::fs::create_dir(root.join("shop"))?;
         std::fs::write(root.join(path), "")?;
         let read = scan::scan(root, &scan::Held::new());
@@ -1004,8 +1017,8 @@ mod tests {
     /// it.
     #[test]
     fn nothing_starts_once_the_chat_is_closed() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = Folder::new(&std::env::temp_dir())?;
-        let root = dir.0.as_path();
+        let dir = Scratch::new("yi-tests-closed")?;
+        let root = &*dir;
         std::fs::create_dir_all(root.join(".venv/bin"))?;
         std::fs::write(root.join(".venv/bin/pytest"), "")?;
         std::fs::write(
@@ -1041,7 +1054,7 @@ mod tests {
     fn only_the_program_a_dead_host_wrote_down_is_ended() -> Result<(), Box<dyn std::error::Error>>
     {
         let own = std::process::id();
-        let home = Folder::new(&std::env::temp_dir())?;
+        let home = Scratch::new("yi-tests-home")?;
         // No system gives a process so high a number.
         let dead = own.saturating_add(3_000_000_000);
         for (host, began, ends) in [
@@ -1050,7 +1063,7 @@ mod tests {
             (dead, Some(""), false),
             (dead, None, true),
         ] {
-            let dir = super::runs(&home.0).join(format!("{host}-77"));
+            let dir = super::runs(&home).join(format!("{host}-77"));
             yi_tools::private_dir(&dir)?;
             let (wrote, job) = (dir.join("wrote"), dir.join(super::JOB));
             let script = format!(
@@ -1067,7 +1080,7 @@ mod tests {
             if let Some(began) = began {
                 std::fs::write(&job, format!("{}\n{began}", shell.id()))?;
             }
-            super::orphaned(&home.0, host);
+            super::orphaned(&home, host);
             let ended = (0..50).any(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 shell.try_wait().is_ok_and(|status| status.is_some())
@@ -1078,10 +1091,10 @@ mod tests {
             assert!(!dir.exists(), "{} is still there", dir.display());
         }
         // What a host left that nobody saw end goes with the next run, and a live host's does not.
-        let [gone, stays] = [dead, own].map(|of| super::runs(&home.0).join(format!("{of}-78")));
+        let [gone, stays] = [dead, own].map(|of| super::runs(&home).join(format!("{of}-78")));
         std::fs::create_dir_all(&gone)?;
         std::fs::create_dir_all(&stays)?;
-        let next = Folder::new(&home.0)?;
+        let next = super::Folder::new(&home)?;
         assert!(!gone.exists() && stays.exists() && next.0.exists());
         Ok(())
     }

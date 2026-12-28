@@ -2,7 +2,7 @@
 //! change did. Beside each other where the pane has room, else the list and then the change.
 
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, row, spacer, text};
-use yd_core::address::uri::Address;
+use yd_core::address::{thing::lines, uri::Address};
 use yd_core::command::by_kind::{TIMELINE, WHICH_TURN};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::ids::{CommandId, Millis, PaneId, WindowId};
@@ -136,12 +136,8 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     if !shown.is_ok_and(|hub| tells(&hub, win.window, thing)) {
         return false;
     }
-    let part = thing.part_text().unwrap_or_default();
-    let first = part
-        .split('-')
-        .next()
-        .and_then(|line| line.strip_prefix('L'));
-    let line: Option<usize> = first.and_then(|line| line.parse().ok());
+    let line = thing.part_text().and_then(lines);
+    let line = line.and_then(|(line, _)| usize::try_from(line).ok());
     if let Some(line) = line {
         dispatch(win, Msg::Past(id, PastAct::Who(line.saturating_sub(1))));
     }
