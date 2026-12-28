@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1641.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1642.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -399,6 +399,7 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D964 | every child role has one request cap, 60 by default and 200 at most, a reader compacts like a worker, a child with a deadline starts turns until its last word is due, and `rlm.ask` keeps a child that is still working when its wait runs out (revises the caps of 3 and 10 for a reader, 12 and 40 for a worker, 20 and 40 for a supervisor) | 45 of 56 recorded readers were cut off at 3 turns; of 141 uncapped read-only runs over this repository 1% had opened every file their answer names in 3 turns, 60% in 40, 83% in 60 and 91% in 80 | `DEFAULT_TURNS` and `MAX_TURNS` in `subagent/reader.rs` |
 | D963 | a project's tests are run by the project's own runner as a job of the host, read from the output that runner makes for programs, and nothing of the project starts before a person presses Run or List | the owner's plan for the editor stages: "Nothing of the project may run before the person presses"; a test runner of Yi's own would disagree with the one the project's checks use | delete `_yi/tests`, `runtime/src/testing` and the panes |
 | D962 | a person's commit is made by the host from the pieces they ticked, in an index of its own, with the repository's hooks and signing as if typed by hand, and only the committed paths are reset in the real index; it never forces a push, and a push to the main branch is asked about first, by its name | the owner, 2026-12-23, of the approved screens: "Approve, start building"; committing from each app's own git would be written three times, and could take what an agent or another terminal had staged | delete `_yi/changes`, `_yi/commit`, `_yi/push` and `runtime/src/commit.rs`, and commit from a terminal |
 | D961 | a kept secret is an item the keychain's own tool may read, and a command that has that tool give up what Yi keeps is denied as one that names `~/.ssh` is, in every mode but yolo, so an agent in yolo, or one that runs a script outside the sandbox, can read a kept value | kept for `yi` alone, macOS asked the person at each agent's read, twenty times for twenty agents, and "Always Allow" ended in the same place; yolo runs everything (D901) | put `-T` with the path of `yi` back in `keychain_keep`, and take `command_reads_kept` out of `decide` and `permission.rs` |

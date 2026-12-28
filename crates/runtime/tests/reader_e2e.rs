@@ -357,6 +357,103 @@ async fn a_reader_answers_without_tools_at_its_turn_cap() -> TestResult {
     Ok(())
 }
 
+/// `reads` reads of as many files, then the answer: the reader's rows, and whether it was told
+/// its tools are off.
+async fn long_look(reads: usize) -> Result<(Vec<(String, String)>, bool), Box<dyn Error>> {
+    let mut script: Vec<AgentMessage> = (0..reads)
+        .map(|at| {
+            call(
+                &format!("c{at}"),
+                "read",
+                json!({"path": format!("f{at}.txt")}),
+            )
+        })
+        .collect();
+    script.push(reply("the last file says so"));
+    let family = family(4, Arc::new(Mutex::new(script)))?;
+    for at in 0..reads {
+        let file = family.root.join("ws").join(format!("f{at}.txt"));
+        std::fs::write(file, format!("line of file {at}\n"))?;
+    }
+    family.host.spawn(
+        "Which file says so?".to_owned(),
+        kwargs(json!({"name": "long", "role": "reader"})),
+    )?;
+    let rows = transcript(&family, "long").await?;
+    let told = (rows.iter()).any(|(_, text)| text.starts_with("[turns] No more tool calls"));
+    Ok((rows, told))
+}
+
+/// Incident: at a cap of 3 turns, 45 of 56 recorded readers were cut off still looking.
+#[tokio::test]
+async fn a_reader_that_names_no_turns_reads_on_to_its_sixtieth() -> TestResult {
+    let (rows, told) = long_look(58).await?;
+    let read = (rows.iter()).filter(|(role, text)| role == "tool" && text.contains("line of file"));
+    assert_eq!(read.count(), 58, "{rows:?}");
+    assert!(!told, "59 turns are under the cap: {rows:?}");
+    let (rows, told) = long_look(59).await?;
+    assert!(told, "the sixtieth turn is told to answer: {rows:?}");
+    let last = rows.iter().rev().find(|(role, _)| role == "assistant");
+    assert_eq!(
+        last.map(|(_, text)| text.as_str()),
+        Some("the last file says so"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a long reader that never compacts: its context outgrows the model's window and the
+/// provider refuses the request that would have answered.
+#[tokio::test]
+async fn a_reader_that_fills_its_window_compacts_and_answers() -> TestResult {
+    let read = |id: &str, used: i64| {
+        let mut message = call(id, "read", json!({"path": format!("{id}.txt")}));
+        if let AgentMessage::Assistant { usage, .. } = &mut message {
+            (usage.input, usage.total_tokens) = (used, used);
+        }
+        message
+    };
+    let script: Script = Arc::new(Mutex::new(vec![
+        read("a", 1_000),
+        read("b", 60_000),
+        reply("## Goal\nfind the sea"),
+        reply("green sea is line 3"),
+    ]));
+    let family = family_with(
+        1,
+        script,
+        Setup {
+            window: 40_000,
+            ..Setup::default()
+        },
+    )?;
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(
+            family.root.join("ws").join(name),
+            "a line of the file\n".repeat(2_000),
+        )?;
+    }
+    family.host.spawn(
+        "Which line names the sea?".to_owned(),
+        kwargs(json!({"name": "full", "role": "reader"})),
+    )?;
+    let rows = transcript(&family, "full").await?;
+    let compacted = std::fs::read_dir(family.root.join("family"))?
+        .flatten()
+        .filter_map(|dir| std::fs::read_dir(dir.path()).ok())
+        .flat_map(|files| files.flatten())
+        .filter_map(|file| std::fs::read_to_string(file.path()).ok())
+        .any(|text| text.contains("\"compaction\""));
+    assert!(compacted, "the reader compacted: {rows:?}");
+    let last = rows.iter().rev().find(|(role, _)| role == "assistant");
+    assert_eq!(
+        last.map(|(_, text)| text.as_str()),
+        Some("green sea is line 3"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 /// Incident (#992): two of five capped readers called a tool on their last turn; the call was
 /// refused and the run ended with no answer, which `result` reported as empty prose.
 #[tokio::test]
@@ -962,7 +1059,7 @@ async fn a_worker_writes_where_a_reader_is_walled_and_holds_a_worker_slot() -> T
     let names = tools.first().ok_or("no worker built")?.clone();
     assert_eq!(names, ["read", "edit", "write", "grep", "get_context"]);
     let turns = family.turns.lock().map_err(|_| "poisoned")?.clone();
-    assert_eq!(turns, [12], "a worker's default turn cap");
+    assert_eq!(turns, [60], "a worker's default turn cap");
     Ok(())
 }
 
@@ -1015,8 +1112,12 @@ async fn a_worker_is_refused_a_fork_a_check_and_a_tool_it_may_not_call() -> Test
         "a worker may call read, grep, edit, write, bash, get_context and ipython, not answer; \
          role=\"root\" spawns a full child"
     );
-    let turns = refused(json!({"role": "worker", "turns": 41})).ok_or("41 turns admitted")?;
-    assert_eq!(turns, "rlm.run turns must be 1 to 40, got 41");
+    let turns = refused(json!({"role": "worker", "turns": 201})).ok_or("201 turns admitted")?;
+    assert_eq!(turns, "rlm.run turns must be 1 to 200, got 201");
+    family.host.spawn(
+        "q".to_owned(),
+        kwargs(json!({"name": "most", "role": "reader", "turns": 200})),
+    )?;
     Ok(())
 }
 
