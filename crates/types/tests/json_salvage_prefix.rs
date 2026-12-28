@@ -81,3 +81,23 @@ fn every_prefix_of_a_real_tool_call_salvages_a_consistent_object() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn a_finished_argument_stays_while_any_later_value_arrives() {
+    let head = r#"{"path":"a.rs""#;
+    for value in [
+        "true",
+        "false",
+        "null",
+        "-1.5e-3",
+        "[1, null, true]",
+        r#"{"b": false, "c": [-2.5]}"#,
+    ] {
+        let stream = format!(r#"{head}, "later": {value}}}"#);
+        for end in head.len()..=stream.len() {
+            let prefix = stream.get(..end).unwrap_or_default();
+            let read = parse_streaming_json(prefix);
+            assert_eq!(read.get("path"), Some(&Value::from("a.rs")), "{prefix}");
+        }
+    }
+}
