@@ -318,7 +318,7 @@ class ResultSignatureTests(unittest.IsolatedAsyncioTestCase):
         out = io.StringIO()
         with mock.patch.object(rlm, "host_request", fake_host), contextlib.redirect_stdout(out):
             r = await rlm.result("q")
-        self.assertEqual(("failed" in r, r["failed"], out.getvalue()), (False, ["test_a"], ""))
+        self.assertEqual(("failed" in r, r["failed"], r.get("failed"), out.getvalue()), (False, ["test_a"], ["test_a"], ""))
 
     async def test_a_reply_that_is_prose_or_a_bare_list_reads_as_it_did(self) -> None:
         for reply in ({"name": "q", "text": "prose"}, {"name": "q", "text": "[1]", "json": [1]}):

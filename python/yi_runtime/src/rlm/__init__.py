@@ -324,10 +324,9 @@ class Reply(dict):
         raise self._misuse("unpacked or iterated (use .keys() or .items())")
 
 
-class Answer(dict):
-    """A child's reply, whose JSON answer's fields read directly too: ``r["findings"]`` for
-    ``r["json"]["findings"]``. The reply's own keys win, and ``in`` tests those alone, so
-    ``"failed" in item`` still means that ``rlm.map``'s item failed."""
+class ChildAnswer(dict):
+    """A child's reply: ``r["f"]`` and ``r.get("f")`` read the JSON answer's fields, while the
+    reply's own keys win and ``in`` tests those alone, so ``"failed" in item`` is the item's own."""
 
     def _said(self) -> dict[str, Any]:
         said = dict.get(self, "json")
@@ -346,8 +345,8 @@ class Answer(dict):
 _SHADOWED: set[str] = set()
 
 
-def _answer(reply: dict[str, Any]) -> Answer:
-    answer = Answer(reply)
+def _answer(reply: dict[str, Any]) -> ChildAnswer:
+    answer = ChildAnswer(reply)
     for key, own in answer._said().items():
         if key in answer and answer[key] != own and key not in _SHADOWED:
             _SHADOWED.add(key)
