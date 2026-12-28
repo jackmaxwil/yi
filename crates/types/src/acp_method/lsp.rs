@@ -35,10 +35,6 @@ pub struct AcpLspParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_col: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_name: Option<String>,
     /// What `symbols` looks for, the character that opened `completion` or `signature`, or the
     /// server `restart` ends.
@@ -165,9 +161,6 @@ pub struct LspItem {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpLspResult {
-    /// The model's bounded text and its page, which a host sends no app any more.
-    #[serde(default, deserialize_with = "text", skip_serializing_if = "unset")]
-    pub text: String,
     #[serde(default, deserialize_with = "text")]
     pub operation: String,
     /// `ready`, or why there is no answer: `starting`, `stale`, `cancelled`, `missing`, `full`,
@@ -192,20 +185,6 @@ pub struct AcpLspResult {
     /// What this machine cannot keep a server of an unanswered folder from, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lacks: Option<String>,
-    #[serde(default, deserialize_with = "text", skip_serializing_if = "unset")]
-    pub provenance: String,
-    #[serde(default, deserialize_with = "text", skip_serializing_if = "unset")]
-    pub freshness: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_offset: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub returned_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_bytes: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

@@ -120,7 +120,6 @@ the LSP tool never writes a file or runs a server command.
 
 ## ACP
 
-`initialize` advertises `_meta.yi.lsp` as `{version: 2, operations: [...], cancellation: true}`.
 Call `_yi/lsp` with `{sessionId, operation, path?, line?, col?, endLine?, endCol?, newName?, query?,
 over?, id?, ticket?, trusted?}`. Operations are `hover`, `definition`, `references`, `diagnostics`,
 `codeActions`, `rename`, `completion`, `resolve`, `signature`, `format`, `outline`, `symbols`,

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use yi_lsp::model::Spot;
 use yi_runtime::lsp_service::{LspService, Moved, Operation, Query, Refusal, typed};
 use yi_runtime::lsp_tool::LspTool;
@@ -41,23 +41,6 @@ pub fn handles(method: &str) -> bool {
         method,
         yi_types::acp_method::LSP_METHOD | yi_types::acp_method::LSP_CANCEL_METHOD
     )
-}
-
-pub fn capabilities() -> [(String, Value); 2] {
-    let mut meta = yi_types::acp::AcpMeta::default();
-    let names = Operation::ALL.iter().map(|one| one.as_str());
-    meta.yi.lsp = Some(yi_types::acp::AcpLspCapabilities {
-        version: 2,
-        operations: names
-            .chain(["trust", "restart"])
-            .map(str::to_owned)
-            .collect(),
-        cancellation: true,
-    });
-    [
-        ("authMethods".to_owned(), json!([])),
-        ("_meta".to_owned(), json!(meta)),
-    ]
 }
 
 fn tell(sink: &LineSink, moved: &Moved) {
