@@ -222,9 +222,15 @@ fn a_file_the_host_has_not_answered_for_says_so_when_it_is_typed_at() -> Check {
         },
         false => Link::Starting,
     };
-    for (link, tap) in [(true, true), (true, false), (false, true), (false, false)] {
-        let at = format!("link: {link}, tap: {tap}");
-        let mut desk = read(true)?;
+    for (finger, link, tap) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let at = format!("finger: {finger}, link: {link}, tap: {tap}");
+        let mut desk = read(finger)?;
         desk.late = true;
         let id = other(&mut desk, 9)?;
         desk.rt.state.hub.try_borrow_mut()?.model.wire.link = up(link);
@@ -240,6 +246,13 @@ fn a_file_the_host_has_not_answered_for_says_so_when_it_is_typed_at() -> Check {
         assert_eq!(desk.says("Not open yet"), !link, "{at}: at once");
         desk.pass(1_200)?;
         assert!(desk.says("Not open yet"), "{at}: a slow answer");
+        if tap {
+            desk.finger_line(2)?;
+        } else {
+            desk.typed("ü");
+        }
+        desk.pass(100)?;
+        assert!(desk.says("Not open yet"), "{at}: gone at the next one");
         desk.rt.state.hub.try_borrow_mut()?.model.wire.link = up(true);
         desk.host = Host::on(&id, OTHER, &"let ñ = 1;\n".repeat(9));
         desk.late = false;

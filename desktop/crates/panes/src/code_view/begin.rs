@@ -236,7 +236,7 @@ pub(super) fn tapped(win: &mut Win, pane: PaneId, at: (LineNo, usize), tx: &mut 
     let of = shown(win, pane);
     edit::with(win, pane, |editor| {
         (editor.owed.of, editor.owed.at) = (of, Some(at));
-        editor.owed.till = None;
+        editor.owed.till.take_if(|_| !editor.owed.asks);
     });
     begin(win, pane, tx);
 }
@@ -265,14 +265,14 @@ fn begin(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     if !answered(win, pane) {
         // A field that kept the keyboard would look as if the person had gone back to it.
         tx.blur();
-        edit::with(win, pane, |editor| {
-            editor.owed = Owed {
-                asks: true,
-                till: None,
-                late: false,
-                ..owed
-            }
-        });
+        // The wait for the host goes on from the first ask; a tap's wait is another.
+        let till = owed.till.filter(|_| owed.asks);
+        let owed = Owed {
+            asks: true,
+            till,
+            ..owed
+        };
+        edit::with(win, pane, |editor| editor.owed = owed);
     }
 }
 
