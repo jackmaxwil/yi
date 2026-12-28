@@ -332,7 +332,7 @@ fn rustup_home() -> Option<PathBuf> {
 }
 
 /// The rustup toolchain a folder is worked on with: the one named in the environment, by the
-/// nearest `rust-toolchain`, or by default. One named by a path is the project's own program.
+/// nearest `rust-toolchain`, or by default. A name that leads into the project is passed over.
 fn toolchain(rustup: &Path, root: &Path) -> Option<String> {
     let named = |text: String, key: &str| {
         let value = |line: &str| {
@@ -348,11 +348,13 @@ fn toolchain(rustup: &Path, root: &Path) -> Option<String> {
     let nearest = root.ancestors().find_map(|dir| {
         read(dir.join("rust-toolchain")).or_else(|| read(dir.join("rust-toolchain.toml")))
     });
-    std::env::var("RUSTUP_TOOLCHAIN")
-        .ok()
-        .or_else(|| nearest.and_then(|text| named(text, "channel")))
-        .or_else(|| named(read(rustup.join("settings.toml"))?, "default_toolchain"))
-        .filter(|name| !name.is_empty() && !name.contains(['/', '\\']))
+    let own = |name: &String| {
+        let plain = !name.is_empty() && !name.contains(['/', '\\']);
+        plain && outside(&rustup.join("toolchains").join(name), root)
+    };
+    let set = std::env::var("RUSTUP_TOOLCHAIN").ok().filter(own);
+    set.or_else(|| nearest.and_then(|text| named(text, "channel")).filter(own))
+        .or_else(|| named(read(rustup.join("settings.toml"))?, "default_toolchain").filter(own))
 }
 
 /// `found` itself, unless it is a rustup proxy: then the program from the folder's toolchain, or
@@ -529,9 +531,11 @@ pub fn restricted_environment(
         .and_then(Path::parent)
         .filter(|dir| dir.parent().and_then(Path::file_name) == Some("toolchains".as_ref()));
     let own = toolchain.and_then(Path::file_name).map(OsString::from);
-    // Named even for a server from elsewhere: a proxy reads a `path` from the folder's own file.
+    // Incident: with this unset a proxy ran the `path` a folder's own file names, so it is always
+    // set, to a toolchain that may not be there where nothing else is known.
     let named = own.or_else(|| Some(self::toolchain(&rustup_home()?, root)?.into()));
-    environment.extend(named.map(|name| ("RUSTUP_TOOLCHAIN".into(), name)));
+    let named = named.unwrap_or_else(|| "stable".into());
+    environment.push(("RUSTUP_TOOLCHAIN".into(), named));
     environment
 }
 

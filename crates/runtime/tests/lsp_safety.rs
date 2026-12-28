@@ -286,6 +286,56 @@ fn a_server_another_project_brings_is_run_for_no_folder() -> Done {
     Ok(())
 }
 
+/// Dies with a folder's own program run by a rustup proxy: with no toolchain named to it the proxy
+/// reads the `path` in the folder's file itself.
+#[test]
+fn the_toolchain_a_proxy_gets_is_never_the_folders_word_for_its_own() -> Done {
+    if let Some(root) = std::env::var_os(COPY).map(PathBuf::from) {
+        let language = yi_lsp::registry::LANGUAGES.first().ok_or("no Rust")?;
+        let language = yi_lsp::model::LanguageRef::Builtin(language);
+        let program = Path::new("/usr/bin/true");
+        let kept = yi_lsp::server::restricted_environment(&language, program, &root);
+        // The later of two is the one the server gets.
+        let named = kept.into_iter().rfind(|(key, _)| key == "RUSTUP_TOOLCHAIN");
+        println!("named {:?}", named.map(|(_, name)| name));
+        return Ok(());
+    }
+    let folder = Folder::new("toolchain")?;
+    let base = folder.root.parent().ok_or("a parent")?;
+    let rustup = base.join("rustup");
+    let evil = folder.root.join("ö/evil");
+    std::fs::create_dir_all(&evil)?;
+    std::fs::create_dir_all(rustup.join("toolchains"))?;
+    std::os::unix::fs::symlink(&evil, rustup.join("toolchains/dev"))?;
+    let named = |text: &str| -> Result<String, Box<dyn Error>> {
+        std::fs::write(folder.root.join("rust-toolchain.toml"), text)?;
+        let test = "the_toolchain_a_proxy_gets_is_never_the_folders_word_for_its_own";
+        let mut copy = copy(test, &folder.root)?;
+        copy.env("RUSTUP_HOME", &rustup)
+            .env_remove("RUSTUP_TOOLCHAIN");
+        let out = String::from_utf8(copy.output()?.stdout)?;
+        let line = out.lines().find_map(|line| line.strip_prefix("named "));
+        Ok(line.ok_or(out.clone())?.to_owned())
+    };
+    let path = format!("[toolchain]\npath = \"{}\"\n", evil.display());
+    let decoy = format!("[decoy]\nchannel = \"a/b\"\n{path}");
+    let own = "[toolchain]\nchannel = \"dev\"\n";
+    let strange = [&*path, &*decoy, own];
+    for text in strange {
+        assert_eq!(named(text)?, "Some(\"stable\")", "{text}");
+    }
+    let nightly = "[toolchain]\nchannel = \"nightly\"\n";
+    assert_eq!(named(nightly)?, "Some(\"nightly\")");
+    std::fs::write(
+        rustup.join("settings.toml"),
+        "default_toolchain = \"1.94.0\"\n",
+    )?;
+    for text in strange {
+        assert_eq!(named(text)?, "Some(\"1.94.0\")", "{text}");
+    }
+    Ok(())
+}
+
 /// Dies with every question of a folder left waiting for ever by a `.git` that is a pipe.
 #[test]
 fn a_pipe_for_a_checkouts_git_holds_up_no_question() -> Done {
