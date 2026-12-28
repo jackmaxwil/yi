@@ -271,6 +271,48 @@ fn problems_of_an_older_text_are_never_given_as_todays() -> Done {
     Ok(())
 }
 
+/// Dies with a server's endless list of problems kept whole in the host, or cut with no word of it
+/// where a person or the model reads the list.
+#[test]
+fn a_list_of_problems_past_its_limit_says_what_it_leaves_out() -> Done {
+    for pulls in [false, true] {
+        for (all, last) in [
+            (1000, "日本 999"),
+            (
+                1001,
+                "[…] 999 of 1001 problems of this file kept (KEPT 1000)",
+            ),
+        ] {
+            let folder = Folder::new("many")?;
+            let at = json!({"line": 1, "character": 0});
+            let one =
+                |n| json!({"message": format!("日本 {n}"), "range": {"start": at, "end": at}});
+            let list: Vec<_> = (0..all).map(one).collect();
+            let script = match pulls {
+                true => {
+                    json!({"initialize": [{"result": {"capabilities": {"diagnosticProvider": {}}}}],
+                    "textDocument/diagnostic": [{"result": {"kind": "full", "items": list}}]})
+                }
+                false => json!({"textDocument/didOpen": [{"notify": [{"jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {"uri": "$ROOT/src/lib.rs", "version": 1, "diagnostics": list}}]}]}),
+            };
+            let service = folder.service(script)?;
+            let query = folder.query(Operation::Diagnostics);
+            let answer = service.ask(&query).map_err(|why| why.to_string())?;
+            let shown = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+            assert_eq!(shown.items.len(), 1000);
+            let text = shown.items.last().map(|item| item.text.clone());
+            let text = text.unwrap_or_default();
+            assert!(text.starts_with(last), "{pulls} {all}: {text}");
+            let model = service.for_model(&query).map_err(|why| why.to_string())?.0;
+            let read = model[999]["message"].as_str().unwrap_or_default();
+            assert!(read.starts_with(last), "{pulls} {all}: {read}");
+        }
+    }
+    Ok(())
+}
+
 /// Dies with a C file "still checking" for good: clangd publishes nothing about a text it has
 /// checked, as when a letter is typed and taken back before it looked.
 #[test]

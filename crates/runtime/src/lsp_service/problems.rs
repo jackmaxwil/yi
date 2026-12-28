@@ -14,6 +14,27 @@ use super::files::rel_of;
 
 /// How many of a file's last texts a late word can still be told to be about.
 const GIVEN: usize = 64;
+/// How many problems of one file are kept, of each of the two ways a server tells them.
+const KEPT: usize = 1000;
+
+/// The first of `list`, the last row saying how many there were where it is cut. Incident: three
+/// lists of 8 MB each took the host from 17 MB to 1.17 GB.
+fn kept(list: &[Value]) -> Vec<Value> {
+    let all = list.len();
+    if all <= KEPT {
+        return list.to_vec();
+    }
+    let first = KEPT.saturating_sub(1);
+    let start = json!({"line": 0, "character": 0});
+    let message = format!(
+        "[…] {first} of {all} problems of this file kept (KEPT {KEPT}); fix some of these, then \
+         ask for its diagnostics again"
+    );
+    let cut = json!({"range": {"start": start, "end": start}, "severity": 2, "source": "Yi",
+        "message": message});
+    let first = list.iter().take(first).cloned();
+    first.chain([cut]).collect()
+}
 
 #[derive(Default)]
 struct File {
@@ -103,11 +124,8 @@ impl Problems {
     pub(super) fn told(&mut self, root: &Path, params: &Value) -> Option<String> {
         let abs = protocol::path_of(params.get("uri")?.as_str()?)?;
         let path = rel_of(root, &abs)?;
-        let list = params
-            .get("diagnostics")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let list = params.get("diagnostics").and_then(Value::as_array);
+        let list = kept(list.map(Vec::as_slice).unwrap_or_default());
         let file = self.files.entry(path.clone()).or_default();
         let news = file.edited || file.at.is_none() || file.published != list;
         file.published = list;
@@ -151,7 +169,7 @@ impl Problems {
         // Incident: gopls 0.19 sends whole reports with an empty `kind`, so the items decide.
         if let Some(items) = report.get("items").and_then(Value::as_array) {
             let file = self.files.entry(path.to_owned()).or_default();
-            (file.pulled, file.result_id) = (items.clone(), result_id);
+            (file.pulled, file.result_id) = (kept(items), result_id);
             return Ok(());
         }
         match word("kind").unwrap_or_default() {
