@@ -5,14 +5,14 @@ shares: #3141 its language engine is taken into this branch and changed here, so
 growth: +6571 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
 raise: crate acp +179
-raise: crate lsp +212
-raise: crate cli +7
+raise: crate lsp +213
+raise: crate cli +14
 raise: crate console +2178
 raise: crate runtime +2164
 raise: crate tools +21
 raise: crate types +1954
-raise: comments +423
-raise: tests +5522
+raise: comments +427
+raise: tests +5578
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -153,3 +153,8 @@ for ten minutes is stopped, and eight run at once at most.
 
 The model's `lsp` tool is a separate switch and stays off, and while it is off its text is in no
 prompt. `yi lsp` and the tool answer as they did.
+
+Two limits. A server that a person set up under a name of its own, such as `clangd-18`, is not told
+of saves as `clangd` is, so after a build its files may be checked late. With a chat in the home
+folder itself rust-analyzer and gopls are not found where rustup and Go put them, for they lie in
+that chat's own folder; a chat in a project finds them.

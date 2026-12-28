@@ -589,6 +589,49 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     told_of(&lane, "src/ours.rs", 2)
 }
 
+/// Dies with `yi lsp install typescript` typed in the home folder blind to the npm that nvm keeps
+/// there, with one a project brings run by it, or with such a program listed as installed.
+#[test]
+fn the_command_line_takes_npm_from_the_home_folder_and_none_of_a_project() -> TestResult {
+    let dir = Scratch::new("yi-lsp-npm")?;
+    let home = dir.home()?;
+    let config = json!({"lsp": {"servers": [{"name": "test", "language": "Test", "id": "test",
+        "extensions": ["test"], "program": "yi-test-server"}]}});
+    std::fs::create_dir_all(home.join(".yi"))?;
+    std::fs::write(home.join(".yi/config.json"), config.to_string())?;
+    let project = home.join("wörk/app");
+    let nvm = home.join(".nvm/versions/node/v22/bin");
+    let own = project.join("node_modules/.bin");
+    git_in(&dir, &["init", "-q", project.to_str().ok_or("a path")?])?;
+    for bin in [&nvm, &own] {
+        std::fs::create_dir_all(bin)?;
+        for name in ["npm", "yi-test-server"] {
+            let at = bin.join(name);
+            std::fs::write(&at, "#!/bin/sh\necho \"ran $0\" >&2\nexit 9\n")?;
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&at, mode)?;
+        }
+    }
+    let run = |bins: &[&Path], at: &Path, args: &[&str]| -> Result<String, Box<dyn Error>> {
+        let mut command = crate::yi_bin::yi_command(&home);
+        let system = [Path::new("/bin")];
+        command.env("PATH", std::env::join_paths(bins.iter().chain(&system))?);
+        let out = command.current_dir(at).arg("lsp").args(args).output()?;
+        let said = [out.stdout, out.stderr].concat();
+        Ok(String::from_utf8_lossy(&said).into_owned())
+    };
+    let ran = format!("ran {}", nvm.join("npm").display());
+    for (bins, at) in [(vec![&*nvm], &home), (vec![&*own, &*nvm], &project)] {
+        let said = run(&bins, at, &["install", "typescript"])?;
+        assert!(said.contains(&ran), "{}: {said}", at.display());
+        let said = run(&bins, at, &["servers"])?;
+        assert!(said.contains("test · Test · installed"), "{said}");
+    }
+    let said = run(&[&own], &project, &["servers"])?;
+    assert!(said.contains("test · Test · a project's own"), "{said}");
+    Ok(())
+}
+
 /// Dies with the key of a provider the person named themselves in a trusted folder's server, which
 /// runs the folder's own build scripts.
 #[test]

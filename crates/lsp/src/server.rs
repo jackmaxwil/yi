@@ -301,17 +301,18 @@ pub fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let cargo = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo/bin"));
-    let found = std::env::split_paths(&path)
+    let rustup = rustup_home();
+    std::env::split_paths(&path)
         .chain(cargo)
         .chain(MORE_BINS.iter().map(PathBuf::from))
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
-        .find(|at| at.is_file() && takes(at))?;
-    let found = match rustup_home() {
-        Some(rustup) => unproxied(found, &rustup, root),
-        None => found,
-    };
-    takes(&found).then_some(found)
+        .filter(|at| at.is_file() && takes(at))
+        .map(|found| match &rustup {
+            Some(rustup) => unproxied(found, rustup, root),
+            None => found,
+        })
+        .find(|found| takes(found))
 }
 
 fn rustup_home() -> Option<PathBuf> {

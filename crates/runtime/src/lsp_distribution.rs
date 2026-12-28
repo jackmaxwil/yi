@@ -22,8 +22,8 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
 }
 
 pub fn install_typescript(home: &Path) -> Result<PathBuf, String> {
-    let here = std::env::current_dir().map_err(|error| error.to_string())?;
-    let npm = yi_lsp::server::which_outside("npm", &here);
+    // The folder it is typed in is judged as any other, and the home folder is no project.
+    let npm = yi_lsp::server::which_outside("npm", Path::new("/"));
     let npm = npm.ok_or("npm was not found on PATH, outside a project")?;
     install_npm(&npm, home)
 }

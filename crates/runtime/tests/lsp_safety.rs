@@ -232,6 +232,7 @@ fn a_server_another_project_brings_is_run_for_no_folder() -> Done {
         )?;
         copy.current_dir(started.join("bin"))
             .env("PROGRAM", program);
+        copy.env("RUSTUP_HOME", base.join("rustup"));
         let out = copy.env("PATH", path).env("HOME", &home).output()?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
@@ -251,6 +252,18 @@ fn a_server_another_project_brings_is_run_for_no_folder() -> Done {
             "{out}"
         );
     }
+    // The toolchain rustup would run is a link into the project: the search goes on past it.
+    let (rustup, proxies) = (base.join("rustup/toolchains"), base.join("proxies"));
+    std::fs::create_dir_all(&rustup)?;
+    std::fs::create_dir_all(&proxies)?;
+    std::os::unix::fs::symlink(project, rustup.join("own"))?;
+    std::fs::write(proxies.join("rustup"), "")?;
+    std::os::unix::fs::symlink("rustup", proxies.join(NAME))?;
+    let out = run(NAME, &[&proxies, &plain])?;
+    assert!(
+        out.contains("trusted true") && !out.contains("the only"),
+        "{out}"
+    );
     let whole = |dir: &Path| dir.join(NAME).to_string_lossy().into_owned();
     let out = run(&whole(&own), &[])?;
     assert_eq!(out.matches("this folder's own").count(), 1, "{out}");
