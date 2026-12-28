@@ -1,5 +1,4 @@
-use yi_lsp::model::TrustProfile;
-use yi_types::config::{LspConfig, LspProvider, LspTrust};
+use yi_types::config::{LspConfig, LspProvider};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -87,13 +86,6 @@ pub fn resolve_provider(config: Option<&LspConfig>) -> LspProvider {
     config
         .and_then(|config| config.provider)
         .unwrap_or(LspProvider::Ripwire)
-}
-
-pub fn trust_profile(config: Option<&LspConfig>) -> TrustProfile {
-    match config.and_then(|config| config.trust) {
-        Some(LspTrust::Convenient) => TrustProfile::Convenient,
-        Some(LspTrust::Restricted) | None => TrustProfile::Restricted,
-    }
 }
 
 /// The model's `lsp` tool: off unless asked for, and not offered to the model while off.

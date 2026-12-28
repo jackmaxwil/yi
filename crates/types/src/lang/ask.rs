@@ -22,7 +22,6 @@ impl Ask {
             Self::Format(_) => "format",
             Self::Outline => "outline",
             Self::Symbols(_) => "symbols",
-            Self::Trust(_) => "trust",
             Self::Restart => "restart",
         }
     }
@@ -51,7 +50,7 @@ impl Ask {
     /// What is said of it where it cannot be sent.
     pub(super) fn unsent(&self) -> &'static str {
         match self {
-            Self::Trust(_) | Self::Restart => UNCHANGED,
+            Self::Restart => UNCHANGED,
             ask if ask.changes() => UNCHANGED,
             _ => "Not connected, so nothing was asked.",
         }

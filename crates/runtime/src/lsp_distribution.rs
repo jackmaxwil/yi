@@ -34,9 +34,7 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
 }
 
 pub fn install_typescript(home: &Path) -> Result<PathBuf, String> {
-    // The folder it is typed in is judged as any other, and the home folder is no project.
-    let npm = yi_lsp::server::which_outside("npm", Path::new("/"));
-    let npm = npm.ok_or("npm was not found on PATH, outside a project")?;
+    let npm = yi_lsp::server::which("npm").ok_or("npm was not found on PATH")?;
     install_npm(&npm, home, PACKAGES)
 }
 
@@ -236,11 +234,7 @@ mod tests {
             extensions: vec!["ts".to_owned()],
             program: "not-typescript-language-server".to_owned(),
             args: Vec::new(),
-            inherit: Vec::new(),
-            offline: Vec::new(),
             options: None,
-            restricted_options: None,
-            convenient_options: None,
         }));
         assert_eq!(managed_program(&home, &custom), None);
         let builtin = yi_lsp::registry::LANGUAGES

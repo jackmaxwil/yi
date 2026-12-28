@@ -31,11 +31,6 @@ const SLOWEST: u64 = 10_000;
 const PATIENT: u64 = 30_000;
 pub const MOVED: &str = "The text changed meanwhile. Ask again.";
 
-/// The one question about a folder, in every app's words, with all that a yes lets run.
-pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help? \
-     Code written here later, by the agent too, then runs outside Yi's sandbox, \
-     in the project's other copies as well.";
-
 /// Under a change to several files, where a person looks for what a tick does.
 pub const LEAVES_OUT: &str = "space leaves one out";
 /// For a host that predates language help.
@@ -65,8 +60,6 @@ pub enum Ask {
     Format(Option<usize>),
     Outline,
     Symbols(String),
-    /// The person's answer for this folder.
-    Trust(bool),
     /// Ends this folder's servers; the next question starts them again.
     Restart,
 }
@@ -129,8 +122,6 @@ pub struct Help {
     /// thing. Incident: the next problems, 200 ms later, took "Ask again" away unread.
     refusal: Option<String>,
     server: Option<String>,
-    trust: Option<String>,
-    lacks: Option<String>,
     out: Vec<Out>,
     /// Asked at this time of the app's clock, about this byte.
     wants: Vec<(u64, Ask, usize)>,
@@ -176,8 +167,6 @@ impl Help {
             note: None,
             refusal: None,
             server: None,
-            trust: None,
-            lacks: None,
             out: Vec::new(),
             wants: Vec::new(),
             news: 0,
@@ -275,16 +264,6 @@ impl Help {
     /// The host predates language help.
     pub fn older(&self) -> bool {
         self.older
-    }
-
-    /// Nobody has said yet whether this folder's own code may run.
-    pub fn asks_trust(&self) -> bool {
-        self.trust.as_deref() == Some("unasked") && matches!(&*self.state, "ready" | "starting")
-    }
-
-    /// What the host's machine cannot keep the server from while the folder is not answered for.
-    pub fn lacks(&self) -> Option<&str> {
-        self.lacks.as_deref().filter(|_| self.asks_trust())
     }
 
     pub fn waiting(&self) -> bool {
@@ -537,16 +516,9 @@ impl Help {
                 Ask::Rest(id) | Ask::Fix(id) => Some(id.clone()),
                 _ => None,
             },
-            trusted: match ask {
-                Ask::Trust(trusted) => Some(*trusted),
-                _ => None,
-            },
             // The rest of an item is asked by its id, and a folder has no text.
-            over: (!matches!(
-                ask,
-                Ask::Rest(_) | Ask::Fix(_) | Ask::Trust(_) | Ask::Restart
-            ))
-            .then(|| hash(self.text.as_bytes())),
+            over: (!matches!(ask, Ask::Rest(_) | Ask::Fix(_) | Ask::Restart))
+                .then(|| hash(self.text.as_bytes())),
             ..named
         }
     }
@@ -599,9 +571,6 @@ impl Help {
     }
 
     fn read(&mut self, out: Out, result: AcpLspResult, now: u64) -> bool {
-        if result.trust.is_some() {
-            (self.trust, self.lacks) = (result.trust, result.lacks);
-        }
         match result.state.as_str() {
             "cancelled" if out.ask != Ask::Problems => return false,
             "cancelled" | "stale" => {
@@ -663,7 +632,7 @@ impl Help {
                 return true;
             }
         }
-        if matches!(out.ask, Ask::Trust(_) | Ask::Restart) {
+        if out.ask == Ask::Restart {
             self.want(Ask::Problems, 0, now);
             return true;
         }

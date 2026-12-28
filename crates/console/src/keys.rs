@@ -82,8 +82,6 @@ pub enum Code {
     Format,
     /// Ends the folder's servers; the next question starts them again.
     Restart,
-    /// The person's answer to whether the folder's own code may run for it.
-    Trust(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +293,7 @@ const fn code(what: &'static str, key: &'static str, ask: Code) -> Chord {
     chord(what, key, key, "", Some(Action::Code(ask)))
 }
 
-pub const CHORDS: [Chord; 53] = [
+pub const CHORDS: [Chord; 51] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord(
@@ -485,12 +483,6 @@ pub const CHORDS: [Chord; 53] = [
     code("code: restart language servers", "", Code::Restart),
     code("code: completions", "ctrl+space", Code::Complete),
     code("code: format the file or selection", "", Code::Format),
-    code(
-        "code: run this folder's code for more help",
-        "",
-        Code::Trust(true),
-    ),
-    code("code: keep this folder's code off", "", Code::Trust(false)),
 ];
 
 /// The editor's own keys, with ⌘ and in a terminal that keeps ⌘ for itself.

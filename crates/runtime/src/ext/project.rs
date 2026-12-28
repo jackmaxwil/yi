@@ -71,7 +71,7 @@ impl TrustGate {
             for (source, hash) in kept
                 .into_iter()
                 .flatten()
-                .filter(|(source, _)| source.starts_with("skill:") || *source == "languages")
+                .filter(|(source, _)| source.starts_with("skill:"))
             {
                 entry.insert(source.clone(), hash.clone());
             }
@@ -89,17 +89,13 @@ impl TrustGate {
     }
 
     pub fn grant_skill(&self, root: &Path, name: &str, source: &str) -> Result<(), String> {
-        self.keep(root, &format!("skill:{name}"), source)
-    }
-
-    /// One answer beside the others for `root`, in place of the last one to the same question.
-    pub fn keep(&self, root: &Path, source: &str, answer: &str) -> Result<(), String> {
-        let digest = content_hash(answer);
+        let source_key = format!("skill:{name}");
+        let digest = content_hash(source);
         self.update(|table| {
             let entry = (table.entry(root.display().to_string()))
                 .or_insert_with(|| Value::Object(Map::new()));
             if let Some(map) = entry.as_object_mut() {
-                map.insert(source.to_owned(), Value::String(digest.clone()));
+                map.insert(source_key.clone(), Value::String(digest.clone()));
             }
         })
     }

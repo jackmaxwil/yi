@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_lsp::model::{Event, Language, LanguageRef, TrustProfile};
+use yi_lsp::model::{Event, Language, LanguageRef};
 use yi_lsp::registry::LANGUAGES;
 use yi_types::acp_method::LspItem;
 
@@ -21,10 +21,9 @@ pub use admission::Admission;
 pub use edits::proposed;
 use files::{View, inside, kind};
 pub use items::typed;
-pub use launch::{Confined, install_hint};
-pub use operation::{Operation, apps_enabled, resolve_provider, tool_enabled, trust_profile};
+pub use launch::install_hint;
+pub use operation::{Operation, apps_enabled, resolve_provider, tool_enabled};
 pub use query::Query;
-pub use trust::Trust;
 pub(crate) use writes::Writes;
 use writes::{Part, Project, look_around, tell_changes};
 
@@ -38,7 +37,6 @@ mod operation;
 mod preview;
 mod problems;
 mod query;
-mod trust;
 mod writes;
 
 /// Messages of one server waiting to be read; its thread reads them as they come.
@@ -131,8 +129,6 @@ pub struct Answer {
     pub server: String,
     pub provenance: String,
     pub text: Arc<str>,
-    pub trust: Trust,
-    pub confined: Confined,
     /// What its server does not hear of, in words.
     pub part: Option<String>,
     held: Held,
@@ -174,10 +170,8 @@ struct Handle {
     to: SyncSender<Event<Cmd>>,
     shown: Arc<Mutex<Shown>>,
     thread: Option<JoinHandle<()>>,
-    trust: TrustProfile,
     generation: u64,
     pid: u32,
-    confined: Confined,
     barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
     /// The files the agent's edits name, while what it wrote is about to be looked for.
@@ -214,7 +208,6 @@ type Slots = BTreeMap<Key, Arc<Mutex<Slot>>>;
 
 struct Shared {
     languages: Result<Vec<LanguageRef>, String>,
-    trust: Option<TrustProfile>,
     multi: bool,
     home: Option<PathBuf>,
     idle: Duration,
@@ -271,7 +264,7 @@ fn stop_all(slots: impl Iterator<Item = Arc<Mutex<Slot>>>) {
     handles.iter_mut().for_each(Handle::stop);
 }
 
-fn ready_words(status: &Value, confined: Confined) -> String {
+fn ready_words(status: &Value) -> String {
     let count = |key: &str| status.get(key).and_then(Value::as_u64).unwrap_or_default();
     let answered = count("answered");
     let questions = if answered == 1 {
@@ -283,13 +276,18 @@ fn ready_words(status: &Value, confined: Confined) -> String {
     if answered > 0 {
         words.push_str(&format!(", slowest {} ms", count("slowestMs")));
     }
-    let lacks = Some(confined.words()).filter(|words| !words.is_empty());
-    words.extend(lacks.into_iter().flat_map(|lacks| [" · ", lacks]));
     words
 }
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where the walls a server is held off really are now: its box is closed to them where they were
+/// when it started.
+fn barred(walls: &[PathBuf]) -> Arc<[PathBuf]> {
+    let real = walls.iter().map(|at| yi_permission::resolve_links(at));
+    real.collect()
 }
 
 #[derive(Clone)]
@@ -301,7 +299,6 @@ impl LspService {
     fn build(set: impl FnOnce(&mut Shared)) -> Self {
         let mut shared = Shared {
             languages: Ok(LANGUAGES.iter().map(LanguageRef::Builtin).collect()),
-            trust: None,
             multi: false,
             home: None,
             idle: IDLE,
@@ -341,9 +338,6 @@ impl LspService {
             .unwrap_or(DEFAULT_MAX_SERVERS);
         Self::build(|shared| {
             shared.languages = yi_lsp::config::language_refs(config);
-            shared.trust = config
-                .and_then(|config| config.trust)
-                .map(|_| trust_profile(config));
             shared.multi = config.and_then(|config| config.multi_server) == Some(true);
             shared.home = Some(home.to_path_buf());
             shared.admission = Admission::of(home, most);
@@ -355,11 +349,7 @@ impl LspService {
     }
 
     pub fn with_language_refs(languages: Vec<LanguageRef>) -> Self {
-        // A test's scripted server is this repository's own, so it runs as a trusted one does.
-        Self::build(|shared| {
-            shared.languages = Ok(languages);
-            shared.trust = Some(TrustProfile::Convenient);
-        })
+        Self::build(|shared| shared.languages = Ok(languages))
     }
 
     /// A service of its own with these settings and what `set` changes in them.
@@ -369,8 +359,7 @@ impl LspService {
             shared.languages.clone_from(&old.languages);
             shared.home.clone_from(&old.home);
             shared.admission = old.admission.clone();
-            (shared.trust, shared.multi) = (old.trust, old.multi);
-            (shared.idle, shared.start) = (old.idle, old.start);
+            (shared.multi, shared.idle, shared.start) = (old.multi, old.idle, old.start);
             shared.watched = old.watched;
             set(shared);
         })
@@ -393,7 +382,7 @@ impl LspService {
         self.like(|shared| shared.watched = files)
     }
 
-    /// The home drafts, trust answers and server caches are under.
+    /// The home drafts and server caches are under.
     #[doc(hidden)]
     pub fn at_home(self, home: &Path) -> Self {
         self.like(|shared| shared.home = Some(home.to_path_buf()))
@@ -419,24 +408,6 @@ impl LspService {
     pub fn stop(&self) {
         let slots = std::mem::take(&mut *locked(&self.shared.slots));
         stop_all(slots.into_values());
-    }
-
-    pub fn trust_of(&self, root: &Path) -> Trust {
-        trust::of(self.shared.trust, self.shared.home.as_deref(), root)
-    }
-
-    /// What this machine cannot keep a server of this folder from, known before one is started.
-    pub fn lacks(&self, root: &Path) -> Option<&'static str> {
-        let boxed = self.trust_of(root) != Trust::Trusted;
-        boxed.then(|| launch::confines(self.shared.home.as_deref()).lacks())?
-    }
-
-    /// Keeps the person's answer for this folder and ends the servers that ran under another.
-    pub fn answer_trust(&self, root: &Path, trusted: bool) -> Result<Trust, String> {
-        let home = self.shared.home.as_deref();
-        trust::answer(home.ok_or("this session has no home")?, root, trusted)?;
-        self.restart(root, None);
-        Ok(self.trust_of(root))
     }
 
     /// Ends the folder's server of this name, or all of them; the next question starts it anew.
@@ -476,7 +447,7 @@ impl LspService {
             let (state, words) = match &shown.failed {
                 Some((_, why)) => ("failed", why.clone()),
                 None if !shown.ready => ("starting", "starting".to_owned()),
-                None => ("ready", ready_words(&shown.status, handle.confined)),
+                None => ("ready", ready_words(&shown.status)),
             };
             let part = locked(&handle.part).clone();
             let words = [Some(words), part].into_iter().flatten();
@@ -564,9 +535,6 @@ impl LspService {
         // A server may end between being found and being asked; it is found once more.
         for _try in 0..2 {
             let (to, about) = self.server(&root, language, query)?;
-            if query.operation == Operation::Format && about.profile == TrustProfile::Restricted {
-                launch::formats(language, &root, &subject.abs)?;
-            }
             let began = Duration::from_millis(yi_session::now_ms());
             look_around(
                 &about.project,
@@ -593,8 +561,8 @@ impl LspService {
             let wait = query.patience.saturating_add(Duration::from_secs(10));
             let until = asked.checked_add(wait).filter(|_| sent);
             match self.wait_for(&answer, query, until.unwrap_or(asked)) {
-                // What it read is no answer once a store or wall was linked to where it read.
-                Ok(Ok(_)) if *about.barred != *self.barred(&query.deny, about.profile) => {}
+                // What it read is no answer once a wall was linked to where it read.
+                Ok(Ok(_)) if *about.barred != *barred(&query.deny) => {}
                 Ok(Ok(Told { value, held })) => {
                     let part = locked(&about.part).clone();
                     let row = part.as_ref().map(|part| format!(" [… {part}]"));
@@ -611,8 +579,6 @@ impl LspService {
                         part,
                         server: language.server().to_owned(),
                         text: subject.text,
-                        trust: about.trust,
-                        confined: about.confined,
                         held,
                         view,
                         language: language.clone(),
@@ -749,7 +715,7 @@ impl LspService {
             let slot = self.slot(&key);
             let mut held = locked(&slot);
             // Incident: a question that waited here through a restart started a server in a slot
-            // nobody held any more, under the trust the restart had ended.
+            // nobody held any more, and nothing ended it.
             let known = locked(&self.shared.slots).get(&key).cloned();
             if known.is_some_and(|known| Arc::ptr_eq(&known, &slot)) {
                 return self.server_in(&mut held, &key, language, query);
@@ -764,12 +730,6 @@ impl LspService {
         language: &LanguageRef,
         query: &Query,
     ) -> Result<(SyncSender<Event<Cmd>>, About), Refusal> {
-        let trust = self.trust_of(&key.0);
-        // A server that may run the project's code cannot be held off the files a wall names.
-        let profile = match key.2.is_empty() {
-            true => trust.profile(),
-            false => TrustProfile::Restricted,
-        };
         if query.cancelled.load(Ordering::SeqCst) {
             return Err(Refusal::Cancelled);
         }
@@ -779,9 +739,8 @@ impl LspService {
                 shown.used = Some(Instant::now());
                 (shown.over, shown.failed.clone())
             };
-            let bars = || self.barred(&key.2, profile);
-            if !over && handle.trust == profile && *handle.barred == *bars() {
-                return Ok((handle.to.clone(), About::of(handle, trust)));
+            if !over && *handle.barred == *barred(&key.2) {
+                return Ok((handle.to.clone(), About::of(handle)));
             }
             handle.stop();
             slot.handle = None;
@@ -792,38 +751,23 @@ impl LspService {
         {
             return Err(Refusal::Failed(why.clone()));
         }
-        let started = self.start(language, profile, key);
+        let started = self.start(language, key);
         let started = started.inspect_err(|why| {
             if let Refusal::Failed(why) = why {
                 slot.failed = Some((Instant::now(), why.clone()));
             }
         })?;
         slot.failed = None;
-        let found = (started.to.clone(), About::of(&started, trust));
+        let found = (started.to.clone(), About::of(&started));
         slot.handle = Some(started);
         Ok(found)
     }
 
-    /// Where the stores and walls a server is held off really are now: its box is closed to them
-    /// where they were when it started.
-    fn barred(&self, walls: &[PathBuf], trust: TrustProfile) -> Arc<[PathBuf]> {
-        let home = self.shared.home.as_deref();
-        let home = home.filter(|_| trust == TrustProfile::Restricted);
-        let stores = home.map(yi_permission::credential_stores);
-        let all = stores.iter().flatten().chain(walls);
-        all.map(|at| yi_permission::resolve_links(at)).collect()
-    }
-
-    fn start(
-        &self,
-        language: &LanguageRef,
-        trust: TrustProfile,
-        key: &Key,
-    ) -> Result<Handle, Refusal> {
+    fn start(&self, language: &LanguageRef, key: &Key) -> Result<Handle, Refusal> {
         let home = self.shared.home.as_deref();
         let (root, _, walls) = key;
-        let barred = self.barred(walls, trust);
-        let ready = launch::prepare(language, root, home, trust, walls)?;
+        let barred = barred(walls);
+        let command = launch::prepare(language, root, home, walls)?;
         let permit = match self.shared.admission.admit(root) {
             Ok(permit) => permit,
             Err(why) if self.make_room(key) => self
@@ -841,8 +785,8 @@ impl LspService {
         let serial = generation.0;
         let server = yi_lsp::server::start(
             language.clone(),
-            ready.command,
-            ready.options,
+            command,
+            language.options(),
             root,
             generation,
             &to,
@@ -866,10 +810,8 @@ impl LspService {
             to,
             shown,
             thread: Some(thread),
-            trust,
             generation: serial,
             pid,
-            confined: ready.confined,
             barred,
             project: Arc::new(Mutex::new(Project {
                 looked: Instant::now(),
@@ -923,8 +865,6 @@ impl LspService {
                 "server": server,
                 "root": root,
                 "ready": shown.ready,
-                "trusted": handle.trust == TrustProfile::Convenient,
-                "confined": handle.confined.words(),
                 "failed": shown.failed.as_ref().map(|(_, why)| why),
                 "status": shown.status,
                 "part": *locked(&handle.part),
@@ -971,21 +911,15 @@ impl LspService {
 #[derive(Clone)]
 struct About {
     generation: u64,
-    trust: Trust,
-    profile: TrustProfile,
-    confined: Confined,
     barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
     part: Part,
 }
 
 impl About {
-    fn of(handle: &Handle, trust: Trust) -> Self {
+    fn of(handle: &Handle) -> Self {
         Self {
             generation: handle.generation,
-            trust,
-            profile: handle.trust,
-            confined: handle.confined,
             barred: Arc::clone(&handle.barred),
             project: Arc::clone(&handle.project),
             part: Arc::clone(&handle.part),

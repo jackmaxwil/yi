@@ -63,8 +63,8 @@ impl App {
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
         let code = match &target {
-            Target::Pane(pane) => self.tabs_of(*pane).and_then(|tabs| tabs.code.offers()),
-            _ => None,
+            Target::Pane(pane) => self.tabs_of(*pane).is_some_and(|tabs| tabs.code.offers()),
+            _ => false,
         };
         let review = matches!(&target, Target::Pane(id) if self.state.panes.get(id)
             .is_some_and(|pane| matches!(pane.content, PaneContent::SessionDiff { .. })));
@@ -585,7 +585,7 @@ mod tests {
             file: false,
             zoomed: false,
             pinned: false,
-            code: None,
+            code: false,
             review: false,
         };
         app.state.mode = Mode::Menu(Menu::new(Target::Pane(gone), (0, 0), &facts));

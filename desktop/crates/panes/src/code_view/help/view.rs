@@ -10,12 +10,12 @@ use rune::{
 };
 use yd_core::command::tools::lsp;
 use yd_core::ids::PaneId;
-use yd_core::reduce::langs::{Ask, Found, Help, Item, LangAct, MAY_IT_RUN, Offer, tone};
+use yd_core::reduce::langs::{Ask, Found, Help, Item, Offer, tone};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 use yd_ui::code::edit::mark as mark_key;
 use yd_ui::code::hover::{Card, FADE, Link, Press, card, sheet};
-use yd_ui::kit::button::{Button, WORDS, button};
+use yd_ui::kit::button::{Button, button};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 use super::super::bars::{bar, words_field};
 use super::super::edit::{editing, text_of, typing};
 use super::{
-    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, tell, with,
+    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, with,
 };
 use crate::lsp::marks::{origin_of, wavy};
 
@@ -317,7 +317,6 @@ pub fn bars(pane: &PaneCx<'_>, cx: &Cx<Win>, key: &str) -> Vec<El> {
     };
     let high = list_high(cx, key);
     let shows = pane.state::<Shows>();
-    let trust = help.asks_trust().then(|| trust(pane, key, help.lacks()));
     let field = shows.and_then(|shows| shows.fill);
     let field = field.map(|fill| fill_bar(pane, key, fill));
     let found = help.finding().map(|found| {
@@ -326,32 +325,7 @@ pub fn bars(pane: &PaneCx<'_>, cx: &Cx<Win>, key: &str) -> Vec<El> {
     });
     let change = help.change();
     let change = change.map(|it| super::change::listed(pane, key, it, high));
-    let bars = trust.into_iter().chain(field).chain(found);
-    bars.chain(change).collect()
-}
-
-/// The one question about a folder, answered for every app.
-fn trust(pane: &PaneCx<'_>, key: &str, limits: Option<&str>) -> El {
-    let (tokens, id) = (pane.tokens(), pane.pane);
-    let words = text(MAY_IT_RUN).font(WORDS).color(colour(tokens.fg)).wrap();
-    // Where the machine cannot box the server the host says so, and the answer hangs on it.
-    let limits = limits.map(|said| text(said).font(LABEL).color(colour(tokens.dim)).wrap());
-    let answer = |name: &str, kind, label, yes| {
-        button(tokens, kind, label, None)
-            .key(format!("{key}.trust.{name}"))
-            .preserve_focus_on_press(true)
-            .on_press(move |win: &mut Win, tx: &mut Tx| {
-                tell(win, id, LangAct::Ask(Ask::Trust(yes), 0), tx);
-            })
-    };
-    // Together, so that where they do not fit beside the words both go under them.
-    let answers = row()
-        .gap(8.0)
-        .child(answer("no", Button::Plain, "Keep it off", false))
-        .child(answer("yes", Button::Plain, "Run it", true));
-    bar(tokens, format!("{key}.trust"))
-        .child(col().grow(1.0).min_w(200.0).child(words).children(limits))
-        .child(answers)
+    field.into_iter().chain(found).chain(change).collect()
 }
 
 /// The field a rename or a symbol's name is typed in.

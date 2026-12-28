@@ -268,7 +268,7 @@ impl App {
         }
         let id = editor.draft.id;
         // What a server is started with is asked of one that does not answer too.
-        let anyway = matches!(what, Code::Restart | Code::Trust(_));
+        let anyway = what == Code::Restart;
         let shut = editor.shut();
         if let Some(why) = shut.filter(|_| changes || (editor.covered() && !anyway)) {
             return self.note(&why);
@@ -293,7 +293,6 @@ impl App {
             Code::References => Ask::References,
             Code::Fixes => Ask::Fixes,
             Code::Outline => Ask::Outline,
-            Code::Trust(yes) => Ask::Trust(yes),
             Code::Restart => Ask::Restart,
             Code::Problems => {
                 help.ask(Ask::Problems, 0, ms);

@@ -21,18 +21,16 @@ const TEXT: &str = "// Pago único 🦀 café\npub struct Bucket { left: u32 }\n
     pub fn take(&mut self, n: u32) -> bool {\n        self.left = self.left.saturating_sub(n);\n        \
     self.left > 0\n    }\n}\n\nfn upload(bucket: &mut Bucket) -> bool {\n    let néw = 3;\n    bucket.take(néw)\n}\n";
 
-pub(in crate::code_view) const SCENES: &[Scene; 9] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 7] = &[
     scene("code/carded", carded),
     scene("code/renaming", |hub| {
         warned(hub);
         shows(hub, |shows| shows.fill = at("néw)").map(Fill::Rename));
     }),
     scene("code/outlined", outlined),
-    scene("code/trust", trust),
     scene("code/changes", changes),
     scene("code/carded-phone", |hub| on_phone(hub, carded)),
     scene("code/outlined-phone", |hub| on_phone(hub, outlined)),
-    scene("code/trust-phone", |hub| on_phone(hub, trust)),
     scene("code/changes-phone", |hub| on_phone(hub, changes)),
 ];
 
@@ -141,10 +139,6 @@ fn outlined(hub: &mut Hub) {
     host.find("outline", &format!("[{}]", rows.join(",")));
     acts(hub, LangAct::Ask(Ask::Outline, 0));
     answered(hub, &mut host);
-}
-
-fn trust(hub: &mut Hub) {
-    shown(hub, r#"{"items":[],"trust":"unasked"}"#);
 }
 
 fn changes(hub: &mut Hub) {

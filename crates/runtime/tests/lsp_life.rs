@@ -44,17 +44,6 @@ impl Folder {
         Ok(LspService::with_language_refs(vec![language]).at_home(&self.home))
     }
 
-    /// The same server, in a folder nobody was asked about yet.
-    pub(crate) fn untrusted(&self, script: Value) -> Result<LspService, Box<dyn Error>> {
-        let server = self.language(script)?;
-        let config = json!({"servers": [{
-            "name": server.server, "language": server.language, "id": server.id,
-            "extensions": server.extensions, "program": server.program, "args": server.args
-        }]});
-        let config = serde_json::from_value(config)?;
-        Ok(LspService::configured(Some(&config), &self.home))
-    }
-
     fn language(&self, script: Value) -> Result<CustomLanguage, Box<dyn Error>> {
         let mut whole = json!({"initialize": [{"result": {"capabilities": {
             "textDocumentSync": 2, "hoverProvider": true, "definitionProvider": true,
@@ -75,11 +64,7 @@ impl Folder {
             extensions: vec!["rs".to_owned()],
             program: "python3".to_owned(),
             args: vec![FAKE.to_owned(), at.to_string_lossy().into_owned()],
-            inherit: Vec::new(),
-            offline: Vec::new(),
             options: None,
-            restricted_options: None,
-            convenient_options: None,
         })
     }
 

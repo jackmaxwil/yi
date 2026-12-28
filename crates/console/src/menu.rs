@@ -112,8 +112,8 @@ pub struct Facts {
     pub file: bool,
     pub zoomed: bool,
     pub pinned: bool,
-    /// A language server helps with the file in the pane, and whether the folder is asked about.
-    pub code: Option<bool>,
+    /// A language server helps with the file in the pane.
+    pub code: bool,
     /// The pane shows a review.
     pub review: bool,
 }
@@ -123,7 +123,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
         Target::Pane(_) => {
-            let code = facts.code.map(|asks| code_items(asks, facts.cmd));
+            let code = facts.code.then(|| code_items(facts.cmd));
             let file = [
                 act("Timeline", Action::Timeline),
                 act("Who wrote this line", Action::WhoWrote),
@@ -166,15 +166,11 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     }
 }
 
-fn code_items(asks: bool, cmd: bool) -> Vec<Item> {
+fn code_items(cmd: bool) -> Vec<Item> {
     let act = |(label, ask)| {
         let action = Action::Code(ask);
         item(label, Verb::Act(action), chord_for(action, cmd))
     };
-    let trust = [
-        ("Run this folder's code for more help", Code::Trust(true)),
-        ("Keep this folder's code off", Code::Trust(false)),
-    ];
     let help = [
         ("Show completions", Code::Complete),
         ("Show what it is", Code::Explain),
@@ -188,8 +184,7 @@ fn code_items(asks: bool, cmd: bool) -> Vec<Item> {
         ("Format", Code::Format),
         ("Restart language servers", Code::Restart),
     ];
-    let trust = trust.into_iter().filter(|_| asks);
-    trust.chain(help).map(act).collect()
+    help.into_iter().map(act).collect()
 }
 
 fn parent(label: &str, children: Vec<Item>) -> Item {
@@ -447,7 +442,7 @@ mod tests {
             file: false,
             zoomed: false,
             pinned: false,
-            code: None,
+            code: false,
             review: false,
         }
     }
@@ -460,7 +455,7 @@ mod tests {
         let pane = crate::layout::PaneIds::default().allocate();
         let facts = Facts {
             file: true,
-            code: Some(true),
+            code: true,
             ..facts()
         };
         let mut menu = Menu::new(Target::Pane(pane), (4, 2), &facts);

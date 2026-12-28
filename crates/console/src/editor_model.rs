@@ -238,7 +238,7 @@ impl Editor {
             .len()
             .saturating_add(1)
             .saturating_add(usize::from(!self.debug.is_empty()))
-            .saturating_add(usize::from(self.code.offers().is_some()))
+            .saturating_add(usize::from(self.code.offers()))
     }
 }
 

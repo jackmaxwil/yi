@@ -53,15 +53,7 @@ pub fn language_refs(
                 extensions: server.extensions.clone(),
                 program: server.program.clone(),
                 args: server.args.clone(),
-                inherit: server.inherit.clone(),
-                offline: server
-                    .offline
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
                 options: server.options.clone(),
-                restricted_options: server.restricted_options.clone(),
-                convenient_options: server.convenient_options.clone(),
             })));
         }
     }

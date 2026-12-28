@@ -104,7 +104,7 @@ impl Host {
         let does = ask["operation"].as_str().unwrap_or_default();
         self.code_asks.push(named(ask));
         let mut said = json!({"operation": does, "state": "ready", "server": "rust-analyzer",
-            "hash": ask["over"], "trust": "restricted"});
+            "hash": ask["over"]});
         match self.finds.get(does)? {
             Value::Array(items) => said["items"] = json!(items),
             Value::Object(whole) => said.as_object_mut()?.extend(whole.clone()),

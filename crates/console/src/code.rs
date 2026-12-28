@@ -110,11 +110,10 @@ impl Code {
         self.again = true;
     }
 
-    /// Whether the file has a language server, and with that whether its folder is asked about.
-    pub(crate) fn offers(&self) -> Option<bool> {
+    /// Whether the file has a language server.
+    pub(crate) fn offers(&self) -> bool {
         let help = self.help.as_ref();
-        let help = help.filter(|help| !matches!(help.state(), "" | "off"))?;
-        Some(help.asks_trust())
+        help.is_some_and(|help| !matches!(help.state(), "" | "off"))
     }
 
     pub(crate) fn offer(&self) -> Option<&Offer> {
@@ -168,15 +167,10 @@ impl Code {
         }
     }
 
-    /// The lines under the text: why an ask was refused, else the problem on the cursor's row, else
-    /// how help stands; then the one question about the folder until someone answers it in any app.
-    pub(crate) fn lines(&self, row: usize, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let Some(help) = &self.help else {
-            return Vec::new();
-        };
-        if matches!(help.state(), "" | "off") {
-            return Vec::new();
-        }
+    /// The line under the text: why an ask was refused, else the problem on the cursor's row, else
+    /// how help stands.
+    pub(crate) fn line(&self, row: usize, width: usize, theme: &Theme) -> Option<Line<'static>> {
+        let help = self.help.as_ref().filter(|_| self.offers())?;
         let here = self.marks.iter().find(|mark| mark.row == row);
         let count = |of: &str| {
             let n = self.marks.iter().filter(|mark| mark.kind == of).count();
@@ -186,7 +180,7 @@ impl Code {
         let counts = [count("error"), count("warning")];
         let counts: Vec<String> = counts.into_iter().flatten().collect();
         let here = here.filter(|_| help.refusal().is_none());
-        let (said, style) = match (here, help.note().or(help.lacks())) {
+        let (said, style) = match (here, help.note()) {
             (Some(mark), _) => {
                 let says = mark.says.lines().next().unwrap_or_default();
                 let style = Style::default().fg(ink(&mark.kind, theme));
@@ -204,22 +198,11 @@ impl Code {
         let room = width.saturating_sub(server.width()).saturating_sub(2);
         let said = clip(&said, room, "⌥i");
         let pad = width.saturating_sub(said.width().saturating_add(server.width()));
-        let stands = Line::from(vec![
+        Some(Line::from(vec![
             Span::styled(said, style),
             Span::raw(" ".repeat(pad)),
             Span::styled(server, theme.dim_style()),
-        ]);
-        let ask = Line::from(vec![
-            Span::styled(yi_types::lang::MAY_IT_RUN, theme.muted_style()),
-            Span::styled(" ⌥c answers", Style::default().fg(theme.warning)),
-        ]);
-        // Whole in a narrow pane too: nobody can answer half a question.
-        let ask = help
-            .asks_trust()
-            .then(|| yi_tui::wrap::wrap_line(&ask, width, ""));
-        std::iter::once(stands)
-            .chain(ask.into_iter().flatten())
-            .collect()
+        ]))
     }
 }
 
@@ -797,7 +780,7 @@ mod tests {
                 }],
                 ..Code::default()
             };
-            let shown = words(&code.lines(0, 60, &theme));
+            let shown = words(code.line(0, 60, &theme).as_slice());
             assert!(shown[0].starts_with(says), "{shown:?}");
         }
     }
@@ -827,7 +810,7 @@ mod tests {
             marks: vec![mark(1), mark(2)],
             ..Code::default()
         };
-        let shown = words(&code.lines(0, 60, &theme));
+        let shown = words(code.line(0, 60, &theme).as_slice());
         assert!(
             shown[0].starts_with("2 errors · Only 2 of the 3 é"),
             "{shown:?}"

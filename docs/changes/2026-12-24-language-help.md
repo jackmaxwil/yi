@@ -6,18 +6,17 @@ shares: #3141 its language engine is taken into this branch and changed here, so
 shares: #3303 it changes the design's section on subagents; this one its crate table and the row of the request
 shares: #3305 the same section on subagents, on top of #3303
 shares: #3304 each adds a function of its own to the file of keys, a hundred lines apart
-growth: +6830 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +5966 the engine's questions answered off the worker's loop, one server a language and folder with its idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
-raise: crate acp +162
-raise: crate lsp +246
-raise: crate cli +18
-raise: crate console +2207
-raise: crate runtime +2268
-raise: crate tools +33
-raise: crate types +2007
-raise: crate permission +15
-raise: comments +457
-raise: tests +6431
+raise: crate acp +143
+raise: crate cli +4
+raise: crate console +2176
+raise: crate runtime +1912
+raise: crate tools +22
+raise: crate types +1952
+raise: crate permission +8
+raise: comments +395
+raise: tests +5558
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -77,8 +76,8 @@ cut: none crates/console/src/editor_view.rs
 cut: none crates/types/src/draft.rs
 cut: none desktop/crates/panes/src/code_view/edit/tests.rs
 cut: none desktop/crates/sources/src/lsp/fake/server.py
-decision: language help belongs to the host and is the same in every app: one server for each language and folder answers the terminal, the Mac, the phone and the model's tool, reads a person's unsaved text at the revision the app names, and runs restricted (Yi's sandbox, no network, writes to its own cache alone, a project's build scripts and plugins off) until a person answers once for that folder; the apps' switch `lsp.apps` is on and the model's `lsp.enabled` stays off, so nobody pays for a tool they did not ask for | the owner's rule "yi tui desktop and ios mobile must have parity", and the review of #3141, which found that a question held up the worker, that a cancel threw the loaded project away and that restricted was a list of polite options; a client in each app would have been a third and a fourth copy of the Desktop's | delete `_yi/lsp`'s typed items, `yi_types::lang` and the apps' help, and give the Desktop its own client back from this change's parent
-ledger+: language intelligence | every app asks through `_yi/lsp`: completions with their documents, a call's parameters, hover, definition, references, rename, quick fix, format, outline and symbols by name, about unsaved words where there are some; a rename or fix that reaches other files is shown line by line, made whole or not at all, and can be put back; a folder's own code runs only after one answer kept for every app, and a language with no server says which command installs it (`lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`, `lsp_wire::one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer`, T2)
+decision: language help belongs to the host and is the same in every app: one server for each language and folder answers the terminal, the Mac, the phone and the model's tool, reads a person's unsaved text at the revision the app names, and runs fully from the first question, in every project and permission mode, as in any other editor: a start held back in the sandbox until a person answered once for the folder was built here and taken out again by the owner's decision; the apps' switch `lsp.apps` is on and the model's `lsp.enabled` stays off, so nobody pays for a tool they did not ask for | the owner's rule "yi tui desktop and ios mobile must have parity", and the review of #3141, which found that a question held up the worker, and that a cancel threw the loaded project away; a client in each app would have been a third and a fourth copy of the Desktop's | delete `_yi/lsp`'s typed items, `yi_types::lang` and the apps' help, and give the Desktop its own client back from this change's parent
+ledger+: language intelligence | every app asks through `_yi/lsp`: completions with their documents, a call's parameters, hover, definition, references, rename, quick fix, format, outline and symbols by name, about unsaved words where there are some; a rename or fix that reaches other files is shown line by line, made whole or not at all, and can be put back; a server runs the project's build scripts and macros from the first question, and a language with no server says which command installs it (`lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`, `lsp_wire::a_server_runs_its_projects_own_code_from_the_first_question_in_every_mode`, T2)
 ledger+: console editor and viewers | completions open under the line as it is typed and take Enter or Tab only once one is chosen, with a card for a name, a call's parameters, problems, rename, quick fix, outline and symbols on ⌥ keys or the ⌥c menu (`console_code::enter_is_the_texts_until_a_completion_is_chosen`, `console_code::a_name_is_followed_to_its_places`, T2)
 ledger+: desktop app | language help comes from the host, over the file as it is typed into: a list under the line on the Mac, words over the keyboard on the phone, a card at rest or from the menu of a long press, and rename, quick fix, format, outline and symbols (`code_view::help::tests::typing::enter_is_a_new_line_until_a_completion_is_chosen`, `code_view::help::tests::typing::a_phone_offers_the_words_over_its_keyboard`, T0)
 ---
@@ -127,7 +126,7 @@ problems reported", which claims nothing. Beside several files it says that only
 says more, and otherwise which file it speaks of. A server's late word is told by the text it is about,
 of the last 64 the host gave it, so a letter typed, erased and typed again does not leave a file
 unchecked. A C or C++ file is checked again
-after every write, so an include with any ending or in a folder that git ignores counts too. No server is given the words of a key store or of a place a session
+after every write, so an include with any ending or in a folder that git ignores counts too. Yi hands no server the words of a key store or of a place a session
 may not read, wherever either is linked to, and no list shows a line of one; a fix never reaches git's
 own files, by whichever name.
 
@@ -142,22 +141,16 @@ what is on disk now), nor an edit that is refused, so a chat that is only shown 
 memory after ten minutes. It then comes back to the same copy of the project, unless another chat
 took that copy meanwhile, and the next press and what is typed after it reach the file.
 
-No code of a folder runs because a file was opened. The server runs in Yi's sandbox with no network
-and may write only its own cache, and the settings that run build scripts, plugins or a project's
-own compiler are off. A program from the project's own folders, from the repository around them or
-from the one a chat's copy was cut from is not run either, nor one that a chain of links leads to
-through them. That is the rule for every program Yi starts by its name, so it holds as well for the
-project Yi was started in and for the copies Yi makes for chats, whose programs are run for no other
-folder, a trusted one included. Where a home is itself kept in git, what stands in it counts as a
-project's to a folder of that repository, and a link there is still the person's own. The servers Yi
-installed (`~/.yi/lsp`) and the folders a person trusted (`~/.yi/trust.json`) can be read by an agent
-and not written, also in a chat on the home folder. One that a setting names by its whole path is judged by what it leads to. A place that may not be read stays closed to the server where it is a link into the
+A server starts whole with the first question about a file, in every project and permission mode:
+its project's build scripts, macros and tools run as the person, without Yi's own provider keys or
+those the person's providers name, and what a server started in the background ends with it.
+Nothing asks first and there is no setting for it. A start held in the sandbox until each folder was
+answered for was part of this change and is out by the owner's decision; what a review found of
+the ways around it (its findings 1a, 1b, 5 and 7) went with it. Only a session that may not read
+some files has its server in the sandbox, so that no answer tells what is in them. A
+place that may not be read stays closed to the server where it is a link into the
 project, and one linked there later ends the server that could read it. No rename or fix is written
-into git's own files. Some help needs that code: the file then
-shows one short question, the same in every app, answered once in any of them and remembered by the
-host. A server of a trusted folder runs that code without
-Yi's own provider keys or those the person's providers name, and what a server started in the background ends with it. Where a machine has no sandbox the settings alone hold, and the question and the list of
-servers say so. A server that reports its progress may take five minutes to start; a silent one is
+into git's own files. A server that reports its progress may take five minutes to start; a silent one is
 given up after thirty seconds. A project with no commit says that it needs a first one before its
 chats get their own copy. A language with no server on the
 machine names the command that installs it; nothing installs itself. A command that can ask nothing
@@ -167,7 +160,5 @@ for ten minutes is stopped, and eight run at once at most.
 The model's `lsp` tool is a separate switch and stays off, and while it is off its text is in no
 prompt. `yi lsp` and the tool answer as they did.
 
-Two limits. A server that a person set up under a name of its own, such as `clangd-18`, is not told
-of saves as `clangd` is, so after a build its files may be checked late. With a chat in the home
-folder itself rust-analyzer and gopls are not found where rustup and Go put them, for they lie in
-that chat's own folder; a chat in a project finds them.
+One limit. A server that a person set up under a name of its own, such as `clangd-18`, is not told
+of saves as `clangd` is, so after a build its files may be checked late.

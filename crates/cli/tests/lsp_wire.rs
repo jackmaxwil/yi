@@ -65,24 +65,17 @@ impl App {
     }
 }
 
-pub(crate) fn folder(
-    dir: &Scratch,
-    script: Value,
-    trust: &str,
-) -> Result<std::path::PathBuf, Box<dyn Error>> {
+pub(crate) fn folder(dir: &Scratch, script: Value) -> Result<std::path::PathBuf, Box<dyn Error>> {
     dir.home()?;
     let root = dir.join("repo");
     std::fs::create_dir_all(root.join("src"))?;
     std::fs::write(root.join(FILE), TEXT)?;
     let at = dir.join("script.json");
     std::fs::write(&at, script.to_string())?;
-    let mut config = json!({"lsp": {"servers": [{
+    let config = json!({"lsp": {"servers": [{
         "name": "fake", "language": "Rust", "id": "rust", "extensions": ["rs"],
         "program": "python3", "args": [FAKE, at],
     }]}});
-    if !trust.is_empty() {
-        config["lsp"]["trust"] = json!(trust);
-    }
     std::fs::create_dir_all(dir.join("home/.yi"))?;
     std::fs::write(dir.join("home/.yi/config.json"), config.to_string())?;
     Ok(root)
@@ -106,7 +99,7 @@ fn yi_lsp_prints_no_control_character_of_a_server() -> TestResult {
             "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
             "textDocument/hover": [step],
         });
-        let root = folder(&dir, script, "convenient")?;
+        let root = folder(&dir, script)?;
         let config = dir.join("home/.yi/config.json");
         let mut settings: Value = serde_json::from_slice(&std::fs::read(&config)?)?;
         settings["lsp"]["provider"] = json!("lsp");
@@ -142,7 +135,6 @@ fn two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question() -> TestRes
                 }},
             ]}],
         }),
-        "convenient",
     )?;
     let (daemon, socket) = spawn_daemon(&dir)?;
     let _daemon = crate::reaped::Reaped(daemon);
@@ -200,42 +192,6 @@ fn two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question() -> TestRes
     Ok(())
 }
 
-/// Dies with the question about a folder asked again in every app, or with a yes that does not
-/// outlast the server, or one given before anybody was asked.
-#[test]
-fn one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer() -> TestResult {
-    let dir = Scratch::new("yi-lsp-trust")?;
-    dir.home()?;
-    let root = dir.join("repo");
-    std::fs::create_dir_all(&root)?;
-    let trust = |app: &mut App, ask: Value| {
-        let params = app.with(ask)?;
-        let said = app.client.request("trust", "_yi/lsp", params)?;
-        Ok::<_, Box<dyn Error>>(said["result"]["trust"].clone())
-    };
-    {
-        let (daemon, socket) = spawn_daemon(&dir)?;
-        let _daemon = crate::reaped::Reaped(daemon);
-        let (mut mac, mut phone) = (App::join(&socket, &root)?, App::join(&socket, &root)?);
-        let seen = trust(&mut mac, json!({"operation": "servers"}))?;
-        assert_eq!(seen, "unasked");
-        let given = trust(&mut mac, json!({"operation": "trust", "trusted": true}))?;
-        assert_eq!(given, "trusted");
-        assert_eq!(
-            trust(&mut phone, json!({"operation": "servers"}))?,
-            "trusted"
-        );
-    }
-    let (daemon, socket) = spawn_daemon(&dir)?;
-    let _daemon = crate::reaped::Reaped(daemon);
-    let mut later = App::join(&socket, &root)?;
-    assert_eq!(
-        trust(&mut later, json!({"operation": "servers"}))?,
-        "trusted"
-    );
-    Ok(())
-}
-
 /// Dies with a session that was closed while its question was on the way kept in the list of who
 /// is told of news: the list only grew, and a client heard about a session it had closed.
 #[test]
@@ -247,7 +203,7 @@ fn a_closed_session_hears_no_news_of_its_folders_servers() -> TestResult {
         "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
         "textDocument/hover": [{"echo": true, "notify": [news]}],
     });
-    let root = folder(&dir, script, "convenient")?;
+    let root = folder(&dir, script)?;
     let mut command = crate::yi_bin::yi_command(&dir.join("home"));
     command.env(yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST);
     let model = ["--model", "faux/faux-1"];
@@ -298,44 +254,21 @@ fn a_closed_session_hears_no_news_of_its_folders_servers() -> TestResult {
     client.finish()
 }
 
-/// Dies with a person asked to trust a folder and not told that this machine has no box for its
-/// server, or with an app told of a project without a commit in a terminal's words.
+/// Dies with an app told of a project without a commit in a terminal's words.
 #[test]
 fn an_app_hears_what_is_missing_in_words_a_person_can_act_on() -> TestResult {
     let dir = Scratch::new("yi-lsp-missing")?;
     let home = dir.home()?;
-    let root = folder(&dir, json!({"initialize": [{"exit": 3}]}), "")?;
-    // macOS allows no box inside a box, so there Yi starts with none, as on a machine without.
-    let command = match cfg!(target_os = "macos") {
-        false => crate::yi_bin::yi_command(&home),
-        true => {
-            let outer = Path::new("/usr/bin/sandbox-exec");
-            let mut command = crate::yi_bin::yi_command_at(outer, &home);
-            command.args([
-                "-p",
-                r#"(version 1)(allow default)(deny file-write* (subpath "/usr"))"#,
-            ]);
-            command.arg(crate::yi_bin::yi_command(&home).get_program());
-            command
-        }
-    };
+    let root = folder(&dir, json!({}))?;
+    git_in(&root, &["init", "-q"])?;
+    let command = yi_command(&home);
     let model = ["--model", "faux/faux-1"];
     let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
     client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
-    let new = client.request("here", "session/new", json!({"cwd": root}))?;
-    let here = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
-    let here = here.as_str().ok_or("no session")?;
-    let hover = json!({"path": FILE, "operation": "hover", "line": 2, "col": 9});
-    let servers = json!({"path": "", "operation": "servers"});
-    for (id, ask) in [("servers", servers), ("hover", hover.clone())] {
-        let said = client.ask_session(id, "_yi/lsp", here, ask)?;
-        assert_eq!(said["result"]["trust"], "unasked", "{said}");
-        assert!(said["result"]["lacks"].is_string(), "{said}");
-    }
-    crate::acp_protocol::git_in(&root, &["init", "-q"])?;
     let new = client.request("bare", "session/new", json!({"cwd": root}))?;
     let bare = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
     let bare = bare.as_str().ok_or("no session")?;
+    let hover = json!({"path": FILE, "operation": "hover", "line": 2, "col": 9});
     let said = client.ask_session("bare-ask", "_yi/lsp", bare, hover)?;
     assert_eq!(
         said["error"]["message"],
@@ -344,7 +277,6 @@ fn an_app_hears_what_is_missing_in_words_a_person_can_act_on() -> TestResult {
     Ok(())
 }
 
-/// Asks as an app does, and has the answer read by the part the apps share.
 fn helped(app: &mut App, help: &mut Help, ask: Ask, at: usize) -> TestResult {
     let mut ask = Some(ask);
     for now in (0..100).map(|n| n * 60_000) {
@@ -399,7 +331,6 @@ fn a_windows_file_keeps_its_line_ends_through_every_change() -> TestResult {
             "textDocument/didSave": [{"release": here(edit(1, 3, 7, "总"))}],
             "textDocument/formatting": [{"result": [edit(3, 0, 1, "    );\r\n    é();")]}],
         }),
-        "convenient",
     )?;
     std::fs::write(root.join(FILE), "fn main() {\r\n    on\r\n}\r\n")?;
     let (daemon, socket) = spawn_daemon(&dir)?;
@@ -507,7 +438,7 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
         "textDocument/hover": [{"echo": true}],
         "workspace/didChangeWatchedFiles": [{"record": true}],
     });
-    let root = folder(&dir, script, "convenient")?;
+    let root = folder(&dir, script)?;
     let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let commit = |at: &Path| -> TestResult {
         git_in(at, &["add", "."])?;
@@ -649,55 +580,12 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     Ok(())
 }
 
-/// Dies with `yi lsp install typescript` typed in the home folder blind to the npm that nvm keeps
-/// there, with one a project brings run by it, or with such a program listed as installed.
-#[test]
-fn the_command_line_takes_npm_from_the_home_folder_and_none_of_a_project() -> TestResult {
-    let dir = Scratch::new("yi-lsp-npm")?;
-    let home = dir.home()?;
-    let config = json!({"lsp": {"servers": [{"name": "test", "language": "Test", "id": "test",
-        "extensions": ["test"], "program": "yi-test-server"}]}});
-    std::fs::create_dir_all(home.join(".yi"))?;
-    std::fs::write(home.join(".yi/config.json"), config.to_string())?;
-    let project = home.join("wörk/app");
-    let nvm = home.join(".nvm/versions/node/v22/bin");
-    let own = project.join("node_modules/.bin");
-    git_in(&dir, &["init", "-q", project.to_str().ok_or("a path")?])?;
-    for bin in [&nvm, &own] {
-        std::fs::create_dir_all(bin)?;
-        for name in ["npm", "yi-test-server"] {
-            let at = bin.join(name);
-            std::fs::write(&at, "#!/bin/sh\necho \"ran $0\" >&2\nexit 9\n")?;
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(&at, mode)?;
-        }
-    }
-    let run = |bins: &[&Path], at: &Path, args: &[&str]| -> Result<String, Box<dyn Error>> {
-        let mut command = crate::yi_bin::yi_command(&home);
-        let system = [Path::new("/bin")];
-        command.env("PATH", std::env::join_paths(bins.iter().chain(&system))?);
-        let out = command.current_dir(at).arg("lsp").args(args).output()?;
-        let said = [out.stdout, out.stderr].concat();
-        Ok(String::from_utf8_lossy(&said).into_owned())
-    };
-    let ran = format!("ran {}", nvm.join("npm").display());
-    for (bins, at) in [(vec![&*nvm], &home), (vec![&*own, &*nvm], &project)] {
-        let said = run(&bins, at, &["install", "typescript"])?;
-        assert!(said.contains(&ran), "{}: {said}", at.display());
-        let said = run(&bins, at, &["servers"])?;
-        assert!(said.contains("test · Test · installed"), "{said}");
-    }
-    let said = run(&[&own], &project, &["servers"])?;
-    assert!(said.contains("test · Test · a project's own"), "{said}");
-    Ok(())
-}
-
-/// Dies with the key of a provider the person named themselves in a trusted folder's server, which
-/// runs the folder's own build scripts.
+/// Dies with the key of a provider the person named themselves in a server, which runs the
+/// folder's own build scripts.
 #[test]
 fn a_providers_own_key_variable_does_not_reach_a_server() -> TestResult {
     let dir = Scratch::new("yi-lsp-keys")?;
-    let root = folder(&dir, json!({}), "convenient")?;
+    let root = folder(&dir, json!({}))?;
     let at = dir.join("home/.yi/config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&at)?)?;
     config["providers"] = json!({"mine": {"baseUrl": "http://127.0.0.1:9/v1",
@@ -750,7 +638,7 @@ fn what_the_agent_writes_reaches_the_server_and_the_apps() -> TestResult {
         "textDocument/hover": [{"echo": true}],
         "workspace/didChangeWatchedFiles": [{"record": true}],
     });
-    let root = folder(&dir, script, "convenient")?;
+    let root = folder(&dir, script)?;
     // No look at the project comes by there: the calls name the files.
     std::fs::write(root.join(".gitignore"), "made/\n")?;
     let write = |path: &str| json!({"path": path, "content": "fn é() {}\n"});
@@ -810,7 +698,7 @@ fn a_chat_started_with_a_wall_has_it_in_its_servers_box() -> TestResult {
         "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
         "textDocument/hover": [{"read": hidden, "result": {"contents": "$READ"}}],
     });
-    let root = folder(&dir, script, "")?;
+    let root = folder(&dir, script)?;
     std::fs::write(&hidden, "hunter2")?;
     let wall = dir.join("wall");
     std::os::unix::fs::symlink(&hidden, &wall)?;
@@ -825,6 +713,114 @@ fn a_chat_started_with_a_wall_has_it_in_its_servers_box() -> TestResult {
         let mut chat = App::opens(client, new)?;
         let said = chat.lang(json!({"operation": "hover", "line": 1, "col": 1}))?;
         assert_eq!(said["items"][0]["text"], shows, "{walls}: {said}");
+    }
+    Ok(())
+}
+
+/// A project with `names` on a line of a file that only code of its own makes.
+struct Built {
+    server: &'static str,
+    path: &'static str,
+    line: usize,
+    names: &'static [&'static str],
+    files: &'static [(&'static str, &'static str)],
+}
+
+const BUILT: [Built; 2] = [
+    Built {
+        server: "rust-analyzer",
+        path: "src/lib.rs",
+        line: 3,
+        names: &["by_script", "by_macro"],
+        files: &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"built\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nmaker = { path = \"maker\" }\n",
+            ),
+            (
+                "build.rs",
+                "fn main() { let to = std::path::Path::new(&std::env::var(\"OUT_DIR\").unwrap()).join(\"é.rs\"); std::fs::write(to, \"pub fn by_script() -> u32 { 7 }\").unwrap(); }\n",
+            ),
+            (
+                "src/lib.rs",
+                "include!(concat!(env!(\"OUT_DIR\"), \"/é.rs\"));\nmaker::made!();\npub fn both() -> u32 { by_script() + by_macro() }\n",
+            ),
+            (
+                "maker/Cargo.toml",
+                "[package]\nname = \"maker\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\nproc-macro = true\n",
+            ),
+            (
+                "maker/src/lib.rs",
+                "#[proc_macro]\npub fn made(_: proc_macro::TokenStream) -> proc_macro::TokenStream { \"pub fn by_macro() -> u32 { 7 }\".parse().unwrap() }\n",
+            ),
+        ],
+    },
+    Built {
+        server: "gopls",
+        path: "main.go",
+        line: 7,
+        names: &["twice"],
+        files: &[
+            ("go.mod", "module built\n\ngo 1.21\n"),
+            (
+                "main.go",
+                "package main\n\n// static int twice(int n) { return n * 2; } /* é */\nimport \"C\"\n\nfunc main() {\n\tprintln(C.twice(2))\n}\n",
+            ),
+        ],
+    },
+];
+
+/// Dies with a server kept from its project's build scripts, macros or C in any mode, or with a
+/// person asked first: the first question starts it whole, and nothing is set for it.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_server_runs_its_projects_own_code_from_the_first_question_in_every_mode() -> TestResult {
+    'servers: for built in BUILT {
+        let Built {
+            server,
+            path,
+            line,
+            names,
+            files,
+        } = built;
+        for mode in ["yolo", "auto", "ask"] {
+            let dir = Scratch::new("yi-lsp-built")?;
+            let root = dir.join("projéct");
+            for (name, text) in files {
+                let at = root.join(name);
+                std::fs::create_dir_all(at.parent().ok_or("a parent")?)?;
+                std::fs::write(at, text)?;
+            }
+            std::fs::create_dir_all(dir.join("home/.yi"))?;
+            let config = json!({"permissions": {"mode": mode}});
+            std::fs::write(dir.join("home/.yi/config.json"), config.to_string())?;
+            let (daemon, socket) = spawn_daemon(&dir)?;
+            let _daemon = crate::reaped::Reaped(daemon);
+            let mut app = App::join(&socket, &root)?;
+            let shown = files.iter().find(|(name, _)| *name == path);
+            let shown = shown.and_then(|(_, text)| text.lines().nth(line - 1));
+            let shown = shown.ok_or("no line")?;
+            for name in names {
+                let col = shown.find(name).ok_or("no name")? + 1;
+                let ask = json!({"path": path, "operation": "hover", "line": line, "col": col});
+                let until = Instant::now() + Duration::from_secs(40);
+                loop {
+                    let params = app.with(ask.clone())?;
+                    let said = app.client.request("built", "_yi/lsp", params)?;
+                    if said.to_string().contains("is not installed") {
+                        eprintln!("skipped: {server} is not on this machine");
+                        continue 'servers;
+                    }
+                    let told = said["result"]["items"][0]["text"].as_str();
+                    if told.is_some_and(|told| told.contains(name)) {
+                        eprintln!("{server}, {mode}: {told:?}");
+                        break;
+                    }
+                    assert!(Instant::now() < until, "{server}, {mode}, {name}: {said}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
     }
     Ok(())
 }

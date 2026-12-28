@@ -66,26 +66,19 @@ fn script() -> Value {
 
 /// Plays `steps` over the open file and gives back the rows of every screen it drew. The steps
 /// wait for what each key brings, so a drive that ends well has seen it all.
-fn play(trust: &str, steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
+fn play(steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
     let dir = Scratch::new("yi-code")?;
-    let root = folder(&dir, script(), trust)?;
-    // The question about a folder must be whole on the narrowest common terminal.
-    let size = if trust.is_empty() { "80x26" } else { "110x26" };
-    played(&dir, &root, size, steps)
+    let root = folder(&dir, script())?;
+    played(&dir, &root, steps)
 }
 
-fn played(
-    dir: &Scratch,
-    root: &Path,
-    size: &str,
-    steps: &str,
-) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
+fn played(dir: &Scratch, root: &Path, steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
     let (daemon, socket) = spawn_daemon(dir)?;
     let _daemon = crate::reaped::Reaped(daemon);
     let frames = dir.join("frames");
     let said = frames.display().to_string();
     let script = format!("{OPEN}{steps}quit\n");
-    let flags = ["--frames", &said, "--size", size];
+    let flags = ["--frames", &said, "--size", "110x26"];
     run_console(dir, &socket, root, &script, &flags)?;
     let files = crate::session_files::frame_entries(&frames)?;
     let read = files.iter().map(|file| {
@@ -107,7 +100,6 @@ fn seen<'a>(screens: &'a [Vec<String>], what: &str) -> Option<(usize, &'a Vec<St
 #[test]
 fn enter_is_the_texts_until_a_completion_is_chosen() -> TestResult {
     let screens = play(
-        "restricted",
         "key down\nkey end\ntype .\n\
          wait-frame 8000 first\n\
          key escape\n\
@@ -138,10 +130,8 @@ fn enter_is_the_texts_until_a_completion_is_chosen() -> TestResult {
 #[test]
 fn a_rename_is_one_step_to_undo_and_a_card_says_what_a_name_is() -> TestResult {
     let end = "key right\n".repeat(20);
-    let screens = play(
-        "convenient",
-        &format!(
-            "key down\n{end}\
+    let screens = play(&format!(
+        "key down\n{end}\
              key alt-i\n\
              wait-frame 8000 The crab.\n\
              key alt-r\n\
@@ -154,8 +144,7 @@ fn a_rename_is_one_step_to_undo_and_a_card_says_what_a_name_is() -> TestResult {
              wait-frame 8000 !unsaved\n\
              key end\ntype (\n\
              wait-frame 8000 val(é: i32, b: i32)\n"
-        ),
-    )?;
+    ))?;
     let (card, rows) = seen(&screens, "The crab.").ok_or("no card")?;
     let line = rows.iter().position(|row| row.contains("; val"));
     assert!(line.is_some_and(|line| line < card), "{rows:#?}");
@@ -173,14 +162,13 @@ fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
     let other = json!({"range": span(0, 6, 9), "newText": "né"});
     script["textDocument/rename"][0]["result"]["changes"]["$ROOT/src/menü.rs"] = json!([other]);
     let dir = Scratch::new("yi-code")?;
-    let root = folder(&dir, script, "convenient")?;
+    let root = folder(&dir, script)?;
     let menu = root.join("src/menü.rs");
     std::fs::write(&menu, "// 🦀 val\n")?;
     let end = "key right\n".repeat(20);
     let screens = played(
         &dir,
         &root,
-        "110x26",
         &format!(
             "key down\n{end}\
              key alt-r\n\
@@ -225,7 +213,6 @@ fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
 #[test]
 fn a_name_is_followed_to_its_places() -> TestResult {
     let screens = play(
-        "convenient",
         "key alt-a\n\
          wait-frame 8000 Outline\n\
          wait-frame 8000 ▸ main\n\
@@ -264,9 +251,9 @@ fn late(what: &str, steps: &str) -> TestResult {
     script[what][0]["notify"] = json!([{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
         "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": [one]}}]);
     let dir = Scratch::new("yi-code")?;
-    let root = folder(&dir, script, "restricted")?;
+    let root = folder(&dir, script)?;
     let steps = format!("key down\nkey end\n{steps}");
-    played(&dir, &root, "110x26", &steps)?;
+    played(&dir, &root, &steps)?;
     Ok(())
 }
 
@@ -306,35 +293,4 @@ fn references_that_come_late_take_no_keys() -> TestResult {
          wait-frame 8000 val.QQ\n\
          wait-frame 8000 !References\n",
     )
-}
-
-/// Dies with the question about the folder's own code asked where nobody can answer it, or asked
-/// again once it is answered.
-#[test]
-fn the_folder_is_asked_about_once() -> TestResult {
-    let screens = play(
-        "",
-        "wait-frame 8000 build scripts, for more help?\n\
-         key alt-c\n\
-         wait-frame 8000 Keep this folder's code off\n\
-         key down\nkey enter\n\
-         wait-frame 8000 !Run this folder's code\n\
-         key alt-c\n\
-         wait-frame 8000 Go to definition\n\
-         wait-frame 8000 !Keep this folder's code off\n",
-    )?;
-    // The editor's rows of a terminal 80 cells wide, with the whole question.
-    let (at, rows) = seen(&screens, "Run this folder's code, such as").ok_or("not asked")?;
-    let ends = rows.iter().position(|row| row.contains("⌥c answers"));
-    let asks = rows
-        .get(at..=ends.ok_or("cut")?)
-        .ok_or("no question")?
-        .iter();
-    let asks: Vec<&str> = asks.filter_map(|row| row.rsplit('│').nth(1)).collect();
-    let asks: Vec<&str> = asks.into_iter().map(str::trim).collect();
-    let whole = [yi_types::lang::MAY_IT_RUN, "⌥c answers"].join(" ");
-    assert_eq!(asks.join(" "), whole, "{rows:#?}");
-    let later = "Code written here later, by the agent too, then runs outside Yi's sandbox";
-    assert!(whole.contains(later), "{whole}");
-    Ok(())
 }

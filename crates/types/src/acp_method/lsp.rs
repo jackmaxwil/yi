@@ -49,9 +49,6 @@ pub struct AcpLspParams {
     /// The asker's own name for this question, for `_yi/lsp_cancel`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
-    /// The person's answer for this folder, for `trust`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trusted: Option<bool>,
     /// The name `rename` changes: another word at the place asked about is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_name: Option<String>,
@@ -179,12 +176,6 @@ pub struct AcpLspResult {
     pub hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
-    /// `restricted`, `trusted`, or `unasked` while nobody has said for this folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trust: Option<String>,
-    /// What this machine cannot keep a server of an unanswered folder from, in words.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lacks: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

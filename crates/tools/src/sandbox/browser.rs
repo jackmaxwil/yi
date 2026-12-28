@@ -17,10 +17,11 @@ const WEB_POLICY: &str = "; the internet\n(allow network-outbound (remote ip \"*
 
 impl Sandbox {
     /// A language server's box: it reads what a contained command reads and the project at `root`,
-    /// none of `walls`, and writes `cache` alone.
+    /// none of `walls`, writes `cache` alone and reaches the network as an unboxed one does.
     pub fn for_languages(cache: &Path, home: &Path, root: &Path, walls: &[PathBuf]) -> Self {
         let mut own = Self::for_browser(home);
         own.writable = vec![cache.to_path_buf()];
+        own.network = yi_permission::NetworkPolicy::Open;
         own.deny_read.extend_from_slice(walls);
         // Incident: `~/.aws` linked into the project, and sparing the project opened it.
         own.deny_read = own.denied_reads();
@@ -37,7 +38,7 @@ impl Sandbox {
             deny_read: yi_permission::credential_stores(home),
             deny_write: Vec::new(),
             sealed: Vec::new(),
-            host_owned: super::host_owned(home),
+            host_owned: vec![home.join(".yi/sessions")],
             spared: Vec::new(),
             walled: Vec::new(),
             scope: None,

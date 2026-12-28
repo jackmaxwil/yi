@@ -40,12 +40,6 @@ impl DocumentVersion {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustProfile {
-    Restricted,
-    Convenient,
-}
-
 #[derive(Debug)]
 pub struct Language {
     pub server: &'static str,
@@ -57,9 +51,7 @@ pub struct Language {
     pub extensions: &'static [&'static str],
     pub program: &'static str,
     pub args: &'static [&'static str],
-    pub inherit: &'static [&'static str],
-    pub offline: fn(TrustProfile) -> &'static [(&'static str, &'static str)],
-    pub options: fn(TrustProfile) -> Value,
+    pub options: fn() -> Value,
 }
 
 #[derive(Debug)]
@@ -72,11 +64,7 @@ pub struct CustomLanguage {
     pub extensions: Vec<String>,
     pub program: String,
     pub args: Vec<String>,
-    pub inherit: Vec<String>,
-    pub offline: Vec<(String, String)>,
     pub options: Option<Value>,
-    pub restricted_options: Option<Value>,
-    pub convenient_options: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -161,45 +149,10 @@ impl LanguageRef {
         }
     }
 
-    pub fn inherit(&self) -> Vec<String> {
+    pub fn options(&self) -> Value {
         match self {
-            Self::Builtin(language) => language
-                .inherit
-                .iter()
-                .map(|key| (*key).to_owned())
-                .collect(),
-            Self::Custom(language) => language.inherit.clone(),
-        }
-    }
-
-    pub fn offline(&self, trust: TrustProfile) -> Vec<(String, String)> {
-        match self {
-            Self::Builtin(language) => (language.offline)(trust)
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                .collect(),
-            Self::Custom(language) => match trust {
-                TrustProfile::Restricted => language.offline.clone(),
-                TrustProfile::Convenient => Vec::new(),
-            },
-        }
-    }
-
-    pub fn options(&self, trust: TrustProfile) -> Value {
-        match self {
-            Self::Builtin(language) => (language.options)(trust),
-            Self::Custom(language) => match trust {
-                TrustProfile::Restricted => language
-                    .restricted_options
-                    .clone()
-                    .or_else(|| language.options.clone())
-                    .unwrap_or(Value::Null),
-                TrustProfile::Convenient => language
-                    .convenient_options
-                    .clone()
-                    .or_else(|| language.options.clone())
-                    .unwrap_or(Value::Null),
-            },
+            Self::Builtin(language) => (language.options)(),
+            Self::Custom(language) => language.options.clone().unwrap_or(Value::Null),
         }
     }
 }

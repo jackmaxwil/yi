@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 mod lsp;
-pub use lsp::{LspConfig, LspProvider, LspServerConfig, LspTrust};
+pub use lsp::{LspConfig, LspProvider, LspServerConfig};
 
 /// Design §5 model roles. Each role names a `provider/id`. An unset summarizer falls back to the
 /// primary; the advisor, auto reviewer and classifier do nothing until a role names them.

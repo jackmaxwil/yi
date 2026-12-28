@@ -18,7 +18,7 @@ pub use catastrophic::{
     CatastrophicContext, Links, OpenHold, ReadGate, Roots, beneath, cd_target, cell_destroys_home,
     command_destroys_home, command_reads_above_store, command_reads_alias,
     command_reads_credentials, command_reads_kept, credential_stores, denied_file, file_id,
-    git_dirs, host_kept, identities, is_catastrophic, judge_command_paths, lexical_normalize,
+    git_dirs, identities, is_catastrophic, judge_command_paths, lexical_normalize,
     lexically_beneath, links, read_is_catastrophic, resolve_links, resolve_target, trunk_of, wraps,
 };
 pub use copies::{same_place, worktrees};

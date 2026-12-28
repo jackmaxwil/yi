@@ -240,25 +240,14 @@ fn a_server_that_is_starting_is_asked_again() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Dies with a person asked about a folder before its server is up and not told what the machine
-/// lacks, or told why a chat could not start with the host's own tag behind the words.
+/// Dies with a person told why a chat could not start with the host's own tag behind the words.
 #[test]
-fn a_limit_is_told_before_the_server_is_up_and_a_refusal_in_plain_words()
--> Result<(), Box<dyn Error>> {
+fn a_refusal_is_told_in_plain_words() -> Result<(), Box<dyn Error>> {
     let mut help = Help::new("a.rs", "app");
     help.look("ab", 0);
     let one = asked(&help.next("s", 0), "diagnostics")?;
-    let starting = AcpLspResult {
-        state: "starting".to_owned(),
-        trust: Some("unasked".to_owned()),
-        lacks: Some("no sandbox".to_owned()),
-        ..AcpLspResult::default()
-    };
-    help.answered(ticket(&one), starting, 0);
-    assert_eq!(help.lacks(), Some("no sandbox"));
-    let two = asked(&help.next("s", 5_000), "diagnostics")?;
     let why = "this project needs a first commit [refusal:lane]".to_owned();
-    help.refused(ticket(&two), Some(why), false, 5_000);
+    help.refused(ticket(&one), Some(why), false, 0);
     assert_eq!(help.note(), Some("this project needs a first commit"));
     Ok(())
 }
@@ -658,14 +647,14 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     Ok(())
 }
 
-/// Dies with a format, a rename, an answer about the folder or a restart that was pressed without
+/// Dies with a format, a rename or a restart that was pressed without
 /// a connection carried out minutes later, when it is back, or let go without a word.
 #[test]
 fn what_is_asked_without_a_connection_is_never_sent_later() -> Result<(), Box<dyn Error>> {
     const LOST: &str = "The connection was lost. Ask again.";
     let format = || Ask::Format(None);
     let rename = || Ask::Rename("né".to_owned());
-    for ask in [format(), rename(), Ask::Trust(true), Ask::Restart] {
+    for ask in [format(), rename(), Ask::Restart] {
         for sent in [false, true] {
             let mut help = open("one\n")?;
             help.renames(0);
