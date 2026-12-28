@@ -164,10 +164,6 @@ impl ProviderStream {
         }
     }
 
-    pub(crate) fn for_child(&self) -> Self {
-        self.for_child_with_subagent(None)
-    }
-
     pub(crate) fn for_child_with_subagent(&self, subagent: Option<String>) -> Self {
         let mut codex = self.codex.clone();
         codex.subagent = subagent;
@@ -1039,7 +1035,7 @@ mod tests {
         );
         drop(
             provider
-                .for_child()
+                .for_child_with_subagent(None)
                 .stream(&model, &context, Effort::Off, &signal),
         );
         let seen = CURSOR_TOOLS_SEEN.lock().map(|seen| seen.clone());
@@ -1201,7 +1197,7 @@ mod tests {
         assert!(!ProviderStream::new(None).has_credential(provider));
         let forced = ProviderStream::new(None).with_forced_faux(true);
         assert!(forced.has_credential(provider));
-        assert!(forced.for_child().forces_faux());
+        assert!(forced.for_child_with_subagent(None).forces_faux());
     }
 
     fn answer_in(lag_ms: u64) -> (ProviderStream, std::time::Duration) {

@@ -35,9 +35,9 @@ const EXCHANGES: usize = 8;
 
 /// A request with the work after it, up to the next request.
 #[derive(Default)]
-struct Exchange<'a> {
-    asked: String,
-    span: Vec<&'a AgentMessage>,
+pub(crate) struct Exchange<'a> {
+    pub(crate) asked: String,
+    pub(crate) span: Vec<&'a AgentMessage>,
 }
 
 /// Written once per stretch of work: a later ask is answered by the saved record. An `auto` ask,
@@ -153,7 +153,7 @@ fn prompt(talk: &str, digest: &str) -> String {
 
 /// Only a typed message opens an exchange: a host notice is user-role too, and one arriving late
 /// would otherwise stand in for the request.
-fn exchanges<'a>(messages: impl Iterator<Item = &'a AgentMessage>) -> Vec<Exchange<'a>> {
+pub(crate) fn exchanges<'a>(messages: impl Iterator<Item = &'a AgentMessage>) -> Vec<Exchange<'a>> {
     let mut out: Vec<Exchange<'a>> = Vec::new();
     for message in messages {
         if let AgentMessage::User {
@@ -193,7 +193,10 @@ fn talk(exchanges: &[Exchange<'_>]) -> String {
         let block = sides
             .into_iter()
             .filter(|(_, text, _)| !text.trim().is_empty())
-            .map(|(who, text, cap)| format!("{who}: {}", excerpt(text.trim(), cap)))
+            .map(|(who, text, cap)| {
+                let why = format!("the recap's per-message cap is {cap}");
+                format!("{who}: {}", excerpt(text.trim(), cap, &why))
+            })
             .collect::<Vec<_>>()
             .join("\n\n");
         used = used.saturating_add(block.chars().count());
@@ -214,7 +217,7 @@ fn talk(exchanges: &[Exchange<'_>]) -> String {
 }
 
 /// A long message keeps both ends: a request opens with its goal, an answer closes on its caveats.
-fn excerpt(text: &str, cap: usize) -> String {
+pub(crate) fn excerpt(text: &str, cap: usize, why: &str) -> String {
     let total = text.chars().count();
     if total <= cap {
         return text.to_owned();
@@ -223,9 +226,7 @@ fn excerpt(text: &str, cap: usize) -> String {
     let last = cap.saturating_sub(first);
     let head: String = text.chars().take(first).collect();
     let tail: String = text.chars().skip(total.saturating_sub(last)).collect();
-    format!(
-        "{head}\n[… first {first} and last {last} of {total} characters kept: the recap's per-message cap is {cap}]\n{tail}"
-    )
+    format!("{head}\n[… first {first} and last {last} of {total} characters kept: {why}]\n{tail}")
 }
 
 /// One line per text or action, the latest up to [`DIGEST_CAP`]; a cut names what it left out.
@@ -463,8 +464,8 @@ mod tests {
     #[test]
     fn a_message_past_its_cap_keeps_both_ends_and_says_so() {
         let whole = "é".repeat(ANSWER_CAP);
-        assert_eq!(excerpt(&whole, ANSWER_CAP), whole);
-        let cut = excerpt(&format!("a{whole}z"), ANSWER_CAP);
+        assert_eq!(excerpt(&whole, ANSWER_CAP, "why"), whole);
+        let cut = excerpt(&format!("a{whole}z"), ANSWER_CAP, "why");
         assert!(cut.starts_with('a') && cut.ends_with('z'), "{cut}");
         assert!(
             cut.contains("first 3000 and last 3000 of 6002 characters kept"),

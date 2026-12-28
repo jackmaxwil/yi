@@ -54,7 +54,7 @@ flowchart LR
   end
   subgraph runtime["yi-runtime :: AgentSession"]
     Q[run queue: steer / follow-up]
-    ADV[advisor]
+    ADV[advise]
     SCH[schedule]
     SUB[child]
     MAIL[mailbox]
@@ -72,7 +72,7 @@ flowchart LR
   SUB -->|child AgentSession| runtime
   MAIL -->|envelope| Q
   SCH -->|tick: a todo + a wake| Q
-  ADV -->|advisory entry / hold| PERM
+  ADV -->|one reader child, asked| SUB
   PLAN --> SUB
   LANE --> WT[(git worktree slot)]
 ```

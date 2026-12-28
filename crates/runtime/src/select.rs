@@ -39,9 +39,6 @@ impl crate::session::AgentSession {
             .iter()
             .filter_map(|(id, _)| {
                 let named = match *id {
-                    "models.advisor" => self
-                        .advisor()
-                        .is_some_and(|advisor| advisor.config.reviewer),
                     "models.selector" => self.selector.lock().is_ok_and(|slot| slot.is_some()),
                     "models.rewriter" => self.rewriter().is_some(),
                     "models.suggester" => self.suggester().is_some(),

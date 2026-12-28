@@ -20,7 +20,7 @@ one question and links to the next.
 | [Lanes](guide/lanes.md) | see how each session gets its own worktree, and how work lands |
 | [Run models locally](guide/local-models.md) | serve a model on this Mac with Splash, llama.cpp or MLX |
 | [Customize](guide/customize.md) | themes, tool card colours, the draft rewriter, suggestions and keys |
-| [The advisor](guide/advisor.md) | add a second model that watches the first |
+| [A second opinion](guide/advisor.md) | have another model judge a plan or a design before it is built |
 | [Memory](guide/memory.md) | keep notes that outlive a session |
 | [MCP servers](guide/mcp.md) | reach MCP servers from the shell or a cell |
 | [Claude Code](guide/claude-code.md) | carry over Claude Code memories, skills and hooks |

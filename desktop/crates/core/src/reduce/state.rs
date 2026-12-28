@@ -232,6 +232,8 @@ pub enum Asked {
         to: Back,
     },
     Slash(ThreadId),
+    /// A typed `/advise`, which takes as long as the other model does: [`Wire::advising`].
+    Advise(ThreadId),
     /// The secret of this name, given to a thread; its value is not told again.
     Secret(ThreadId, String),
     /// The skills of a folder.
@@ -461,6 +463,7 @@ impl Asked {
         match self {
             Self::Prompt { .. }
             | Self::Slash(_)
+            | Self::Advise(_)
             | Self::Update
             | Self::Secret(..)
             | Self::Debug { .. }
@@ -543,6 +546,12 @@ impl Asked {
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) if thread.as_str().is_empty() => Self::Update,
+            (request::SLASH, Some(thread))
+                if text("/line")
+                    .is_some_and(|line| line.split_whitespace().next() == Some("advise")) =>
+            {
+                Self::Advise(thread)
+            }
             (request::SLASH, Some(thread)) => Self::Slash(thread),
             (request::SECRET, Some(thread)) => {
                 Self::Secret(thread, text("/name").unwrap_or_default().to_owned())
@@ -643,6 +652,7 @@ impl Wire {
             | Asked::Rewind(_)
             | Asked::Again { .. }
             | Asked::Slash(_)
+            | Asked::Advise(_)
             | Asked::Secret(..)
             | Asked::Skills(..)
             | Asked::Limits(..)
@@ -880,6 +890,11 @@ impl Wire {
     pub(crate) fn runs(&self, thread: &ThreadId) -> bool {
         let busy = |t: &Thread| matches!(t.state, Run::Running | Run::NeedsYou | Run::Other(_));
         self.threads.get(thread).is_some_and(busy)
+    }
+
+    /// Whether a typed `/advise` of the thread has no answer yet: a Stop ends it, turn or no turn.
+    pub fn advising(&self, thread: &ThreadId) -> bool {
+        (self.pending.values()).any(|out| matches!(&out.asked, Asked::Advise(of) if of == thread))
     }
 
     /// The thread's unsent prompts wait for the person to send them, since it was stopped.

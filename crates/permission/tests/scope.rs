@@ -65,7 +65,7 @@ impl Tree {
             targets: &targets,
             command,
         };
-        decide(&call, mode, &[], &self.rules, &[], &self.context)
+        decide(&call, mode, &[], &self.rules, &self.context)
     }
 
     fn write(&self, mode: PermissionMode, paths: &[&str]) -> Decision {
@@ -411,7 +411,6 @@ fn a_scope_holds_at_its_place_in_every_copy_of_the_repository() -> TestResult {
             PermissionMode::Ask,
             &[],
             &scoped.rules,
-            &[],
             &scoped.context,
         )
     };

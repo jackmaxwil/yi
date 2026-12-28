@@ -1,5 +1,7 @@
 //! How a child leaves the roster: its lane settled, its lease returned, its transcript kept.
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value, json};
 use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, UserContent};
@@ -84,6 +86,9 @@ impl SubagentHost {
             self.trail_ended(record.trail.as_ref(), line);
         }
         self.return_lease(&record);
+        if let Some(claim) = self.claimed(&record.session_name) {
+            claim(record.session_name.clone(), exit, record.error.clone());
+        }
         let update = record.update(&key);
         let _ = self.options.events.send(AgentEvent::ChildUpdate { update });
         if let Ok(mut desk) = self.mail.lock() {
@@ -152,6 +157,17 @@ impl SubagentHost {
             reply.insert("disposition".to_owned(), Value::Object(disposition));
         }
         Ok(reply)
+    }
+
+    /// Whoever claims a child by name is told its ending, however it ends, and no one else is.
+    pub(crate) fn claim(&self, name: &str, told: Arc<super::FinishFn>) {
+        if let Ok(mut claims) = self.claims.lock() {
+            claims.insert(name.to_owned(), told);
+        }
+    }
+
+    pub(crate) fn claimed(&self, name: &str) -> Option<Arc<super::FinishFn>> {
+        self.claims.lock().ok()?.remove(name)
     }
 
     pub(crate) fn retire_child(session: &AgentSession) {

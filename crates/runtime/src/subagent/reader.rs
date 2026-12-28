@@ -23,6 +23,11 @@ fn reader_prompt(fenced: bool) -> String {
     };
     format!("{}{tail}", READER.as_str())
 }
+
+fn spoken_as(reader: &Reader) -> String {
+    (reader.voice.clone()).unwrap_or_else(|| reader_prompt(reader.fenced))
+}
+
 pub(crate) const PARTITION_CAP: usize = 65_536;
 
 pub(crate) fn full_child(refusal: &str) -> String {
@@ -120,6 +125,15 @@ pub struct Reader {
     pub schema: Option<Value>,
     pub shared_through: Option<usize>,
     pub fenced: bool,
+    /// The host's own prompt for this child, in place of the reader's.
+    pub voice: Option<String>,
+}
+
+/// What the host itself hands a reader it spawns, which no caller's kwargs can name.
+pub(crate) struct Given {
+    pub(crate) seed: String,
+    pub(crate) voice: String,
+    pub(crate) model: Option<yi_types::model::Model>,
 }
 
 pub(crate) fn parse(kwargs: &Map<String, Value>) -> Result<Option<Reader>, String> {
@@ -167,6 +181,7 @@ pub(crate) fn parse(kwargs: &Map<String, Value>) -> Result<Option<Reader>, Strin
         schema: schema_of(kwargs)?,
         shared_through: None,
         fenced: false,
+        voice: None,
     }))
 }
 
@@ -259,10 +274,8 @@ pub fn session(
     let mut child = AgentSession::new(
         SessionConfig {
             system_prompt: match reader.role {
-                Role::Reader if reads => {
-                    format!("{}\n\n{}", reader_prompt(reader.fenced), pointer())
-                }
-                Role::Reader => reader_prompt(reader.fenced),
+                Role::Reader if reads => format!("{}\n\n{}", spoken_as(reader), pointer()),
+                Role::Reader => spoken_as(reader),
                 Role::Worker | Role::Supervisor => String::new(),
             },
             model: build.model,

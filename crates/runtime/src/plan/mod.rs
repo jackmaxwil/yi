@@ -70,8 +70,6 @@ pub fn subplans_of(plan: &Plan, plans_dir: &Path) -> Vec<Plan> {
     ids.iter().filter_map(|id| store.read(id).ok()).collect()
 }
 
-pub type PlanChangeHook = Arc<dyn Fn(&Plan) + Send + Sync>;
-
 /// A plan untouched this many completed turns while work flows earns one
 /// staleness reminder; the latch clears when `touched` moves, never `version`.
 pub const DEFAULT_STALE_TURNS: u64 = 12;
@@ -141,7 +139,7 @@ fn count(plan: &Plan, name: TodoStateName) -> usize {
         .count()
 }
 
-/// One line for the advisor digest header: states and counts only.
+/// One line for a plan's header: states and counts only.
 pub fn summary_line(plan: &Plan) -> String {
     let mut line = format!(
         "plan {} v{} touched {}: {} ready, {} running, {} blocked, {} done of {}",
@@ -301,7 +299,6 @@ pub struct PlanService {
     deliver: DeliverFn,
     stale: Mutex<StaleTracker>,
     stale_turns: u64,
-    on_change: Mutex<Option<PlanChangeHook>>,
     engine: std::sync::OnceLock<(Arc<ops::PlanEngine>, ops::Actor)>,
 }
 
@@ -313,7 +310,6 @@ impl PlanService {
             deliver,
             stale: Mutex::new(StaleTracker::default()),
             stale_turns: crate::levers::get().plan_stale_turns,
-            on_change: Mutex::new(None),
             engine: std::sync::OnceLock::new(),
         }
     }
@@ -336,23 +332,6 @@ impl PlanService {
     pub fn with_plans_dir(mut self, dir: PathBuf) -> Self {
         self.plans_dir = dir;
         self
-    }
-
-    pub fn set_on_change(&self, hook: PlanChangeHook) {
-        if let Ok(mut slot) = self.on_change.lock() {
-            *slot = Some(hook);
-        }
-    }
-
-    fn notify_change(&self, plan: &Plan) {
-        if let Some(hook) = self
-            .on_change
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone))
-        {
-            hook(plan);
-        }
     }
 
     pub fn read_plan(&self) -> Result<Plan, CanonicalPlanError> {
@@ -399,13 +378,6 @@ impl PlanService {
         ))
     }
 
-    fn touched_moved(&self, plan: &Plan) -> bool {
-        self.stale
-            .lock()
-            .map(|tracker| tracker.last_touched != Some(plan.touched))
-            .unwrap_or(false)
-    }
-
     pub fn observe(&self, event: &AgentEvent) {
         if let AgentEvent::MessageEnd {
             message:
@@ -418,9 +390,6 @@ impl PlanService {
             let Ok(plan) = self.read_plan() else {
                 return;
             };
-            if self.touched_moved(&plan) {
-                self.notify_change(&plan);
-            }
             let finished = plan.finished();
             if let Some(text) = self.stale_reminder(&plan)
                 && !finished

@@ -211,6 +211,7 @@ impl SubagentHost {
         &self,
         kwargs: &serde_json::Map<String, serde_json::Value>,
         isolation: &super::Isolation,
+        picked: Option<Model>,
     ) -> Result<Cast, String> {
         let thinking = super::optional_string(kwargs, "thinking")?
             .map(|level| level.parse::<Effort>())
@@ -220,8 +221,9 @@ impl SubagentHost {
         // A child on another host resolves its model, and calls it, with that host's own catalog
         // and credentials; its local mirror carries the parent's.
         let remote = matches!(super::remote::host_of(kwargs), Ok(Some(_)));
-        let mut model = match super::optional_string(kwargs, "model")? {
-            Some(selector) if !remote => {
+        let mut model = match (picked, super::optional_string(kwargs, "model")?) {
+            (Some(picked), _) => picked,
+            (None, Some(selector)) if !remote => {
                 let (provider, id) = selector.split_once('/').ok_or_else(|| {
                     format!("model selector must be provider/model, got {selector}")
                 })?;

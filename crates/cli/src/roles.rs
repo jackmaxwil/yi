@@ -12,10 +12,14 @@ pub(crate) fn role_model(role: &str, spec: Option<String>, instead: &str) -> Opt
     }
 }
 
-/// Naming `models.advisor` is what turns the LLM reviewer on (D28/D50).
-pub(crate) fn advisor_model() -> Option<Model> {
+pub(crate) fn advisor() -> yi_runtime::advise::Advisor {
     let spec = crate::configured_roles().advisor;
-    role_model("advisor", spec, "the advisor stays silent")
+    let model = role_model("advisor", spec.clone(), "the session's own model answers");
+    yi_runtime::advise::Advisor {
+        missing: spec.filter(|_| model.is_none()),
+        model,
+        thinking: (crate::config().advisor.as_ref()).and_then(|advisor| advisor.thinking),
+    }
 }
 
 pub(crate) fn summarizer_model(args: &crate::Args) -> Option<Model> {

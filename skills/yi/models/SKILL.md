@@ -46,7 +46,7 @@ One model can hold two tags; that means it is both the cheapest and the best rat
   the default 97.8% cache-hit mix when there are none, so cache-read price usually decides. The
   summarizer, autoReview and selector roles read fresh text each call and use their own
   mostly-uncached mix.
-- The advisor squares intelligence: one advice per review costs little, so a smarter model pays
+- The advisor squares intelligence: it is asked rarely and answers once, so a smarter model pays
   for itself. The summarizer needs a 200k context and an intelligence floor of 30.
 - Popularity is a multiplier of at most 1.03 for the daily top model by OpenRouter tokens, so a
   ratio more than 3% better always wins.

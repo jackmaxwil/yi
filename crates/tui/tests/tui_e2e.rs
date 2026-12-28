@@ -834,7 +834,7 @@ fn each_kind_of_work_puts_its_own_state_on_the_orb() -> TestResult {
         ("bash", OrbState::Executing),
         ("ipython", OrbState::Computing),
         ("todo", OrbState::Planning { done: 0, total: 0 }),
-        ("advisor", OrbState::Working),
+        ("a_tool_of_no_kind", OrbState::Working),
     ];
     for (tool, state) in cases {
         let mut working = self::app();
@@ -1205,7 +1205,7 @@ fn a_settled_resize_rebuilds_the_transcript_at_the_new_width() -> TestResult {
 
 /// A slash command with arguments must reach the dispatcher intact: completing
 /// to the highlighted item would silently drop everything after the name, which
-/// is the whole payload of `/advisor promote <id>`.
+/// is the whole payload of `/advise <question>`.
 #[test]
 fn a_slash_query_with_arguments_runs_verbatim() -> TestResult {
     use yi_tui::keymap::{KeyCodeValue, SingleKey};
@@ -1217,16 +1217,16 @@ fn a_slash_query_with_arguments_runs_verbatim() -> TestResult {
         alt: false,
         shift: false,
     };
-    let mut popup = ListPopup::new('/', vec!["advisor".to_owned(), "undo".to_owned()]);
-    for character in "advisor promote adv-3".chars() {
+    let mut popup = ListPopup::new('/', vec!["advise".to_owned(), "undo".to_owned()]);
+    for character in "advise split it now?".chars() {
         popup.handle_key(&key(KeyCodeValue::Char(character)));
     }
     match popup.handle_key(&key(KeyCodeValue::Enter)) {
-        PopupResult::Insert(line) => assert_eq!(line, "/advisor promote adv-3"),
+        PopupResult::Insert(line) => assert_eq!(line, "/advise split it now?"),
         other => return Err(format!("expected the typed line, got {other:?}").into()),
     }
 
-    let mut plain = ListPopup::new('/', vec!["advisor".to_owned(), "undo".to_owned()]);
+    let mut plain = ListPopup::new('/', vec!["advise".to_owned(), "undo".to_owned()]);
     for character in "und".chars() {
         plain.handle_key(&key(KeyCodeValue::Char(character)));
     }

@@ -335,6 +335,10 @@ pub fn contributions(cwd: &Path, home: &Path) -> Vec<(String, String)> {
             found.push((display_source(&path, &root), content));
         }
     }
+    let advisor = cwd.join(crate::advise::NOTES);
+    if let Ok(notes) = std::fs::read_to_string(&advisor) {
+        found.push((display_source(&advisor, &root), notes));
+    }
     let (_, project) = crate::skills::discover_split(cwd, home);
     if let Some(catalog) =
         crate::skills::catalog_text(&project, yi_context::SourceBudgets::default().skills_meta)

@@ -13,6 +13,13 @@ pub(crate) struct ReplyTarget {
 }
 
 impl App {
+    /// What a slash line came to; an `/advise` that is answered has nothing left to stop.
+    pub(crate) fn replied(&mut self, text: String) {
+        let answered = usize::from(text.starts_with("/advise: "));
+        self.asks = self.asks.saturating_sub(answered);
+        self.notice(text);
+    }
+
     pub(crate) fn reply_target(&self) -> Option<ReplyTarget> {
         let id = self.focused.as_ref().or(self.reply_pick.as_ref())?;
         let state = self.tasks.get(id)?;

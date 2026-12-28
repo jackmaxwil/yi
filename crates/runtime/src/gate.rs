@@ -280,7 +280,7 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         command: Some(command),
     };
     let context = CatastrophicContext::detect(cwd);
-    let decision = decide(&call, mode, &[], &SessionRules::new(), &[], &context);
+    let decision = decide(&call, mode, &[], &SessionRules::new(), &context);
     let decision = match (mode, decision) {
         (PermissionMode::Auto, Decision::Ask { description, .. }) => Decision::Contain {
             reason: description,

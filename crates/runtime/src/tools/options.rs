@@ -54,4 +54,30 @@ impl ToolAdapter {
         self.handoff = Some(seat);
         self
     }
+
+    pub(crate) fn with_nudge(mut self, nudge: Option<Arc<crate::advise::nudge::Nudge>>) -> Self {
+        self.nudge = nudge;
+        self
+    }
+
+    /// The row that points a reply at `advise`, in a session that has it.
+    pub(super) fn second_look(
+        &self,
+        name: &str,
+        args_json: &str,
+        output: &yi_tools::ToolOutput,
+    ) -> Option<String> {
+        use crate::advise::nudge::Ended;
+        let nudge = self.nudge.as_ref()?;
+        let red = (output.result.details.get("exitCode"))
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(|code| code != 0);
+        let ended = match (output.is_error, red) {
+            (_, true) => Ended::Red,
+            (true, false) => Ended::Refused,
+            (false, false) => Ended::Ok,
+        };
+        let args = serde_json::from_str(args_json).ok()?;
+        nudge.after(name, &args, &output.result.details, ended)
+    }
 }

@@ -126,7 +126,6 @@ fn noclip(command: &str) -> Decision {
         PermissionMode::NoClip,
         &[],
         &session,
-        &[],
         &noclip_context(),
     )
 }
@@ -343,7 +342,6 @@ fn noclip_keeps_keys_protected_paths_and_deny_rules() -> TestResult {
             PermissionMode::NoClip,
             rules,
             &session,
-            &[],
             &noclip_context(),
         );
         assert!(
@@ -371,14 +369,7 @@ fn configured_deny_beats_session_allow() -> TestResult {
     ];
 
     let call = bash_call("cargo publish", &canonical);
-    let decision = decide(
-        &call,
-        PermissionMode::Yolo,
-        &config,
-        &session,
-        &[],
-        &context,
-    );
+    let decision = decide(&call, PermissionMode::Yolo, &config, &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     Ok(())
 }
@@ -396,7 +387,7 @@ fn session_allow_rule_admits_the_exact_call() -> TestResult {
     )?;
 
     let call = bash_call("cargo build", &canonical);
-    let allowed = decide(&call, PermissionMode::Ask, &[], &session, &[], &context);
+    let allowed = decide(&call, PermissionMode::Ask, &[], &session, &context);
     assert_eq!(
         allowed,
         Decision::Allow {
@@ -407,7 +398,7 @@ fn session_allow_rule_admits_the_exact_call() -> TestResult {
     let other_canonical = canonical_command_identity("cargo test", "/home/user/project");
     let other = bash_call("cargo test", &other_canonical);
     assert!(matches!(
-        decide(&other, PermissionMode::Ask, &[], &session, &[], &context),
+        decide(&other, PermissionMode::Ask, &[], &session, &context),
         Decision::Ask { .. }
     ));
     Ok(())
@@ -420,18 +411,18 @@ fn mode_fallbacks_match_the_reference_gate() -> TestResult {
     let targets = vec![PathBuf::from("/home/user/project/src/main.rs")];
     let read = read_call(&targets);
     assert_eq!(
-        decide(&read, PermissionMode::Ask, &[], &session, &[], &context),
+        decide(&read, PermissionMode::Ask, &[], &session, &context),
         Decision::Allow {
             reason: "read-only invocation allowed".to_owned()
         }
     );
     let write = bash_call("cargo build", "c4");
     assert!(matches!(
-        decide(&write, PermissionMode::Ask, &[], &session, &[], &context),
+        decide(&write, PermissionMode::Ask, &[], &session, &context),
         Decision::Ask { .. }
     ));
     assert_eq!(
-        decide(&write, PermissionMode::Yolo, &[], &session, &[], &context),
+        decide(&write, PermissionMode::Yolo, &[], &session, &context),
         Decision::Allow {
             reason: "allowed by yolo mode".to_owned()
         }
@@ -477,7 +468,6 @@ fn auto(call: &ToolCall<'_>) -> Decision {
         PermissionMode::Auto,
         &[],
         &SessionRules::new(),
-        &[],
         &context(),
     )
 }
@@ -539,7 +529,6 @@ fn a_credential_read_is_named_by_glob_parent_link_and_case() -> TestResult {
                     PermissionMode::Auto,
                     &[],
                     &SessionRules::new(),
-                    &[],
                     &lexical
                 ),
                 Decision::Contain { .. }
@@ -716,7 +705,7 @@ fn edit_call<'a>(targets: &'a [PathBuf], in_workspace: bool, canonical: &'a str)
 }
 
 fn ask_mode(call: &ToolCall<'_>, session: &SessionRules) -> Decision {
-    decide(call, PermissionMode::Ask, &[], session, &[], &context())
+    decide(call, PermissionMode::Ask, &[], session, &context())
 }
 
 fn grant(session: &mut SessionRules, call: &ToolCall<'_>, index: usize) -> TestResult {
@@ -808,7 +797,6 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
             PermissionMode::Auto,
             &[],
             &SessionRules::new(),
-            &[],
             &context,
         )
     };
@@ -847,7 +835,6 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
             PermissionMode::Yolo,
             &[],
             &SessionRules::new(),
-            &[],
             &context,
         ) {
             Decision::Allow { .. } => {}
@@ -881,7 +868,7 @@ fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
         .iter()
         .flat_map(|mode| [(mode, &write), (mode, &remove)])
     {
-        let decision = decide(call, *mode, &[], &session, &[], &context);
+        let decision = decide(call, *mode, &[], &session, &context);
         assert!(
             matches!(decision, Decision::Deny { .. }),
             "{mode:?} {}: {decision:?}",
@@ -903,7 +890,7 @@ fn the_keychains_tool_gives_up_what_yi_keeps_in_yolo_alone() -> TestResult {
     let judged = |mode, command: &str| {
         let call = bash_call(command, "canonical");
         let rules = SessionRules::new();
-        decide(&call, mode, &[], &rules, &[], &context())
+        decide(&call, mode, &[], &rules, &context())
     };
     for command in [
         "security find-generic-password -s yi.secret.db.pass -w",

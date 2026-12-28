@@ -1,0 +1,28 @@
+#! solo --size 100x40 --faux scripts/proof/tui_see/advise.jsonl
+# A second opinion three ways: typed while idle, asked for by Yi, and typed while Yi works.
+wait-frame 5000 faux-1
+type how should we split tenants
+key enter
+wait-frame 30000 one table per tenant
+wait-idle 30000
+type /advise is one table per tenant right?
+key enter
+wait-frame 30000 changing the plan
+wait-idle 30000
+snap typed
+type are you sure
+key enter
+wait-frame 30000 Going with
+wait-idle 30000
+snap asked
+type build it
+key enter
+wait-frame 30000 sleep 4
+type /advise
+key enter
+wait-frame 30000 at Yi's next step
+snap busy
+wait-frame 30000 the advisor agrees
+wait-idle 30000
+snap landed
+quit

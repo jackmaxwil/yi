@@ -35,7 +35,6 @@ enum Command {
     Heartbeat,
     Goal,
     Plan,
-    AdvisorStats,
     Steer,
     FollowUp,
     Abort,
@@ -58,14 +57,13 @@ enum Command {
     GetLog,
 }
 
-const RPC_COMMANDS: [(&str, Command); 27] = [
+const RPC_COMMANDS: [(&str, Command); 26] = [
     ("compact", Command::Compact),
     ("compact_status", Command::CompactStatus),
     ("prompt", Command::Prompt),
     ("heartbeat", Command::Heartbeat),
     ("goal", Command::Goal),
     ("plan", Command::Plan),
-    ("advisor_stats", Command::AdvisorStats),
     ("steer", Command::Steer),
     ("follow_up", Command::FollowUp),
     ("abort", Command::Abort),
@@ -283,10 +281,6 @@ impl RpcState {
                     }
                 }
                 None => error_frame(id, "plan", "no plan service is attached"),
-            },
-            Command::AdvisorStats => match self.session.advisor() {
-                Some(advisor) => data_frame(id, "advisor_stats", json!({"text": advisor.stats()})),
-                None => error_frame(id, "advisor_stats", "the advisor is not attached"),
             },
             Command::Steer => {
                 self.session

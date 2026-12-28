@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 use yi_permission::{
-    CatastrophicContext, ConfigRule, Decision, Hold, PermissionMode, SessionRules, ToolCall,
+    CatastrophicContext, ConfigRule, Decision, PermissionMode, SessionRules, ToolCall,
     canonical_command_identity, canonical_tool_identity, decide,
 };
 use yi_tools::hashline::types::FileOp;
@@ -37,7 +37,6 @@ pub struct PermissionBroker {
     config_rules: Vec<ConfigRule>,
     /// The holder's own: a child starts from a copy ([`PermissionBroker::for_child`]).
     session_rules: Mutex<SessionRules>,
-    holds: Arc<Mutex<Vec<Hold>>>,
     context: CatastrophicContext,
     cwd: PathBuf,
     /// The folder a child works in, which noclip reads its relative paths from.
@@ -170,7 +169,6 @@ impl PermissionBroker {
             mode: Arc::new(Mutex::new(mode)),
             config_rules,
             session_rules: Mutex::new(SessionRules::new()),
-            holds: Arc::new(Mutex::new(Vec::new())),
             context: CatastrophicContext::detect(&cwd),
             cwd,
             folder: None,
@@ -455,19 +453,6 @@ impl PermissionBroker {
         self.confirm_judged(ask, None).0
     }
 
-    /// Whether an interactive asker exists — without one, an advisor Hold
-    /// would be an Ask nobody can answer (D28), so callers degrade it.
-    pub fn can_ask(&self) -> bool {
-        self.mode() != PermissionMode::Ask || self.asker.is_some()
-    }
-
-    /// Matching calls become Ask, reason shown, until cleared or expired.
-    pub fn insert_hold(&self, hold: Hold) {
-        if let Ok(mut holds) = self.holds.lock() {
-            holds.push(hold);
-        }
-    }
-
     pub fn is_noclip(&self) -> bool {
         self.mode() == PermissionMode::NoClip
     }
@@ -645,18 +630,6 @@ impl PermissionBroker {
             .session_rules
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = yi_session::now_ms();
-        let active_holds: Vec<Hold> = self
-            .holds
-            .lock()
-            .map(|holds| {
-                holds
-                    .iter()
-                    .filter(|hold| !hold.expired(now))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
         // A cell is judged for this too: where no sandbox exists, the kernel has the user's whole reach.
         let cell = (args.get("code").and_then(Value::as_str)).filter(|_| tool_name == "ipython");
         let reads_kept =
@@ -670,7 +643,7 @@ impl PermissionBroker {
         let decision = match hit {
             _ if reads_kept => yi_permission::keychain_denial(),
             Some(hit) => yi_permission::home_denial(&hit),
-            None => decide(&call, mode, rules, &session_rules, &active_holds, context),
+            None => decide(&call, mode, rules, &session_rules, context),
         };
         if self.mode().runs_open() {
             drop(session_rules);

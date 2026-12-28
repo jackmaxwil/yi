@@ -407,6 +407,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         held: false,
         files: None,
         hint: "Answer its question",
+        advising: false,
         stopping: false,
         rewrite: None,
         improve: None,

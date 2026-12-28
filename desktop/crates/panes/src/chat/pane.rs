@@ -946,6 +946,7 @@ fn composer<'a>(pane: &PaneCx<'a>, key: &'a str, thread: Option<&'a Thread>) -> 
         } else {
             "Ask about what you attached"
         },
+        advising: thread.is_some_and(|t| model.wire.advising(&t.id)),
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         rewrite: pane.state(),
         improve: crate::chat::composer::rewrite::position(&model.wire, thread, false),
