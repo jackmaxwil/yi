@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -9,9 +7,6 @@ use crate::keymap::SingleKey;
 use crate::popup::{BottomView, PopupResult};
 use yi_types::status_mark::StatusMark;
 
-/// In-row confirm window: long enough to be deliberate, short enough that a
-/// stray key does not stay armed while the reader looks away.
-pub(crate) const CONFIRM: Duration = Duration::from_secs(2);
 const BAR_CELLS: u64 = 10;
 /// Live rows kept at most; older finished rows leave through their deadline or the header ✕.
 pub(crate) const FINISHED_CARDS: usize = 32;

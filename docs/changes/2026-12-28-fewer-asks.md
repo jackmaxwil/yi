@@ -33,7 +33,9 @@ cut: none crates/runtime/tests/commit.rs
 cut: none crates/runtime/tests/debug.rs
 cut: none crates/runtime/tests/environment.rs
 cut: none crates/runtime/tests/timeline.rs
+cut: none crates/tui/src/pick.rs
 cut: none crates/tui/tests/agents.rs
+cut: none crates/tui/tests/pick.rs
 cut: none crates/types/tests/commit_picks.rs
 cut: none desktop/crates/app/src/shell/view/tests/children.rs
 cut: none desktop/crates/app/src/shell/view/tests/rows.rs
@@ -55,7 +57,7 @@ host the yes that host still asks for. Putting work back, starting over, landing
 bringing main in ask as before.
 
 **Stop on an agent** stops it at once: in its menu, its row in the chat, the head of its chat and
-the Agents panel, and with `x` in the terminal. It used to want a second press.
+the Agents panel, and with `x` on either of the terminal's lists. It used to want a second press.
 
 **Keys on an approval or a question.** Return, ⌘Return, Esc, a digit or typed words answer the one
 that stands there, however long it is and wherever you scrolled. Before, a key only moved the text
