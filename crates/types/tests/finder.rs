@@ -182,6 +182,53 @@ fn lines_just_replaced_are_not_replaced_again_until_they_are_searched_for() -> T
     Ok(())
 }
 
+/// Dies with lines added to the chat as they read before a replace or a put back: the files say
+/// something else by then.
+#[test]
+fn lines_from_before_a_change_are_not_picked_until_they_are_found_again() -> TestResult {
+    let told = |state| {
+        Ok(EditsResult {
+            files: vec![stands("é.rs", state, "")],
+            undo: vec![FileEdits::default()],
+            ..EditsResult::default()
+        })
+    };
+    let mut finder = found(vec![file("é.rs", "1", &[3, 4])])?;
+    finder.replace("s").ok_or("a replace")?;
+    for answer in [
+        Some(told(EditState::Made)),
+        Some(told(EditState::Moved)),
+        None,
+    ] {
+        assert_eq!(finder.picked().count(), 0, "while it is made");
+        match answer {
+            Some(answer) => finder.changed(answer),
+            None => finder.lost(),
+        }
+        assert_eq!((finder.found(), finder.picked().count()), (count(2, 1), 0));
+        let (ask, _) = finder.ask("s").ok_or("the search again")?;
+        assert_eq!(finder.picked().count(), 0, "while it is searched");
+        finder.answered(ask, Ok(page(vec![file("é.rs", "2", &[3, 4])], None)));
+        assert_eq!(finder.picked().count(), 2);
+        finder.undo("s").ok_or("an undo")?;
+    }
+    let read = |hash| Ok(page(vec![file("é.rs", hash, &[3])], None));
+    finder.want(typed("é", None));
+    let (early, _) = finder.ask("s").ok_or("a search beside the undo")?;
+    finder.changed(told(EditState::Made));
+    finder.answered(early, read("2"));
+    assert_eq!(finder.picked().count(), 0, "read before the put back");
+    let (ask, _) = finder.ask("s").ok_or("the search it owes")?;
+    assert_eq!(finder.picked().count(), 0);
+    finder.answered(ask, read("3"));
+    assert_eq!(finder.picked().count(), 1);
+    finder.undo("s").ok_or("an undo")?;
+    finder.want(typed("", None));
+    finder.changed(told(EditState::Made));
+    assert!(!finder.old(), "no line is there to be found again");
+    Ok(())
+}
+
 fn stands(path: &str, state: EditState, why: &str) -> EditedFile {
     EditedFile {
         path: path.to_owned(),
