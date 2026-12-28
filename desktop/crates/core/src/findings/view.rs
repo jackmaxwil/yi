@@ -91,7 +91,7 @@ impl Finding {
 
 /// A place as a path and range, `src/lib.rs#L3`, without the test's name that may follow a line; a
 /// kind with no path keeps its id.
-fn path(address: &Address) -> String {
+pub(crate) fn path(address: &Address) -> String {
     let cut = |part| match address.kind() {
         Kind::File | Kind::Lines => str::split(part, ' ').next(),
         _ => Some(part),
