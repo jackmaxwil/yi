@@ -20,6 +20,8 @@ pub type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub type Seen = Arc<Mutex<Vec<String>>>;
 
+/// `scripts/claude_oauth_fixture.py` writes this file and, run by hand, compares it with an
+/// installed Claude Code.
 #[allow(
     dead_code,
     reason = "only the claude login tests load the claude oauth fixture"
