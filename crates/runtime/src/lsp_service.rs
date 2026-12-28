@@ -138,9 +138,15 @@ pub struct Answer {
     held: Held,
     view: View,
     language: LanguageRef,
+    asked: Duration,
+    told: Option<Arc<files::Seen>>,
 }
 
 impl Answer {
+    fn written(&self, abs: &Path) -> bool {
+        files::written_since(abs, self.asked, self.told.as_deref())
+    }
+
     /// `abs` as its asker reads it now, or a refusal where the server answered about other words:
     /// the places it named would change or show the wrong ones.
     fn text_of(&self, root: &Path, abs: &Path) -> Result<String, Refusal> {
@@ -148,7 +154,11 @@ impl Answer {
         let path = files::rel_of(root, abs).unwrap_or_default();
         match self.held.get(&path) {
             Some((_, held)) if **held == *now => Ok(now),
-            None if !self.view.unsaved(abs) => Ok(now),
+            // Its server read it at some time since; the next question tells it what was written.
+            None if !self.view.unsaved(abs) => match self.written(abs) {
+                true => Err(Refusal::Stale),
+                false => Ok(now),
+            },
             None if path.is_empty() || !files::serves(&self.language, abs) => {
                 let (file, server) = (abs.display(), &self.server);
                 Err(Refusal::Unanswered(format!(
@@ -557,6 +567,7 @@ impl LspService {
             if query.operation == Operation::Format && about.profile == TrustProfile::Restricted {
                 launch::formats(language, &root, &subject.abs)?;
             }
+            let began = Duration::from_millis(yi_session::now_ms());
             look_around(
                 &about.project,
                 &to,
@@ -564,6 +575,8 @@ impl LspService {
                 language,
                 query.operation.whole(),
             );
+            let told = about.project.try_lock().ok();
+            let told = told.map(|project| Arc::clone(&project.seen));
             let (reply, answer) = sync_channel(1);
             let job = Job {
                 what: method.clone(),
@@ -603,6 +616,8 @@ impl LspService {
                         held,
                         view,
                         language: language.clone(),
+                        asked: began,
+                        told,
                     });
                 }
                 Ok(Err(why)) => return Err(why),
@@ -858,7 +873,7 @@ impl LspService {
             barred,
             project: Arc::new(Mutex::new(Project {
                 looked: Instant::now(),
-                seen: look.seen,
+                seen: Arc::new(look.seen),
                 most: self.shared.watched,
                 part: Arc::clone(&part),
             })),

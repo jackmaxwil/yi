@@ -655,6 +655,79 @@ fn a_place_in_words_the_server_did_not_read_is_refused() -> Done {
     Ok(())
 }
 
+/// Dies with a rename that changes the wrong words of a file the agent wrote while it was asked,
+/// or with one that is refused for ever because the agent has just written.
+#[test]
+fn a_file_written_during_a_question_is_asked_about_again() -> Done {
+    const TWO: &str = "fn a() { twice(2) }\n";
+    let folder = Folder::new("during")?;
+    let two = folder.root.join("src/two.rs");
+    std::fs::write(&two, TWO)?;
+    let at = json!({"start": {"line": 0, "character": 9}, "end": {"line": 0, "character": 14}});
+    let edit = json!({"changes": {"$ROOT/src/two.rs": [{"range": at, "newText": "double"}]}});
+    let service = folder.service(json!({
+        "textDocument/rename": [{"hold": true}, {"find": "twice"}],
+        "textDocument/hover": [{"release": edit, "echo": true}],
+    }))?;
+    let query = Query {
+        drafts: true,
+        text: Some("double".to_owned()),
+        ..folder.query(Operation::Rename)
+    };
+    let (asking, held) = (service.clone(), query.clone());
+    let waiting = std::thread::spawn(move || asking.ask(&held).map_err(|why| why.to_string()));
+    until("the rename reaches the server", || {
+        (folder.heard(".fake.methods")).contains(&json!("textDocument/rename"))
+    })?;
+    let before = std::fs::metadata(&two)?.modified()?;
+    std::fs::write(&two, format!("fn b() {{ other(1) }}\n{TWO}"))?;
+    std::fs::File::options()
+        .write(true)
+        .open(&two)?
+        .set_modified(before)?;
+    let hover = service.ask(&folder.query(Operation::Hover));
+    hover.map_err(|why| why.to_string())?;
+    let answer = waiting.join().map_err(|_| "the question panicked")??;
+    let shown = typed(&service, &query, &answer);
+    let shown = shown.map(|found| format!("{:?}", found.items.first().map(|item| &item.files)));
+    assert_eq!(shown, Err(Refusal::Stale));
+
+    let mut again = None;
+    until("the rename asked again is shown", || {
+        let answer = service.ask(&query).ok();
+        again = answer.and_then(|answer| typed(&service, &query, &answer).ok());
+        again.is_some()
+    })?;
+    let files = again.ok_or("no answer")?.items.remove(0).files;
+    let hit = (files.first().and_then(|file| file.hits.first())).ok_or("no hit")?;
+    assert_eq!((hit.line, &*hit.text), (2, "fn a() { twice(2) }"));
+    Ok(())
+}
+
+/// Dies with a definition led to an old line of a file that a shell changed before the question,
+/// which its server had not been told of yet, or with one refused for ever.
+#[test]
+fn a_place_in_a_file_the_server_was_not_told_of_is_asked_about_again() -> Done {
+    let folder = Folder::new("untold")?;
+    let two = folder.root.join("src/two.rs");
+    std::fs::write(&two, "fn one() {}\n")?;
+    let at = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 6}});
+    let place = json!([{"uri": "$ROOT/src/two.rs", "range": at}]);
+    let service = folder.service(json!({"textDocument/definition": [{"result": place}]}))?;
+    let query = Query {
+        drafts: true,
+        ..folder.query(Operation::Definition)
+    };
+    let shown = || {
+        let answer = service.ask(&query)?;
+        typed(&service, &query, &answer).map(|found| found.items.len())
+    };
+    assert_eq!(shown(), Ok(1));
+    std::fs::write(&two, "// é\nfn one() {}\n")?;
+    assert_eq!(shown(), Err(Refusal::Stale));
+    until("the server is told", || shown() == Ok(1))
+}
+
 /// Dies with a rename that cannot be put back byte for byte: in a file whose lines end `\r\n`, or in
 /// one with no line end at all, given the server's own.
 #[test]

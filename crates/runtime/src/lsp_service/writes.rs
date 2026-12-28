@@ -18,7 +18,7 @@ const REST: Duration = Duration::from_secs(1);
 /// The project's files as the server was last told of them.
 pub(super) struct Project {
     pub(super) looked: Instant,
-    pub(super) seen: files::Seen,
+    pub(super) seen: Arc<files::Seen>,
     pub(super) most: usize,
     pub(super) part: Part,
 }
@@ -173,7 +173,7 @@ pub(super) fn tell_changes(
         wrote.unwrap_or_default(),
         language,
     );
-    (project.seen, project.looked) = (now.seen, Instant::now());
+    (project.seen, project.looked) = (Arc::new(now.seen), Instant::now());
     *locked(&project.part) = now.part;
     // Incident: clangd kept "No problems" when a build wrote an include that git ignores, so it is
     // told of a save after every write, and knows itself what it includes.
