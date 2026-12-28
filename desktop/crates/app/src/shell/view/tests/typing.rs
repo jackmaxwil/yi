@@ -51,6 +51,18 @@ impl Read {
         Read::on(runtime)
     }
 
+    /// A wide iPad: the chat beside the file, both for fingers.
+    fn pad() -> Result<Read, Box<dyn Error>> {
+        let mut read = Read::mac()?;
+        read.runtime.update(|win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
+            }
+        });
+        settle(&mut read.runtime, SOON);
+        Ok(read)
+    }
+
     fn phone() -> Result<Read, Box<dyn Error>> {
         let mut runtime = unframed_at("shell/narrow-file", (402.0, 874.0))?;
         runtime.update(|win, _| narrow::change(win, |one| one.insets = None));
@@ -414,12 +426,38 @@ fn a_return_over_the_commit_sheet_stays_on_it() -> Check {
     Ok(())
 }
 
-/// Dies with Return no longer the window's Allow while a file is only looked at beside the chat, or
-/// once what lay over the window is closed.
+/// Dies with a commit sheet that is no longer drawn, as the window was made wide, keeping every key
+/// from the ask in view.
+#[test]
+fn a_commit_sheet_left_open_in_a_window_made_wide_keeps_no_key() -> Check {
+    let mut runtime = unframed_at("shell/narrow-commit", (402.0, 874.0))?;
+    settle(&mut runtime, SOON);
+    let pane = one(&runtime, PaneKind::Changes)?;
+    let sheet = format!("changes-{}.foot.sheet", pane.0);
+    assert!(live(&runtime, &sheet));
+    let over = |runtime: &Runtime<Win>| -> Result<bool, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        Ok(yd_panes::acts::over(&hub, runtime.state.window))
+    };
+    assert!(over(&runtime)?);
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        hub.stage = yd_ui::pane::Stage::App;
+        narrow::set(&mut hub, root::MAIN, false);
+    }
+    runtime.set_viewport((1200.0, 750.0), 1.0);
+    settle(&mut runtime, SOON);
+    assert!(!live(&runtime, &sheet));
+    assert!(!over(&runtime)?);
+    Ok(())
+}
+
+/// Dies with Return no longer the window's Allow while a file is only looked at beside the chat, on
+/// a Mac or a wide iPad, or once what lay over the window is closed.
 #[test]
 fn a_return_beside_a_file_that_is_only_read_still_allows() -> Check {
-    for opened in [false, true] {
-        let mut read = Read::mac()?;
+    for (pad, opened) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut read = if pad { Read::pad()? } else { Read::mac()? };
         read.answered()?;
         let sent = read.ask()?;
         read.looked_at();
@@ -432,7 +470,7 @@ fn a_return_beside_a_file_that_is_only_read_still_allows() -> Check {
         }
         read.enter(Mods::default());
         settle(&mut read.runtime, SOON);
-        assert!(answered(&sent), "opened: {opened}");
+        assert!(answered(&sent), "pad: {pad}, opened: {opened}");
     }
     Ok(())
 }
@@ -782,13 +820,7 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
 /// the keyboard from the file beside it.
 #[test]
 fn a_finger_that_scrolls_the_chat_leaves_the_keyboard_in_the_file() -> Check {
-    let mut read = Read::mac()?;
-    read.runtime.update(|win, _| {
-        if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
-        }
-    });
-    settle(&mut read.runtime, SOON);
+    let mut read = Read::pad()?;
     read.answered()?;
     let line = read.part("L2");
     read.press(&line)?;

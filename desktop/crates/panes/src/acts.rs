@@ -17,7 +17,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL;
 use yd_core::reduce::threads::Thread;
-use yd_ui::grid_view::view::{focused, open_file};
+use yd_ui::grid_view::view::{focused, narrow, open_file};
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
@@ -189,10 +189,15 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
     }
 }
 
-/// Whether the bell's panel or a commit sheet lies over what else the window shows.
+/// The window that draws the bell's panel.
+const MAIN: WindowId = WindowId(0);
+
+/// Whether the bell's panel or a commit sheet lies over what else the window shows. A wide window
+/// draws no such sheet, though one was open as it was made wide.
 pub fn over(hub: &Hub, window: WindowId) -> bool {
-    let up = focused(hub, window).is_some_and(|pane| changes::pane::foot::up(hub, pane));
-    up || notifications::view::open(hub)
+    let drawn = narrow::here(hub, window);
+    let up = drawn.is_some_and(|step| changes::pane::foot::up(hub, step.pane));
+    up || (window == MAIN && notifications::view::open(hub))
 }
 
 /// Why `command` cannot run on `target` just now, said in its row in place of a press.

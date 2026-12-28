@@ -10,7 +10,7 @@ use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg};
 use yd_ui::chrome::tabs;
 use yd_ui::code::doc::LineNo;
-use yd_ui::grid_view::view;
+use yd_ui::grid_view::view::{self, narrow};
 use yd_ui::menu;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::scale::touch;
@@ -126,19 +126,23 @@ pub fn follows(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether a Return is for the file the person is in, which takes none: it refused what was typed,
-/// or a phone shows it with nothing beside it that a Return could be for.
+/// or it fills a narrow window, with nothing beside it that a Return could be for.
 fn refused(win: &mut Win, tx: &mut Tx) -> bool {
     let Some(pane) = went(win, tx) else {
         return false;
     };
-    let only = win.hub.try_borrow().is_ok_and(|hub| {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return false;
+    };
+    let narrow = narrow::of(&hub, win.window).is_some();
+    let only = {
         let asked = hub
             .panes
             .get::<Editor>(Some(pane))
             .is_some_and(|editor| editor.asked);
         asked && !draft_of(&hub, pane).is_some_and(Draft::writable)
-    });
-    only || by_finger(win)
+    };
+    only || narrow
 }
 
 /// A key pressed while a file is read and nothing else has the keyboard, as one attached to an iPad
