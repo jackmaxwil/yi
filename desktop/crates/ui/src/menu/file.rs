@@ -3,13 +3,14 @@
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{ATTACH, FIND, PROJECT_FOLDER, TIMELINE};
 use yd_core::command::tools::lsp;
-use yd_core::feed::LSP;
-use yd_core::ids::{CommandId, WindowId};
+use yd_core::feed::{FILES, LSP};
+use yd_core::ids::{CommandId, RowId, WindowId};
 use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::row::{Dot, Row, Rows, Value};
 
 use crate::code::doc::Lang;
 use crate::shown;
+use crate::theme::scale::touch;
 use crate::win::Hub;
 
 /// The file at `path` as the thread shown in `window` edits it.
@@ -56,16 +57,23 @@ fn two(hub: &Hub, window: WindowId) -> bool {
     })
 }
 
-/// Whether the menu on `file` offers `command`. Invariant: Find is in the row over the text but
-/// while Save has its place, when what Attach sends, the file on disk, is not what is seen.
+/// Whether the menu on `file` offers `command`. Invariant: Find is here while no icon over the
+/// text is it, and Attach only while the file on disk, which it sends, is what is seen.
 pub(super) fn offered(hub: &Hub, window: WindowId, command: CommandId, file: &Address) -> bool {
     let unsaved = || {
         let id = named(hub, window, file.id());
         let draft = id.and_then(|id| hub.model.wire.drafts.get(&id));
         draft.is_some_and(Draft::dirty)
     };
+    // One that no pane has shown has no text here yet to look in.
+    let read = || {
+        let row = RowId::new(format!("file:{}", file.id()));
+        let files = hub.model.tables.get(FILES);
+        let row = files.and_then(|files| files.find(&row));
+        row.is_some_and(|row| row.get("text").is_some())
+    };
     match command {
-        FIND => unsaved(),
+        FIND => unsaved() || (read() && !touch(&hub.model.tokens)),
         ATTACH => !unsaved(),
         lsp::OUTLINE | lsp::PROBLEMS | lsp::SYMBOLS => hub.model.wire.langs.helps(file.id()),
         lsp::RESTART => server(hub, file.id()).is_some(),

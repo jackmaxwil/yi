@@ -8,11 +8,18 @@ use crate::files::pane::menu;
 
 /// The scene's file with a server that reads it in state `kind`, or with none, for a finger.
 fn over(kind: Option<&str>) -> Result<Desk, Box<dyn Error>> {
+    read(kind, true)
+}
+
+/// The same for a finger or for a Mac's pointer.
+fn read(kind: Option<&str>, finger: bool) -> Result<Desk, Box<dyn Error>> {
     Desk::sized((402.0, 780.0), |hub, host| {
         install(hub, &[], |win, tx, command, target| {
             menu::carry(win, tx, command, target, |_, _, _| ())
         });
-        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+        if finger {
+            hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+        }
         if let Some(kind) = kind {
             let server = format!(r#"{{"text":"rust-analyzer","detail":"Rust","kind":"{kind}"}}"#);
             host.find("diagnostics", "[]");
@@ -70,5 +77,27 @@ fn the_files_menu_lists_what_works_on_it_now() -> Check {
     desk.typed("é");
     desk.pass(600)?;
     assert_eq!(rows(&mut desk)?.first().map(String::as_str), Some("Find"));
+    Ok(())
+}
+
+/// Dies with nothing on a Mac's screen that offers Find in a file with no unsaved words, in its row
+/// or in its menu, or with a row that opens none.
+#[test]
+fn a_file_offers_find_on_the_screen_with_a_finger_and_with_a_pointer() -> Check {
+    for finger in [false, true] {
+        let mut desk = read(None, finger)?;
+        if finger {
+            desk.tap("code-0.finds")?;
+        } else {
+            desk.tap("code-0.menu")?;
+            desk.pass(500)?;
+            desk.tap(&format!("window.context-menu.row.{}", FIND.0))?;
+        }
+        desk.pass(300)?;
+        assert!(desk.rect("code-0.find.query").is_some(), "finger: {finger}");
+        desk.typed("LIMIT");
+        desk.pass(300)?;
+        assert!(desk.says("1 of 2"), "finger: {finger}");
+    }
     Ok(())
 }
