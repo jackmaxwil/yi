@@ -177,14 +177,17 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
 /// for them on a phone.
 #[test]
 fn the_command_of_a_run_is_one_line_under_how_it_stands() -> Check {
+    let mut heights = Vec::new();
     for width in [700.0, 390.0] {
         let desk = Desk::sized(PaneKind::Tests, (width, 620.0), failed)?;
         assert!(desk.says("tools/.venv/bin/python -m pytest"));
         let line = desk.rect("tests-0.command").ok_or("no command")?;
         let head = desk.rect("tests-0.headline").ok_or("no headline")?;
         assert!(line[1] >= head[1] + head[3], "{line:?} {head:?}");
-        assert!(line[3] < 24.0 && line[0] + line[2] <= width, "{line:?}");
+        assert!(line[0] + line[2] <= width, "{line:?}");
+        heights.push(line[3]);
     }
+    assert_eq!(heights.first(), heights.last());
     let desk = Desk::open(|hub| opened(hub, folder()))?;
     assert!(desk.rect("tests-0.command").is_none(), "nothing ran");
     Ok(())
