@@ -84,7 +84,7 @@ pub struct JobReport {
     /// The limit its watchdog kills it at, and how long it ran before it became a job; a job no
     /// bash call started has neither.
     pub bound: Option<(Duration, Duration)>,
-    capture: Option<CommandCapture>,
+    pub capture: Option<CommandCapture>,
     recovery_dir: Option<PathBuf>,
 }
 

@@ -375,6 +375,13 @@ fn references_and_the_definition_come_as_rows_for_the_place_asked_about() -> Che
         desk.host.code_asks.last().map(String::as_str),
         Some("hover 1:18 src/café.rs")
     );
+    let failed = format!("L2 {PATH} tests::Cut:C9");
+    desk.run(
+        lsp::REFERENCES,
+        Address::new(Kind::Lines, PATH)?.part(failed),
+    );
+    let id = format!("ref:{PATH}:2:1:0");
+    assert!(desk.row(&id).is_some(), "the line a test failed at");
     let row = desk.row(&format!("def:{PATH}:1:18")).ok_or("gone")?;
     assert_eq!(
         (row.words("path"), row.words("line")),

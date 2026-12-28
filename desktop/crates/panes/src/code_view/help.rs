@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
-use yd_core::address::uri::Address;
+use yd_core::address::{thing::lines, uri::Address};
 use yd_core::command::by_kind;
 use yd_core::command::run::shown_path;
 use yd_core::command::table::{Command, Route, Target};
@@ -434,19 +434,7 @@ fn aimed(
     help: &Help,
     address: &Address,
 ) -> Option<std::ops::Range<usize>> {
-    let part = address.part_text()?;
-    let mut lines = part.split('-');
-    let mut line = || {
-        lines
-            .next()?
-            .trim_start_matches('L')
-            .split(':')
-            .next()?
-            .parse::<u32>()
-            .ok()
-    };
-    let first = line()?;
-    let last = line().unwrap_or(first);
+    let (first, last) = lines(address.part_text()?)?;
     let start = help.byte(first, 1);
     if first != last {
         return Some(start..help.byte(last.saturating_add(1), 1));
