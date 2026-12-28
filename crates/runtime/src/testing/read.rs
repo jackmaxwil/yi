@@ -19,8 +19,9 @@ pub(super) enum Suite {
     Binary {
         package: Option<String>,
         binary: String,
-        /// The program itself, where that is said too.
+        /// The program itself, where that is said too, and the file it begins in.
         program: Option<String>,
+        source: Option<String>,
     },
 }
 
@@ -249,12 +250,18 @@ impl<'a> Reader<'a> {
             }
             Kind::Go => self.go(line, gone, out),
             Kind::Pytest => {
-                // `!!!! stopping after 1 failures !!!!`, `==== 1 passed, 4 deselected in 0.01s ====`.
-                let part = [("!!!", "stopping after "), ("===", "deselected")];
-                if part
-                    .iter()
-                    .any(|(bar, word)| line.starts_with(bar) && line.contains(word))
-                {
+                // `!!!! stopping after 1 failures !!!!`, `= 1 passed, 4 deselected in 0.01s =`: as many
+                // as the line has room for.
+                let part = [
+                    ("!", "stopping after "),
+                    ("=", "deselected"),
+                    ("=", " xdist: "),
+                ];
+                let bar = |(bar, word): &(&str, &str)| line.starts_with(bar) && line.contains(word);
+                // `--lf` of the project's own; `--ff` runs the others too, after those that failed.
+                let again =
+                    line.starts_with("run-last-failure: rerun ") && !line.ends_with("first");
+                if again || part.iter().any(bar) {
                     out.push(Event::Part);
                 }
                 // What the failures printed follows, and may read as anything.
@@ -361,11 +368,13 @@ impl<'a> Reader<'a> {
             // `target/debug/deps/alpha_one-52c6abafa4f7dde8`
             let last = file.rsplit(['/', '\\']).next().unwrap_or(file);
             let binary = last.rsplit_once('-').map_or(last, |(name, _)| name);
-            let library = what.starts_with("unittests src/lib.rs");
+            let source = what.strip_prefix("unittests ").unwrap_or(what);
+            let library = source == "src/lib.rs";
             self.binary = Some(Suite::Binary {
                 package: (self.owner)(file).or_else(|| library.then(|| binary.to_owned())),
                 binary: binary.to_owned(),
                 program: Some(file.to_owned()),
+                source: Some(source.to_owned()),
             });
             self.starting = self.binary.clone().map(|suite| (suite, Printed::default()));
             return false;
@@ -377,6 +386,7 @@ impl<'a> Reader<'a> {
                 package: Some(package.to_owned()),
                 binary: "doc tests".to_owned(),
                 program: None,
+                source: None,
             });
             return false;
         }
@@ -556,6 +566,7 @@ fn nextest(line: &str, gone: usize, suites: &mut Suites, out: &mut Vec<Event>) -
                 package: text("package-name"),
                 binary: text("binary-name").unwrap_or_default(),
                 program: None,
+                source: None,
             };
             let names = suite.get("testcases").and_then(Value::as_object);
             out.extend(
@@ -582,6 +593,7 @@ fn nextest(line: &str, gone: usize, suites: &mut Suites, out: &mut Vec<Event>) -
             package: named("crate"),
             binary: named("test_binary").unwrap_or_default(),
             program: None,
+            source: None,
         };
         if what == "started" {
             suites.open.insert(suite);
@@ -603,6 +615,7 @@ fn nextest(line: &str, gone: usize, suites: &mut Suites, out: &mut Vec<Event>) -
             package: Some(package.to_owned()),
             binary: binary.to_owned(),
             program: None,
+            source: None,
         },
         name: tried.map_or(name, |(name, _)| name).to_owned(),
     };

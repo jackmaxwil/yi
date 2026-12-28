@@ -12,31 +12,33 @@ use yi_types::testing::{
 };
 
 use super::read::{self, Done, Suite};
-use super::runners::{Pick, Unit, join};
+use super::runners::{Kind, Pick, Unit, join};
 use super::scan::{Held, Known, Placed, Places, Scan};
 
 pub(super) const OUTPUT: &str = "output.txt";
 /// Holds the process id of the job out now, and when it began, while there is one.
 pub(super) const JOB: &str = "job";
 
-/// Where the folders of a host's runs are, and what their names begin with.
-fn runs_of(host: u32) -> (PathBuf, String) {
-    // nosemgrep: yi-rust-temp-dir the pid and a counter name one, and it is made private or refused.
-    (std::env::temp_dir(), format!("yi-tests-{host}-"))
+/// The folders of every host's runs, each named by its host's number and a counter. Invariant: no
+/// contained command writes here, as a [`JOB`] in one names a program that a Yi ends.
+fn runs(home: &Path) -> PathBuf {
+    home.join(".yi/test-runs")
 }
 
-/// Removes the folders of `host`'s runs. Of another host, which was killed, it ends the runner
-/// too; a folder of this one's number may be of a host that had it before.
-pub fn orphaned(host: u32) {
-    let (all, stem) = runs_of(host);
-    for entry in std::fs::read_dir(all).into_iter().flatten().flatten() {
-        use std::os::unix::fs::MetadataExt;
-        let named = entry.file_name().to_string_lossy().starts_with(&stem);
-        // Anyone may make a folder there, and name a program of ours in it.
-        let own = |meta: std::fs::Metadata| meta.uid() == rustix::process::geteuid().as_raw();
-        if !named || !entry.metadata().is_ok_and(own) {
+/// Removes the folders of the runs whose host `over` is true of. Of another host, which was
+/// killed, it ends the runner too; one of this one's number may be of a host that had it before.
+fn clear(home: &Path, over: impl Fn(u32) -> bool) {
+    for entry in std::fs::read_dir(runs(home))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        let host = (name.to_str().and_then(|name| name.split_once('-')))
+            .and_then(|(host, _)| host.parse().ok());
+        let Some(host) = host.filter(|host| over(*host)) else {
             continue;
-        }
+        };
         let dir = Folder(entry.path());
         let job = std::fs::read_to_string(dir.0.join(JOB)).unwrap_or_default();
         if let Some(left) = Program::said(&job)
@@ -47,15 +49,22 @@ pub fn orphaned(host: u32) {
     }
 }
 
+/// [`clear`] for the host that had this number.
+pub fn orphaned(home: &Path, host: u32) {
+    clear(home, |of| of == host);
+}
+
 /// A folder of one run's own for its output and its report, gone with the value.
 pub(super) struct Folder(pub PathBuf);
 
 impl Folder {
-    pub(super) fn new() -> std::io::Result<Self> {
+    pub(super) fn new(home: &Path) -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (all, stem) = runs_of(std::process::id());
-        let dir = all.join(format!("{stem}{next}"));
+        yi_tools::private_dir(&runs(home))?;
+        // The system empties no folder of ours, as it did its own for a host that a crash ended.
+        clear(home, |host| !crate::local::alive(host));
+        let dir = runs(home).join(format!("{}-{next}", std::process::id()));
         // A host that was killed leaves its folder, and a container gives the next host its pid.
         let _stale = std::fs::remove_dir_all(&dir);
         yi_tools::private_dir(&dir)?;
@@ -719,17 +728,20 @@ impl Book {
         let died = has(&files, TestState::Running)
             || clean.is_none_or(|clean| !clean && !failed && broken.is_empty());
         let closed = closed && !died;
-        let kept = died | std::mem::take(&mut self.part);
+        let kept = !closed | std::mem::take(&mut self.part);
         // Those of a file run whole, and those asked for by name.
         let (mut left, mut missed) = (0_usize, 0_usize);
         for file in &mut files {
             let whole = self.whole.as_ref().is_none_or(|of| of.contains(&file.path));
-            let done = file
-                .tests
-                .iter()
-                .filter(|test| test.run == id && test.state.finished());
-            let done = done.flat_map(|test| test.of.iter().chain([&test.name]));
-            let done: HashSet<String> = done.cloned().collect();
+            // A test of Go's goes through its cases itself, and may stop at one that failed.
+            let go = places.unit.kind == Kind::Go;
+            let done = file.tests.iter().filter(|test| {
+                let failed = go && test.state == TestState::Failed;
+                test.run == id && test.state.finished() && !failed
+            });
+            let of = |test: &Test| test.of.clone().filter(|_| !go);
+            let done = done.flat_map(|test| of(test).into_iter().chain([test.name.clone()]));
+            let done: HashSet<String> = done.collect();
             let held = file.tests.len();
             // No result alone says nothing: `-x` stops a run in the middle of a file, and `-m` leaves
             // tests out. One is gone where its file reads otherwise since its runner last named it.
@@ -748,9 +760,14 @@ impl Book {
             };
             let answered = whole && closed && !broken.contains(&file.path);
             // Neither the reading nor a run of all there is names it.
+            let read = |name: &String| {
+                let known = self.known.get(&(file.path.clone(), name.clone()));
+                known.is_some_and(|known| known.read)
+            };
             let unknown = |test: &Test| {
-                let known = self.known.get(&(file.path.clone(), test.name.clone()));
-                let read = known.is_some_and(|known| known.read);
+                // Nor is there word of a case whose test, there still, has no result.
+                let unrun = |of: &String| !done.contains(of) && read(of);
+                let read = read(&test.name) || test.of.as_ref().is_some_and(unrun);
                 let out = answered && !read && test.run == id && test.state.waits();
                 out && (file.loose || edited(test))
             };
@@ -964,7 +981,7 @@ mod tests {
     /// Dies with a result lost that came between the reading of the files and the list made of it.
     #[test]
     fn a_file_a_runner_named_since_the_reading_is_kept() -> Result<(), Box<dyn std::error::Error>> {
-        let (dir, mut book) = (Folder::new()?, Book::new());
+        let (dir, mut book) = (Folder::new(&std::env::temp_dir())?, Book::new());
         let (root, path) = (dir.0.as_path(), "shop/tests.py");
         std::fs::create_dir(root.join("shop"))?;
         std::fs::write(root.join(path), "")?;
@@ -987,7 +1004,7 @@ mod tests {
     /// it.
     #[test]
     fn nothing_starts_once_the_chat_is_closed() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = Folder::new()?;
+        let dir = Folder::new(&std::env::temp_dir())?;
         let root = dir.0.as_path();
         std::fs::create_dir_all(root.join(".venv/bin"))?;
         std::fs::write(root.join(".venv/bin/pytest"), "")?;
@@ -1005,12 +1022,26 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a contained command, in whatever folder, able to write the number of a program
+    /// that Yi then ends.
+    #[test]
+    fn no_contained_command_writes_where_a_run_is_noted() {
+        let home = std::path::Path::new("/home/user");
+        for cwd in [home, &home.join("work"), &home.join(".yi/lanes/a")] {
+            let session = home.join(".yi/sessions/a");
+            let sandbox = yi_tools::Sandbox::for_workspace(cwd, home, Some(&session));
+            let job = super::runs(home).join("7-1").join(super::JOB);
+            assert!(sandbox.denies_write(&job), "{} in {cwd:?}", job.display());
+        }
+    }
+
     /// Dies with a program of somebody else's ended by the number a dead host's folder names, or
     /// with the runner that host left going on.
     #[test]
     fn only_the_program_a_dead_host_wrote_down_is_ended() -> Result<(), Box<dyn std::error::Error>>
     {
         let own = std::process::id();
+        let home = Folder::new(&std::env::temp_dir())?;
         // No system gives a process so high a number.
         let dead = own.saturating_add(3_000_000_000);
         for (host, began, ends) in [
@@ -1019,8 +1050,7 @@ mod tests {
             (dead, Some(""), false),
             (dead, None, true),
         ] {
-            let (all, stem) = super::runs_of(host);
-            let dir = all.join(format!("{stem}77"));
+            let dir = super::runs(&home.0).join(format!("{host}-77"));
             yi_tools::private_dir(&dir)?;
             let (wrote, job) = (dir.join("wrote"), dir.join(super::JOB));
             let script = format!(
@@ -1037,7 +1067,7 @@ mod tests {
             if let Some(began) = began {
                 std::fs::write(&job, format!("{}\n{began}", shell.id()))?;
             }
-            super::orphaned(host);
+            super::orphaned(&home.0, host);
             let ended = (0..50).any(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 shell.try_wait().is_ok_and(|status| status.is_some())
@@ -1047,6 +1077,12 @@ mod tests {
             assert_eq!(ended, ends, "host {host}, began {began:?}");
             assert!(!dir.exists(), "{} is still there", dir.display());
         }
+        // What a host left that nobody saw end goes with the next run, and a live host's does not.
+        let [gone, stays] = [dead, own].map(|of| super::runs(&home.0).join(format!("{of}-78")));
+        std::fs::create_dir_all(&gone)?;
+        std::fs::create_dir_all(&stays)?;
+        let next = Folder::new(&home.0)?;
+        assert!(!gone.exists() && stays.exists() && next.0.exists());
         Ok(())
     }
 }

@@ -1,0 +1,45 @@
+   Compiling ends v0.1.0 (@ROOT@)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/lib.rs (target/debug/deps/ends-aec19c129223e59d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/a_first.rs (target/debug/deps/a_first-41e3d35b91eeae32)
+
+running 1 test
+test first ... FAILED
+
+failures:
+
+---- first stdout ----
+
+thread 'first' (104285203) panicked at tests/a_first.rs:3:5:
+no
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    first
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test a_first`
+     Running tests/b_rows.rs (target/debug/deps/b_rows-f56f1d0319688200)
+
+running 4 tests
+test adds::case_1 ... ok
+error: test failed, to rerun pass `--test b_rows`
+
+Caused by:
+  process didn't exit successfully: `@ROOT@/target/debug/deps/b_rows-f56f1d0319688200` (signal: 6, SIGABRT: process abort signal)
+   Doc-tests ends
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 2 targets failed:
+    `--test a_first`
+    `--test b_rows`

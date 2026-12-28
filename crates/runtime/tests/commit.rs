@@ -2032,7 +2032,7 @@ pub(crate) fn alone(test: &str) -> Result<bool, Box<dyn Error>> {
         reason = "the process with one test in it is this test binary, run again"
     )]
     let ran = Command::new(std::env::current_exe()?)
-        .args([test, "--exact"])
+        .args([test, "--exact", "--include-ignored"])
         .env(AGAIN, "alone")
         .output()?;
     let said = String::from_utf8_lossy(&ran.stdout);

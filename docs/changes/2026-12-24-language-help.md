@@ -1,6 +1,6 @@
 ---
 issue: Closes #3210
-shares: #3219 both add settings to the one list of them and to its reference page
+shares: #3284 its start pack adds a module line to the two lists and its own paragraph of the design
 shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
 growth: +6571 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
@@ -10,9 +10,9 @@ raise: crate cli +14
 raise: crate console +2178
 raise: crate runtime +2164
 raise: crate tools +21
-raise: crate types +1954
+raise: crate types +1960
 raise: comments +428
-raise: tests +5612
+raise: tests +5613
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk

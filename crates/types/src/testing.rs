@@ -46,7 +46,7 @@ pub enum TestsAsk {
     /// Asks each runner for its own names, which builds the project.
     List,
     Run(TestsOf),
-    /// Ends run `run` and every process it started; a run already over is left as it is.
+    /// Ends run `run` and what it started; a run already over is left as it is.
     Stop {
         run: u64,
     },
@@ -218,6 +218,19 @@ pub struct TestPlace {
     pub line: usize,
 }
 
+impl TestPlace {
+    #[must_use]
+    pub fn failed_at(&self) -> String {
+        format!("failed at {self}")
+    }
+}
+
+impl std::fmt::Display for TestPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}#L{}", self.path, self.line)
+    }
+}
+
 /// Something that kept tests from running at all: a compile error, a file that does not load.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,6 +238,14 @@ pub struct TestProblem {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<TestPlace>,
+}
+
+impl TestProblem {
+    /// Empty where it is at none.
+    #[must_use]
+    pub fn place(&self) -> String {
+        (self.at.as_ref()).map_or_else(String::new, ToString::to_string)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -777,12 +798,10 @@ impl Bench {
     /// The picked row as the chat reads it: where, what it said, the end of its output.
     #[must_use]
     pub fn for_chat(&self, row: Row) -> Option<String> {
-        let place = |at: &TestPlace| format!("{}#L{}", at.path, at.line);
         let fence = |text: &str| format!("```\n{}\n```\n", text.trim_end());
         if let Some(problem) = self.problem(row) {
-            let at = problem.at.as_ref().map(place).unwrap_or_default();
             return Some(
-                format!("{at}\n{}", fence(&problem.text))
+                format!("{}\n{}", problem.place(), fence(&problem.text))
                     .trim_start()
                     .to_owned(),
             );
@@ -794,7 +813,7 @@ impl Bench {
         };
         let mut text = format!("{at} test {} {}\n", test.name, test.stood());
         if let Some(failed) = &test.at {
-            text.push_str(&format!("failed at {}\n", place(failed)));
+            text.push_str(&format!("{}\n", failed.failed_at()));
         }
         let output = test.output.as_deref();
         let repeats = |message: &&str| output.is_some_and(|output| output.contains(message));

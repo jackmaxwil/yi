@@ -257,6 +257,42 @@ fn a_refusal_is_said_in_plain_words() {
 }
 
 /// Dies with a test read under another name than its runner gives it: its sign then runs nothing.
+/// Dies with a list that was refused said to be looked for still, or with one missing runner told
+/// of twice.
+#[test]
+fn a_refusal_ends_the_look_and_is_said_once() {
+    let mut bench = Bench::default();
+    bench.want();
+    assert_eq!(bench.headline(), "Looking for tests…");
+    let ask = bench.ask("s").map(|(ask, _)| ask).unwrap_or_default();
+    bench.answered(ask, Err("no commit".to_owned()));
+    assert_eq!(bench.headline(), "No tests listed");
+    // It is asked for again as the tests come on screen again, and that is a look.
+    bench.want();
+    assert_eq!(bench.headline(), "Looking for tests…");
+    let _sent = bench.ask("s");
+    assert_eq!(bench.headline(), "Looking for tests…");
+
+    let mut bench = Bench::default();
+    bench.want();
+    let runner = |name: &str, dir: &str| TestRunner {
+        name: name.to_owned(),
+        dir: dir.to_owned(),
+        missing: Some("pip install pytest".to_owned()),
+    };
+    let mut list = listed(1);
+    list.runners = vec![runner("pytest", ""), runner("vitest", "web")];
+    let ask = bench.ask("s").map(|(ask, _)| ask).unwrap_or_default();
+    bench.answered(ask, Ok(list));
+    let both = [
+        "pytest is not installed. To install it: pip install pytest",
+        "vitest is not installed for web. To install it: pip install pytest",
+    ];
+    assert_eq!(bench.wanting().collect::<Vec<_>>(), both);
+    bench.refuse(both[0]);
+    assert_eq!(bench.wanting().collect::<Vec<_>>(), both[1..]);
+}
+
 #[test]
 fn the_tests_of_a_file_are_read_as_their_runners_name_them() {
     let read = |path: &str, text: &str| -> Vec<(String, usize)> {

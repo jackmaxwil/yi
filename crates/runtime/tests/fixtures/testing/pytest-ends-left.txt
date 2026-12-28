@@ -1,0 +1,22 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 7 items / 2 deselected / 5 selected
+
+tests/test_aa.py::test_other PASSED                                      [ 20%]
+tests/test_aa.py::test_waits SKIPPED (not now)                           [ 40%]
+tests/test_aa.py::test_owed XFAIL                                        [ 60%]
+tests/test_aa.py::test_paid XPASS                                        [ 80%]
+tests/test_rows.py::test_each[1] PASSED                                  [100%]
+
+=============================== warnings summary ===============================
+tests/test_aa.py::test_other
+  @ROOT@/tests/test_aa.py:7: UserWarning: old
+    warnings.warn("old")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+----- generated xml file: @ROOT@/pytest-ends-left.xml ------
+= 2 passed, 1 skipped, 2 deselected, 1 xfailed, 1 xpassed, 1 warning in 0.01s ==

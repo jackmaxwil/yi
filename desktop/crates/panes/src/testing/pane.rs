@@ -159,16 +159,23 @@ fn add(win: &mut Win, pane: PaneId) {
         let bench = bench_of(&hub, pane)?;
         let (_, row) = bench.picked()?;
         let excerpt = bench.for_chat(row)?;
-        let label = match bench.test(row) {
-            Some((_, test)) => format!("test {}", test.name),
-            None => "test problem".to_owned(),
+        let (label, own) = match (bench.test(row), bench.problem(row)) {
+            (Some((file, test)), _) => (
+                format!("test {}", test.name),
+                format!("{} {}", file.path, test.name),
+            ),
+            (None, problem) => {
+                let own = problem?.text.chars().take(200).collect();
+                ("test problem".to_owned(), own)
+            }
         };
+        // The line alone is of every test that fails in one helper, so the address says whose.
         let address = match bench.place(row) {
             Some(at) => {
                 let lines = Address::new(Kind::Lines, at.path.as_str()).ok()?;
-                lines.part(format!("L{}", at.line))
+                lines.part(format!("L{} {own}", at.line))
             }
-            None => Address::new(Kind::Problem, label.as_str()).ok()?,
+            None => Address::new(Kind::Problem, own).ok()?,
         };
         let attached = &hub.model.attached;
         let there = attached.number(&address).is_some();
@@ -319,18 +326,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         let words = text(words).font(LABEL).color(colour(ink));
         words.wrap().w_full()
     };
-    let missing = bench.runners().iter().filter_map(|runner| {
-        let install = runner.missing.as_deref()?;
-        let place = match runner.dir.as_str() {
-            "" => String::new(),
-            dir => format!(" for {dir}"),
-        };
-        let name = &runner.name;
-        Some(said(
-            format!("{name} is not installed{place}. To install it: {install}"),
-            tokens.dim,
-        ))
-    });
+    let missing = bench.wanting().map(|words| said(words, tokens.dim));
     col()
         .key(format!("{key}.standing"))
         .w_full()
@@ -360,7 +356,7 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         (None, None) => {
             let log = bench.run().map(|run| run.log.as_str());
             let log = log.filter(|log| !log.is_empty())?;
-            ("What the run printed", [Some(log), None], true)
+            ("Output", [Some(log), None], true)
         }
     };
     let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());

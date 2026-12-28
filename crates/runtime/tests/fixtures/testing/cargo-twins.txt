@@ -1,0 +1,65 @@
+   Compiling twins v0.1.0 (@ROOT@)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/lib.rs (target/debug/deps/twins-c5111e39ab46b6f3)
+
+running 1 test
+test tests::parses ... FAILED
+
+failures:
+
+---- tests::parses stdout ----
+
+thread 'tests::parses' (105238950) panicked at src/lib.rs:4:19:
+the library
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::parses
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+     Running unittests src/bin/aa.rs (target/debug/deps/aa-5e3b825a0b055747)
+
+running 1 test
+test tests::parses ... FAILED
+
+failures:
+
+---- tests::parses stdout ----
+
+thread 'tests::parses' (105238966) panicked at src/bin/aa.rs:5:19:
+the first
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::parses
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--bin aa`
+     Running unittests src/bin/bb.rs (target/debug/deps/bb-1deb8c812b7eb0d4)
+
+running 1 test
+test tests::parses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/twins-432a999114eabd4c)
+
+running 1 test
+test tests::parses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests twins
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 2 targets failed:
+    `--lib`
+    `--bin aa`

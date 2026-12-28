@@ -73,7 +73,14 @@ pub fn login(
             );
             stored
         }
-        None => flow::login_oauth(spec, &LoginOptions { no_browser }, proxy)?,
+        None => flow::login_oauth(
+            spec,
+            &LoginOptions {
+                no_browser,
+                ..Default::default()
+            },
+            proxy,
+        )?,
     };
     // Invariant: a consent is spent once. The token lands before the project is asked for, so a
     // discovery the account's side fails costs a rerun, never another sign-in.

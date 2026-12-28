@@ -12,7 +12,7 @@ mod tail;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::draft::{Stamps, kept, stamps, unsaved_under};
@@ -48,6 +48,8 @@ pub type Start = Arc<dyn Fn(Launch) -> Result<(), String> + Send + Sync>;
 
 /// Set as the host ends. Held while a job starts, so that each is one the end stops or none.
 static ENDING: Mutex<bool> = Mutex::new(false);
+/// Where this host's runs have their folders, once there is a session that may start one.
+static HOME: OnceLock<PathBuf> = OnceLock::new();
 static BENCHES: Mutex<Option<HashMap<JobOwner, Arc<Bench>>>> = Mutex::new(None);
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -56,6 +58,7 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The tests of the session `owner`, which tells its apps through `tell`.
 pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> {
+    HOME.get_or_init(|| home.to_path_buf());
     let mut benches = locked(&BENCHES);
     let bench = benches.get_or_insert_default().entry(owner);
     Arc::clone(bench.or_insert_with(|| {
@@ -124,8 +127,8 @@ pub(crate) fn halt() {
 
 /// Removes what the runs left on the disk, those of a session that is over too.
 pub(crate) fn tidy() {
-    if locked(&BENCHES).is_some() {
-        orphaned(std::process::id());
+    if let Some(home) = HOME.get() {
+        orphaned(home, std::process::id());
     }
 }
 
@@ -198,19 +201,6 @@ fn unknown(path: &str, name: &str) -> String {
     format!("{path} has no test named {name}. Save the file first if you just wrote it.")
 }
 
-/// Why the runner of `unit` cannot be started, where it is not there.
-fn missing(unit: &Unit) -> Option<String> {
-    let install = unit.program.as_ref().err()?;
-    let place = match unit.dir.as_str() {
-        "" => String::new(),
-        dir => format!(" for {dir}"),
-    };
-    Some(format!(
-        "{} is not installed{place}. To install it: {install}",
-        unit.kind.name()
-    ))
-}
-
 /// What there is to build before the one test `name` of `path` runs under the debugger.
 fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Result<Plan, String> {
     let pick = book.one(path, name).ok_or_else(|| unknown(path, name))?;
@@ -220,7 +210,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
     if let Some(why) = one::refused(unit.kind) {
         return Err(why.to_owned());
     }
-    if let Some(why) = missing(unit) {
+    if let Some(why) = book::runner(unit).wanting() {
         return Err(why);
     }
     let cargo = matches!(unit.kind, Kind::Nextest | Kind::Cargo);
@@ -289,7 +279,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         let Some(unit) = scan.units.get(at) else {
             continue;
         };
-        if let Some(text) = missing(unit) {
+        if let Some(text) = book::runner(unit).wanting() {
             problems.push(TestProblem { text, at: None });
             continue;
         }
@@ -493,7 +483,7 @@ impl Bench {
             return Err(GOING.to_owned());
         }
         let scan = self.scan(root);
-        let dir = Folder::new()
+        let dir = Folder::new(&self.home)
             .map_err(|error| format!("the run's folder could not be made: {error}"))?;
         let mut book = locked(&self.book);
         if book.over {
@@ -833,14 +823,16 @@ impl Bench {
             return;
         }
         // Placed before the lock: a jest title is matched as a pattern over its file's tests.
-        let placed: Vec<(Event, Option<Placed>)> = (events.into_iter())
+        let placed: Vec<(Event, Vec<Placed>)> = (events.into_iter())
             .map(|event| {
                 let at = match &event {
                     Event::Found(name) | Event::Started(name) | Event::Gone(name) => {
-                        Some(places.place(root, name))
+                        places.place(root, name)
                     }
-                    Event::Done(done) => Some(places.place(root, &done.name)),
-                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => None,
+                    Event::Done(done) => places.place(root, &done.name),
+                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => {
+                        Vec::new()
+                    }
                 };
                 (event, at)
             })
@@ -849,7 +841,16 @@ impl Bench {
         raw.iter().for_each(|(line, gone)| book.say(line, *gone));
         let mut told = !raw.is_empty();
         let id = book.run.as_ref().map_or(0, |run| run.id);
-        for (event, at) in placed {
+        let placed = placed.into_iter().flat_map(|(event, mut at)| {
+            let asked = |at: &Placed| book.asked(at) && places.asks(&at.path);
+            if at.iter().any(asked) {
+                at.retain(asked);
+            }
+            let last = (event.clone(), at.pop());
+            let others = at.into_iter().map(move |at| (event.clone(), Some(at)));
+            others.chain([last]).collect::<Vec<_>>()
+        });
+        for (event, at) in placed.collect::<Vec<_>>() {
             let strange = |at: &&Placed| !at.loose && !places.holds(&at.path);
             if let Some(at) = at.as_ref().filter(strange) {
                 book.strange.insert(at.path.clone());
@@ -921,7 +922,7 @@ mod tests {
     #[test]
     fn a_file_ends_at_its_limit_to_the_byte() -> Result<(), Box<dyn std::error::Error>> {
         const LIMIT: u64 = 1 << 20;
-        let dir = super::Folder::new()?;
+        let dir = super::Folder::new(&std::env::temp_dir())?;
         for asked in [LIMIT, LIMIT + 1, LIMIT * 3] {
             let script = format!("{}exec head -c {asked} /dev/zero", super::capped(LIMIT));
             let at = dir.0.join("held");

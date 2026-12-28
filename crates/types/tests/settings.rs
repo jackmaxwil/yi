@@ -1,10 +1,11 @@
 use serde_json::{Value, json};
 use yi_types::config::{
-    BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
-    ConsoleConfig, EditConfig, HealthConfig, KernelConfig, LocalConfig, LspConfig, MailConfig,
-    McpConfig, MemoryConfig, ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig,
-    RecapConfig, RelayConfig, RewriteConfig, RlmConfig, SandboxConfig, SkillsConfig, SpendConfig,
-    TelemetryConfig, ThemeConfig, TuiConfig, UserConfig, WebSearchConfig, YiConfig,
+    BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, ClaudeConfig,
+    CompactionConfig, ConsoleConfig, EditConfig, HealthConfig, KernelConfig, LocalConfig,
+    LspConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig, PermissionsConfig,
+    PlanConfig, PlansConfig, RecapConfig, RelayConfig, RewriteConfig, RlmConfig, SandboxConfig,
+    SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
+    WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -79,6 +80,7 @@ fn leaves() -> Vec<String> {
         recap,
         health,
         local,
+        claude,
         yi,
     });
     let nested = [
@@ -254,6 +256,14 @@ fn leaves() -> Vec<String> {
                 splash,
                 llama_cpp,
                 mlx
+            }),
+        ),
+        (
+            "claude",
+            fields!(ClaudeConfig {
+                org_uuid,
+                login_hint,
+                login_method
             }),
         ),
         ("yi", fields!(YiConfig { source })),
