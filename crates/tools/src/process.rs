@@ -134,7 +134,6 @@ fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
     host_program_on(program, cwd, own.as_deref(), home.as_deref(), &search)
 }
 
-/// `own` is this process's folder, a project as `cwd` is one.
 /// The folder in another repository that the `.git` file of a linked worktree names. An agent can
 /// write that file, so it is a file alone, of a bounded length, and only ever adds a project.
 fn made_from(repo: &Path) -> Option<PathBuf> {
@@ -147,6 +146,7 @@ fn made_from(repo: &Path) -> Option<PathBuf> {
     Some(repo.join(std::ffi::OsStr::from_bytes(named)))
 }
 
+/// `own` is this process's folder, a project as `cwd` is one.
 fn host_program_on(
     program: &str,
     cwd: &Path,

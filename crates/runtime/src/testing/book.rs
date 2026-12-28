@@ -108,6 +108,8 @@ pub(super) struct Book {
     pub strange: BTreeSet<String>,
     /// A test the runner out now was not asked for failed, which its exit code tells too.
     pub aside: bool,
+    /// The runner out now said that it did not run all there is.
+    pub part: bool,
     /// Tests that ran and were not asked for, by their file and name, and whether they failed.
     beside: BTreeMap<(String, String), bool>,
     /// Its session is over, and nothing starts any more.
@@ -717,6 +719,7 @@ impl Book {
         let died = has(&files, TestState::Running)
             || clean.is_none_or(|clean| !clean && !failed && broken.is_empty());
         let closed = closed && !died;
+        let kept = died | std::mem::take(&mut self.part);
         // Those of a file run whole, and those asked for by name.
         let (mut left, mut missed) = (0_usize, 0_usize);
         for file in &mut files {
@@ -752,7 +755,7 @@ impl Book {
                 out && (file.loose || edited(test))
             };
             file.tests
-                .retain(|test| died || !(gone(test) || unknown(test)));
+                .retain(|test| kept || !(gone(test) || unknown(test)));
             let cased: HashSet<String> = file.cased().into_iter().map(str::to_owned).collect();
             for test in &mut file.tests {
                 let own = test.run == id && !cased.contains(&test.name);

@@ -824,7 +824,7 @@ impl Bench {
                         Some(places.place(root, name))
                     }
                     Event::Done(done) => Some(places.place(root, &done.name)),
-                    Event::Problem(_) | Event::Unbegun(..) | Event::Said(_) => None,
+                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => None,
                 };
                 (event, at)
             })
@@ -865,6 +865,7 @@ impl Bench {
                     book.results = book.results.saturating_add(usize::from(result));
                 }
                 (Event::Gone(_), Some(at)) => book.gone.add(at.path, at.test.name),
+                (Event::Part, _) => book.part = true,
                 (Event::Unbegun(suite, said), _) if !lists => {
                     told |= book.unbegun(places.of(root, &suite), &suite, &said);
                 }

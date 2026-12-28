@@ -51,6 +51,8 @@ pub(super) enum Event {
     Gone(Name),
     /// A program of tests that ended before the first of them, and what was said of it.
     Unbegun(Suite, String),
+    /// The runner ended early or left tests out, so one with no result may be there still.
+    Part,
     /// Words of the runner's that no result came of.
     Said(String),
 }
@@ -247,6 +249,14 @@ impl<'a> Reader<'a> {
             }
             Kind::Go => self.go(line, gone, out),
             Kind::Pytest => {
+                // `!!!! stopping after 1 failures !!!!`, `==== 1 passed, 4 deselected in 0.01s ====`.
+                let part = [("!!!", "stopping after "), ("===", "deselected")];
+                if part
+                    .iter()
+                    .any(|(bar, word)| line.starts_with(bar) && line.contains(word))
+                {
+                    out.push(Event::Part);
+                }
                 // What the failures printed follows, and may read as anything.
                 let ends = [" FAILURES ", " ERRORS "];
                 self.over |= line.starts_with("===") && ends.iter().any(|end| line.contains(end));

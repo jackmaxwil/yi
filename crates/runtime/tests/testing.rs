@@ -1450,13 +1450,21 @@ fn a_run_that_leaves_tests_out_drops_none_of_their_failures() -> TestResult {
             .ends_with("test_big.py::test_each tests/test_big.py::test_each[1]"),
         "{ran}"
     );
+    // Nor where the file was edited, until a run leaves none out.
+    for (said, code) in [("pytest-big-marked", 0), ("pytest-big-stopped", 1)] {
+        write(&tests.join("test_big.py"), &format!("{big}# {said}\n"))?;
+        let (words, wrote) = (format!("{said}.txt"), format!("{said}.xml"));
+        desk.play.replay("python", &words, &wrote, code)?;
+        desk.run(TestsOf::All)?;
+        desk.listed()?;
+        for name in all {
+            desk.test(BIG, name)?;
+        }
+        assert_eq!(desk.test(BIG, CASE)?.state, Failed, "{said}");
+    }
     write(&tests.join("test_big.py"), "# moved\n")?;
-    desk.play.replay(
-        "python",
-        "pytest-big-marked.txt",
-        "pytest-big-marked.xml",
-        0,
-    )?;
+    desk.play
+        .replay("python", "pytest-shared-ok.txt", "pytest-shared-ok.xml", 0)?;
     desk.run(TestsOf::All)?;
     desk.listed()?;
     assert_eq!(desk.states(BIG), []);
