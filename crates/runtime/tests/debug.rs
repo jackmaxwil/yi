@@ -1141,8 +1141,8 @@ fn a_variable_closed_before_its_answer_takes_none_of_it() -> TestResult {
     Ok(())
 }
 
-/// Dies with a read by the model running the program's own code, showing a secret, or changing
-/// what a person has open.
+/// Dies with a read by the model running the program's own code, hiding a value for its name, or
+/// changing what a person has open.
 #[test]
 fn the_model_reads_only_what_a_person_opened() -> TestResult {
     let (rig, _) = acting(C_LINE)?;
@@ -1170,19 +1170,11 @@ fn the_model_reads_only_what_a_person_opened() -> TestResult {
         view.state.reason == "step" && stands(view) && variable(view, "box.a").is_some()
     })?;
     assert_eq!(eval(&rig, "runs")?.0, "1");
-    let token = format!("ghp_{}", "a1B2".repeat(9));
-    let (_, view) = eval(&rig, &format!("left = {token}"))?;
-    assert_eq!(value(&view, "left"), Some(token.as_str()));
-    let secret = "zY9".repeat(8);
-    rig.ask(DebugAsk::Eval {
-        text: format!("api_key = {secret}"),
-    })?;
-    rig.until("the frame read again", |view| {
-        value(view, "api_key") == Some(secret.as_str())
-    })?;
+    // A name is no reason to hide a value, on its own row or in what the console answered.
+    eval(&rig, "password = 'zY9hunter2'")?;
     let page = rig.debug.page("")?;
-    // The values are gone from the console's answers too, where no name stands before them.
-    assert!(!page.contains(&token) && !page.contains(&secret), "{page}");
+    assert!(page.contains("password = 'zY9hunter2' (kind)"), "{page}");
+    assert!(page.matches("zY9hunter2").count() > 1, "{page}");
     assert!(page.contains("box.a = 1 (kind)"), "{page}");
     Ok(())
 }
@@ -1210,8 +1202,9 @@ fn page_of(rig: &Rig, file: &str, argv: &[&str], line: u64) -> Result<String, Bo
     rig.stop(line)?;
     rig.until("its output", |view| said(view, "using"))?;
     let page = rig.debug.page("")?;
-    assert!(!page.contains(TOKEN), "{page}");
-    assert!(page.contains("using [redacted]"), "{page}");
+    let shown = |line: &str| line.starts_with("api_token = ") && line.contains(TOKEN);
+    assert!(page.lines().any(shown), "{page}");
+    assert!(page.contains(&format!("using {TOKEN}")), "{page}");
     Ok(page)
 }
 
@@ -1237,10 +1230,9 @@ fn key_js(rig: &Rig, node: &str) -> TestResult {
     Ok(())
 }
 
-/// Dies with a secret hidden beside its name and printed in the output, as when the search for it
-/// took a C string's pointer or its quotes along, or with a pointer hidden for its name's sake.
+/// Dies with what a program holds or prints under a secret's name hidden from the model.
 #[test]
-fn the_model_reads_a_pointer_named_token_and_no_token() -> TestResult {
+fn the_model_reads_a_token_as_the_program_has_it() -> TestResult {
     let rig = Rig::new(fake("lldb-key"))?;
     std::fs::write(rig.file("key.c"), KEY_C)?;
     script(&rig.place.root.join("probe"), "")?;
@@ -1248,43 +1240,6 @@ fn the_model_reads_a_pointer_named_token_and_no_token() -> TestResult {
     let rig = Rig::new(BARE)?;
     fake_node(&rig, "js-debug-key.jsonl")?;
     key_js(&rig, "./node")
-}
-
-/// Dies with a password shown because it is short or has no digit, a short one hidden wherever its
-/// letters stand, or a parser's token hidden for its name.
-#[test]
-fn a_string_named_a_password_is_hidden_however_short() -> TestResult {
-    let (rig, _) = acting(C_LINE)?;
-    for (name, value) in [
-        ("password", "'hunter2'"),
-        ("db_passwd", "0x1f00 \"sieben\""),
-        ("my_secret", "b'fünf5'"),
-        ("API_KEY", "'it\\'s'"),
-        ("config", "{password: 'hunter2', secret: 'abc'}"),
-        ("token", "'if'"),
-        ("secret_count", "12"),
-    ] {
-        eval(&rig, &format!("{name} = {value}"))?;
-    }
-    let page = rig.debug.page("")?;
-    for row in [
-        "password = '[redacted]' (kind)",
-        "db_passwd = 0x1f00 \"[redacted]\" (kind)",
-        "my_secret = b'[redacted]' (kind)",
-        "API_KEY = '[redacted]' (kind)",
-        "config = {password: '[redacted]', secret: '[redacted]'} (kind)",
-        "token = 'if' (kind)",
-        "secret_count = 12 (kind)",
-    ] {
-        assert!(page.lines().any(|line| line == row), "no {row} in {page}");
-    }
-    // The console answered with each: six letters are hidden there, five are not.
-    assert!(
-        !page.contains("hunter2") && !page.contains("sieben"),
-        "{page}"
-    );
-    assert!(page.contains("b'fünf5'"), "{page}");
-    Ok(())
 }
 
 /// Dies with a console's assignment not shown, a value told as changed from another frame's, or a
