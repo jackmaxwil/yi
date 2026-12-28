@@ -4,6 +4,7 @@ decision: every child role has one request cap, 60 by default and 200 at most, a
 raise: comments +2, tests +109
 cut: python/yi_runtime/src/yi/recipes/atoms.py | WRITER_TURNS = 24 | a writer's own cap was a raise over the worker's 12; under the shared 60 it would be a cut
 cut: none crates/runtime/src/subagent/reader.rs
+cut: none python/yi_runtime/src/rlm/__init__.py
 ---
 **Subagents get time to find the answer.** A subagent asked a question had three turns, and the
 third had to be the answer, so four in five were cut off while still looking. Every subagent now

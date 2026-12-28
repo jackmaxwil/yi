@@ -930,7 +930,8 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   gate rules bind it, and it has no extension, kernel, plan, schedule,
   checkpoint or environment block; a fork or an isolation refuses; it counts toward the family cap
   like any child (D341). `rlm.ask(question, partition,
-  schema=…)` runs one, reads its result and reaps it. A reader's `schema` is named in its
+  schema=…)` runs one, reads its result and reaps it; one still working when the wait runs out is
+  kept, and the error names the call that reads its answer. A reader compacts as a worker does. Its `schema` is named in its
   question and sent as structured output only by a reader with `tools=[]` or `turns=1` (the turn cap's last word still carries the tools, so a reader that keeps its tools gets the schema in its question and `result`'s check only), strictly only where it closes every object (D309); its
   partition is its own first message, marked `shared_through` when a sibling sent it within 300 s.
 - A full child takes `schema` too. Its brief ends with the shape, a schema nothing could be judged
