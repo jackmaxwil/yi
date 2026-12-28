@@ -7,6 +7,45 @@ decision: `debug://` shows the agent what a person's debugger fetched as it is, 
 decision: an old version at `checkpoint://` is judged by the path in its address, from the reader's folder, as before the file timeline | the owner, 2026-12-28, of the refusal of every snapshot to an agent kept out of a folder: "Remove it too" | put `check_url_beside` back in `crates/runtime/src/wall.rs` from this change's parent
 ledger~: console editor and viewers | `0`, `u` and a `p` to the main branch ask on screen | `0` and `u` ask on screen
 ledger~: debugger | what a person's app has fetched, secrets hidden, and cannot | what a person's app has fetched, as it is, and cannot
+cut: crates/types/src/commit.rs | pub fn question(&self) -> String { | a push to the main branch is not asked about
+cut: crates/runtime/src/commit/push.rs | let head = format!("refs/remotes/{name}/HEAD"); | which branch the project lands on was looked up only for that question
+cut: desktop/crates/core/src/reduce/commits.rs | let sure = confirmed.as_ref() == Some(&to.branch); | a push goes on its first press
+cut: desktop/crates/ui/src/menu/context.rs | pub const LOST: &str = "What it has not finished is lost. Press again to stop it."; | one press stops an agent
+cut: desktop/crates/panes/src/chat/pane/child.rs | pub(crate) fn ending(hub: &Hub) -> Option<&Child> { | one press stops an agent
+cut: crates/tui/src/agents.rs | fn armed_row(&self) -> Option<usize> { | one press of x stops an agent
+cut: desktop/crates/panes/src/chat/read.rs | fn watched(part: El, pane: PaneId, id: &str, mark: impl Fn(&mut Seen, bool) + 'static) -> El { | a key answers an ask that was not read to its end
+cut: desktop/crates/panes/src/chat/approval.rs | let parts: Vec<String> = ask.offers().map(|offer| drawn(&offer).3).collect(); | a key needs no button of the card on screen
+cut: desktop/crates/panes/src/chat/question.rs | pub(super) fn unread(win: &mut Win, tx: &mut Tx, pane: PaneId) -> bool { | a key answers a question that was not read to its end
+cut: crates/tools/src/process.rs | fn made_from(repo: &Path) -> Option<PathBuf> { | a program is the first on PATH, whichever folder it stands in
+cut: crates/runtime/src/testing/runners.rs | fn found(&self, program: &str, alone: bool) -> Option<String> { | a program is the first on PATH, whichever folder it stands in
+cut: crates/runtime/src/debug/page.rs | const HIDDEN: &str = "[redacted]"; | the agent reads what the debugger shows as it is
+cut: crates/tools/src/redact.rs | pub fn quoted_secrets(text: &str) -> Vec<std::ops::Range<usize>> { | only the debugger's page asked for it
+cut: crates/runtime/src/wall.rs | fn slashed(entry: &Path) -> bool { | an old version is judged by the path in its address alone
+cut: none crates/cli/tests/commit_wire.rs
+cut: none crates/cli/tests/tests_wire.rs
+cut: none crates/console/src/app/commit.rs
+cut: none crates/console/src/app/commit/tests.rs
+cut: none crates/console/src/app/commit/tests/press.rs
+cut: none crates/console/src/app/show.rs
+cut: none crates/console/src/commit.rs
+cut: none crates/runtime/src/debug/launch.rs
+cut: none crates/runtime/tests/commit.rs
+cut: none crates/runtime/tests/debug.rs
+cut: none crates/runtime/tests/environment.rs
+cut: none crates/runtime/tests/timeline.rs
+cut: none crates/tui/tests/agents.rs
+cut: none crates/types/tests/commit_picks.rs
+cut: none desktop/crates/app/src/shell/view/tests/children.rs
+cut: none desktop/crates/app/src/shell/view/tests/rows.rs
+cut: none desktop/crates/core/src/reduce/commits/tests.rs
+cut: none desktop/crates/panes/src/agents/pane.rs
+cut: none desktop/crates/panes/src/changes/pane/foot.rs
+cut: none desktop/crates/panes/src/changes/pane/foot/tests.rs
+cut: none desktop/crates/panes/src/chat/pane/agents.rs
+cut: none desktop/crates/panes/tests/support/arrive.rs
+cut: none desktop/crates/panes/tests/support/does.rs
+cut: none desktop/crates/phone/src/root/tests/rows.rs
+cut: none docs/YI_DESIGN.md
 ---
 **Six questions, blocks and hidden values are gone.** A pressed button now does its thing.
 
