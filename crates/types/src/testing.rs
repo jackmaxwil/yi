@@ -46,7 +46,7 @@ pub enum TestsAsk {
     /// Asks each runner for its own names, which builds the project.
     List,
     Run(TestsOf),
-    /// Ends run `run` and every process it started; a run already over is left as it is.
+    /// Ends run `run` and what it started; a run already over is left as it is.
     Stop {
         run: u64,
     },

@@ -1831,6 +1831,9 @@ fn a_test_from_another_files_class_has_its_own_message() -> TestResult {
 /// no more of it. The other package's test ends its program, which is a failure still.
 #[test]
 fn a_test_nextest_only_began_was_ignored() -> TestResult {
+    if crate::commit::alone("testing::a_test_nextest_only_began_was_ignored")? {
+        return Ok(());
+    }
     let mut desk = Desk::new(&["rs"])?;
     for (at, name, body) in [
         ("c", "gamma", "fn runs() {}"),
@@ -1850,7 +1853,7 @@ fn a_test_nextest_only_began_was_ignored() -> TestResult {
     // Incident: the machine's own nextest ran here in place of the recording, on the profile of the
     // run around it.
     let bin = desk.play.bin.display();
-    // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
+    // SAFETY: `alone` left this test the only one of its process, and nothing has read it yet.
     unsafe { std::env::set_var("PATH", format!("{bin}:/usr/bin:/bin")) };
     for path in ["rs/crates/c/src/lib.rs", "rs/crates/d/src/lib.rs"] {
         desk.run(file(path))?;
@@ -1873,7 +1876,7 @@ fn beside_nextest(docs: &str) -> Result<Desk, Box<dyn Error>> {
     );
     desk.play.stand_in(&desk.play.bin.join("cargo"), &script)?;
     let bin = desk.play.bin.display();
-    // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
+    // SAFETY: `alone` left this test the only one of its process, and nothing has read it yet.
     unsafe { std::env::set_var("PATH", format!("{bin}:/usr/bin:/bin")) };
     Ok(desk)
 }
@@ -1882,6 +1885,9 @@ fn beside_nextest(docs: &str) -> Result<Desk, Box<dyn Error>> {
 /// pressed, or left out by Run failed with no word of it.
 #[test]
 fn a_failed_doc_test_runs_again_beside_nextest() -> TestResult {
+    if crate::commit::alone("testing::a_failed_doc_test_runs_again_beside_nextest")? {
+        return Ok(());
+    }
     const DOC: &str = "crates/b/src/lib.rs - held (line 1)";
     let said = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1928,6 +1934,9 @@ fn a_failed_doc_test_runs_again_beside_nextest() -> TestResult {
 /// that failed told of twice and the doc tests of another project left out with it.
 #[test]
 fn doc_tests_are_looked_for_where_there_can_be_some() -> TestResult {
+    if crate::commit::alone("testing::doc_tests_are_looked_for_where_there_can_be_some")? {
+        return Ok(());
+    }
     let library = "echo 'error: no library targets found in package `alpha-one`' >&2\nexit 101";
     let mut desk = beside_nextest(library)?;
     desk.play
@@ -2397,6 +2406,9 @@ fn the_machines_own_cargo_says_there_is_no_library() -> TestResult {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn the_machines_own_cargo_runs_one_test_alone() -> TestResult {
+    if crate::commit::alone("testing::the_machines_own_cargo_runs_one_test_alone")? {
+        return Ok(());
+    }
     let mut desk = Desk::new(&["rs"])?;
     let path = std::env::var_os("PATH").ok_or("no PATH")?;
     let mut dirs = std::env::split_paths(&path).map(|dir| dir.join("cargo"));
@@ -2412,7 +2424,7 @@ fn the_machines_own_cargo_runs_one_test_alone() -> TestResult {
     let manifest = [&manifest, "\n[[test]]\nname = \"own\"\nharness = false\n"].concat();
     write(&alpha.join("Cargo.toml"), &manifest)?;
     let words = format!("{}:/usr/bin:/bin", bin.display());
-    // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
+    // SAFETY: `alone` left this test the only one of its process, and nothing has read it yet.
     unsafe { std::env::set_var("PATH", words) };
     for (path, name) in [
         ("rs/crates/a/src/lib.rs", "tests::adds"),
