@@ -577,6 +577,11 @@ fn a_button_takes_its_own_keys_on_a_phone() -> Check {
     arrive::a_button_takes_its_own_keys(&APP, phones(1.0)[0])
 }
 
+#[test]
+fn a_press_answers_the_ask_it_began_on_on_a_phone() -> Check {
+    arrive::a_press_answers_the_ask_it_began_on(&APP, phones(1.0)[0])
+}
+
 /// Dies with a finger on the words of an ask that never brings its buttons on screen.
 #[test]
 fn a_drag_on_an_ask_reaches_its_buttons() -> Check {

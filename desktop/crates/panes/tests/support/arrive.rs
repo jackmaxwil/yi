@@ -392,6 +392,47 @@ pub fn a_button_takes_its_own_keys(app: &App, room: Room) -> Check {
     Ok(())
 }
 
+/// Dies with a finger or the pointer laid on one ask's button, or the keyboard left on it,
+/// answering the ask that took its place meanwhile.
+pub fn a_press_answers_the_ask_it_began_on(app: &App, room: Room) -> Check {
+    let down = |runtime: &mut Runtime<Win>, button: &str| -> Result<(f32, f32), Fault> {
+        let [x, y, w, h] = ending(runtime, button)?.rect;
+        let at = (x + w / 2.0, y + h / 2.0);
+        runtime.pointer_move(at.0, at.1);
+        runtime.pointer_down(at.0, at.1);
+        super::does::settle(runtime);
+        Ok(at)
+    };
+    let (mut runtime, sent) = asking(app, room, 1, [QUESTION, QUESTION])?;
+    let (x, y) = down(&mut runtime, ".question.option.1")?;
+    press(&mut runtime, Key::Text("2".to_owned()));
+    assert!(asks(&runtime, NEXT), "the digit");
+    runtime.pointer_up(x, y);
+    super::does::settle(&mut runtime);
+    assert!(asks(&runtime, NEXT), "the release answered the next one");
+    assert_eq!(answers(&sent), Vec::<String>::new(), "the release");
+    let (mut runtime, sent) = asking(app, room, 1, [QUESTION, QUESTION])?;
+    let option = ending(&runtime, ".question.option.1")?
+        .key
+        .ok_or("no key")?;
+    runtime.update(move |_, tx| tx.focus(option, false));
+    press(&mut runtime, Key::Enter);
+    assert!(asks(&runtime, NEXT), "Return");
+    press(&mut runtime, Key::Enter);
+    assert_eq!(answers(&sent), Vec::<String>::new(), "a second Return");
+    let (mut runtime, sent) = asking(app, room, 0, [COMMAND, COMMAND])?;
+    let ask = APPROVAL.lines().nth(ASKS[0].1).ok_or("no ask")?;
+    plays(&mut runtime, &ask.replace("_1\"", "_2\""))?;
+    let (x, y) = down(&mut runtime, "_1.approval.allow")?;
+    press(&mut runtime, Key::Escape);
+    ending(&runtime, "_2.approval.allow")?;
+    runtime.pointer_up(x, y);
+    super::does::settle(&mut runtime);
+    let given = answers(&sent);
+    assert!(given.len() == 1 && given[0].contains("_1\""), "{given:?}");
+    Ok(())
+}
+
 /// Dies with an ask that offers no rule deaf to ⌘Return, or one that offers no refusal to Esc.
 pub fn a_key_with_no_button_still_answers(app: &App, room: Room) -> Check {
     for (without, key, cmd, sends) in [

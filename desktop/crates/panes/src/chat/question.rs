@@ -343,8 +343,15 @@ pub fn card(
                     ),
             )
             .children(cut)
-            .children(was)
-            .children(options)
-            .child(foot),
+            .child(
+                // The next question's buttons are new ones: a press begun on these answers this one.
+                col()
+                    .key(format!("{card}.{id}.answers"))
+                    .w_full()
+                    .gap(6.0)
+                    .children(was)
+                    .children(options)
+                    .child(foot),
+            ),
     )
 }

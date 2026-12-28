@@ -425,6 +425,11 @@ fn a_button_takes_its_own_keys_on_a_mac() -> Check {
 }
 
 #[test]
+fn a_press_answers_the_ask_it_began_on_on_a_mac() -> Check {
+    arrive::a_press_answers_the_ask_it_began_on(&APP, window((720.0, 480.0), 1.0))
+}
+
+#[test]
 fn a_key_with_no_button_still_answers_on_a_mac() -> Check {
     arrive::a_key_with_no_button_still_answers(&APP, window((720.0, 480.0), 1.0))
 }
