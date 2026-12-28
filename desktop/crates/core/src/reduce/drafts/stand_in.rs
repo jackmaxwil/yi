@@ -114,8 +114,12 @@ impl Host {
     }
 
     /// Answers the last question a person waits for, about the text it was asked on.
-    pub fn late(&mut self, model: &mut Model, items: &Value) {
-        let person = |(_, ask): &(Value, Value)| ask["operation"] != "diagnostics";
+    pub fn late(&mut self, model: &mut Model, items: &str) {
+        let items: Value = serde_json::from_str(items).unwrap_or_default();
+        let person = |(_, ask): &(Value, Value)| {
+            let does = ask["operation"].as_str();
+            !matches!(does, Some("diagnostics" | "hints" | "servers"))
+        };
         let Some(at) = self.waiting.iter().rposition(person) else {
             return;
         };

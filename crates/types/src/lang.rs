@@ -147,6 +147,7 @@ pub struct Help {
     /// The name a new one is being typed for, and where it is, none once it was typed through.
     renaming: Option<(Option<usize>, String)>,
     shut: Option<String>,
+    apart: bool,
 }
 
 impl Help {
@@ -187,6 +188,7 @@ impl Help {
             offline: false,
             renaming: None,
             shut: None,
+            apart: false,
         }
     }
 
@@ -777,16 +779,20 @@ impl Help {
                 let said = items.into_iter().next().map(|item| item.text);
                 match said.filter(|_| still) {
                     Some(said) => self.card = Some((out.at, said)),
-                    None if ask == Ask::Hover => self.refusal = Some(ask.none().to_owned()),
+                    None if ask == Ask::Hover && still => {
+                        self.refusal = Some(ask.none().to_owned());
+                    }
                     None => {}
                 }
             }
             ask if self.refuses(&ask) => self.found = None,
             ask => {
                 self.found = None;
-                if items.is_empty() {
+                let none = items.is_empty();
+                let items = lines.moved(items, &self.path, &self.lines());
+                if none {
                     self.refusal = Some(ask.none().to_owned());
-                } else if ask.changes() && !still {
+                } else if items.is_empty() || (ask.changes() && !still) {
                     self.refusal = Some(MOVED.to_owned());
                 } else {
                     let found = Found { ask, items, total };
@@ -821,19 +827,17 @@ impl Help {
         put(&self.text, &here, caret, false)
     }
 
-    /// Closes what is open at the caret and what was found; false when nothing was.
+    /// Closes what is open at the caret, what was found and what is waited for; false when there
+    /// was nothing.
     pub fn close(&mut self) -> bool {
         self.refusal = None;
+        let awaited = self.awaited();
         self.unnamed();
+        self.let_go();
         self.drop_asks(|ask| {
             matches!(
                 ask,
-                Ask::Complete(_)
-                    | Ask::Signature(_)
-                    | Ask::Hover
-                    | Ask::Point
-                    | Ask::Outline
-                    | Ask::Symbols(_)
+                Ask::Complete(_) | Ask::Signature(_) | Ask::Point | Ask::Symbols(_)
             )
         });
         let offer = self
@@ -842,7 +846,7 @@ impl Help {
             .is_some_and(|offer| !offer.rows.is_empty());
         let card = self.card.take().is_some();
         let found = self.found.take().is_some();
-        offer | card | found | self.drop_change() | self.signature.take().is_some()
+        awaited | offer | card | found | self.drop_change() | self.signature.take().is_some()
     }
 
     fn want(&mut self, ask: Ask, at: usize, due: u64) {

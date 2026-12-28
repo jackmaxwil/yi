@@ -3,8 +3,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::acp_method::LspSpan;
+use crate::acp_method::{LspItem, LspSpan};
 use crate::draft::Splice;
+use crate::steps::follow;
 
 /// Where `at` is after `splice`; none when the change went through it.
 pub(super) fn shifted(at: &Range<usize>, splice: &Splice) -> Option<Range<usize>> {
@@ -93,6 +94,30 @@ impl<'a> Lines<'a> {
     pub(super) fn bytes(&self, span: LspSpan) -> Range<usize> {
         let start = self.byte(span.line, span.col);
         start..self.byte(span.end_line, span.end_col).max(start)
+    }
+
+    /// `items` with their places in the file at `path` as they are in `now`, without those whose
+    /// words were changed. Incident: a definition led to the line above, for another app added one.
+    pub(super) fn moved(&self, items: Vec<LspItem>, path: &str, now: &Lines<'_>) -> Vec<LspItem> {
+        let all = Splice::all_between(self.text, now.text);
+        let moves = |mut item: LspItem| {
+            if let Some(at) = item.at.filter(|_| item.path == path) {
+                let was = self.bytes(at);
+                let (start, end) = follow(&all, was.start, was.end);
+                now.text
+                    .get(start..end)
+                    .filter(|words| self.text.get(was) == Some(*words))?;
+                let ((line, col), (end_line, end_col)) = (now.place(start), now.place(end));
+                item.at = Some(LspSpan {
+                    line,
+                    col,
+                    end_line,
+                    end_col,
+                });
+            }
+            Some(item)
+        };
+        items.into_iter().filter_map(moves).collect()
     }
 }
 

@@ -56,7 +56,7 @@ impl Desk {
     }
 
     /// Scrolls the row over a phone's keyboard as far as `key`.
-    fn key_in_reach(&mut self, key: &'static str) -> Check {
+    pub(super) fn key_in_reach(&mut self, key: &'static str) -> Check {
         self.rt
             .update(move |_, tx| tx.scroll_center_in("code-0.keys", key));
         self.pass(500)
@@ -80,6 +80,11 @@ impl Desk {
                 .and_then(|rest| rest.find(WORD))
                 .ok_or("no word")?
             + 1;
+        self.over(at)
+    }
+
+    /// Where the letter at the byte `at` is drawn while the file is typed into.
+    pub(super) fn over(&self, at: usize) -> Result<(f32, f32), Box<dyn std::error::Error>> {
         let [x, y, w, h] = self.rect("code-0.edit").ok_or("no text")?;
         let (mut down, mut across) = (y + 2.0, x + 2.0);
         while down < y + h {

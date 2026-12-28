@@ -255,6 +255,59 @@ fn a_name_is_followed_to_its_places() -> TestResult {
     Ok(())
 }
 
+/// Plays `steps` with a server that takes 2.1 s to answer `what`: it answers in order, so words it
+/// offers after that, or a second problem, come behind that answer.
+fn late(what: &str, steps: &str) -> TestResult {
+    let mut script = script();
+    script[what][0]["progress"] = json!(7);
+    let one = json!({"range": span(0, 3, 7), "severity": 1, "message": "said after it"});
+    script[what][0]["notify"] = json!([{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": [one]}}]);
+    let dir = Scratch::new("yi-code")?;
+    let root = folder(&dir, script, "restricted")?;
+    let steps = format!("key down\nkey end\n{steps}");
+    played(&dir, &root, "110x26", &steps)?;
+    Ok(())
+}
+
+/// Dies with letters typed after a definition was asked for put on the line it is on, as in
+/// `fn ZZmain() {`.
+#[test]
+fn a_definition_that_comes_late_leaves_the_cursor_where_it_types() -> TestResult {
+    late(
+        "textDocument/definition",
+        "key alt-o\ntype .\n\
+         wait-frame 20000 first\n\
+         key escape\ntype ZZ\n\
+         wait-frame 8000 val.ZZ\n",
+    )
+}
+
+/// Dies with Escape leaving the question it was pressed for.
+#[test]
+fn escape_ends_a_definition_that_is_on_its_way() -> TestResult {
+    late(
+        "textDocument/definition",
+        "key alt-o\nkey escape\n\
+         wait-frame 20000 │ !1 fn main\n\
+         type ZZ\n\
+         wait-frame 8000 valZZ\n",
+    )
+}
+
+/// Dies with a list of references that takes the keys of one who types on.
+#[test]
+fn references_that_come_late_take_no_keys() -> TestResult {
+    late(
+        "textDocument/references",
+        "key alt-u\ntype .\n\
+         wait-frame 20000 first\n\
+         key escape\ntype QQ\n\
+         wait-frame 8000 val.QQ\n\
+         wait-frame 8000 !References\n",
+    )
+}
+
 /// Dies with the question about the folder's own code asked where nobody can answer it, or asked
 /// again once it is answered.
 #[test]
