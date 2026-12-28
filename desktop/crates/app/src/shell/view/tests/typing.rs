@@ -481,7 +481,7 @@ fn a_paste_behind_the_first_letter_goes_in_behind_it() -> Check {
     let mut read = Read::phone()?;
     let was = read.said()?;
     read.typed("ñ");
-    read.runtime.paste("é\nü");
+    read.runtime.paste("é\r\nü");
     read.runtime.frame(1.0 / 60.0);
     read.waits();
     assert_eq!(read.said()?, format!("ñé\nü{was}"));
@@ -515,7 +515,8 @@ fn a_paste_begins_typing_as_a_letter_does() -> Check {
             }
             own => read.press(own)?,
         }
-        read.runtime.paste("é\nü");
+        // The words of a Windows page.
+        read.runtime.paste("é\r\nü");
         read.runtime.frame(1.0 / 60.0);
         read.waits();
         let put = if goes { "é\nü" } else { "" };

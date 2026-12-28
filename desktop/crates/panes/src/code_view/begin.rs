@@ -186,7 +186,9 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// window's paste hook.
 pub fn pasted(win: &mut Win, words: &str, tx: &mut Tx) {
     yd_ui::term::view::paste(win, words, tx);
-    let (key, mods) = (Key::Text(words.to_owned()), Mods::default());
+    // Incident: a paste from a Windows page left its line ends among the file's. A text holds `\n`,
+    // whatever its file ends lines with, and an open one drops them by itself.
+    let (key, mods) = (Key::Text(words.replace("\r\n", "\n")), Mods::default());
     types(win, &KeyEvent { key, mods }, tx);
 }
 
