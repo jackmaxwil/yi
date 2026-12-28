@@ -99,8 +99,8 @@ fn a_step_and_a_finding_open_their_agent_on_a_mac() -> Check {
 }
 
 #[test]
-fn every_stop_of_a_child_asks_once() -> Check {
-    does::every_stop_of_a_child_asks_once(&APP)
+fn every_stop_of_a_child_ends_it_at_once() -> Check {
+    does::every_stop_of_a_child_ends_it_at_once(&APP)
 }
 
 #[test]
@@ -176,11 +176,6 @@ fn yi_is_updated_after_one_question_on_a_mac() -> Check {
 #[test]
 fn a_question_never_moves_to_another_change() -> Check {
     does::a_question_never_moves_to_another_change(&APP)
-}
-
-#[test]
-fn a_menus_question_goes_with_its_agent() -> Check {
-    does::a_menus_question_goes_with_its_agent(&APP)
 }
 
 #[test]

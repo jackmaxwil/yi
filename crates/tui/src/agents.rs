@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -38,8 +38,6 @@ pub struct AgentsPopup {
     rows: Vec<AgentRow>,
     context_window: u64,
     selected: usize,
-    /// Which row is one keystroke from being stopped, and since when.
-    armed: Option<(usize, Instant)>,
     /// The child the user chose to interrupt; the event loop drains it.
     pub stop: Option<String>,
     dropped: usize,
@@ -90,7 +88,6 @@ impl AgentsPopup {
             rows,
             context_window,
             selected: 0,
-            armed: None,
             stop: None,
             dropped: 0,
         }
@@ -103,14 +100,6 @@ impl AgentsPopup {
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
-    }
-
-    /// The window lapses on its own, so an armed row that the reader walked
-    /// away from disarms rather than waiting to be pressed.
-    fn armed_row(&self) -> Option<usize> {
-        self.armed
-            .filter(|(_, at)| at.elapsed() < CONFIRM)
-            .map(|(index, _)| index)
     }
 
     /// The `/context` bar: the root's own share of its window, in ten cells,
@@ -148,7 +137,6 @@ impl BottomView for AgentsPopup {
             "  agent                      tokens   calls   context".to_owned(),
             theme.muted_style().add_modifier(Modifier::BOLD),
         ))];
-        let armed = self.armed_row();
         let last = self.rows.len().saturating_sub(1);
         let mut group: Option<&str> = None;
         for (index, row) in self.rows.iter().enumerate() {
@@ -177,16 +165,6 @@ impl BottomView for AgentsPopup {
             } else {
                 Style::default().fg(name_accent(name))
             };
-            if armed == Some(index) {
-                out.push(Line::from(vec![
-                    Span::styled(connector.to_owned(), theme.dim_style()),
-                    Span::styled(
-                        format!("{name} x again to stop"),
-                        Style::default().fg(theme.error),
-                    ),
-                ]));
-                continue;
-            }
             let mut spans = vec![
                 Span::styled(connector.to_owned(), theme.dim_style()),
                 Span::styled(format!("{} ", glyph(row.state)), name_style),
@@ -230,23 +208,17 @@ impl BottomView for AgentsPopup {
         match key.code {
             KeyCodeValue::Up => {
                 self.selected = self.selected.saturating_sub(1);
-                self.armed = None;
             }
             KeyCodeValue::Down => {
                 self.selected = self
                     .selected
                     .saturating_add(1)
                     .min(self.rows.len().saturating_sub(1));
-                self.armed = None;
             }
-            KeyCodeValue::Char('x') => match self.armed_row() {
-                Some(index) if index == self.selected => {
-                    self.stop = self.rows.get(index).map(|row| row.id.clone());
-                    self.armed = None;
-                    return PopupResult::Close;
-                }
-                _ => self.armed = Some((self.selected, Instant::now())),
-            },
+            KeyCodeValue::Char('x') => {
+                self.stop = self.rows.get(self.selected).map(|row| row.id.clone());
+                return PopupResult::Close;
+            }
             KeyCodeValue::Esc | KeyCodeValue::Enter => return PopupResult::Close,
             _ => {}
         }

@@ -17,7 +17,7 @@ use yd_ui::theme::look::{BODY, CODE, LABEL, META, colour};
 use yd_ui::theme::scale::{DETAIL, HOVER_QUIET, LINE_MENU, ON_ACCENT, SEMIBOLD, WELL};
 use yd_ui::win::{Win, dispatch, field};
 
-use super::child::{Child, ending, lost, open_spawned, stop};
+use super::child::{Child, open_spawned, stop};
 use crate::chat::messages::{MAX_CHARS, clean, line};
 use crate::chat::tools;
 
@@ -50,8 +50,6 @@ pub struct Asked<'a> {
     /// The field a TODO step's question is answered in.
     pub step: Option<&'a TextEdit>,
     pub picked: Option<&'a AgentId>,
-    /// The child whose Stop was pressed once.
-    pub ending: Option<&'a Child>,
 }
 
 impl<'a> Asked<'a> {
@@ -61,7 +59,6 @@ impl<'a> Asked<'a> {
             edit: edits.and_then(|edits| edits.get(&field(pane.pane, ANSWER))),
             step: edits.and_then(|edits| edits.get(&field(pane.pane, crate::chat::plan::ANSWER))),
             picked: pane.state::<Answering>().and_then(|a| a.0.as_ref()),
-            ending: ending(pane.hub),
         }
     }
 }
@@ -353,16 +350,13 @@ impl Table<'_> {
             thread: self.thread.id.clone(),
             agent: agent.id.clone(),
         });
-        let asked = child.is_some() && self.asked.ending == child.as_ref();
-        // A press on Stop keeps it in sight while it waits for the next one.
-        let rest = if asked { 1.0 } else { 0.0 };
         let inset = if framed { 6.0 } else { 0.0 };
         let stop = child.map(|child| {
             button(tokens, Button::Plain, "Stop", None)
                 .key(format!("{key}.stop"))
                 .label(format!("Stop {name}"))
                 .pin(None, Some(2.0), Some(inset), None)
-                .group_opacity(rest, 1.0)
+                .group_opacity(0.0, 1.0)
                 .on_press(move |win: &mut Win| self::stop(win, &child))
         });
         let time = text(clock(elapsed(agent, self.now)))
@@ -371,17 +365,14 @@ impl Table<'_> {
             .color(colour(tokens.dim));
         // The time gives way to Stop under the pointer, so the two never overlap.
         let time = match stop.is_some() {
-            true => time.group_opacity(1.0 - rest, 0.0),
+            true => time.group_opacity(1.0, 0.0),
             false => time,
         };
         let time = self.cell(framed, 4, time).min_w(44.0).children(stop);
         let (thread, id) = (self.thread.id.clone(), agent.id.clone());
         let lead = row().h(16.1).center_y().child(mark(tokens, standing));
-        // Said under what it is doing, where that is drawn; else under the row, below the name.
         let now = !(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks);
-        let said = asked.then(|| lost(tokens, &key));
-        let (within, under) = if now { (said, None) } else { (None, said) };
-        let open = yd_ui::kit::button::finger(row(), tokens)
+        yd_ui::kit::button::finger(row(), tokens)
             .key(key.clone())
             .label(format!("Open {name}'s chat"))
             .w_full()
@@ -395,22 +386,8 @@ impl Table<'_> {
             .child(self.cell(framed, 0, lead))
             .child(self.cell(framed, 1, named))
             .child(self.cell(framed, 2, state))
-            .children(now.then(|| {
-                let doing = self.doing(&key, agent, standing);
-                let doing = match within {
-                    Some(said) => col().w_full().gap(4.0).child(doing).child(said),
-                    None => doing,
-                };
-                self.cell(framed, 3, doing)
-            }))
-            .child(time);
-        match under {
-            Some(said) => col()
-                .w_full()
-                .child(open)
-                .child(said.pl(MARK + 8.0).pb(6.0)),
-            None => open,
-        }
+            .children(now.then(|| self.cell(framed, 3, self.doing(&key, agent, standing))))
+            .child(time)
     }
 
     /// Over a table: how many, what needs the reader as filled chips, the calm counts, the clock.
