@@ -37,6 +37,7 @@ mod spec_row;
 mod steps;
 mod stream_apply;
 mod task;
+mod testing;
 mod text_newtypes;
 mod todo;
 mod todo_record;

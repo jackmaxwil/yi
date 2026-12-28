@@ -1,0 +1,24 @@
+tests/test_calc.py::test_adds
+tests/test_calc.py::test_adds_wrong
+tests/test_calc.py::test_skipped
+tests/test_calc.py::test_each[1]
+tests/test_calc.py::test_each[2]
+tests/test_calc.py::TestGroup::test_inside
+tests/test_calc.py::Old::test_old
+tests/test_calc.py::test_uses_broken
+
+==================================== ERRORS ====================================
+______________________ ERROR collecting tests/test_bad.py ______________________
+ImportError while importing test module '@ROOT@/tests/test_bad.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../../.local/share/uv/python/cpython-3.11.11-macos-aarch64-none/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_bad.py:1: in <module>
+    import nowhere
+E   ModuleNotFoundError: No module named 'nowhere'
+=========================== short test summary info ============================
+ERROR tests/test_bad.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+8 tests collected, 1 error in 1.11s

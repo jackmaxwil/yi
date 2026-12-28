@@ -200,6 +200,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, thread: &Thread, view: &DebugView) -> 
         .marks(std::rc::Rc::new(marks))
         .gutter(Gutter {
             marks: true,
+            tests: false,
             signs: false,
         })
         .on_event(move |win, event, _: &mut Tx| {

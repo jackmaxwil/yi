@@ -11,6 +11,7 @@ pub mod meter;
 pub mod search;
 pub mod segmented;
 pub mod select;
+pub mod signs;
 pub mod slider;
 pub mod sparkline;
 pub mod status;

@@ -418,6 +418,7 @@ pub(crate) fn view(
         height: inner.height,
         selection: editor.text.selection_range(),
         turn: editor.draft.turn,
+        signs: editor.signs.turn,
     };
     let palette = theme.palette();
     let mut drawn = editor.drawn.take();
@@ -567,7 +568,7 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
 /// The visible window, primed from the nearest parse checkpoint.
 pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let height = usize::from(inner.height);
-    let gutter = editor.gutter();
+    let gutter = editor.numbers();
     let mut lang = editor.primed_lang();
     let selection = editor.text.selection_range();
     let base = Style::default().fg(theme.text);
@@ -636,6 +637,16 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
         }
         let content = spans.split_off(3);
         spans.extend(crop(content, editor.scroll_left));
+        if editor.signs.any() {
+            let mark = editor.signs.on(index.saturating_add(1));
+            let (sign, ink) = mark.map_or((" ", theme.muted), |mark| {
+                crate::tests_view::sign(&mark.state, mark.old, theme)
+            });
+            spans.insert(
+                0,
+                Span::styled(format!("{sign} "), Style::default().fg(ink)),
+            );
+        }
         let mut line = Line::from(spans);
         if editor.debug.stopped == Some(at) {
             let pad = usize::from(inner.width).saturating_sub(line.width());

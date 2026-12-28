@@ -123,6 +123,7 @@ pub(super) struct Session {
     pub(super) configured: bool,
     paused: Option<u64>,
     threads: Vec<dap::Thread>,
+    /// It may lead a group of its own, which the end of the adapter's does not reach.
     program: Option<Named>,
 }
 
@@ -565,6 +566,8 @@ impl Debugger {
         if self.state.status.live() {
             self.over_with(status, reason);
         }
+        // The one line a [`super::Debug::command`] stops at goes with its run.
+        self.look_at_marks();
         if let Some(goal) = self.next.take() {
             self.begin(goal);
         }
@@ -586,8 +589,6 @@ impl Debugger {
         state.frame = 0;
         state.variables.clear();
         state.variables_total = None;
-        // The one line a [`super::Debug::command`] stops at goes with its run.
-        self.look_at_marks();
     }
 
     fn fail(&mut self, why: &str) {

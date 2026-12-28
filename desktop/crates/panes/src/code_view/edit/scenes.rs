@@ -5,6 +5,7 @@ use yd_core::feed::{FILES, FeedEvent};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::{self, AcpTestsChanged, Test, TestFile, TestState, TestsAct};
 use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
@@ -19,7 +20,7 @@ use super::super::pane::scenes::{FILE, file};
 use super::Editor;
 use crate::debugger::pane::scenes::{marked, marks};
 
-pub(in crate::code_view) const SCENES: &[Scene; 12] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 14] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
@@ -48,6 +49,11 @@ pub(in crate::code_view) const SCENES: &[Scene; 12] = &[
     }),
     scene("code/changed-under-phone", |hub| {
         changed_under(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("code/test-signs", beside),
+    scene("code/test-signs-phone", |hub| {
+        beside(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
     scene("code/breakpoints", marked),
@@ -165,4 +171,71 @@ pub(in crate::code_view) fn clashing(hub: &mut Hub, sides: &[Side]) -> Host {
         told(hub, &mut host, DraftAct::Settle(act));
     }
     host
+}
+
+/// The file with tests in it: one passed, one failed and one not run yet.
+pub(crate) const TESTED: &str = "\
+//! 日本: how many uploads a user gets.
+
+pub fn left(used: u32) -> u32 {
+    LIMIT.saturating_sub(used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_the_burst() {
+        assert_eq!(left(0), 20);
+    }
+
+    #[test]
+    fn refuses_past_it() {
+        assert_eq!(left(19), 0);
+    }
+
+    #[test]
+    fn refills() {}
+}
+";
+
+/// Its tests' signs beside breakpoints and a line that is not saved.
+fn beside(hub: &mut Hub) {
+    let (mut host, _) = signed(hub);
+    marks(hub);
+    let typed = host
+        .disk
+        .replace("refuses_past_it() {", "refuses_past_it() { // é");
+    told(hub, &mut host, DraftAct::Type(typed));
+}
+
+/// That file open, its tests' signs as the last run left them.
+pub(crate) fn signed(hub: &mut Hub) -> (Host, benches::stand_in::Host) {
+    let host = opened(hub, TESTED);
+    let test = |name: &str, line, state| Test {
+        name: format!("tests::{name}"),
+        line,
+        state,
+        run: 1,
+        ..Test::default()
+    };
+    let tests = vec![
+        test("allows_the_burst", 12, TestState::Passed),
+        test("refuses_past_it", 17, TestState::Failed),
+        test("refills", 22, TestState::Idle),
+    ];
+    let list = AcpTestsChanged {
+        files: vec![TestFile {
+            path: FILE.to_owned(),
+            tests,
+            ..TestFile::default()
+        }],
+        ..AcpTestsChanged::default()
+    };
+    let thread = ThreadId::new(THREAD);
+    let mut bench = benches::stand_in::Host::on(thread.clone(), list);
+    let want = step(&mut hub.model, Msg::Tests(thread, TestsAct::Want));
+    bench.answer(&mut hub.model, want);
+    (host, bench)
 }

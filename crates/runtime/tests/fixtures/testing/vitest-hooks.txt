@@ -1,0 +1,89 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ ↓ src/before.test.js > a1
+ ✓ src/after.test.js > a1 1ms
+ ✓ src/both.test.js > d > a1 1ms
+ × src/both.test.js > x 0ms
+   → x
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/after.test.js [ src/after.test.js ]
+Error: aa
+ ❯ src/after.test.js:3:17
+      1| import {test,describe,beforeAll} from 'vitest'
+      2| import {last} from './hooks'
+      3| last(()=>{throw new Error('aa')})
+       |                 ^
+      4| test('a1',()=>{})
+      5|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/before.test.js [ src/before.test.js ]
+Error: ba
+ ❯ src/before.test.js:3:22
+      1| import {test,describe,beforeAll} from 'vitest'
+      2| import {last} from './hooks'
+      3| beforeAll(()=>{throw new Error('ba')})
+       |                      ^
+      4| test('a1',()=>{})
+      5|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/both.test.js > d
+Error: dd
+ ❯ src/both.test.js:3:35
+      1| import {test,describe,beforeAll} from 'vitest'
+      2| import {last} from './hooks'
+      3| describe('d',()=>{last(()=>{throw new Error('dd')})
+       |                                   ^
+      4| test('a1',()=>{})})
+      5| test('x',()=>{throw new Error('x')})
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/both.test.js > x
+Error: x
+ ❯ src/both.test.js:5:21
+      3| describe('d',()=>{last(()=>{throw new Error('dd')})
+      4| test('a1',()=>{})})
+      5| test('x',()=>{throw new Error('x')})
+       |                     ^
+      6|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯
+Error: [vitest-pool]: Worker forks emitted error.
+ ❯ EventEmitter.onTaskError node_modules/vitest/dist/chunks/index.6pLw0FLK.js:6033:21
+ ❯ EventEmitter.emit node:events:514:20
+ ❯ ChildProcess.emitUnexpectedExit node_modules/vitest/dist/chunks/index.6pLw0FLK.js:5449:22
+ ❯ ChildProcess.emit node:events:526:24
+ ❯ ChildProcess._handle.onexit node:internal/child_process:324:12
+
+Caused by: Error: Worker exited unexpectedly with signal SIGKILL during started state while running test file @ROOT@/src/killed.test.js
+ ❯ ChildProcess.emitUnexpectedExit node_modules/vitest/dist/chunks/index.6pLw0FLK.js:5447:33
+ ❯ ChildProcess.emit node:events:526:24
+ ❯ ChildProcess._handle.onexit node:internal/child_process:324:12
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  3 failed (4)
+      Tests  1 failed | 2 passed | 1 skipped (5)
+     Errors  1 error
+   Start at  07:34:59
+   Duration  246ms (transform 68%, import 20%, worker 6%, tests 5%, environment 1%)
+
+JSON report written to @ROOT@/report.json

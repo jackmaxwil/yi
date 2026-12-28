@@ -7,6 +7,7 @@ use rune::Icon;
 use yd_core::row::Tone;
 
 use super::doc::{Cols, LineNo};
+use crate::kit::signs::Sign;
 
 /// A line's background and the 2 px bar at its left edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,6 +94,8 @@ pub enum Glyph {
 pub struct LineMarks {
     pub(crate) tint: Option<Tint>,
     pub(crate) gutter: Option<GutterMark>,
+    /// A test begins here; a press of its sign runs it.
+    pub(crate) test: Option<Sign>,
     pub(crate) glyph: Option<Glyph>,
     /// Wavy lines under source bytes, each in the colour of its tone.
     pub(crate) squiggles: Vec<(Cols, Tone)>,
@@ -136,6 +139,11 @@ impl Marks {
     /// The tint `line` is drawn with: its own, else the one every line has.
     pub(crate) fn tint_of(&self, line: LineNo) -> Option<Tint> {
         self.line(line).and_then(|marks| marks.tint).or(self.every)
+    }
+
+    pub fn test(mut self, line: LineNo, sign: Sign) -> Marks {
+        self.lines.entry(line).or_default().test = Some(sign);
+        self
     }
 
     pub fn gutter(mut self, line: LineNo, mark: GutterMark) -> Marks {

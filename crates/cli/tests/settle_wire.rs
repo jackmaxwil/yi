@@ -94,7 +94,7 @@ fn a_clash_is_settled_from_two_apps_and_saved_once() -> TestResult {
 }
 
 /// The copy of the project at `root` that its one session works in.
-fn lane(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
+pub(crate) fn lane(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let listed = git_in(root, &["worktree", "list", "--porcelain"])?;
     let mut lanes = listed
         .lines()

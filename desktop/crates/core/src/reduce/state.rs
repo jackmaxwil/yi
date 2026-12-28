@@ -12,6 +12,7 @@ use yi_types::settle::BringAsk;
 use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::benches::Benches;
 use crate::reduce::chime::Typed;
 use crate::reduce::commits::{CommitAsk, Commits};
 use crate::reduce::debug::Debugs;
@@ -99,6 +100,7 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    pub benches: Benches,
     /// Each thread's debugger, as the server last told it.
     pub debugs: Debugs,
     /// Each checkout's merge of the branch it began from.
@@ -273,6 +275,11 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// A session's tests: `_yi/tests`, by the number its answer is read by.
+    Tests {
+        thread: ThreadId,
+        ask: u64,
+    },
     /// Something asked of a thread's debugger: `_yi/debug`.
     Debug {
         thread: ThreadId,
@@ -467,6 +474,7 @@ impl Asked {
             | Self::Update
             | Self::Secret(..)
             | Self::Debug { .. }
+            | Self::Tests { .. }
             | Self::Edits(_)
             | Self::Merge(_, MergeAsk::Go)
             | Self::Bring(_, BringAsk::Finish) => true,
@@ -501,6 +509,7 @@ impl Asked {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
+            (yi_types::testing::TESTS_METHOD, Some(thread)) => Self::Tests { thread, ask: 0 },
             (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(file(thread)),
             (yi_types::settle::SETTLE_METHOD, Some(thread)) => Self::Settle(file(thread)),
             (yi_types::settle::BRING_METHOD, Some(thread)) => {
@@ -642,6 +651,7 @@ impl Wire {
             | Asked::Wrote(_)
             | Asked::Search { .. }
             | Asked::Edits(_)
+            | Asked::Tests { .. }
             | Asked::Commit(..)
             | Asked::Handoff
             | Asked::New { .. }

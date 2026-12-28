@@ -1,0 +1,23 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+ Nextest run ID 0a548740-e71d-4e5a-aa3f-20a5e7c783e9 with nextest profile: default
+    Starting 4 tests across 4 binaries
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"twins","test_binary":"twins","kind":"bin"}}
+{"type":"test","event":"started","name":"twins::twins$tests::parses"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"twins","test_binary":"aa","kind":"bin"}}
+{"type":"test","event":"started","name":"twins::aa$tests::parses"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"twins","test_binary":"twins","kind":"lib"}}
+{"type":"test","event":"started","name":"twins::twins$tests::parses"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"twins","test_binary":"bb","kind":"bin"}}
+{"type":"test","event":"started","name":"twins::bb$tests::parses"}
+{"type":"test","event":"ok","name":"twins::bb$tests::parses","exec_time":0.0063255}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.0063255,"nextest":{"crate":"twins","test_binary":"bb","kind":"bin"}}
+{"type":"test","event":"ok","name":"twins::twins$tests::parses","exec_time":0.006315791}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.006315791,"nextest":{"crate":"twins","test_binary":"twins","kind":"bin"}}
+{"type":"test","event":"failed","name":"twins::twins$tests::parses","exec_time":0.006380791,"stdout":"\nthread 'tests::parses' (105239319) panicked at src/lib.rs:4:19:\nthe library\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.006380791,"nextest":{"crate":"twins","test_binary":"twins","kind":"lib"}}
+{"type":"test","event":"failed","name":"twins::aa$tests::parses","exec_time":0.006386667,"stdout":"\nthread 'tests::parses' (105239316) panicked at src/bin/aa.rs:5:19:\nthe first\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.006386667,"nextest":{"crate":"twins","test_binary":"aa","kind":"bin"}}
+────────────
+     Summary [   0.007s] 4 tests run: 2 passed, 2 failed, 0 skipped
+error: test run failed

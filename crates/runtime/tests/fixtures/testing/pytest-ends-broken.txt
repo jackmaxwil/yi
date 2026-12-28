@@ -1,0 +1,25 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 1 item / 1 error
+
+tests/test_aa.py::test_other PASSED                                      [100%]
+
+==================================== ERRORS ====================================
+_____________________ ERROR collecting tests/test_rows.py ______________________
+ImportError while importing test module '@ROOT@/tests/test_rows.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_rows.py:1: in <module>
+    import nowhere
+E   ModuleNotFoundError: No module named 'nowhere'
+---- generated xml file: @ROOT@/pytest-ends-broken.xml -----
+=========================== short test summary info ============================
+ERROR tests/test_rows.py
+========================== 1 passed, 1 error in 0.01s ==========================

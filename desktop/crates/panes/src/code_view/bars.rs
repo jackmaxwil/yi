@@ -163,10 +163,20 @@ pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
 /// Why F9 set no breakpoint here, until what covers the text is closed.
 pub(super) fn unmarked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     pane.state::<Editor>().filter(|editor| editor.unmarked)?;
-    let said = text(covering(pane.hub, pane.pane)?).font(LABEL);
-    let said = said.color(colour(pane.tokens().fg)).wrap();
-    let bar = bar(pane.tokens(), format!("{key}.unmarked"));
-    Some(bar.child(said.min_w(0.0).shrink()))
+    let said = covering(pane.hub, pane.pane)?;
+    Some(saying(pane.tokens(), format!("{key}.unmarked"), said))
+}
+
+/// Why the test whose sign was pressed did not run.
+pub(super) fn unrun(pane: &PaneCx<'_>, key: &str) -> Option<El> {
+    let said = crate::testing::signs::refused(pane)?;
+    Some(saying(pane.tokens(), format!("{key}.unrun"), said))
+}
+
+fn saying(tokens: &Tokens, key: String, said: &str) -> El {
+    let said = text(said.to_owned()).font(LABEL);
+    let said = said.color(colour(tokens.fg)).wrap();
+    bar(tokens, key).child(said.min_w(0.0).shrink())
 }
 
 /// What stands over the text or its clashes: a file that moved, what an ask came to, or why the

@@ -1,0 +1,30 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+created: 1/1 worker
+1 worker [5 items]
+
+scheduling tests via LoadScheduling
+
+tests/test_aa.py::test_other 
+[gw0] [ 20%] PASSED tests/test_aa.py::test_other 
+tests/test_rows.py::test_each[1] 
+[gw0] [ 40%] PASSED tests/test_rows.py::test_each[1] 
+tests/test_rows.py::test_dies 
+[gw0] node down: Not properly terminated
+[gw0] [ 60%] FAILED tests/test_rows.py::test_dies 
+
+worker gw0 crashed and worker restarting disabled
+
+=================================== FAILURES ===================================
+______________________________ tests/test_rows.py ______________________________
+[gw0] darwin -- Python 3.11.11 @ROOT@/.venv/bin/python
+worker 'gw0' crashed while running 'tests/test_rows.py::test_dies'
+=========== xdist: worker gw0 crashed and worker restarting disabled ===========
+---- generated xml file: @ROOT@/pytest-ends-worker.xml -----
+=========================== short test summary info ============================
+FAILED tests/test_rows.py::test_dies - worker 'gw0' crashed while running 'te...
+========================= 1 failed, 2 passed in 0.21s ==========================

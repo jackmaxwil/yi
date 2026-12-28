@@ -1,0 +1,32 @@
+{"Time":"2026-12-24T16:46:24.88176-08:00","Action":"start","Package":"example.com/shop/calc"}
+{"Time":"2026-12-24T16:46:25.02534-08:00","Action":"run","Package":"example.com/shop/calc","Test":"TestAdd"}
+{"Time":"2026-12-24T16:46:25.025494-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-24T16:46:25.025595-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-24T16:46:25.025621-08:00","Action":"pass","Package":"example.com/shop/calc","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-24T16:46:25.025641-08:00","Action":"run","Package":"example.com/shop/calc","Test":"TestAddWrong"}
+{"Time":"2026-12-24T16:46:25.025656-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestAddWrong","Output":"=== RUN   TestAddWrong\n"}
+{"Time":"2026-12-24T16:46:25.025676-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestAddWrong","Output":"printed before: 日本語\n"}
+{"Time":"2026-12-24T16:46:25.025692-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestAddWrong","Output":"    calc_test.go:17: Add(1, 2) = 3, want 4\n"}
+{"Time":"2026-12-24T16:46:25.025713-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestAddWrong","Output":"--- FAIL: TestAddWrong (0.00s)\n"}
+{"Time":"2026-12-24T16:46:25.025724-08:00","Action":"fail","Package":"example.com/shop/calc","Test":"TestAddWrong","Elapsed":0}
+{"Time":"2026-12-24T16:46:25.02574-08:00","Action":"run","Package":"example.com/shop/calc","Test":"TestSkipped"}
+{"Time":"2026-12-24T16:46:25.025758-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestSkipped","Output":"=== RUN   TestSkipped\n"}
+{"Time":"2026-12-24T16:46:25.025772-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestSkipped","Output":"    calc_test.go:21: needs a network\n"}
+{"Time":"2026-12-24T16:46:25.025783-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestSkipped","Output":"--- SKIP: TestSkipped (0.00s)\n"}
+{"Time":"2026-12-24T16:46:25.025797-08:00","Action":"skip","Package":"example.com/shop/calc","Test":"TestSkipped","Elapsed":0}
+{"Time":"2026-12-24T16:46:25.025809-08:00","Action":"run","Package":"example.com/shop/calc","Test":"TestTable"}
+{"Time":"2026-12-24T16:46:25.025819-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable","Output":"=== RUN   TestTable\n"}
+{"Time":"2026-12-24T16:46:25.025831-08:00","Action":"run","Package":"example.com/shop/calc","Test":"TestTable/one"}
+{"Time":"2026-12-24T16:46:25.025842-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable/one","Output":"=== RUN   TestTable/one\n"}
+{"Time":"2026-12-24T16:46:25.025854-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable/one","Output":"--- PASS: TestTable/one (0.00s)\n"}
+{"Time":"2026-12-24T16:46:25.025864-08:00","Action":"pass","Package":"example.com/shop/calc","Test":"TestTable/one","Elapsed":0}
+{"Time":"2026-12-24T16:46:25.025875-08:00","Action":"run","Package":"example.com/shop/calc","Test":"TestTable/two_words"}
+{"Time":"2026-12-24T16:46:25.025887-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable/two_words","Output":"=== RUN   TestTable/two_words\n"}
+{"Time":"2026-12-24T16:46:25.025899-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable/two_words","Output":"    calc_test.go:27: \"two words\" is not one\n"}
+{"Time":"2026-12-24T16:46:25.025947-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable/two_words","Output":"--- FAIL: TestTable/two_words (0.00s)\n"}
+{"Time":"2026-12-24T16:46:25.02597-08:00","Action":"fail","Package":"example.com/shop/calc","Test":"TestTable/two_words","Elapsed":0}
+{"Time":"2026-12-24T16:46:25.025989-08:00","Action":"output","Package":"example.com/shop/calc","Test":"TestTable","Output":"--- FAIL: TestTable (0.00s)\n"}
+{"Time":"2026-12-24T16:46:25.026004-08:00","Action":"fail","Package":"example.com/shop/calc","Test":"TestTable","Elapsed":0}
+{"Time":"2026-12-24T16:46:25.026039-08:00","Action":"output","Package":"example.com/shop/calc","Output":"FAIL\n"}
+{"Time":"2026-12-24T16:46:25.02642-08:00","Action":"output","Package":"example.com/shop/calc","Output":"FAIL\texample.com/shop/calc\t0.134s\n"}
+{"Time":"2026-12-24T16:46:25.026445-08:00","Action":"fail","Package":"example.com/shop/calc","Elapsed":0.145}

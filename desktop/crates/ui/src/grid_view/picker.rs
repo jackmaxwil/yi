@@ -224,6 +224,14 @@ pub const PANES: &[(Command, PaneKind)] = &[
         },
         PaneKind::Search,
     ),
+    (
+        Command {
+            key: Some("cmd+shift+t"),
+            menu: Some("View"),
+            ..shows("pane.show-tests", "Show Tests")
+        },
+        PaneKind::Tests,
+    ),
 ];
 
 /// The pane a show command opens.

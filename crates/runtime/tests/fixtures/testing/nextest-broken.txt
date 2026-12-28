@@ -1,0 +1,21 @@
+   Compiling alpha-one v0.1.0 (@ROOT@/crates/a)
+   Compiling beta v0.1.0 (@ROOT@/crates/b)
+error[E0308]: mismatched types
+ --> crates/a/tests/whole.rs:8:21
+  |
+8 |     let café: i32 = "one";
+  |               ---   ^^^^^ expected `i32`, found `&str`
+  |               |
+  |               expected due to this
+
+error[E0425]: cannot find function `nowhere` in this scope
+ --> crates/a/tests/whole.rs:9:5
+  |
+9 |     nowhere(café);
+  |     ^^^^^^^ not found in this scope
+
+Some errors have detailed explanations: E0308, E0425.
+For more information about an error, try `rustc --explain E0308`.
+error: could not compile `alpha-one` (test "whole") due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: command `/home/me/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo test --no-run --message-format json-render-diagnostics` exited with code 101

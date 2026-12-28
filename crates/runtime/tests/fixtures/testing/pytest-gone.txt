@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... ERROR: not found: @ROOT@/tests/test_gone.py::test_old
+(no match in any of [<Module test_gone.py>])
+
+ERROR: not found: @ROOT@/tests/test_gone.py::test_n
+(no match in any of [<Module test_gone.py>])
+
+collected 1 item
+
+----------- generated xml file: @ROOT@/x.xml ------------
+============================ no tests ran in 0.01s =============================

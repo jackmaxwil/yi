@@ -1,0 +1,16 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ ✓ src/calc.test.ts > adds 1ms
+ ↓ src/calc.test.ts > sums (all) > is off by one
+ ↓ src/calc.test.ts > sums (all) > needs a network
+ ↓ src/calc.test.ts > sums (all) > inner > takes 1
+ ↓ src/calc.test.ts > sums (all) > inner > takes 2
+ ↓ src/calc.test.ts > sums (all) > later
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 5 skipped (6)
+   Start at  02:44:16
+   Duration  152ms (transform 64%, import 21%, worker 12%, tests 3%)
+
+JSON report written to @REPORT@

@@ -35,6 +35,7 @@ pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
     Some(match kind {
         RequestKind::Edits(_)
         | RequestKind::Debug(..)
+        | RequestKind::Tests(..)
         | RequestKind::Commit(_, Ask::Commit(_) | Ask::Push)
         | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,

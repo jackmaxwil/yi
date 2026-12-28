@@ -1,0 +1,31 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 4 items
+
+tests/test_words.py::test_says[a FAILED b] PASSED                        [ 25%]
+tests/test_words.py::test_says[a - b] PASSED                             [ 50%]
+tests/test_words.py::test_says[b PASSED c] FAILED                        [ 75%]
+tests/test_words.py::test_skipped SKIPPED (FAILED before)                [100%]
+
+=================================== FAILURES ===================================
+____________________________ test_says[b PASSED c] _____________________________
+
+said = 'b PASSED c'
+
+    @pytest.mark.parametrize("said", ["a FAILED b", "a - b", "b PASSED c"])
+    def test_says(said):
+>       assert "c" not in said
+E       AssertionError: assert 'c' not in 'b PASSED c'
+E         
+E         'c' is contained here:
+E           b PASSED c
+E         ?          +
+
+tests/test_words.py:6: AssertionError
+------- generated xml file: @ROOT@/pytest-quiet.xml --------
+=========================== short test summary info ============================
+FAILED tests/test_words.py::test_says[b PASSED c] - AssertionError: assert 'c...
+==================== 1 failed, 2 passed, 1 skipped in 0.02s ====================

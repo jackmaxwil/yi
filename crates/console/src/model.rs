@@ -279,6 +279,7 @@ pub enum PaneContent {
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
     Search(Box<crate::search_view::SearchPane>),
+    Tests(Box<crate::tests_view::TestsPane>),
     Debugger(Box<crate::debugger::Debugger>),
     Records(Box<crate::records::Records>),
 }
@@ -399,6 +400,7 @@ impl Pane {
             | PaneContent::Browser(_)
             | PaneContent::Records(_)
             | PaneContent::Search(_)
+            | PaneContent::Tests(_)
             | PaneContent::Debugger(_) => None,
         }
     }
