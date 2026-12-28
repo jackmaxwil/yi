@@ -307,6 +307,12 @@ fn the_toolchain_a_proxy_gets_is_never_the_folders_word_for_its_own() -> Done {
     std::fs::create_dir_all(&evil)?;
     std::fs::create_dir_all(rustup.join("toolchains"))?;
     std::os::unix::fs::symlink(&evil, rustup.join("toolchains/dev"))?;
+    // As large a file as is read, and one that would be cut.
+    let long = |most: usize| {
+        let nightly = "\n[toolchain]\nchannel = \"nightly\"\n";
+        "#".repeat(most.saturating_sub(nightly.len())) + nightly
+    };
+    let (long, cut) = (long(yi_lsp::server::START - 1), long(yi_lsp::server::START));
     let named = |text: &str| -> Result<String, Box<dyn Error>> {
         std::fs::write(folder.root.join("rust-toolchain.toml"), text)?;
         let test = "the_toolchain_a_proxy_gets_is_never_the_folders_word_for_its_own";
@@ -326,6 +332,8 @@ fn the_toolchain_a_proxy_gets_is_never_the_folders_word_for_its_own() -> Done {
     }
     let nightly = "[toolchain]\nchannel = \"nightly\"\n";
     assert_eq!(named(nightly)?, "Some(\"nightly\")");
+    assert_eq!(named(&long)?, "Some(\"nightly\")");
+    assert_eq!(named(&cut)?, "Some(\"stable\")");
     std::fs::write(
         rustup.join("settings.toml"),
         "default_toolchain = \"1.94.0\"\n",
@@ -400,18 +408,91 @@ fn a_link_a_server_leaves_in_its_cache_leads_no_write_of_yis_out_of_it() -> Done
     Ok(())
 }
 
-/// Dies with every question of a folder left waiting for ever by a `.git` that is a pipe.
+fn pipe(at: &Path) -> Done {
+    let made = yi_tools::keyless_command("mkfifo").arg(at).status()?;
+    assert!(made.success());
+    Ok(())
+}
+
+/// What `does` comes to, unless it waits for ever.
+fn in_time<T: Send + 'static>(does: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(does()));
+    told.recv_timeout(Duration::from_secs(20)).ok()
+}
+
+/// Dies with every question of a folder left waiting for ever by a pipe where git has a file.
 #[test]
 fn a_pipe_for_a_checkouts_git_holds_up_no_question() -> Done {
-    let folder = Folder::new("pipe")?;
-    let made = yi_tools::keyless_command("mkfifo")
-        .arg(folder.root.join(".git"))
-        .status()?;
-    assert!(made.success());
-    let (tell, told) = std::sync::mpsc::channel();
+    let files = [
+        (".git", "gitdir: ./gä\n"),
+        ("gä/HEAD", "x"),
+        ("gä/commondir", "../c\n"),
+        ("gä/gitdir", "../.git\n"),
+        ("c/HEAD", "x"),
+    ];
+    for piped in [".git", "gä/commondir", "gä/gitdir"] {
+        let folder = Folder::new(&format!("pipe-{}", piped.len()))?;
+        for (name, text) in files {
+            let at = folder.root.join(name);
+            std::fs::create_dir_all(at.parent().ok_or("a parent")?)?;
+            match name == piped {
+                true => pipe(&at)?,
+                false => std::fs::write(&at, text)?,
+            }
+        }
+        let root = folder.root.clone();
+        let own = in_time(move || yi_lsp::server::of_folder(Path::new("/bin/sh"), &root));
+        assert_eq!(own, Some(false), "{piped}");
+        let (service, root) = (LspService::configured(None, &folder.home), folder.root);
+        let trust = in_time(move || service.trust_of(&root));
+        assert_eq!(trust, Some(Trust::Unasked), "{piped}");
+    }
+    Ok(())
+}
+
+/// Dies with a question, or every later one of its server, held up by a pipe where a file was.
+#[test]
+fn a_pipe_among_the_files_holds_up_no_question() -> Done {
+    let folder = Folder::new("piped")?;
+    pipe(&folder.root.join("rust-toolchain"))?;
+    let at = folder.root.join("src/ö.rs");
+    pipe(&at)?;
+    let service = folder.untrusted(json!({"textDocument/hover": [{"echo": true}]}))?;
+    let hover = folder.query(Operation::Hover);
+    let answer = in_time(move || {
+        let first = service.ask(&hover).is_ok();
+        service.saved(&at);
+        first && service.ask(&hover).is_ok()
+    });
+    assert_eq!(answer, Some(true));
+    Ok(())
+}
+
+/// Dies with the pipe a server names as a place read for its lines, on the model's behalf.
+#[test]
+fn a_pipe_named_as_a_place_holds_up_no_search_of_the_agent() -> Done {
+    let folder = Folder::new("place")?;
+    pipe(&folder.root.join("src/ö.rs"))?;
+    let start = json!({"line": 1, "character": 1});
+    let place = json!([{"uri": "$ROOT/src/ö.rs", "range": {"start": start, "end": start}}]);
+    let service = folder.service(json!({"textDocument/definition": [{"result": place}],
+        "textDocument/references": [{"result": []}]}))?;
     let root = folder.root.clone();
-    std::thread::spawn(move || tell.send(yi_lsp::server::of_folder(Path::new("/bin/sh"), &root)));
-    assert!(!told.recv_timeout(Duration::from_secs(20))?);
+    let found = in_time(move || {
+        let context = yi_tools::ToolContext::new(root.clone());
+        let provider = yi_runtime::lsp_semantic::LspSemanticProvider::new(service);
+        let found = yi_tools::SemanticProvider::neighborhood(
+            &provider,
+            &["main".to_owned()],
+            0,
+            &root,
+            &context,
+        );
+        found.map(|found| found.body)
+    });
+    let found = found.ok_or("no answer")??;
+    assert!(found.contains("src/ö.rs:2:"), "{found}");
     Ok(())
 }
 

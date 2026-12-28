@@ -443,7 +443,7 @@ impl Actor {
 
     /// A check that runs on a save reads the disk, so it is told only of a text that is there.
     fn on_disk(&mut self, path: &str, abs: &Path) -> Result<(), String> {
-        let disk = crate::draft::file_text(abs, std::fs::File::open(abs));
+        let disk = crate::draft::file_text(abs, yi_lsp::server::regular(abs));
         let stands = |doc: &Doc| disk.is_ok_and(|disk| *disk == *doc.text);
         if !self.server.docs.get(path).is_some_and(stands) {
             return Ok(());

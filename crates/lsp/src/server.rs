@@ -24,6 +24,7 @@ use crate::protocol::{self, ReadError};
 /// The most of one stderr line kept, in characters, and read, in bytes.
 const SAID: usize = 240;
 const LINE: u64 = 64 << 10;
+pub const START: usize = 64 << 10;
 const INHERIT: &[&str] = &["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"];
 
 impl Server {
@@ -289,16 +290,30 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| real(Path::new(&home)))
 }
 
-/// The folder in another repository that the `.git` file of the checkout `dir` names. An agent can
-/// write it, so it is a file alone, of a bounded length, and only ever adds a project.
-fn cut_from(dir: &Path) -> Option<PathBuf> {
-    // `O_NONBLOCK`: a pipe that is put there would hold the open until something writes to it.
+/// Opens a file that an agent can write. Invariant: a pipe put there would hold the open until
+/// something writes to it, and one of these is opened while a person's question waits.
+pub fn regular(at: &Path) -> io::Result<std::fs::File> {
     const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
     let mut options = std::fs::OpenOptions::new();
-    let options = options.read(true).custom_flags(NONBLOCK);
-    let (file, mut said) = (options.open(dir.join(".git")).ok()?, Vec::new());
-    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
-    file.take(8 << 10).read_to_end(&mut said).ok()?;
+    let file = options.read(true).custom_flags(NONBLOCK).open(at)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("this is not a regular file")),
+    }
+}
+
+/// The first [`START`] bytes of such a file, more than any that names a folder or a toolchain has.
+pub fn start_of(at: &Path) -> Option<Vec<u8>> {
+    let (file, mut said) = (regular(at).ok()?, Vec::new());
+    let most = u64::try_from(START).ok()?;
+    file.take(most).read_to_end(&mut said).ok()?;
+    Some(said)
+}
+
+/// The folder in another repository that the `.git` file of the checkout `dir` names. An agent can
+/// write it, so it only ever adds a project.
+fn cut_from(dir: &Path) -> Option<PathBuf> {
+    let said = start_of(&dir.join(".git"))?;
     let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
     Some(dir.join(OsStr::from_bytes(named)))
 }
@@ -344,7 +359,11 @@ fn toolchain(rustup: &Path, root: &Path) -> Option<String> {
         let whole = whole.filter(|line| !line.contains('=')).map(str::trim);
         text.lines().find_map(value).or(whole.map(str::to_owned))
     };
-    let read = |at: PathBuf| std::fs::read_to_string(at).ok();
+    // One that goes on past what is read could be cut in the middle of a name.
+    let read = |at: PathBuf| {
+        let said = start_of(&at).filter(|said| said.len() < START)?;
+        String::from_utf8(said).ok()
+    };
     let nearest = root.ancestors().find_map(|dir| {
         read(dir.join("rust-toolchain")).or_else(|| read(dir.join("rust-toolchain.toml")))
     });

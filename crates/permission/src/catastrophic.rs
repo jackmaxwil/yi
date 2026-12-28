@@ -130,11 +130,7 @@ fn workspace_git(cwd: &Path) -> Vec<PathBuf> {
 const POINTER_MAX_BYTES: u64 = 4096;
 
 fn read_pointer(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(POINTER_MAX_BYTES).read_to_string(&mut text))
-        .ok()?;
+    let text = crate::outbox::start_of(path, POINTER_MAX_BYTES)?;
     Some(text.trim().to_owned())
 }
 

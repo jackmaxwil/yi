@@ -259,9 +259,10 @@ fn locations(value: &Value, root: &Path, context: &ToolContext) -> Locations {
         };
         let line = usize::try_from(line).unwrap_or(usize::MAX);
         if result.rows.len() < ROWS {
-            let text = texts
-                .entry(canonical.clone())
-                .or_insert_with(|| std::fs::read_to_string(&canonical).ok());
+            let text = texts.entry(canonical.clone()).or_insert_with(|| {
+                let opened = yi_lsp::server::regular(&canonical);
+                crate::draft::file_text(&canonical, opened).ok()
+            });
             let words = text
                 .as_deref()
                 .and_then(|text| text.lines().nth(line))

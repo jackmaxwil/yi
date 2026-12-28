@@ -52,7 +52,7 @@ fn lane_of(root: &Path) -> Option<PathBuf> {
         return None;
     };
     let (own, common) = (own.canonicalize().ok()?, common.canonicalize().ok()?);
-    let back = std::fs::read_to_string(own.join("gitdir")).ok()?;
+    let back = String::from_utf8(yi_lsp::server::start_of(&own.join("gitdir"))?).ok()?;
     let back = own.join(back.trim()).parent()?.canonicalize().ok()?;
     let named = own.parent() == Some(&common.join("worktrees")) && back == root;
     let project = common.parent().filter(|_| common.ends_with(".git"))?;
