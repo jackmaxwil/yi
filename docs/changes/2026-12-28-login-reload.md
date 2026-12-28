@@ -1,5 +1,6 @@
 ---
 issue: Closes #3301
+decision: a held credential is resolved again when the login file it was read beside has changed, as well as 30 s before it expires (widens D294) | after a cancelled login was replaced, every subagent of a running Yi sent the old token until a restart | `login_stamp` in `provider.rs`
 cut: none crates/runtime/src/provider.rs
 raise: comments +2, tests +63, crate ai +4, crate runtime +13
 ---
