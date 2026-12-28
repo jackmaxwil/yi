@@ -54,6 +54,8 @@ pub(super) enum Event {
     Unbegun(Suite, String),
     /// The runner ended early or left tests out, so one with no result may be there still.
     Part,
+    /// A file that skipped itself, whose tests are left out.
+    Skipped(String),
     /// Words of the runner's that no result came of.
     Said(String),
 }

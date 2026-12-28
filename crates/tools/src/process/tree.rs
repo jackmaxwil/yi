@@ -89,11 +89,13 @@ fn end_tree(
     let mut said = std::io::BufReader::new(said);
     let mut held: Vec<Row> = Vec::new();
     let mut looked = Ok(());
-    let until = Instant::now().checked_add(HOLD);
+    let mut first = None;
     // Twice nothing new, as one list can miss a job; see `Tree::look`.
     let mut quiet = 0;
     while looked.is_ok() && quiet < 2 {
         looked = tree.look(&mut read);
+        // Counted from here, as on a loaded machine the first list alone takes seconds.
+        let since = *first.get_or_insert_with(Instant::now);
         let new = tree
             .rows
             .iter()
@@ -109,7 +111,7 @@ fn end_tree(
             quiet += 1;
             continue;
         }
-        if looked.is_ok() && until.is_none_or(|until| Instant::now() >= until) {
+        if looked.is_ok() && since.elapsed() >= HOLD {
             looked = Err(format!("programs were still being started after {HOLD:?}"));
         }
         quiet = 0;
@@ -712,7 +714,8 @@ mod tests {
     }
 
     /// Dies with a program left that began and ended its parent between two looks, or with a stop
-    /// that goes on for as long as each look finds a program that is new.
+    /// that goes on for as long as each look finds a program that is new, or that takes a slow first
+    /// list for one.
     #[test]
     fn programs_that_each_start_the_next_are_ended() -> Fallible {
         use std::os::unix::process::CommandExt as _;
@@ -720,7 +723,11 @@ mod tests {
         let group = i32::try_from(shell.id())?;
         let mut unseen = command("sleep").arg("5").process_group(group).spawn()?;
         let root = row(shell.id(), std::process::id(), shell.id(), 1);
-        let ended = end_tree(Tree::new(shell.id()), || Ok(vec![root.clone()]));
+        let mut slow = Some(HOLD);
+        let ended = end_tree(Tree::new(shell.id()), || {
+            std::thread::sleep(slow.take().unwrap_or_default());
+            Ok(vec![root.clone()])
+        });
         let gone = over(&mut unseen);
         for mut child in [shell, unseen] {
             let _none_is_left_by_this_test = child.kill();
