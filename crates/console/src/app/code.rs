@@ -458,6 +458,7 @@ impl App {
             // Incident: an Enter still held from the list of fixes made the change it had only
             // just opened, since a terminal cannot tell a repeat from a press.
             KeyCode::Enter => {}
+            // The box says why.
             KeyCode::Char('y') if !asked.seen.get() => {}
             KeyCode::Char('y') => self.code_make(outbound, id, false),
             KeyCode::Char('u') => self.code_make(outbound, id, true),
@@ -711,11 +712,34 @@ mod tests {
         app.code_box_key(&outbound, &yes);
         assert_eq!(app.pending.len(), 0, "made unseen");
         let theme = app.theme;
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
-        terminal.draw(|frame| {
-            let mut view = crate::render::compute_view(&mut app, frame.area(), &theme);
-            crate::render::render(&mut app, frame, &mut view, &theme);
-        })?;
+        let drawn = |app: &mut App, wide, high| -> Result<String, Box<dyn std::error::Error>> {
+            let screen = ratatui::backend::TestBackend::new(wide, high);
+            let mut terminal = ratatui::Terminal::new(screen)?;
+            terminal.draw(|frame| {
+                let mut view = crate::render::compute_view(app, frame.area(), &theme);
+                crate::render::render(app, frame, &mut view, &theme);
+            })?;
+            Ok(terminal.backend().to_string())
+        };
+        let shows = "b.rs";
+        assert!(drawn(&mut app, 80, 24)?.contains(shows));
+        // One that was on screen, and is no longer, is not answered.
+        for (wide, high) in [(40, 8), (60, 8), (60, 4)] {
+            let screen = drawn(&mut app, wide, high)?;
+            assert!(!screen.contains(shows), "{screen}");
+            assert!(
+                screen.contains("too short to ask here: make it taller"),
+                "{screen}"
+            );
+            assert!(!screen.contains("y changes"), "{screen}");
+            app.code_box_key(&outbound, &yes);
+            assert_eq!(app.pending.len(), 0, "made at {wide}x{high}");
+        }
+        let screen = drawn(&mut app, 80, 24)?;
+        assert!(
+            screen.contains(shows) && !screen.contains("too short"),
+            "{screen}"
+        );
         app.code_box_key(&outbound, &enter);
         assert_eq!(app.pending.len(), 0, "made by a held key");
         app.code_box_key(&outbound, &yes);
