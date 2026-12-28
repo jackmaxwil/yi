@@ -5,6 +5,10 @@ raise: comments +2, tests +109
 cut: python/yi_runtime/src/yi/recipes/atoms.py | WRITER_TURNS = 24 | a writer's own cap was a raise over the worker's 12; under the shared 60 it would be a cut
 cut: none crates/runtime/src/subagent/reader.rs
 cut: none python/yi_runtime/src/rlm/__init__.py
+shares: #3292 reader.rs, YI_DESIGN.md and the ideate skill: this branch changes the turn caps and turns compaction on, #3292 adds a host voice and seed beside them; the two merge clean
+shares: #3298 docs/YI_DESIGN.md: this branch edits the reader paragraph only, and the two merge clean
+shares: #3284 docs/YI_DESIGN.md: this branch edits the reader paragraph only, and the two merge clean
+shares: #3141 docs/YI_DESIGN.md: this branch edits the reader paragraph only; #3141 conflicts with main there already, on other lines
 ---
 **Subagents get time to find the answer.** A subagent asked a question had three turns, and the
 third had to be the answer, so four in five were cut off while still looking. Every subagent now
