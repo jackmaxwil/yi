@@ -29,18 +29,31 @@ pub fn generate_codex() -> Result<Pkce, String> {
     from_verifier(base64url_nopad(&random_bytes(64)?))
 }
 
+pub fn generate_anthropic() -> Result<Pkce, String> {
+    from_verifier_and_state(
+        base64url_nopad(&random_bytes(32)?),
+        base64url_nopad(&random_bytes(32)?),
+    )
+}
+
 fn from_verifier(verifier: String) -> Result<Pkce, String> {
+    from_verifier_and_state(verifier, hex(&random_bytes(16)?))
+}
+
+fn from_verifier_and_state(verifier: String, state: String) -> Result<Pkce, String> {
     let digest = sha2::Sha256::digest(verifier.as_bytes());
     Ok(Pkce {
         challenge: base64url_nopad(&digest),
         verifier,
-        state: hex(&random_bytes(16)?),
+        state,
     })
 }
 
 pub(crate) fn pkce_for(spec: &crate::registry::OauthCode) -> Result<Pkce, String> {
     if spec.id == crate::registry::CODEX_ID {
         generate_codex()
+    } else if spec.id == crate::claude::ANTHROPIC_ID {
+        generate_anthropic()
     } else {
         generate()
     }

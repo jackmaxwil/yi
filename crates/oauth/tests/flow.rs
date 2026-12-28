@@ -189,7 +189,14 @@ fn a_state_mismatch_aborts_the_login() -> Res {
     spec.token = format!("http://127.0.0.1:{token_port}/token");
 
     let login = std::thread::spawn(move || {
-        flow::login_oauth(&spec, &flow::LoginOptions { no_browser: true }, None)
+        flow::login_oauth(
+            &spec,
+            &flow::LoginOptions {
+                no_browser: true,
+                ..Default::default()
+            },
+            None,
+        )
     });
     // Wait for the listener, then answer with the wrong state.
     std::thread::sleep(Duration::from_millis(150));
@@ -211,7 +218,14 @@ fn a_denial_callback_says_so_instead_of_missing_code() -> Res {
     spec.login = code_login(port);
 
     let login = std::thread::spawn(move || {
-        flow::login_oauth(&spec, &flow::LoginOptions { no_browser: true }, None)
+        flow::login_oauth(
+            &spec,
+            &flow::LoginOptions {
+                no_browser: true,
+                ..Default::default()
+            },
+            None,
+        )
     });
     std::thread::sleep(Duration::from_millis(150));
     let mut conn = std::net::TcpStream::connect(("127.0.0.1", port))?;

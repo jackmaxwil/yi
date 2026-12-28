@@ -9,10 +9,13 @@ use crate::registry::{Login, OauthCode, PasteLogin};
 use crate::store::{self, Credential, Kind, Store};
 use crate::url::{base64url_decode, https_or_local, urlencode};
 
+#[derive(Default)]
 pub struct LoginOptions {
     pub no_browser: bool,
+    pub org_uuid: Option<String>,
+    pub login_hint: Option<String>,
+    pub login_method: Option<String>,
 }
-
 pub(crate) fn http_agent(proxy: Option<&ureq::Proxy>) -> ureq::Agent {
     http_builder(proxy).build()
 }
@@ -116,7 +119,8 @@ fn post_token(
 ) -> Result<Credential> {
     https_or_local(&spec.token)?;
     let codex = spec.id == crate::registry::CODEX_ID;
-    let agent = if codex {
+    let anthropic = spec.id == crate::claude::ANTHROPIC_ID;
+    let agent = if codex || anthropic {
         agent_builder(proxy, None).build()
     } else {
         http_agent(proxy)
@@ -169,6 +173,12 @@ fn post_token(
             .set("accept-encoding", "gzip")
             .set("host", host)
             .set("content-length", &body.len().to_string());
+    }
+    if anthropic {
+        request = request
+            .set("user-agent", "axios/1.15.2")
+            .set("accept", "application/json, text/plain, */*")
+            .set("accept-encoding", "gzip");
     }
     finish_token_response(request.send_bytes(body.as_bytes()), &spec.token)
 }
@@ -287,7 +297,7 @@ pub fn login_oauth(
         (Some(listener), redirect)
     };
     let pkce = pkce::pkce_for(spec)?;
-    let mut auth_url = authorize_url(spec, &login.authorize, &redirect, &pkce);
+    let mut auth_url = authorize_url(spec, &login.authorize, &redirect, &pkce, options);
     for (key, value) in &login.extra_authorize {
         auth_url.push_str(&format!("&{key}={}", urlencode(value)));
     }
@@ -309,18 +319,88 @@ pub fn login_oauth(
     )
 }
 
-fn authorize_url(spec: &OauthCode, authorize: &str, redirect: &str, pkce: &pkce::Pkce) -> String {
-    format!(
-        "{authorize}?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}&scope={}",
-        urlencode(&spec.client_id),
-        urlencode(redirect),
-        pkce.challenge,
-        pkce.state,
-        urlencode(&spec.scopes),
-    )
+pub fn authorize_url(
+    spec: &OauthCode,
+    authorize: &str,
+    redirect: &str,
+    pkce: &pkce::Pkce,
+    options: &LoginOptions,
+) -> String {
+    let mut url = format!(
+        "{authorize}?code=true&client_id={}&response_type=code&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
+        search_encode(&spec.client_id),
+        search_encode(redirect),
+        search_encode(&spec.scopes),
+        search_encode(&pkce.challenge),
+        search_encode(&pkce.state),
+    );
+    for (key, value) in [
+        ("orgUUID", options.org_uuid.as_deref()),
+        ("login_hint", options.login_hint.as_deref()),
+        ("login_method", options.login_method.as_deref()),
+    ] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            url.push('&');
+            url.push_str(key);
+            url.push('=');
+            url.push_str(&search_encode(value));
+        }
+    }
+    url
 }
 
-/// Anthropic's token JSON requires `state`, and its code page shows `code#state`.
+fn search_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Anthropic's code page shows `code#state`; a bare code or numeric login code is refused before the exchange.
+pub fn parse_pasted_code(pasted: &str) -> Result<(String, String)> {
+    const LOCAL_ADDRESS: &str = "That address only works in a browser on this machine. Open the sign-in address shown above instead, and paste the code its last page shows.";
+    const WEB_ADDRESS: &str = "That's a web address, not the code. If it's a sign-in link, open it in your browser. If the last page shows a code, paste it here.";
+    const VERIFICATION_CODE: &str = "That looks like a verification code. Enter it in your browser, on the page that asks for it. If a page then shows a longer code, paste it here.";
+    const INCOMPLETE: &str =
+        "That doesn't look like the full code. Copy all of it, including the # in the middle.";
+    let lower = pasted.to_ascii_lowercase();
+    let after_scheme = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    if let Some(rest) = after_scheme
+        && ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+            rest.strip_prefix(host)
+                .is_some_and(|tail| tail.starts_with(':') || tail.starts_with('/'))
+        })
+    {
+        return Err(LOCAL_ADDRESS.into());
+    }
+    if lower.contains("http://") || lower.contains("https://") || lower.contains("/magic-link#") {
+        return Err(WEB_ADDRESS.into());
+    }
+    let compact: String = pasted
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .collect();
+    if (4..=10).contains(&compact.len()) && compact.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(VERIFICATION_CODE.into());
+    }
+    let Some((code, state)) = pasted.split_once('#') else {
+        return Err(INCOMPLETE.into());
+    };
+    if code.is_empty() || state.is_empty() {
+        return Err(INCOMPLETE.into());
+    }
+    Ok((code.to_owned(), state.to_owned()))
+}
+
 fn exchange_code(
     spec: &OauthCode,
     proxy: Option<&ureq::Proxy>,
@@ -329,11 +409,6 @@ fn exchange_code(
     redirect: &str,
     pkce: &pkce::Pkce,
 ) -> Result<Credential> {
-    let (code, hash_state) = code
-        .split_once('#')
-        .map(|(code, state)| (code, Some(state)))
-        .unwrap_or((code, None));
-    let state = hash_state.unwrap_or(state);
     let codex = spec.id == crate::registry::CODEX_ID;
     let mut fields = if codex {
         vec![
@@ -342,6 +417,15 @@ fn exchange_code(
             ("code", code),
             ("redirect_uri", redirect),
             ("code_verifier", pkce.verifier.as_str()),
+        ]
+    } else if spec.id == crate::claude::ANTHROPIC_ID {
+        vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect),
+            ("client_id", spec.client_id.as_str()),
+            ("code_verifier", pkce.verifier.as_str()),
+            ("state", state),
         ]
     } else {
         vec![
@@ -368,24 +452,41 @@ pub fn login_paste(
     input: &mut impl std::io::BufRead,
 ) -> Result<Credential> {
     let pkce = pkce::pkce_for(spec)?;
-    let mut auth_url = authorize_url(spec, &login.authorize, &login.redirect_uri, &pkce);
-    auth_url.push_str("&code=true");
+    login_paste_with_pkce(spec, login, options, proxy, input, &pkce)
+}
+
+pub fn login_paste_with_pkce(
+    spec: &OauthCode,
+    login: &PasteLogin,
+    options: &LoginOptions,
+    proxy: Option<&ureq::Proxy>,
+    input: &mut impl std::io::BufRead,
+    pkce: &pkce::Pkce,
+) -> Result<Credential> {
+    let auth_url = authorize_url(spec, &login.authorize, &login.redirect_uri, pkce, options);
     open_url(&auth_url, options.no_browser);
-    eprint!("Paste the code shown after you authorize: ");
-    let mut pasted = String::new();
-    input
-        .read_line(&mut pasted)
-        .map_err(|error| format!("failed to read the pasted code: {error}"))?;
-    let pasted = pasted.trim();
-    if pasted.is_empty() {
-        return Err("no code pasted".into());
+    let mut line = String::new();
+    loop {
+        eprint!("Paste code here if prompted > ");
+        line.clear();
+        if input
+            .read_line(&mut line)
+            .map_err(|error| format!("failed to read the pasted code: {error}"))?
+            == 0
+        {
+            return Err("no code pasted".into());
+        }
+        let pasted = line.trim();
+        if pasted.is_empty() {
+            continue;
+        }
+        match parse_pasted_code(pasted) {
+            Ok((code, _pasted_state)) => {
+                return exchange_code(spec, proxy, &code, &pkce.state, &login.redirect_uri, pkce);
+            }
+            Err(error) => eprintln!("{error}"),
+        }
     }
-    if let Some((_, state)) = pasted.split_once('#')
-        && state != pkce.state
-    {
-        return Err("state mismatch in the pasted code (possible CSRF); aborting".into());
-    }
-    exchange_code(spec, proxy, pasted, &pkce.state, &login.redirect_uri, &pkce)
 }
 
 pub fn login_api_key(key: String) -> Result<Credential> {
@@ -414,11 +515,16 @@ pub fn refresh(
         .refresh
         .as_deref()
         .ok_or_else(|| format!("token expired; run: yi login {}", spec.id))?;
+    let refresh_scopes =
+        (spec.id == crate::claude::ANTHROPIC_ID).then(crate::claude::refresh_scopes);
     let mut fields = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
         ("client_id", spec.client_id.as_str()),
     ];
+    if let Some(scopes) = refresh_scopes.as_deref() {
+        fields.push(("scope", scopes));
+    }
     if spec.id == crate::registry::CODEX_ID {
         fields.push(("refresh_reason", "scheduled"));
     }

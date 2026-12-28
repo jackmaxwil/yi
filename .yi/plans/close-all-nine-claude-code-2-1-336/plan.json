@@ -1,0 +1,563 @@
+{
+  "constraints": [],
+  "examples": [],
+  "format": 2,
+  "goal": "Close all nine Claude Code 2.1.336 parity gaps for `yi login claude` on endpoints, scopes, refresh, token transport headers, paste loop, state handling, and optional authorize parameters; prove with oauth tests and the repository gate.",
+  "intent": null,
+  "journal_digest": "sha256:f9a41d4f638844f716cdd88de4b84b7bae666c2aac23f3ca6b232909c8dde752",
+  "journal_seq": 68,
+  "placement": null,
+  "plan": "close-all-nine-claude-code-2-1-336",
+  "shape": null,
+  "state": "done",
+  "tier": "root",
+  "todos": [
+    {
+      "attempt": 1,
+      "cause": "contract criteria changed after main took the row; implementation, fixture, and tests completed and verified outside the row contract",
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:5ce8c3d7c6f674a6567311e2db2460ba04f8c7955d2b4a1829dd34b4b4482231",
+                  "length": 189,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "fixture",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "contract_hash": "sha256:e7b910f34c725e034c2126a2350d05e7a875633dd7c5952c4d10a85fb3f26ad5",
+      "intent": [
+        "user://9"
+      ],
+      "label": "Build fixture capture script and OAuth fixture",
+      "refusals": 3,
+      "state": "failed"
+    },
+    {
+      "after": [
+        "Build fixture capture script and OAuth fixture"
+      ],
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "profile",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://9"
+      ],
+      "label": "Implement profile endpoints scopes PKCE and URL",
+      "refusals": 3,
+      "state": "abandoned"
+    },
+    {
+      "after": [
+        "Build fixture capture script and OAuth fixture"
+      ],
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "wire",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://9"
+      ],
+      "label": "Implement token refresh bodies and transport headers",
+      "refusals": 3,
+      "state": "abandoned"
+    },
+    {
+      "after": [
+        "Implement profile endpoints scopes PKCE and URL",
+        "Implement token refresh bodies and transport headers"
+      ],
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "paste",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://9"
+      ],
+      "label": "Implement paste loop state discard CLI and config",
+      "refusals": 3,
+      "state": "abandoned"
+    },
+    {
+      "after": [
+        "Implement paste loop state discard CLI and config"
+      ],
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "tests",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://9"
+      ],
+      "label": "Add parity unit loopback and CLI tests",
+      "refusals": 3,
+      "state": "abandoned"
+    },
+    {
+      "after": [
+        "Add parity unit loopback and CLI tests"
+      ],
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "live",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://9"
+      ],
+      "label": "Run live T3 dogfooding change record and gate",
+      "refusals": 3,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "fixture",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://5"
+      ],
+      "label": "Build Claude Code OAuth parity fixture and capture script",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "url",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://5"
+      ],
+      "label": "Match endpoints scopes PKCE and authorize URL bytes",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "wire",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://5"
+      ],
+      "label": "Match token and refresh bodies plus transport headers",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "paste",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://5"
+      ],
+      "label": "Match paste loop strings state discard and CLI options",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "tests",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://5"
+      ],
+      "label": "Add parity tests fixtures loopback and CLI coverage",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:2461c085a20d066baa717a542e00fff4dc4eedb2676abe666d034d756e238e8b",
+                  "length": 152,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "gate",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://5"
+      ],
+      "label": "Add live T3 dogfooding and change record gate",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "endpoints-scopes",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://3"
+      ],
+      "label": "Adopt Claude Code endpoints and scope list",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "transport-refresh",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://3"
+      ],
+      "label": "Send Claude Code refresh scope and token headers",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:fb7f5bfbcf8135ecb71ded0601b53565ad229377ec8a53296cf90c875b64fce2",
+                  "length": 203,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "paste-loop-state",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://3"
+      ],
+      "label": "Loop on invalid paste and drop pasted-state check",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:8c9c0f445b3b54009f6cc828ce26ee84892fc3a27551911787d7a333fcb337e6",
+                  "length": 183,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "optional-authorize",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://3"
+      ],
+      "label": "Add orgUUID, login_hint, login_method params",
+      "refusals": 0,
+      "state": "abandoned"
+    },
+    {
+      "attempt": 1,
+      "contract": {
+        "class": "inline",
+        "items": [
+          {
+            "critical": true,
+            "decider": {
+              "cmd": {
+                "checker": {
+                  "digest": "sha256:2461c085a20d066baa717a542e00fff4dc4eedb2676abe666d034d756e238e8b",
+                  "length": 152,
+                  "media_type": "application/json"
+                },
+                "timeout_ms": 600000
+              }
+            },
+            "id": "gate",
+            "weight": 1
+          }
+        ],
+        "min_coverage": 1000,
+        "threshold": 1000
+      },
+      "intent": [
+        "user://3"
+      ],
+      "label": "Update change record and run the full gate",
+      "refusals": 0,
+      "state": "abandoned"
+    }
+  ],
+  "touched": 50,
+  "version": 9
+}
