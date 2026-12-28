@@ -6,7 +6,8 @@ pub mod context;
 pub mod file;
 pub mod popup;
 
-use crate::grid_view::view::narrow;
+use crate::grid_view::view::{self, narrow};
+use crate::overlay::peek;
 use crate::win::Win;
 
 /// Whether a menu, or a phone's list of chats, is open in this window: the letters typed then are
@@ -17,6 +18,19 @@ pub fn open(win: &Win) -> bool {
         let switching = narrow::of(&hub, win.window).is_some_and(|one| one.switching);
         switching || menus.is_some_and(|menus| menus.0.contains_key(&win.window))
     })
+}
+
+/// Whether a menu, a panel or a sheet lies over this window's panes, so that a key nothing took is
+/// for that and not for the chat under it.
+pub fn covered(win: &Win) -> bool {
+    let panes = win.hub.try_borrow().is_ok_and(|hub| {
+        let kept = hub.panes.get::<command_box::WindowCommands>(None);
+        let over = kept.and_then(|kept| kept.over);
+        command_box::opened(&hub, win.window).is_some()
+            || peek::open(&hub, win.window).is_some()
+            || over.is_some_and(|over| over(&hub, win.window))
+    });
+    panes || open(win) || popup::shows(win) || view::read(win).picking
 }
 
 /// Closes what [`open`] says is open; false when nothing was.

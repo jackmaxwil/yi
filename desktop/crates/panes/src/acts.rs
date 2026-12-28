@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{
     agents, changes, chat, code_view, containers, daemons, debugger, design, files, findings, logs,
-    lsp, plugin_kit, plugins, remote, search, settings, starts, thread_list, trace,
+    lsp, notifications, plugin_kit, plugins, remote, search, settings, starts, thread_list, trace,
 };
 
 /// Brings a panel to the front as the window does: a phone fills with it, a Mac opens it beside.
@@ -187,6 +187,12 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
         }
         _ => false,
     }
+}
+
+/// Whether the bell's panel or a commit sheet lies over what else the window shows.
+pub fn over(hub: &Hub, window: WindowId) -> bool {
+    let up = focused(hub, window).is_some_and(|pane| changes::pane::foot::up(hub, pane));
+    up || notifications::view::open(hub)
 }
 
 /// Why `command` cannot run on `target` just now, said in its row in place of a press.

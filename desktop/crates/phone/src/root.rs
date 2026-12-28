@@ -57,7 +57,7 @@ pub fn init() -> Win {
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model.settings.rows.push(lock::SETTING);
         command_box::install(&mut hub, &[], carry);
-        command_box::limit(&mut hub, LACKS, yd_panes::acts::why);
+        command_box::limit(&mut hub, LACKS, yd_panes::acts::why, yd_panes::acts::over);
         let saved = BLANK.slug;
         let window = MAIN;
         step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));

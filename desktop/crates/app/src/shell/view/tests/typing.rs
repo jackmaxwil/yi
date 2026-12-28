@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rune::TouchPhase;
 use yd_core::feed::{FILES, FeedEvent};
-use yd_core::ids::{Millis, PaneId};
+use yd_core::ids::{Millis, PaneId, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::stand_in::Host;
@@ -66,9 +66,15 @@ impl Read {
 
     /// The host says how the file stands: it can be typed into.
     fn answered(&mut self) -> Result<Host, Box<dyn Error>> {
+        self.told(None)
+    }
+
+    /// The host says how the file stands: `only` is why it cannot be typed into.
+    fn told(&mut self, only: Option<&str>) -> Result<Host, Box<dyn Error>> {
         let path = self.id.path.clone();
         let path = path.find("src/").and_then(|at| path.get(at..));
         let mut host = Host::on(&self.id, path.ok_or("no path")?, SAID);
+        host.read_only = only.map(str::to_owned);
         {
             let mut hub = self.runtime.state.hub.try_borrow_mut()?;
             let model = &mut hub.model;
@@ -118,6 +124,16 @@ impl Read {
         }
     }
 
+    fn enter(&mut self, mods: Mods) {
+        let key = Key::Enter;
+        self.runtime.key(KeyEvent { key, mods });
+    }
+
+    /// The chat's agent asks to run a command. What the window sends from then on.
+    fn ask(&mut self) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
+        ask(&mut self.runtime, &self.id.thread)
+    }
+
     /// Longer than a letter waits for a tap.
     fn waits(&mut self) {
         std::thread::sleep(Duration::from_millis(300));
@@ -142,6 +158,31 @@ impl Read {
     fn part(&self, part: &str) -> String {
         format!("code-{}.{part}", self.pane.0)
     }
+}
+
+/// The agent of `thread` asks to run a command. What the window sends from then on.
+fn ask(
+    runtime: &mut Runtime<Win>,
+    thread: &ThreadId,
+) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
+    let thread = thread.as_str();
+    let ask = format!(
+        r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":"perm-é","method":"session/request_permission","params":{{"sessionId":"{thread}","title":"bash requires permission","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}}]}}}}}}"#
+    );
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        // The scene's own asks would be answered before this one.
+        hub.model.wire.asks.clear();
+        play(&mut hub.model, &ask)?;
+    }
+    settle(runtime, 2 * SOON);
+    assert_eq!(runtime.state.hub.try_borrow()?.model.wire.asks.len(), 1);
+    sent(runtime)
+}
+
+/// Whether the ask of [`ask`] was answered.
+fn answered(sent: &Rc<RefCell<Vec<String>>>) -> bool {
+    sent.borrow().iter().any(|line| line.contains("perm-é"))
 }
 
 /// Dies with a letter lost to what every window lays over its panes.
@@ -278,33 +319,120 @@ fn a_return_behind_the_first_letter_is_the_files() -> Check {
         if !phone {
             read.answered()?;
         }
-        if asked {
-            let thread = read.id.thread.as_str();
-            let ask = format!(
-                r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":"perm-é","method":"session/request_permission","params":{{"sessionId":"{thread}","title":"bash requires permission","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}}]}}}}}}"#
-            );
-            play(&mut read.runtime.state.hub.try_borrow_mut()?.model, &ask)?;
-            settle(&mut read.runtime, SOON);
-        }
+        let sent = if asked { Some(read.ask()?) } else { None };
         read.looked_at();
         let was = read.said()?;
-        let asks = |read: &Read| {
-            read.runtime
-                .state
-                .hub
-                .try_borrow()
-                .map(|hub| hub.model.wire.asks.len())
-        };
-        let waited = asks(&read)?;
-        assert!(!asked || waited > 0, "{at}: nothing waits");
         read.typed("ñ");
-        let (key, mods) = (Key::Enter, Mods::default());
-        read.runtime.key(KeyEvent { key, mods });
+        read.enter(Mods::default());
         read.typed("d");
         read.waits();
         assert_eq!(read.said()?, format!("ñ\nd{was}"), "{at}");
-        assert_eq!(one(&read.runtime, PaneKind::Code)?, read.pane, "{at}");
-        assert_eq!(asks(&read)?, waited, "{at}");
+        assert!(live(&read.runtime, &read.part("code")), "{at}");
+        assert!(!sent.as_ref().is_some_and(answered), "{at}");
+    }
+    Ok(())
+}
+
+/// Dies with a Return meant for a file that takes no letter, for a menu, for a panel or for a field
+/// allowing what the chat asks for, or taking the phone from its file.
+#[test]
+fn a_return_meant_for_something_else_answers_no_ask() -> Check {
+    let menu = |read: &mut Read, part: &str| {
+        let sign = read.part(part);
+        read.press(&sign)
+    };
+    let (none, held) = (Mods::default(), cmd());
+    let mut wrong = Vec::new();
+    for (phone, over, mods) in [
+        (false, "a refusal", none),
+        (true, "a refusal", none),
+        (true, "nothing", none),
+        (false, "menu", none),
+        (false, "menu", held),
+        (true, "menu", none),
+        (false, "right", none),
+        (true, "narrow.session", none),
+        (false, BUTTON, none),
+        (false, "shell.bell", none),
+        (false, "shell.bell", held),
+        (false, "shell.command-box", none),
+        (false, "find", held),
+    ] {
+        let at = format!("phone: {phone}, {over}, {mods:?}");
+        let mut read = if phone { Read::phone()? } else { Read::mac()? };
+        read.told((over == "a refusal").then_some("it is too large"))?;
+        let sent = read.ask()?;
+        read.looked_at();
+        match over {
+            "nothing" => {}
+            "a refusal" => {
+                read.typed("ñ");
+                read.waits();
+            }
+            "menu" => menu(&mut read, "menu")?,
+            "right" => {
+                let row = "shell.thread.migrate-sessions-to-uuids.sidebar-row";
+                let (x, y) = centre(&read.runtime, row)?;
+                read.runtime.secondary_down(x, y);
+                read.runtime.secondary_up(x, y);
+                settle(&mut read.runtime, SOON);
+            }
+            "find" => {
+                let (key, mods) = (Key::Text("f".to_owned()), cmd());
+                read.runtime.key(KeyEvent { key, mods });
+                settle(&mut read.runtime, SOON);
+            }
+            own => read.press(own)?,
+        }
+        read.enter(mods);
+        read.waits();
+        if answered(&sent) || !live(&read.runtime, &read.part("code")) {
+            wrong.push(at);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// Dies with a Return over a phone's commit sheet leaving it for the chat, whose ask waits.
+#[test]
+fn a_return_over_the_commit_sheet_stays_on_it() -> Check {
+    let mut runtime = unframed_at("shell/narrow-commit", (402.0, 874.0))?;
+    settle(&mut runtime, SOON);
+    let pane = one(&runtime, PaneKind::Changes)?;
+    let sheet = format!("changes-{}.foot.sheet", pane.0);
+    let thread = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let shown = yd_ui::shown::thread(&hub, runtime.state.window);
+        shown.ok_or("no thread")?.id.clone()
+    };
+    ask(&mut runtime, &thread)?;
+    runtime.update(|_, tx| tx.blur());
+    assert!(live(&runtime, &sheet));
+    strike(&mut runtime, Key::Enter, Mods::default());
+    assert!(live(&runtime, &sheet));
+    Ok(())
+}
+
+/// Dies with Return no longer the window's Allow while a file is only looked at beside the chat, or
+/// once what lay over the window is closed.
+#[test]
+fn a_return_beside_a_file_that_is_only_read_still_allows() -> Check {
+    for opened in [false, true] {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        let sent = read.ask()?;
+        read.looked_at();
+        if opened {
+            let menu = read.part("menu");
+            read.press(&menu)?;
+            let (key, mods) = (Key::Escape, Mods::default());
+            read.runtime.key(KeyEvent { key, mods });
+            settle(&mut read.runtime, SOON);
+        }
+        read.enter(Mods::default());
+        settle(&mut read.runtime, SOON);
+        assert!(answered(&sent), "opened: {opened}");
     }
     Ok(())
 }

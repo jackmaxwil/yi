@@ -101,12 +101,30 @@ pub(super) fn went(win: &mut Win, tx: &mut Tx) -> Option<PaneId> {
     }
 }
 
-/// Whether `event` comes right behind a file's first letters, and is taken there. A window's key
-/// hook asks it first. Incident: Return, the window's Allow too, lost the line break.
+/// Whether `event` is a file's, behind its first letters or a Return it has no use for: a window's
+/// key hook asks it first. Incident: Return is the window's Allow too, and allowed a command.
 pub fn follows(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     let waits = |pane| edit::with(win, pane, |editor| editor.owed.waits()) == Some(true);
     let behind = edit::panes(win).into_iter().any(waits);
-    behind && !event.mods.cmd && !event.mods.ctrl && !menu::open(win) && types(win, event, tx)
+    let plain = !event.mods.cmd && !event.mods.ctrl && !menu::open(win);
+    let taken = plain && behind && types(win, event, tx);
+    taken || (plain && event.key == Key::Enter && refused(win, tx))
+}
+
+/// Whether a Return is for the file the person is in, which takes none: it refused what was typed,
+/// or a phone shows it with nothing beside it that a Return could be for.
+fn refused(win: &mut Win, tx: &mut Tx) -> bool {
+    let Some(pane) = went(win, tx) else {
+        return false;
+    };
+    let only = win.hub.try_borrow().is_ok_and(|hub| {
+        let asked = hub
+            .panes
+            .get::<Editor>(Some(pane))
+            .is_some_and(|editor| editor.asked);
+        asked && !draft_of(&hub, pane).is_some_and(Draft::writable)
+    });
+    only || by_finger(win)
 }
 
 /// A key pressed while a file is read and nothing else has the keyboard, as one attached to an iPad
