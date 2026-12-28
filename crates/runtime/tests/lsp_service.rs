@@ -737,6 +737,19 @@ fn trust_profiles_map_ty_to_untrusted_workspace() {
             .iter()
             .find(|language| language.server == server)
     };
+    let rust = language("rust-analyzer").map(|language| language.options);
+    assert_eq!(
+        rust.map(|options| options(TrustProfile::Restricted)),
+        Some(json!({
+            "cargo": {"buildScripts": {"enable": false}},
+            "procMacro": {"enable": false},
+            "checkOnSave": false,
+        }))
+    );
+    assert_eq!(
+        rust.map(|options| options(TrustProfile::Convenient)),
+        Some(json!({}))
+    );
     let ty = language("ty");
     assert_eq!(
         ty.map(|language| (language.options)(TrustProfile::Restricted)),
