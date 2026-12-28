@@ -449,7 +449,10 @@ fn login_keychain() -> Result<String, String> {
         .map(|(_, rest)| rest.trim())
         .filter(|home| home.starts_with('/'))
         .ok_or_else(|| "the account home is not a directory".to_owned())?;
-    Ok(format!("{home}/Library/Keychains/login.keychain-db"))
+    Ok(yi_browser::keychain_dir(std::path::Path::new(home))
+        .join("login.keychain-db")
+        .display()
+        .to_string())
 }
 
 fn local_agent() -> Result<ureq::Agent, String> {
