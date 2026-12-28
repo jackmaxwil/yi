@@ -429,7 +429,7 @@ fn a_child_the_server_no_longer_holds_says_so_in_its_pane() -> Check {
     Ok(())
 }
 
-/// The Stop in an opened Agents row aborts that child at the second press, as the child pane's own Stop does.
+/// The Stop in an opened Agents row aborts that child at one press, as the child pane's own Stop does.
 #[test]
 fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
     let mut runtime = window(STOPPED, 129)?;
