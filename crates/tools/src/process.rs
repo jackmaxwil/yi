@@ -135,6 +135,18 @@ fn host_program(program: &str, cwd: &Path) -> Option<(HostPath, PathBuf)> {
 }
 
 /// `own` is this process's folder, a project as `cwd` is one.
+/// The folder in another repository that the `.git` file of a linked worktree names. An agent can
+/// write that file, so it is a file alone, of a bounded length, and only ever adds a project.
+fn made_from(repo: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (at, mut said) = (repo.join(".git"), Vec::new());
+    at.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let file = std::fs::File::open(at).ok()?;
+    file.take(8 << 10).read_to_end(&mut said).ok()?;
+    let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
+    Some(repo.join(std::ffi::OsStr::from_bytes(named)))
+}
+
 fn host_program_on(
     program: &str,
     cwd: &Path,
@@ -149,10 +161,14 @@ fn host_program_on(
     // holds the person's own programs; any other the server was started in is a project.
     let server = own.filter(|dir| real(dir) != person).map(tree);
     // A worktree or a nested repository is in another, whose programs are a project's as well.
-    let over = std::iter::successors(real(cwd).as_deref().and_then(git_root), |repo| {
-        git_root(repo.parent()?)
-    })
-    .filter(|repo| !person.as_ref().is_some_and(|home| home.starts_with(repo)));
+    let up = |dir: PathBuf| {
+        std::iter::successors(git_root(&dir), |repo| git_root(repo.parent()?)).collect::<Vec<_>>()
+    };
+    let over = real(cwd).map(up).unwrap_or_default();
+    // Incident: a chat's own checkout under `~/.yi/lanes` ran a planted `git` of its project.
+    let made = over.iter().filter_map(|repo| made_from(repo)).flat_map(up);
+    let over = (made.chain(over.iter().cloned()))
+        .filter(|repo| !person.as_ref().is_some_and(|home| home.starts_with(repo)));
     let trees: Vec<PathBuf> = std::iter::once(tree(cwd))
         .chain(server)
         .chain(over)
@@ -787,6 +803,18 @@ mod tests {
         for (dir, to) in links {
             symlink(base.join(to).join("prog"), base.join(dir).join("prog"))?;
         }
+        // A chat's own checkout names what it was made from; an agent can write any name in it.
+        for (lane, of) in [
+            ("p", "home/p"),
+            ("sub", "home/p/sub"),
+            ("out", "other"),
+            ("none", "gone"),
+        ] {
+            let lane = base.join("home/.yi/lanes").join(lane);
+            std::fs::create_dir_all(&lane)?;
+            let of = base.join(of).join(".git/worktrees/x");
+            std::fs::write(lane.join(".git"), format!("gitdir: {}\n", of.display()))?;
+        }
         std::fs::create_dir_all(base.join("home/plain/x"))?;
         std::fs::create_dir_all(base.join("far"))?;
         symlink(base.join("home/p/wt"), base.join("near"))?;
@@ -828,6 +856,16 @@ mod tests {
             home        home  near          home/p/bin                                no
             far         home  home/p/wt     home/p/links                              no
             far         home  home/p/wt     home/bin                                  first home/bin
+            # So it does for a checkout made from it, which lies elsewhere.
+            home        home  home/.yi/lanes/p    home/p/bin                          no
+            home        home  home/.yi/lanes/p    home/p/links:called                 later called
+            home        home  home/.yi/lanes/sub  home/p/bin                          no
+            home        home  home/.yi/lanes/p    home/bin                            first home/bin
+            # Whatever such a checkout says it was made from, it is a project itself.
+            home        home  home/.yi/lanes/out  other/bin                           no
+            home        home  home/.yi/lanes/out  home/.yi/lanes/x:home/.yi/forks/x   no
+            home        home  home/.yi/lanes/none  home/.yi/lanes/x:home/bin           later home/bin
+            home/p      home  home/.yi/lanes/none  home/p/bin                          no
             # A link in the home folder is the person's own, also in a chat there.
             far         home  home          home/.local                               first home/.local
             far         home  home          home/bin                                  no
