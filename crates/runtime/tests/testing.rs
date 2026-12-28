@@ -1689,6 +1689,63 @@ fn each_way_cargo_ends_leaves_the_rows_it_should() -> TestResult {
     ends("rs", "cargo", "", &rows, &table)
 }
 
+/// Dies with a result on another program's test of the same name, or with a failure hidden by a pass
+/// of it: a package's programs and its library each have a `tests::parses`. Of nextest's results no
+/// word says whether the library's or that of the program named as it is, so both rows have the worst.
+#[test]
+fn a_result_is_of_the_program_that_ran_it() -> TestResult {
+    let Some(bin) = own_path("a_result_is_of_the_program_that_ran_it")? else {
+        return Ok(());
+    };
+    let all = [
+        ("rs/src/lib.rs", " --lib ", "not kind(=bin)"),
+        (
+            "rs/src/main.rs",
+            " --bin twins ",
+            "binary(=twins) & kind(=bin)",
+        ),
+        ("rs/src/bin/aa.rs", " --bin aa ", "binary(=aa) & kind(=bin)"),
+        ("rs/src/bin/bb.rs", " --bin bb ", "binary(=bb) & kind(=bin)"),
+    ];
+    for (runner, code, main) in [("cargo", 101, Passed), ("cargo-nextest", 100, Failed)] {
+        let mut desk = Desk::new(&["rs"])?;
+        std::fs::remove_dir_all(desk.play.root.join("rs/crates"))?;
+        let manifest = "[package]\nname = \"twins\"\nversion = \"0.1.0\"\n";
+        write(&desk.play.root.join("rs/Cargo.toml"), manifest)?;
+        for (path, ..) in all {
+            let text = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn parses() {}\n}\n";
+            write(&desk.play.root.join(path), text)?;
+        }
+        let said = format!("{}-twins.txt", runner.trim_start_matches("cargo-"));
+        desk.play.replay(runner, &said, "", code)?;
+        for program in ["cargo", runner] {
+            std::fs::copy(desk.play.bin.join(program), bin.join(program))?;
+        }
+        desk.run(TestsOf::All)?;
+        for ((path, ..), state) in all.into_iter().zip([Failed, main, Failed, Passed]) {
+            let test = desk.test(path, "tests::parses")?;
+            assert_eq!(test.state, state, "{runner} {path}");
+            assert_eq!(test.message.is_some(), state == Failed, "{runner} {path}");
+        }
+        for (path, option, pattern) in all {
+            desk.run(one(path, "tests::parses"))?;
+            let ran = desk.play.ran();
+            let ran = ran.lines().last().unwrap_or_default();
+            let wanted = if runner == "cargo" { option } else { pattern };
+            assert!(ran.contains(wanted), "{path}: {ran}");
+            assert!(!ran.contains("--bins"), "{path}: {ran}");
+            // What ran beside it: a result that may be its own is not one of these.
+            let beside = match (runner, path) {
+                ("cargo-nextest", "rs/src/lib.rs" | "rs/src/main.rs") => "2 tests ran",
+                _ => "3 tests ran",
+            };
+            let rows = problems(&desk);
+            assert!(rows.iter().any(|row| row.starts_with(beside)), "{rows:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Dies with the same after `go test`, where a panic ends the package's other tests, and a test that
 /// failed may have left the rest of its cases out.
 #[test]

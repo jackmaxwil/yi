@@ -145,22 +145,31 @@ impl Marks<'_> {
         })
     }
 
-    /// The program cargo builds of the test file `path` alone, `tests/x.rs` or `tests/x/main.rs`; none
-    /// where the manifest names its own.
-    fn binary(&self, path: &str) -> Option<String> {
-        let (dir, _) = self.package(path)?;
-        if self.text(&dir, "Cargo.toml")?.contains("[[test]]") {
+    /// The program cargo builds of the file `path` alone, after its kind: `tests/x.rs` or
+    /// `tests/x/main.rs`, the same under `src/bin`, or `src/main.rs`; none where the manifest names
+    /// its own.
+    fn binary(&self, path: &str) -> Option<(&'static str, String)> {
+        let (dir, package) = self.package(path)?;
+        let file = under(&dir, path);
+        let (kind, over) = match file.starts_with("tests/") {
+            true => ("test", "tests/"),
+            false => ("bin", "src/bin/"),
+        };
+        if (self.text(&dir, "Cargo.toml")?).contains(&["[[", kind, "]]"].concat()) {
             return None;
         }
-        let own = under(&dir, path).strip_prefix("tests/")?;
+        if file == "src/main.rs" {
+            return Some((kind, package));
+        }
+        let own = file.strip_prefix(over)?;
         let name = match own.split_once('/') {
             None => own.strip_suffix(".rs"),
             Some((name, _)) => {
-                let main = ["tests/", name, "/main.rs"].concat();
+                let main = [over, name, "/main.rs"].concat();
                 Some(name).filter(|_| self.there(&dir, &main))
             }
         };
-        name.map(str::to_owned)
+        name.map(|name| (kind, name.to_owned()))
     }
 
     /// The package of `pick`. A doc test says its crate's name, in which each `-` is a `_`.
@@ -184,13 +193,14 @@ impl Marks<'_> {
     pub(super) fn programs(&self, picks: &[Pick]) -> Option<String> {
         let mut own = BTreeSet::new();
         for pick in picks {
-            if let Some(name) = self.binary(&pick.path) {
-                own.insert(format!(" --test {}", quoted(&name)));
+            if let Some((kind, name)) = self.binary(&pick.path) {
+                own.insert(format!(" --{kind} {}", quoted(&name)));
                 continue;
             }
             let (dir, _) = self.package(&pick.path)?;
-            under(&dir, &pick.path).strip_prefix("src/")?;
-            own.insert(" --bins".to_owned());
+            if under(&dir, &pick.path).strip_prefix("src/")? != "lib.rs" {
+                own.insert(" --bins".to_owned());
+            }
             // Cargo refuses the word where there is no library.
             let named = self.text(&dir, "Cargo.toml")?.contains("[lib]");
             if named || self.there(&dir, "src/lib.rs") {
@@ -457,7 +467,16 @@ fn rust_pattern(marks: &Marks<'_>, pick: &Pick) -> String {
         name.unwrap_or_default()
     };
     let package = within("package", marks.package_of(pick));
-    let within = package + &within("binary", marks.binary(&pick.path));
+    let (kind, binary) = marks.binary(&pick.path).unzip();
+    // The library has the name of the package's own program.
+    let kind = match pick.path.ends_with("src/lib.rs") {
+        true => "not kind(=bin) & ".to_owned(),
+        false => within(
+            "kind",
+            kind.filter(|kind| *kind == "bin").map(str::to_owned),
+        ),
+    };
+    let within = package + &within("binary", binary) + &kind;
     if let Some(full) = &pick.full {
         return format!("({within}test(={full}))");
     }

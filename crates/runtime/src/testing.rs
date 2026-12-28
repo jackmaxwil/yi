@@ -817,14 +817,16 @@ impl Bench {
             return;
         }
         // Placed before the lock: a jest title is matched as a pattern over its file's tests.
-        let placed: Vec<(Event, Option<Placed>)> = (events.into_iter())
+        let placed: Vec<(Event, Vec<Placed>)> = (events.into_iter())
             .map(|event| {
                 let at = match &event {
                     Event::Found(name) | Event::Started(name) | Event::Gone(name) => {
-                        Some(places.place(root, name))
+                        places.place(root, name)
                     }
-                    Event::Done(done) => Some(places.place(root, &done.name)),
-                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => None,
+                    Event::Done(done) => places.place(root, &done.name),
+                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => {
+                        Vec::new()
+                    }
                 };
                 (event, at)
             })
@@ -833,7 +835,16 @@ impl Bench {
         raw.iter().for_each(|(line, gone)| book.say(line, *gone));
         let mut told = !raw.is_empty();
         let id = book.run.as_ref().map_or(0, |run| run.id);
-        for (event, at) in placed {
+        let placed = placed.into_iter().flat_map(|(event, mut at)| {
+            let asked = |at: &Placed| book.asked(at) && places.asks(&at.path);
+            if at.iter().any(asked) {
+                at.retain(asked);
+            }
+            let last = (event.clone(), at.pop());
+            let others = at.into_iter().map(move |at| (event.clone(), Some(at)));
+            others.chain([last]).collect::<Vec<_>>()
+        });
+        for (event, at) in placed.collect::<Vec<_>>() {
             let strange = |at: &&Placed| !at.loose && !places.holds(&at.path);
             if let Some(at) = at.as_ref().filter(strange) {
                 book.strange.insert(at.path.clone());
