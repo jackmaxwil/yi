@@ -297,9 +297,10 @@ impl Desk {
         context: &ToolContext,
     ) -> Result<Arc<Ask>, String> {
         let host = self.host()?;
+        let question = question.map(packet::clean).transpose()?;
         let (voice, unread) = voice(&host, &context.cwd);
         let given = Given {
-            seed: packet::packet(&host, question, turns, context)?,
+            seed: packet::packet(&host, question.as_deref(), turns, context)?,
             voice,
             model: self.advisor.model.clone(),
         };
@@ -332,7 +333,7 @@ impl Desk {
                 true
             })
         });
-        let question = question.unwrap_or(DEFAULT_QUESTION).to_owned();
+        let question = question.unwrap_or_else(|| DEFAULT_QUESTION.to_owned());
         if let Err(refused) = host.spawn_given(question, kwargs, given) {
             drop(host.claimed(&name));
             return Err(refused);
@@ -357,6 +358,7 @@ fn voice(host: &SubagentHost, cwd: &std::path::Path) -> (String, Option<String>)
         let unread = "ADVISOR.md was not read: it is neither committed as it stands nor trusted (`yi trust`).";
         return (ADVISOR.clone(), Some(unread.to_owned()));
     }
+    let notes = packet::bare(&notes);
     let notes = yi_context::fit(&notes, yi_context::Bytes(NOTES_CAP), "read(\"ADVISOR.md\")").text;
     let voice = format!(
         "{}\nWhat this project asks its advisor to watch for:\n\n{notes}",
@@ -745,11 +747,13 @@ mod tests {
     }
 
     /// Dies with a project's notes to its advisor passed over in silence, or with `yi trust` unable
-    /// to grant the file its own message names.
+    /// to grant the file its own message names, or with a key in them sent.
     #[tokio::test(flavor = "multi_thread")]
     async fn untrusted_notes_are_named_and_yi_trust_lets_them_in() -> TestResult {
         let root = root("yi-advise-notes")?;
-        std::fs::write(root.dir.join(super::NOTES), "Watch the tenant column.")?;
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let notes = format!("Watch the tenant column. {token}");
+        std::fs::write(root.dir.join(super::NOTES), notes)?;
         let home = root.host.options.home.clone();
         let (voice, unread) = super::voice(&root.host, &root.dir);
         assert!(!voice.contains("tenant column"));
@@ -762,6 +766,7 @@ mod tests {
             voice.contains("tenant column") && unread.is_none(),
             "{unread:?}"
         );
+        assert!(!voice.contains(&token), "{voice}");
         Ok(())
     }
 

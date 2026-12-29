@@ -396,7 +396,17 @@ impl Checkpoints {
     }
 
     pub fn diff(&self, from: &TreeId, to: &TreeId) -> Result<crate::GitPatch, CheckpointError> {
-        let text = self.git(&["diff", from.as_str(), to.as_str()])?;
+        let text = self.git(&[
+            "diff",
+            "-M",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            from.as_str(),
+            to.as_str(),
+        ])?;
         Ok(crate::diff::GitPatch::from_text(text))
     }
 

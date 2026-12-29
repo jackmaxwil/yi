@@ -479,6 +479,42 @@ mod deadline {
             .ok_or_else(|| "no store".into())
     }
 
+    /// Dies with a person's own git settings deciding the patch: its readers find a file by the
+    /// `a/` and `b/` in its header, and miss it in a coloured, unprefixed or handed-off one.
+    #[test]
+    fn a_persons_git_settings_do_not_shape_the_patch() -> Result<(), Box<dyn Error>> {
+        for (key, value) in [
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+            ("color.ui", "always"),
+            ("diff.external", "true"),
+            ("diff.words.textconv", "true"),
+        ] {
+            let (root, store) = (
+                Scratch::new("yi-own-git")?,
+                Scratch::new("yi-own-git-store")?,
+            );
+            std::fs::write(root.join(".gitattributes"), "*.txt diff=words\n")?;
+            std::fs::write(root.join("notes.txt"), "alpha\n")?;
+            let checkpoints = yi_tools::Checkpoints::open(&store, &root)?;
+            let first = checkpoints.capture()?;
+            let config = store_dir(&store)?.join("config");
+            let set = yi_tools::host_command("git", &root)?
+                .args(["config", "--file"])
+                .arg(config)
+                .args([key, value])
+                .status()?;
+            assert!(set.success(), "{key}");
+            std::fs::write(root.join("notes.txt"), "beta\n")?;
+            let patch = checkpoints.diff(&first, &checkpoints.capture()?)?;
+            let patch = patch.as_str();
+            let head = "diff --git a/notes.txt b/notes.txt\n";
+            assert!(patch.starts_with(head), "{key}: {patch:?}");
+            assert!(patch.ends_with("\n-alpha\n+beta\n"), "{key}: {patch:?}");
+        }
+        Ok(())
+    }
+
     fn index_name(repo: &std::path::Path) -> Result<String, Box<dyn Error>> {
         let found = (std::fs::read_dir(repo)?.flatten())
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
