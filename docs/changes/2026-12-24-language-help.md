@@ -8,6 +8,7 @@ shares: #3305 the same section on subagents, on top of #3303
 shares: #3307 a draft for another provider's requests; both add to the file of keys, the list of types and the design, in places apart
 shares: #3308 it takes six questions and blocks out beside these places; one small clash in the list of names a menu brings in, settled in whichever lands second
 shares: #3304 each adds a function of its own to the file of keys, a hundred lines apart
+shares: #3316 it compacts a chat right after an answer; both add a hook to the session and a call to its wiring, and the two merge clean
 growth: +6070 the engine's questions answered off the worker's loop, one server a language and folder with its idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
 raise: crate acp +143
