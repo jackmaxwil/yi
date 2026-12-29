@@ -141,6 +141,11 @@ fn centre(runtime: &Runtime<Win>, key: &str) -> Result<(f32, f32), Box<dyn Error
     Ok((x + w / 2.0, y + h / 2.0))
 }
 
+fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    let shown = runtime.elements();
+    Ok(by_key(&shown, key).ok_or_else(|| format!("no {key}"))?.rect)
+}
+
 fn tap(runtime: &mut Runtime<Win>, key: &str) -> Check {
     let (x, y) = centre(runtime, key)?;
     runtime.pointer_move(x, y);

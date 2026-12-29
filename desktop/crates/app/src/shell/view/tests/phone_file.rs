@@ -34,11 +34,6 @@ fn at(name: &str, wide: f32) -> Result<Runtime<Win>, Box<dyn Error>> {
     Ok(runtime)
 }
 
-fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
-    let shown = runtime.elements();
-    Ok(by_key(&shown, key).ok_or_else(|| format!("no {key}"))?.rect)
-}
-
 /// The key of the code pane's own part `part`.
 fn part(runtime: &Runtime<Win>, part: &str) -> Result<String, Box<dyn Error>> {
     let shown = runtime.elements();
