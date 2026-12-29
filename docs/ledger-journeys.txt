@@ -739,8 +739,9 @@ pure loop + event enum | `loop_events::a_read_re_drive_quotes_nothing_while_an_u
 goals + autonomous | `goal_e2e::three_idle_continuations_reach_the_next_request_as_one_newest_copy`
 extension system + yard + native voice/method | `ext_e2e::one_instruction_file_attaches_for_two_ruler_renders`
 extension system + yard + native voice/method | `harness::nested_instruction`
-extension system + yard + native voice/method | `harness::clear_skip`
-extension system + yard + native voice/method | `harness::repo_gate_stop`
+extension system + yard + native voice/method | `harness::a_closed_path_is_refused_then_asked_about`
+extension system + yard + native voice/method | `harness::yi_runs_the_check_itself_on_the_tree_as_it_is`
+extension system + yard + native voice/method | `harness::finished_changes_are_read_against_every_written_rule`
 GitHub-to-forge intake | `scripts/intake/journey.py` (T2)
 model recommender | `cli_surfaces::models_recommend_prints_three_tagged_picks_from_the_offline_snapshot` (T0)
 model recommender | `recommend::popularity_cannot_flip_a_clearly_better_ratio` (T0)

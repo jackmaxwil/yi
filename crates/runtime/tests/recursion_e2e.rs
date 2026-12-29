@@ -1598,7 +1598,7 @@ fn asking_family(parent: &Arc<AgentSession>) -> std::io::Result<AskingFamily> {
         lane_slots: 1,
         defaults: Arc::new(|| (faux_model(128_000), yi_types::model::Effort::Medium)),
         factory: Arc::new(|build: yi_runtime::ChildBuild<'_>| {
-            let question = json!({"question": "Which file name?", "options": ["notes.md", "hello.txt"], "default": "hello.txt"});
+            let question = json!({"question": "Which file name?", "options": ["notes.md", {"label": "hello.txt", "recommended": "it greets"}]});
             let question = question.as_object().cloned().unwrap_or_default();
             let call = yi_ai::faux::faux_tool_call("ask-1", "ask_user", question);
             let provider = Arc::new(ProviderStream::new(None));
