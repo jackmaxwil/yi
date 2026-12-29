@@ -217,7 +217,9 @@ impl App {
     }
 
     pub(super) fn front_file(&mut self) -> Option<u64> {
-        let keys = matches!(self.state.mode, Mode::Normal) && !self.keys_held();
+        // A tree that a key just opened is not in the drawn frame yet, where `keys_held` looks.
+        let tree = self.state.files.as_ref().is_some_and(|files| files.focused);
+        let keys = matches!(self.state.mode, Mode::Normal) && !tree && !self.keys_held();
         let editor = self.editor_mut().filter(|_| keys);
         editor.map(|editor| editor.draft.id)
     }
@@ -870,7 +872,6 @@ mod tests {
             let mut app = open("one\nö = one")?;
             app.hits = Some(crate::render::Hits {
                 area: all,
-                files: Some(all),
                 ..crate::render::Hits::default()
             });
             let (outbound, _sent) = Outbound::capture();

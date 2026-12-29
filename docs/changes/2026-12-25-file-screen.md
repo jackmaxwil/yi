@@ -1,8 +1,8 @@
 ---
 issue: Closes #3220
 growth: +269 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and the sign of a test whose run did not build; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +4, crate console +218, crate types +51
-raise: tests +324
+raise: comments +5, crate console +219, crate types +51
+raise: tests +323
 shares: #3308 it takes six questions and blocks out in places apart; two small clashes, in the list of names the menu brings in and in one paragraph of the design, settled in whichever lands second
 shares: #3292 its draft adds one line of its own to the list of what the apps carry out
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
