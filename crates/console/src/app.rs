@@ -793,6 +793,7 @@ impl App {
 
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
+        let front = self.front_file();
         match event {
             CtEvent::FocusGained => self.news.away = false,
             CtEvent::FocusLost => self.news.away = true,
@@ -810,6 +811,9 @@ impl App {
             CtEvent::Resize(cols, rows) => self.resized(cols, rows),
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
             CtEvent::Paste(text) => self.paste(text),
+        }
+        if let Some(left) = front.filter(|_| self.front_file() != front) {
+            self.code_left(left);
         }
     }
 

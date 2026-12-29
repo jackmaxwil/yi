@@ -216,6 +216,18 @@ impl App {
         self.dirty = true;
     }
 
+    pub(super) fn front_file(&mut self) -> Option<u64> {
+        self.editor_mut().map(|editor| editor.draft.id)
+    }
+
+    /// Ends what was asked in a file that the keys left: its answer would take them back there.
+    pub(super) fn code_left(&mut self, id: u64) {
+        let editor = self.draft_editor(id);
+        if let Some(help) = editor.and_then(|editor| editor.code.help.as_mut()) {
+            help.let_go();
+        }
+    }
+
     /// Takes the person to `item`, the file in front with the keys.
     fn code_go(&mut self, id: u64, item: &LspItem) {
         let Some(at) = item.at else {
@@ -568,6 +580,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::crossterm::event::Event;
     use serde_json::json;
     use yi_types::draft::DraftResult;
 
@@ -591,10 +604,10 @@ mod tests {
         let now = Instant::now();
         let mut file = Editor::new("/repo/a.rs", text, "/repo".to_owned());
         file.draft.session = serde_json::from_value(json!("s"))?;
-        file.draft.place = Some("a.rs".to_owned());
         file.hurry(now);
         file.next_ask(now).ok_or("the text is not asked for")?;
         let read = DraftResult {
+            path: "a.rs".to_owned(),
             text: Some(text.to_owned()),
             ..DraftResult::default()
         };
@@ -833,6 +846,45 @@ mod tests {
         let sent = editor(&mut app)?.code_due(60_000).ok_or("nothing due")?;
         let sent: Vec<_> = sent.1.into_iter().map(|(_, one)| one.operation).collect();
         assert_eq!(sent, ["diagnostics"]);
+        Ok(())
+    }
+
+    /// Dies with an answer that moves the cursor or opens its list over one who left the file and
+    /// came back before it, as `key alt-o` and `key alt-u` with a slow server did.
+    #[test]
+    fn an_answer_to_one_who_left_and_came_back_does_nothing() -> TestResult {
+        for (key, operation) in [('o', "definition"), ('u', "references")] {
+            let mut app = open("one\nö = one")?;
+            let (outbound, _sent) = Outbound::capture();
+            let keys = |app: &mut App, codes: &[KeyCode]| {
+                for code in codes {
+                    let key = KeyEvent::new(*code, KeyModifiers::ALT);
+                    app.handle_event(&outbound, Event::Key(key));
+                }
+            };
+            keys(&mut app, &[KeyCode::Char('v'), KeyCode::Left]);
+            editor(&mut app)?.jump(1, 5);
+            keys(&mut app, &[KeyCode::Char(key)]);
+            let file = editor(&mut app)?;
+            let (id, asked) = (file.draft.id, file.code_due(60_000).ok_or("nothing asked")?);
+            keys(&mut app, &[KeyCode::Right]);
+            assert_ne!(app.front_file(), Some(id), "still in the file");
+            keys(&mut app, &[KeyCode::Left]);
+            let place = json!([{"path": "a.rs", "at": span(1, 1, 4), "text": "one"}]);
+            let mut answered = false;
+            for (_, one) in asked.1 {
+                let mine = one.operation == operation;
+                answered |= mine;
+                let items = if mine { place.clone() } else { json!([]) };
+                let said = json!({"result": {"operation": one.operation, "state": "ready",
+                    "hash": one.over, "items": items}});
+                let ticket = one.ticket.unwrap_or_default();
+                app.code_answered(id, &ticket, &said, Instant::now());
+            }
+            assert!(answered, "{operation} was not asked");
+            assert_eq!(editor(&mut app)?.text.cursor(), (1, 5), "{operation}");
+            assert!(matches!(app.state.mode, Mode::Normal), "{operation}");
+        }
         Ok(())
     }
 
