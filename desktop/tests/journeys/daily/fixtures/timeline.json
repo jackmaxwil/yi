@@ -52,7 +52,12 @@
     {
      "t": 12,
      "type": "tap",
-     "key": "code-7.timeline"
+     "key": "code-7.menu"
+    },
+    {
+     "t": 12.6,
+     "type": "tap",
+     "key": "window.context-menu.row.file.timeline"
     },
     {
      "t": 14,
@@ -66,8 +71,8 @@
     }
    ],
    "expect": {
-    "contains": [
-     "Unsaved · kept safe"
+    "keys": [
+     "code-7.save"
     ],
     "holds": {
      "README": "seed 日本 mine\n"
@@ -103,9 +108,14 @@
      "key": "code-7.save"
     },
     {
+     "t": 10,
+     "type": "tap",
+     "key": "code-7.menu"
+    },
+    {
      "t": 10.5,
      "type": "tap",
-     "key": "code-7.timeline"
+     "key": "window.context-menu.row.file.timeline"
     },
     {
      "t": 11,

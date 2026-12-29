@@ -44,7 +44,7 @@ pub(super) fn row(desk: &Desk, title: &str) -> Result<String, Box<dyn Error>> {
 fn a_version_goes_back_as_unsaved_words_and_one_undo_takes_it_out() -> Check {
     let mut desk = at((900.0, 460.0), false)?;
     let disk = desk.host.disk.clone();
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     assert!(desk.rect("code-0.past.rows").is_some() && desk.says("// mine"));
     let first = row(&desk, "Limit the rate")?;
     desk.tap(&first)?;
@@ -73,9 +73,9 @@ fn a_version_goes_back_as_unsaved_words_and_one_undo_takes_it_out() -> Check {
 #[test]
 fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     let mut desk = at((402.0, 780.0), true)?;
-    desk.tap("code-0.begin")?;
+    desk.finger_line(1)?;
     assert!(desk.rect("code-0.keys").is_some());
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     assert!(desk.rect("code-0.keys").is_none(), "over the list");
     assert!(desk.rect("code-0.past.title").is_none());
     let step = row(&desk, "Saved in an editor")?;
@@ -89,7 +89,7 @@ fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     assert!(h * k > 43.5 && y > 600.0, "{h} at {y}, under the thumb");
     desk.tap("code-0.past.list")?;
     assert!(desk.rect("code-0.past.rows").is_some());
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     assert!(desk.rect("code-0.past").is_none());
     Ok(())
 }
@@ -131,7 +131,7 @@ fn a_deleted_file_is_brought_back_unsaved() -> Check {
     let hub = desk.rt.state.hub.clone();
     desk.host.yi_writes(&mut hub.try_borrow_mut()?.model, "");
     desk.pass(100)?;
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     let first = row(&desk, "Limit the rate")?;
     desk.tap(&first)?;
     desk.tap("code-0.past.restore")?;
@@ -170,7 +170,7 @@ fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
         title.and_then(|t| t.text.as_deref()),
         Some("write src/limit.rs")
     );
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     desk.press_line(2)?;
     desk.typed("x");
     desk.pass(100)?;

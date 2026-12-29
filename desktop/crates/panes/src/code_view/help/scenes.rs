@@ -73,12 +73,14 @@ fn answered(hub: &mut Hub, host: &mut Host) {
     }
 }
 
-fn shown(hub: &mut Hub, says: &str) -> Host {
+pub(in crate::code_view) fn shown(hub: &mut Hub, says: &str) -> Host {
     let mut host = opened(hub, TEXT);
     let row = Row::new(format!("file:{FILE}")).text("text", TEXT);
     step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
     host.find("diagnostics", says);
     host.find("hints", says);
+    let server = r#"{"text":"rust-analyzer","detail":"Rust","kind":"ready","docs":"running"}"#;
+    host.find("servers", &format!("[{server}]"));
     acts(hub, LangAct::Look(TEXT.to_owned()));
     answered(hub, &mut host);
     host

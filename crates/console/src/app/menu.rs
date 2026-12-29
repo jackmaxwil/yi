@@ -62,10 +62,14 @@ impl App {
                 .is_some_and(|row| row.pinned.is_some()),
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
-        let code = match &target {
-            Target::Pane(pane) => self.tabs_of(*pane).is_some_and(|tabs| tabs.code.offers()),
-            _ => false,
+        let tabs = match &target {
+            Target::Pane(pane) => self.tabs_of(*pane),
+            _ => None,
         };
+        let file = tabs.is_some();
+        let (code, owned) = tabs.map_or((false, false), |tabs| {
+            (tabs.code.offers(), tabs.draft.session.is_some())
+        });
         let review = matches!(&target, Target::Pane(id) if self.state.panes.get(id)
             .is_some_and(|pane| matches!(pane.content, PaneContent::SessionDiff { .. })));
         let tab = self.state.tab();
@@ -73,9 +77,8 @@ impl App {
             cmd: self.cmd_hints,
             running,
             open: self.state.open_apps.clone(),
-            file: matches!(&target, Target::Pane(pane) if matches!(
-                self.state.panes.get(pane).map(|pane| &pane.content),
-                Some(PaneContent::Editor(_)))),
+            file,
+            owned,
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
@@ -307,6 +310,12 @@ impl App {
                 self.focus_pane(pane);
                 if let Some(chat) = self.focused_chat() {
                     chat.app.quote(&source);
+                }
+            }
+            (Target::Pane(pane), Verb::CopyPath) => {
+                self.focus_pane(pane);
+                if let Some(path) = self.editor_mut().map(|editor| editor.path.clone()) {
+                    self.copy_out(&path);
                 }
             }
             (Target::Pane(pane), Verb::Act(action)) => {
@@ -583,6 +592,7 @@ mod tests {
             open: Vec::new(),
             last_pane: false,
             file: false,
+            owned: false,
             zoomed: false,
             pinned: false,
             code: false,

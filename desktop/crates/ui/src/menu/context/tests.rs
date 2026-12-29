@@ -4,7 +4,7 @@ use std::error::Error;
 
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, PointerEvent, Runtime, col, el};
 use yd_core::address::attach::Attached;
-use yd_core::command::by_kind::{COPY_ADDRESS, PUT_BACK};
+use yd_core::command::by_kind::{COPY_ADDRESS, PUT_BACK, whole};
 
 use super::*;
 use crate::menu::command_box::keys;
@@ -164,9 +164,9 @@ fn the_menu_reads_in_the_records_order_with_the_kinds_items_in_the_middle() -> C
 }
 
 /// Dies with "Is it safe?" asked of what cannot be unsafe, a trace step or a theme, or no longer
-/// asked of a line, a file, a call or an ask.
+/// asked of a line, a call or an ask. A file's menu has rows of its own and asks nothing.
 #[test]
-fn is_it_safe_is_asked_only_of_a_file_a_change_or_a_command() -> Check {
+fn is_it_safe_is_asked_only_of_a_change_or_a_command() -> Check {
     let mut asked = Vec::new();
     for kind in Kind::ALL {
         let mut window = window();
@@ -182,11 +182,14 @@ fn is_it_safe_is_asked_only_of_a_file_a_change_or_a_command() -> Check {
         open_on(&mut window, [100.0, 100.0], thing)?;
         let shown = window.elements();
         let chip = |id: &str| found(&shown, &format!("{KEY}.ask.{id}")).is_some();
-        assert!(chip("thing.explain") && chip("thing.why-here"), "{kind:?}");
+        let asks = whole(*kind).is_none();
+        for id in ["thing.explain", "thing.why-here"] {
+            assert_eq!(chip(id), asks, "{kind:?}");
+        }
         asked.extend(chip("thing.is-it-safe").then_some(*kind));
     }
-    use Kind::{Approval, Command, File, Lines, Step};
-    assert_eq!(asked, [Lines, File, Step, Command, Approval]);
+    use Kind::{Approval, Command, Lines, Step};
+    assert_eq!(asked, [Lines, Step, Command, Approval]);
     Ok(())
 }
 

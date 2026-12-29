@@ -52,7 +52,8 @@ pub fn finger(el: El, tokens: &Tokens) -> El {
 
 /// `face`, a button named `name`, as one that cannot be pressed now, with the reason it gives.
 pub fn off(face: El, name: &str, why: &str) -> El {
-    face.disabled(true)
+    face.role("button")
+        .disabled(true)
         .cursor(Cursor::Default)
         .opacity(0.5)
         .label(format!("{name}: {why}"))

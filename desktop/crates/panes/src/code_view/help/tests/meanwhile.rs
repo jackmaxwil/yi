@@ -5,18 +5,18 @@ use rune::{Ime, Key};
 use yd_core::address::uri::Address;
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
-use yd_core::feed::{FILES, FeedEvent};
+use yd_core::feed::{FILES, FeedEvent, LSP};
 use yd_core::ids::{Millis, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::reduce::threads::Thread;
-use yd_core::row::Row;
+use yd_core::row::{Dot, Row, Value};
 use yd_core::wire::event::WireEvent;
 use yd_ui::grid_view::view::open_here;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::shown;
 use yd_ui::theme::scale::{phone, wide, zoom};
-use yd_ui::win::Hub;
+use yd_ui::win::{Hub, dispatch};
 
 use super::super::super::edit::tests::Desk;
 use super::super::super::edit::{CARET, FIND, carry, undo};
@@ -338,7 +338,7 @@ fn a_definition_asked_for_with_a_finger_is_gone_to() -> Check {
             host.find("hints", "[]");
             host.find("hover", "[]");
         })?;
-        desk.tap("code-0.begin")?;
+        desk.finger_line(1)?;
         let (x, y) = desk.over(1)?;
         desk.press_at(x, y)?;
         if from_menu {
@@ -381,7 +381,7 @@ fn a_completion_replaces_the_letters_still_being_composed() -> Check {
             host.find("diagnostics", "[]");
         })?;
         if touched {
-            desk.tap("code-0.begin")?;
+            desk.finger_line(1)?;
         }
         desk.press_at(200.0 / k, 300.0 / k)?;
         desk.typed("é.");
@@ -487,27 +487,68 @@ fn the_reading_cards_fix_can_be_reached_and_pressed() -> Check {
     Ok(())
 }
 
-/// Dies with a phone where a server that hangs cannot be started again from the file it is for.
+/// Dies with a server that starts putting a line over a file nobody asked about, or with silence
+/// for a person who did ask, whatever it was they asked.
 #[test]
-fn a_finger_restarts_the_server_beside_its_state() -> Check {
+fn a_server_that_starts_says_so_to_the_person_who_asks() -> Check {
+    const SAYS: &str = "gopls is starting";
+    for command in [lsp::PROBLEMS, lsp::OUTLINE] {
+        let mut desk = Desk::open(|_, host| {
+            for what in ["diagnostics", "symbols"] {
+                host.find(what, &format!(r#"{{"state":"starting","note":"{SAYS}"}}"#));
+            }
+        })?;
+        desk.pass(300)?;
+        assert!(!desk.says(SAYS), "{command:?}: nobody asked");
+        desk.rt.update(|win, tx| {
+            assert!(super::super::carry(win, tx, command, &Target::App));
+        });
+        desk.pass(300)?;
+        assert!(desk.says(SAYS), "{command:?}: {:?}", desk.host.code_asks);
+    }
+    Ok(())
+}
+
+/// Dies with a server's failure written over the file, where it pushed the lines down as it came.
+#[test]
+fn a_server_that_fails_marks_the_menu_and_moves_no_line() -> Check {
     let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
-    for (tokens, shows) in [(phone(theme.clone(), 1.0), true), (theme, false)] {
+    for tokens in [phone(theme.clone(), 1.0), theme] {
         let k = zoom(&tokens);
         let mut desk = Desk::sized((375.0 / k, 700.0 / k), |hub, host| {
             hub.model.tokens = tokens;
             host.find("diagnostics", "[]");
-            let server =
-                r#"{"text":"rust-analyzer","detail":"Rust","kind":"failed","docs":"é it ended"}"#;
-            host.find("servers", &format!("[{server}]"));
         })?;
-        let key = "code-0.breadcrumb.restart";
-        assert_eq!(desk.rect(key).is_some(), shows);
-        if shows {
-            let [x, _, w, _] = desk.rect(key).ok_or("no button")?;
-            assert!(x + w <= 375.0 / k, "it is on the screen");
-            desk.tap(key)?;
-            assert_eq!(desk.asked("restart"), 1, "{:?}", desk.host.code_asks);
+        let named = |desk: &Desk| {
+            let shown = desk.rt.elements();
+            let menu = shown
+                .iter()
+                .find(|e| e.key.as_deref() == Some("code-0.menu"));
+            menu.and_then(|e| e.label.clone())
+        };
+        assert_eq!(named(&desk).as_deref(), Some("File menu"));
+        let text = desk.rect("code-0.edit").or(desk.rect("code-0.code"));
+        let server = Row::new("server:rust-analyzer")
+            .cell("state", Value::Dot(Dot::Fail))
+            .text("server", "rust-analyzer")
+            .text("language", "Rust")
+            .text(
+                "status",
+                "exited with code 1: é it ended\nhelp: another line",
+            );
+        let feed = Msg::Feed(LSP, FeedEvent::Upsert(server));
+        desk.rt.update(move |win, _| dispatch(win, feed));
+        for _ in 0..30 {
+            desk.pass(16)?;
+            let now = desk.rect("code-0.edit").or(desk.rect("code-0.code"));
+            assert_eq!(now, text, "the text stays");
         }
+        assert!(!desk.says("it ended") && desk.rect("code-0.menu.failed").is_some());
+        let said = named(&desk);
+        assert_eq!(said.as_deref(), Some("File menu, language server failed"));
+        desk.tap("code-0.menu")?;
+        desk.pass(500)?;
+        assert!(desk.says("Restart") && !desk.says("it ended"));
     }
     Ok(())
 }
@@ -561,7 +602,7 @@ fn what_changes_a_covered_file_is_refused_in_words() -> Check {
     };
     let mut desk = warned()?;
     desk.press_line(3)?;
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     for command in all {
         desk.runs(command)?;
         assert!(desk.says("Close the timeline first, then ask again."));

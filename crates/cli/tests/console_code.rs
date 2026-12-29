@@ -78,7 +78,7 @@ fn played(dir: &Scratch, root: &Path, steps: &str) -> Result<Vec<Vec<String>>, B
     let frames = dir.join("frames");
     let said = frames.display().to_string();
     let script = format!("{OPEN}{steps}quit\n");
-    let flags = ["--frames", &said, "--size", "110x26"];
+    let flags = ["--frames", &said, "--size", "110x36"];
     run_console(dir, &socket, root, &script, &flags)?;
     let files = crate::session_files::frame_entries(&frames)?;
     let read = files.iter().map(|file| {
@@ -239,6 +239,78 @@ fn a_name_is_followed_to_its_places() -> TestResult {
         rows.iter().any(|row| row.contains("▸ fn main() {")),
         "{rows:#?}"
     );
+    Ok(())
+}
+
+/// Dies with a row of a file's menu that is there to press and does nothing.
+#[test]
+fn every_row_of_a_files_menu_does_what_it_says() -> TestResult {
+    let rows = [
+        ("Find", "› /", "key escape\n"),
+        ("History", "esc back to the file", "key escape\n"),
+        (
+            "Changes",
+            "Review · session",
+            "key alt-x\nwait-frame 8000 !Review\n",
+        ),
+        ("Outline", "1 of 2 · ↵ takes it", "key escape\n"),
+        ("Problems", "1 of 1 · ↵ takes it", "key escape\n"),
+        ("Go to symbol", "type its name", "key escape\n"),
+        ("Restart", "no value called val", ""),
+        (
+            "Copy path",
+            "copied 1 line",
+            "key left\nkey left\nkey left\n",
+        ),
+        ("Show completions", "second", "key escape\nkey end\n"),
+        ("Show what it is", "The crab.", "key escape\n"),
+        ("Go to definition", "1 error  ", "key down\nkey end\n"),
+        ("Find references", "References", "key escape\n"),
+        ("Rename…", "↵ renames it everywhere", "key escape\n"),
+        (
+            "Quick fix…",
+            "fake does not support",
+            "key left\nwait-frame 8000 !fake does not\nkey end\n",
+        ),
+        ("Format", "fake does not support", ""),
+        ("Who wrote this line", "Changed outside Yi", "key escape\n"),
+        (
+            "Close pane",
+            "!lib.rs",
+            "key alt-/\ntype e src/lib.rs\nkey enter\nwait-frame 9000 1 error\n",
+        ),
+        (
+            "Zoom",
+            "!╭─ faux-1",
+            "key alt-z\nwait-frame 8000 ╭─ faux-1\n",
+        ),
+        ("Split right", "✕ ┬─ ❯ New chat", "key alt-x\n"),
+        (
+            "Split down",
+            "├─ ❯ New chat ────────────────────────────────── ✕ ┤",
+            "key alt-x\n",
+        ),
+        ("New session in…", "Choose a folder…", "key escape\n"),
+    ];
+    let picks = rows.iter().enumerate().map(|(at, (_, brings, after))| {
+        let down = "key down\n".repeat(at);
+        format!(
+            "key alt-c\nwait-frame 8000 Copy path\n{down}key enter\n\
+             wait-frame 8000 !Copy path\nwait-frame 8000 {brings}\n{after}"
+        )
+    });
+    let dir = Scratch::new("yi-code")?;
+    let root = folder(&dir, script())?;
+    let steps = format!("key down\nkey end\n{}", picks.collect::<String>());
+    let screens = played(&dir, &root, &steps)?;
+
+    let (first, screen) = seen(&screens, "│ Find  ").ok_or("no menu")?;
+    let row = |row: &String| Some(row.split_once("│ │ ")?.1.split("  ").next()?.to_owned());
+    let listed: Vec<_> = screen.iter().skip(first).map_while(row).collect();
+    let picked: Vec<_> = rows.iter().map(|(name, ..)| *name).collect();
+    assert_eq!(listed, picked);
+    let boots = std::fs::read_to_string(root.join(".fake.pids"))?;
+    assert!(boots.lines().count() > 1, "Restart started no server");
     Ok(())
 }
 

@@ -694,6 +694,27 @@ fn the_plus_menu_stays_clear_of_the_status_bar() -> Check {
     Ok(())
 }
 
+/// Dies with a Return meant for the plus button's menu allowing what the chat under it asks for.
+#[test]
+fn a_return_over_the_plus_menu_answers_no_ask() -> Check {
+    for menu in [true, false] {
+        let mut phone = asked(ALLOWED, THREAD)?;
+        phone.frame();
+        if menu {
+            phone.press(".composer.plus")?;
+        }
+        phone.runtime.update(|_, tx| tx.blur());
+        (0..4).for_each(|_| phone.frame());
+        let (key, mods) = (Key::Enter, rune::Mods::default());
+        phone.runtime.key(KeyEvent { key, mods });
+        phone.frame();
+        let mut heard = phone.heard.try_iter();
+        let answered = heard.any(|frame| frame["result"]["outcome"].is_object());
+        assert_eq!(answered, !menu, "menu: {menu}");
+    }
+    Ok(())
+}
+
 /// Dies with a Theme button on New chat, or a theme kept from the first fit: Ink picked in the
 /// gallery Settings opens is drawn at a phone's sizes and kept in the settings.
 #[test]

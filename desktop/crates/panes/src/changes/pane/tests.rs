@@ -1069,6 +1069,32 @@ fn a_press_on_a_files_chip_brings_that_file_to_the_top() -> Result<(), Box<dyn E
     Ok(())
 }
 
+/// Dies with Changes in the menu of a file the chat alone edited, as once it is committed, leaving
+/// the list on another file.
+#[test]
+fn a_files_menu_finds_it_among_the_chats_own_edits() -> Result<(), Box<dyn Error>> {
+    let rows = ["a.rs", "b.rs", "c.rs"].map(|path| uncommitted(path, 80));
+    for (path, row, all) in [
+        ("notes.txt", "edit:notes.txt", rows.to_vec()),
+        (
+            "notes.txt",
+            "notes.txt",
+            [&rows[..], &[uncommitted("notes.txt", 80)]].concat(),
+        ),
+        ("c.rs", "c.rs", rows.to_vec()),
+    ] {
+        let (mut rt, _, _) = edited_with(all)?;
+        show(&mut rt, "b.rs")?;
+        rt.update(move |win, tx| super::find(win, tx, path));
+        settle(&mut rt, 60, 1.0 / 60.0);
+        assert_eq!(lit(&rt), [row]);
+        let under = place(&rt, &format!("changes-0.row.{row}"))?[1];
+        let under = under - place(&rt, "changes-0.rows")?[1];
+        assert!(under.abs() <= 1.0, "{row} is {under} under the top");
+    }
+    Ok(())
+}
+
 /// Dies with the chips of new files finding nothing: as many files with as many lines as the ones
 /// before them kept the old rows.
 #[test]

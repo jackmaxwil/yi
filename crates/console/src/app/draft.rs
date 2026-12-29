@@ -66,15 +66,21 @@ impl App {
         Some(Path::new(&folder).canonicalize().unwrap_or(folder.into()))
     }
 
-    /// The session a file's asks go to: on screen, then of a folder that none of the `tried` has,
-    /// then of the deepest folder that holds it, as a lane may be inside its repository.
-    pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
+    /// The session a file's asks go to: `from`, the one it was opened from, else on screen, then of
+    /// a folder none of the `tried` has, then of the deepest, as a lane may be in its repository.
+    pub(super) fn draft_session(
+        &self,
+        path: &str,
+        tried: &[SessionId],
+        from: Option<&SessionId>,
+    ) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
         let focused = self.state.focused_session();
         let shown: Vec<_> = focused.iter().chain(shown).collect();
-        let known = shown.iter().copied().chain(&self.state.order);
+        let known = from.into_iter().chain(shown.iter().copied());
+        let known = known.chain(&self.state.order);
         let seen: Vec<_> = tried.iter().filter_map(|id| self.folder_of(id)).collect();
         known
             .filter(|id| !tried.contains(id))
@@ -82,13 +88,18 @@ impl App {
             .filter(|(_, folder)| file.starts_with(folder))
             .min_by_key(|(id, folder)| {
                 let deep = folder.components().count();
-                Reverse((shown.contains(id), !seen.contains(folder), deep))
+                Reverse((
+                    from == Some(*id),
+                    shown.contains(id),
+                    !seen.contains(folder),
+                    deep,
+                ))
             })
             .map(|(id, _)| id.clone())
     }
 
     /// Finds `editor` a session to ask through, or says why it is only shown.
-    pub(super) fn home_draft(&mut self, editor: &mut Editor) {
+    pub(super) fn home_draft(&mut self, editor: &mut Editor, from: Option<SessionId>) {
         if editor.draft.id == 0 {
             self.drafts.last_id = self.drafts.last_id.saturating_add(1);
             editor.draft.id = self.drafts.last_id;
@@ -98,7 +109,7 @@ impl App {
             editor.draft.stopped = Some(why);
             return;
         }
-        let session = self.draft_session(&editor.path, &editor.draft.tried);
+        let session = self.draft_session(&editor.path, &editor.draft.tried, from.as_ref());
         match &session {
             Some(_) => {
                 editor.draft.stopped = None;
@@ -127,7 +138,7 @@ impl App {
             };
             let mut taken = std::mem::replace(editor, Editor::new("", "", String::new()));
             taken.draft.tried.clear();
-            self.home_draft(&mut taken);
+            self.home_draft(&mut taken, None);
             if let Some(slot) = self.draft_editor(0) {
                 *slot = taken;
             }
@@ -205,7 +216,7 @@ impl App {
             let (path, session) = (editor.path.clone(), editor.draft.session.clone());
             editor.draft.tried.extend(session);
             let tried = editor.draft.tried.clone();
-            if let Some(next) = self.draft_session(&path, &tried)
+            if let Some(next) = self.draft_session(&path, &tried, None)
                 && let Some(editor) = self.draft_editor(id)
             {
                 (editor.draft.session, editor.draft.stopped) = (Some(next), None);
@@ -216,7 +227,7 @@ impl App {
             let (path, session) = (editor.path.clone(), editor.draft.session.clone());
             editor.draft.tried.extend(session);
             let tried = editor.draft.tried.clone();
-            let next = self.draft_session(&path, &tried);
+            let next = self.draft_session(&path, &tried, None);
             if let Some(editor) = self.draft_editor(id) {
                 match next.filter(|_| tried.len() < TRIES) {
                     Some(next) => editor.draft.session = Some(next),

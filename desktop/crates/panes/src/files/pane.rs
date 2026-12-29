@@ -1,9 +1,9 @@
 //! Files pane: changed files first, then the full tree; search behind a button.
 
 mod body;
-pub mod copy;
 pub mod frame;
 mod marks;
+pub mod menu;
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
@@ -21,7 +21,7 @@ use rune::{
 };
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::ids::{FeedId, PaneId};
+use yd_core::ids::{FeedId, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::tokens::Tokens;
@@ -100,6 +100,9 @@ static PENCIL: Icon = line_icon!(
 static OPEN_FOLDER: Icon = line_icon!("chevron-down", r#"<path d="M6 9l6 6 6-6"/>"#);
 static SHUT_FOLDER: Icon = line_icon!("chevron-right", r#"<path d="M9 6l6 6-6 6"/>"#);
 
+/// How far under the top of the list a file shown in it stands, in points.
+const ABOVE: f32 = 120.0;
+
 /// The search box's opening: the mockup's slight overshoot.
 const OPENING: Curve = Curve::tween(0.38, Easing::cubic(0.2, 1.5, 0.35, 1.0));
 
@@ -131,25 +134,11 @@ impl State {
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
-    copy::under(pane, &pane.key(PaneKind::Files), listed(pane, cx))
-}
-
-fn listed(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Files);
     let (tokens, model) = (pane.tokens(), pane.model());
     let fresh = State::default();
     let state = pane.state::<State>().unwrap_or(&fresh);
-    let folder = |thread| yd_ui::shown::works_in(pane.hub, thread);
-    let marks = pane
-        .thread()
-        .map(|thread| marks::marks(thread, folder(thread)));
-    let marks = marks.unwrap_or_default();
-    let data = Rc::new(data(
-        model.tables.get(FEED),
-        model.tables.get(CHANGES),
-        marks,
-        state,
-    ));
+    let data = Rc::new(read(pane, state));
     if data.files == 0 && data.changes.is_empty() {
         let status = Status::of_table(model.tables.get(FEED)).unwrap_or(Status::Empty);
         return body(pane, PaneKind::Files, &status, &WORDS);
@@ -211,6 +200,65 @@ fn listed(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .is_some_and(|q| !q.is_empty())
                 .then(|| hints(tokens, &key)),
         )
+}
+
+/// The rows of the pane as they are now.
+fn read(pane: &PaneCx<'_>, state: &State) -> Data {
+    let model = pane.model();
+    let marks = pane.thread().map(|thread| {
+        let folder = yd_ui::shown::works_in(pane.hub, thread);
+        marks::marks(thread, folder)
+    });
+    let marks = marks.unwrap_or_default();
+    let (files, changes) = (model.tables.get(FEED), model.tables.get(CHANGES));
+    data(files, changes, marks, state)
+}
+
+/// Shows the file at `path` in this window's tree: every folder over it open, its row in view and
+/// picked, whatever was searched for.
+pub fn reveal(win: &mut Win, tx: &mut Tx, path: &str) {
+    let found = win.hub.try_borrow().ok().and_then(|hub| {
+        let pane = front(&hub, win.window)?;
+        let context = PaneCx {
+            hub: &hub,
+            pane,
+            focused: false,
+            edits: None,
+        };
+        let fresh = State::default();
+        let state = context.state::<State>().unwrap_or(&fresh);
+        let data = read(&context, state);
+        let folders = path.match_indices('/').filter_map(|(at, _)| path.get(..at));
+        let shut =
+            folders.filter(|folder| data.touched_under(folder) == state.toggled.contains(*folder));
+        Some((
+            context.key(PaneKind::Files),
+            pane,
+            shut.map(str::to_owned).collect::<Vec<_>>(),
+        ))
+    });
+    let Some((key, pane, shut)) = found else {
+        return;
+    };
+    change(win, pane, |state| {
+        (state.search, state.selected) = (None, Some(path.to_owned()));
+        for folder in shut {
+            if !state.toggled.remove(&folder) {
+                state.toggled.insert(folder);
+            }
+        }
+    });
+    // Some rows over it stay in view, so the folder it is in shows.
+    tx.scroll_key_to(format!("{key}.row.{path}"), ABOVE);
+}
+
+/// The Files pane in front in `window`.
+fn front(hub: &Hub, window: WindowId) -> Option<PaneId> {
+    let layout = &hub.model.grid.window(window)?.layout;
+    let mut docked = layout.docked().map(|(pane, _)| pane);
+    docked.find(|pane| {
+        hub.model.grid.kind(*pane) == Some(PaneKind::Files) && layout.front(*pane) == Some(*pane)
+    })
 }
 
 /// Changes this pane's state from a handler.

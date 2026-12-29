@@ -59,13 +59,19 @@ impl App {
             .is_some_and(|pane| matches!(pane.content, PaneContent::Search(_)))
     }
 
-    /// The focused pane's own session, or the one whose folder holds its file.
+    /// The session the focused pane is about, or the one whose folder holds its file: a review
+    /// from here is of it, and a file opened from here is asked about through it.
     pub(super) fn session_here(&self) -> Option<SessionId> {
         match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } | PaneContent::Child { session, .. } => {
                 Some(session.clone())
             }
-            PaneContent::Editor(tabs) => self.draft_session(&tabs.path, &[]),
+            PaneContent::Search(pane) => Some(pane.session.clone()),
+            PaneContent::Tests(pane) => Some(pane.session.clone()),
+            PaneContent::Debugger(pane) => Some(pane.session.clone()),
+            PaneContent::Editor(tabs) => {
+                (tabs.draft.session.clone()).or_else(|| self.draft_session(&tabs.path, &[], None))
+            }
             _ => self.state.focused_session(),
         }
     }

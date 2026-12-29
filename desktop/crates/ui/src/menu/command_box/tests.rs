@@ -46,8 +46,20 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
         return col();
     };
     let opener = el().key("opener").size(40.0, 20.0).focusable(true);
+    // A field that has a use for letters alone, once a test has put its words there.
+    let words = win.edits.get(&(None, "words")).map(|edit| {
+        text_input(edit, BODY)
+            .key("words")
+            .single_line()
+            .size(200.0, 20.0)
+            .on_edit(|win: &mut Win| win.edits.entry((None, "words")).or_default())
+    });
     rune_kit::root(
-        el().key("root.base").w_full().h_full().child(opener),
+        el().key("root.base")
+            .w_full()
+            .h_full()
+            .child(opener)
+            .children(words),
         layer(win, &hub, cx),
     )
 }
@@ -249,6 +261,75 @@ fn alt_cmd_s_reaches_the_command_the_window_carries() -> Check {
         asked.borrow().is_empty(),
         "the window carried it: nothing went to the model"
     );
+    Ok(())
+}
+
+/// Dies with a key for a field, a menu or a panel taken as the answer to the ask of the chat under
+/// it, or with no key answering it any more.
+#[test]
+fn a_key_answers_an_ask_only_when_nothing_else_could_want_it() -> Check {
+    const RAN: Field = (None, "ran");
+    fn ran(win: &mut Win, _: &mut Tx, id: CommandId, _: &Target) -> bool {
+        win.edits.insert(RAN, TextEdit::new(id.0));
+        true
+    }
+    let keys = [
+        (Key::Enter, Mods::default(), ALLOW),
+        (Key::Enter, cmd(), ALWAYS),
+        (Key::Escape, Mods::default(), DENY),
+    ];
+    for (key, mods, id) in keys {
+        let sees = |over: fn(&mut Win, &mut Tx)| -> Result<bool, Box<dyn Error>> {
+            let (mut window, _) = window()?;
+            install(
+                &mut *window.state.hub.try_borrow_mut()?,
+                &[ALLOW, ALWAYS, DENY],
+                ran,
+            );
+            window.update(over);
+            rest(&mut window);
+            press(&mut window, key.clone(), mods);
+            Ok((window.state.edits.get(&RAN)).is_some_and(|ran| ran.text == id.0))
+        };
+        assert!(sees(|_, _| {})?, "{key:?}: nothing is open");
+        assert!(sees(|_, tx| tx.focus("opener", true))?, "{key:?}: a button");
+        let field = |win: &mut Win, tx: &mut Tx| {
+            win.edits.insert((None, "words"), TextEdit::new("é"));
+            tx.focus("words", true);
+        };
+        assert!(!sees(field)?, "{key:?}: a field");
+        let list = |win: &mut Win, tx: &mut Tx| {
+            open(win, true);
+            tx.focus("opener", true);
+        };
+        assert!(!sees(list)?, "{key:?}: the shortcuts");
+        let peek = |win: &mut Win, _: &mut Tx| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut()
+                && let Ok(address) = Address::new(Kind::File, "src/é.rs")
+                && let Some(peeks) = hub.panes.get_mut::<peek::Peeks>(None)
+            {
+                let thing = yd_core::address::thing::Thing {
+                    label: "é.rs".to_owned(),
+                    address,
+                    excerpt: None,
+                    image: None,
+                };
+                let (key, at) = ("opener".to_owned(), None);
+                peeks.0.insert(WINDOW, peek::Open { key, thing, at });
+            }
+        };
+        assert!(!sees(peek)?, "{key:?}: a peek");
+        let panes = |win: &mut Win, _: &mut Tx| {
+            grid_view::view::grip(win, |grip| grip.picking = true);
+        };
+        assert!(!sees(panes)?, "{key:?}: the panel of panes");
+        let panel = |win: &mut Win, _: &mut Tx| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                limit(&mut hub, &[], |_, _, _, _| None, |_, _| true);
+            }
+        };
+        assert!(!sees(panel)?, "{key:?}: a panel of the app's own");
+    }
     Ok(())
 }
 

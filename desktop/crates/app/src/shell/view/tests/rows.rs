@@ -19,7 +19,7 @@ mod arrive;
 mod beside;
 
 use super::Check;
-use walk::{Root, all_carried, buttons, entries, menus, promises};
+use walk::{Root, all_carried, buttons, controls, entries, menus, promises};
 
 const ROOT: Root = Root {
     init: crate::root::init,
@@ -35,6 +35,11 @@ fn every_row_of_every_menu_does_something_on_a_mac() -> Check {
 #[test]
 fn every_button_of_every_pane_does_something_on_a_mac() -> Check {
     all_carried(&buttons(&ROOT)?)
+}
+
+#[test]
+fn every_button_over_a_file_does_something_on_a_mac() -> Check {
+    all_carried(&controls(&ROOT)?)
 }
 
 #[test]

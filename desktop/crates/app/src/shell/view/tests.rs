@@ -45,6 +45,7 @@ mod paste;
 mod pasted_image;
 mod peek;
 mod phone;
+mod phone_file;
 mod pinned;
 mod places;
 mod plus;
@@ -63,6 +64,7 @@ mod suggest;
 mod tabs;
 mod tools;
 mod touch;
+mod typing;
 mod waiting;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -104,7 +106,12 @@ fn say(runtime: &mut Runtime<Win>, words: &'static str) {
 }
 
 fn rest(runtime: &mut Runtime<Win>) {
-    for _ in 0..120 {
+    settle(runtime, 120);
+}
+
+/// No more than `frames` of them: a window with an orb in sight never comes to rest.
+fn settle(runtime: &mut Runtime<Win>, frames: usize) {
+    for _ in 0..frames {
         if !runtime.frame(1.0 / 60.0) {
             break;
         }
@@ -134,6 +141,11 @@ fn centre(runtime: &Runtime<Win>, key: &str) -> Result<(f32, f32), Box<dyn Error
     Ok((x + w / 2.0, y + h / 2.0))
 }
 
+fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    let shown = runtime.elements();
+    Ok(by_key(&shown, key).ok_or_else(|| format!("no {key}"))?.rect)
+}
+
 fn tap(runtime: &mut Runtime<Win>, key: &str) -> Check {
     let (x, y) = centre(runtime, key)?;
     runtime.pointer_move(x, y);
@@ -152,6 +164,16 @@ fn cmd() -> Mods {
     Mods {
         cmd: cfg!(target_os = "macos"),
         logo: true,
+        ..Mods::default()
+    }
+}
+
+/// The key a text's own copy and select all are held with: ⌘ on a Mac, Ctrl elsewhere.
+fn main_key() -> Mods {
+    Mods {
+        cmd: true,
+        logo: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
         ..Mods::default()
     }
 }

@@ -423,7 +423,10 @@ impl CodeView {
                 stick_bottom: false,
             })
             .scroll_xy()
+            // A finger's drag that scrolls nothing would select the lines it goes over.
+            .always_bounce_y(view.small)
             .child(col().w_full().child(list))
+            .children(below(&view))
     }
 
     fn row_at(&self, i: usize) -> Option<Row> {
@@ -519,7 +522,8 @@ impl CodeView {
                     .child(label),
             );
         }
-        let tint = match self.marks.tint_of(no) {
+        let tint = self.marks.tint_of(no);
+        let tint = match tint.filter(|_| !self.doc.past_end(no)) {
             Some(Tint::Added) => Some((l.ok, 0.0, Some("+"))),
             Some(Tint::Removed) => Some((l.bad, 0.12, Some("-"))),
             Some(Tint::Current) => Some((l.need, 0.16, None)),
@@ -590,6 +594,10 @@ impl CodeView {
         let (moved, left, pressed, asked) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         line.on_pointer_move_local(move |win: &mut Win, p: PointerEvent, tx: &mut Tx| {
+            // A finger drags over the text and rests on nothing.
+            if p.touch() {
+                return tx.live_only();
+            }
             let to = moved.pointer(no, p.x);
             state::point(win, &moved.key, Some(to), &moved.hear, tx);
         })
@@ -710,14 +718,9 @@ impl CodeView {
         }
     }
 
-    /// A press where the pointer was last seen on `line`.
+    /// A press on `line`, where it landed: a finger moves no pointer there first.
     fn press(&self, win: &mut Win, line: LineNo, tx: &mut Tx) {
-        let seen = win
-            .hub
-            .try_borrow()
-            .ok()
-            .and_then(|hub| state::pointer(&hub, &self.key))
-            .filter(|pointer| pointer.line == line);
+        let seen = tx.press_point().map(|at| self.pointer(line, at.x));
         let event = match seen {
             Some(Pointer { gutter: true, .. }) => Some(CodeEvent::GutterPress(line)),
             Some(Pointer { token, .. }) if tx.mods().cmd => token.map(CodeEvent::CommandPress),
@@ -727,7 +730,9 @@ impl CodeView {
         if let Some(event) = event {
             (self.hear)(win, event, tx);
         }
-        let plain = |at: &Pointer| !at.gutter && !at.token.is_some_and(|token| token.follows);
+        // A finger has no Command key to say that it follows a name, so it types there.
+        let follows = |at: &Pointer| !self.small && at.token.is_some_and(|token| token.follows);
+        let plain = |at: &Pointer| !at.gutter && !follows(at);
         if let (Some(at), Some(place)) = (seen.filter(plain), &self.place)
             && !tx.mods().cmd
         {
@@ -775,6 +780,24 @@ impl std::fmt::Debug for CodeView {
             .field("slots", &self.after)
             .finish_non_exhaustive()
     }
+}
+
+/// The room under a short file's last line: a press there is one at the end of the text.
+fn below(view: &Rc<CodeView>) -> Option<El> {
+    let (place, doc) = (view.place.clone()?, view.doc.clone());
+    let pressed = move |win: &mut Win, tx: &mut Tx| {
+        let last = LineNo::from_index(doc.lines().saturating_sub(1));
+        if !tx.mods().cmd {
+            place(win, last, doc.line(last).map_or(0, str::len), tx);
+        }
+    };
+    Some(room(&view.key, pressed))
+}
+
+/// What fills the viewport of the surface keyed `key` under a text shorter than it.
+pub(super) fn room(key: &str, pressed: impl Fn(&mut Win, &mut Tx) + 'static) -> El {
+    let room = el().key(format!("{key}.code.below")).w_full();
+    room.grow(1.0).on_background_press(pressed)
 }
 
 /// Brings `line` of the surface keyed `key` to the top of its view, built or not.

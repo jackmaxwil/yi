@@ -267,7 +267,7 @@ fn digest(id: &str, text: &str, lang: Lang) -> u64 {
 }
 
 fn fresh(text: &str, lang: Lang, digest: u64, wake: Option<Wake>) -> Loaded {
-    let doc = Arc::new(Doc::new(text, lang, digest));
+    let doc = Arc::new(Doc::new(text, lang, digest).as_typed());
     let colours = Pending::of(&doc, wake);
     Loaded { doc, colours }
 }

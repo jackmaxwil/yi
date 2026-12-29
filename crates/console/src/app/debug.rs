@@ -890,6 +890,18 @@ mod tests {
         assert_eq!(pick(&mut app, None)?, Some(At::Frame(0)));
         app.debug_key(&outbound, &KeyEvent::from(KeyCode::End));
         assert_eq!(pick(&mut app, None)?, watch);
+
+        stand(&mut app, (24, 0), &[13])?;
+        assert_eq!(pick(&mut app, Some(5))?, Some(At::RestOfFrames));
+        for key in [
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Char('d'),
+        ] {
+            app.debug_key(&outbound, &KeyEvent::from(key));
+        }
+        assert!(asked(&sent).is_empty(), "no row under it was drawn yet");
         Ok(())
     }
 

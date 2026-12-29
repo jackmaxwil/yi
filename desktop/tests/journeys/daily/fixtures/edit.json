@@ -45,8 +45,8 @@
     }
    ],
    "expect": {
-    "contains": [
-     "Unsaved · kept safe"
+    "keys": [
+     "code-7.save"
     ],
     "holds": {
      "README": "seed\n"
@@ -83,8 +83,10 @@
     }
    ],
    "expect": {
+    "keys": [
+     "code-7.save"
+    ],
     "contains": [
-     "Unsaved · kept safe",
      "mine"
     ],
     "holds": {

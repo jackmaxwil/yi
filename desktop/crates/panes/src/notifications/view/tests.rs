@@ -245,6 +245,12 @@ fn escape_closes_a_panel_the_bell_opened() -> Result<(), Box<dyn Error>> {
         rt.frame(1.0 / 60.0);
     }
     assert!(bell(&rt)?.open, "closed, then opened again");
+    {
+        let hub = rt.state.hub.try_borrow()?;
+        assert!(crate::acts::over(&hub, WindowId(0)));
+        let own = crate::acts::over(&hub, WindowId(1));
+        assert!(!own, "no key answers an ask in a pane's own window");
+    }
     rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),

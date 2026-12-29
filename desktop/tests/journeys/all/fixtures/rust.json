@@ -78,17 +78,17 @@
    ],
    "expect": {
     "keys": [
-     "code-7.breadcrumb.server",
      "code-7.hover.link-definition"
     ],
     "contains": [
      "x: i32"
     ],
     "texts": [
-     "rust-analyzer",
      "Go to definition"
     ],
-    "absent_texts": [],
+    "absent_texts": [
+     "rust-analyzer"
+    ],
     "bodies": [
      "code-7"
     ]

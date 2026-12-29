@@ -88,6 +88,9 @@ pub type Carry = fn(&mut Win, &mut Tx, CommandId, &Target) -> bool;
 /// Why a command cannot run now on what it is aimed at, in words short enough for its row.
 pub type Why = fn(&Hub, WindowId, CommandId, &Target) -> Option<&'static str>;
 
+/// Whether a panel or a sheet of the app's own panes lies over the window.
+pub type Over = fn(&Hub, WindowId) -> bool;
+
 /// The commands the app's window carries out, and the function that does.
 #[derive(Debug, Default)]
 pub struct WindowCommands {
@@ -96,6 +99,7 @@ pub struct WindowCommands {
     /// What this app has no window or machine for: listed in no menu, on no button.
     pub lacks: &'static [CommandId],
     pub why: Option<Why>,
+    pub over: Option<Over>,
 }
 
 /// Lets the app carry out `ids`, the commands only its window can: tried before the route.
@@ -105,10 +109,11 @@ pub fn install(hub: &mut Hub, ids: &'static [CommandId], carry: Carry) {
     }
 }
 
-/// Names what this app cannot do at all, and what says why a command cannot run now.
-pub fn limit(hub: &mut Hub, lacks: &'static [CommandId], why: Why) {
+/// Names what this app cannot do at all, what says why a command cannot run now, and what says that
+/// a panel of its panes lies over the window.
+pub fn limit(hub: &mut Hub, lacks: &'static [CommandId], why: Why, over: Over) {
     if let Some(kept) = hub.panes.get_mut::<WindowCommands>(None) {
-        (kept.lacks, kept.why) = (lacks, Some(why));
+        (kept.lacks, kept.why, kept.over) = (lacks, Some(why), Some(over));
     }
 }
 
@@ -258,7 +263,7 @@ pub fn run(win: &mut Win, tx: &mut Tx, run: Run) -> Ran {
 /// The window root's keys: Esc closes an open menu, then the shortcut map runs its command.
 /// A focused list or text box hears its keys first, so it keeps arrows, Return and Esc.
 pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.key == Key::Escape && (close(win) || context::close(win) || peek::close(win)) {
+    if event.key == Key::Escape && (close(win) || super::shut(win) || peek::close(win)) {
         return true;
     }
     let map = match win.hub.try_borrow() {
@@ -269,6 +274,9 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         .bound()
         .find(|(key, _)| bound(key, event, tx))
         .map(|(_, id)| id);
+    // Incident: Return for an open menu allowed the command the chat beside it asked about. A field
+    // keeps its own Return, ⌘Return and Escape.
+    let hit = hit.filter(|id| ![ALLOW, ALWAYS, DENY].contains(id) || !super::covered(win));
     let Some(asked) = hit.and_then(|id| unaimed(win, id)) else {
         return false;
     };
@@ -320,7 +328,7 @@ pub struct Boxes(pub BTreeMap<WindowId, Boxed>);
 /// The search field among the window's own: it belongs to no pane.
 const QUERY: Field = (None, "command-box");
 
-fn opened(hub: &Hub, window: WindowId) -> Option<&Boxed> {
+pub(super) fn opened(hub: &Hub, window: WindowId) -> Option<&Boxed> {
     hub.panes.get::<Boxes>(None)?.0.get(&window)
 }
 

@@ -174,12 +174,7 @@ pub fn run(win: &mut Win, tx: &mut Tx, command: CommandId) -> bool {
     if command != TOGGLE {
         return false;
     }
-    let open = win
-        .hub
-        .try_borrow()
-        .ok()
-        .and_then(|hub| hub.panes.get::<Bell>(None).map(|bell| bell.open))
-        .unwrap_or(false);
+    let open = win.hub.try_borrow().is_ok_and(|hub| self::open(&hub));
     toggle(win, !open);
     if !open {
         tx.focus_when_shown(KEY, false);
@@ -189,16 +184,15 @@ pub fn run(win: &mut Win, tx: &mut Tx, command: CommandId) -> bool {
 
 /// Esc closes the panel; true when it was open and took the key.
 pub fn key(win: &mut Win, event: &KeyEvent) -> bool {
-    let open = open(win);
+    let open = win.hub.try_borrow().is_ok_and(|hub| open(&hub));
     if open && event.key == Key::Escape {
         toggle(win, false);
     }
     open && event.key == Key::Escape
 }
 
-fn open(win: &Win) -> bool {
-    let hub = win.hub.try_borrow().ok();
-    hub.is_some_and(|hub| hub.panes.get::<Bell>(None).is_some_and(|bell| bell.open))
+pub(crate) fn open(hub: &Hub) -> bool {
+    hub.panes.get::<Bell>(None).is_some_and(|bell| bell.open)
 }
 
 /// Folds the wire's attention list into the panel's rows and returns the rows that are

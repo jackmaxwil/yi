@@ -15,14 +15,14 @@ use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 use yd_ui::code::edit::mark as mark_key;
 use yd_ui::code::hover::{Card, FADE, Link, Press, card, sheet};
-use yd_ui::kit::button::{Button, button};
+use yd_ui::kit::button::{Button, button, off};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
 use yd_ui::win::{Hub, Win};
 
 use super::super::bars::{bar, words_field};
-use super::super::edit::{editing, text_of, typing};
+use super::super::edit::{editing, id_of, text_of, typing};
 use super::{
     Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, with,
 };
@@ -272,6 +272,8 @@ fn carded(
     card(pane.tokens(), &format!("{key}.hover"), &shown)
         .on_hover_change(stays)
         .on_any_press(away)
+        // Its own words are not the line under it, where a tap begins typing.
+        .on_background_press(|_: &mut Win, _: &mut Tx| {})
 }
 
 /// The call being typed, its next part in bright.
@@ -301,13 +303,17 @@ fn called(tokens: &Tokens, key: &str, item: &Item) -> El {
 /// What help says of itself after a question found nothing, or while it lacks something.
 pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let help = help_of(pane.hub, pane.pane)?;
-    // What was asked, is slow to start or has no answer says so here; a server that is not there
-    // says why beside its name.
-    let here = help.ready() || help.older() || help.state() == "starting";
-    let help = Some(help).filter(|help| here || help.refusal().is_some())?;
+    // What was asked, or has no answer, says so here. A server that starts says it only to one who
+    // asked about this file; one that failed is a mark on the menu.
+    let file = id_of(pane.hub, pane.pane);
+    let asked = pane
+        .state::<Shows>()
+        .is_some_and(|shows| shows.asked == file);
+    let starts = help.state() == "starting" && asked;
+    let here = help.state() == "ready" || help.older() || help.refusal().is_some() || starts;
+    let help = here.then_some(help)?;
     let said = text(help.note()?).key(format!("{key}.help.note"));
-    let said = said.font(META).color(colour(pane.tokens().faint));
-    Some(said.truncate().min_w(0.0).shrink())
+    Some(said.font(META).color(colour(pane.tokens().faint)))
 }
 
 /// The bars of help above the text.
@@ -352,9 +358,13 @@ fn fill_bar(pane: &PaneCx<'_>, key: &str, what: Fill) -> El {
         Fill::Symbols => field.on_input_change(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx)),
     };
     let rename = matches!(what, Fill::Rename(_)).then(|| {
-        button(tokens, Button::Primary, "Rename", Some("↵"))
-            .key(format!("{key}.help.rename"))
-            .on_press(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx))
+        let shown = button(tokens, Button::Primary, "Rename", Some("↵"));
+        let shown = shown.key(format!("{key}.help.rename"));
+        let named = pane.edits.and_then(|edits| edits.get(&filled(id)));
+        match named.is_some_and(|edit| !edit.text.trim().is_empty()) {
+            true => shown.on_press(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx)),
+            false => off(shown, "Rename", "Type a new name first"),
+        }
     });
     let shut = button(tokens, Button::Ghost, "Close", None)
         .key(format!("{key}.help.close"))

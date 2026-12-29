@@ -15,7 +15,7 @@ use yd_core::address::thing::{Thing, lines};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
     self, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, HELP, Hint, Icon as Named, Item, PASTE,
-    SELECTION, TOP, items, question, turn_of,
+    SELECTION, TOP, items, question, turn_of, whole,
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
@@ -34,6 +34,7 @@ use crate::kit::chip::{Chip, chip};
 use crate::kit::icons::{LOWER, RAISE, SEARCH, glyph};
 use crate::line_icon;
 use crate::menu::command_box::{self, Ran, borrow, table};
+use crate::menu::file;
 use crate::menu::popup::SAFE;
 use crate::overlay::{boxes, pick};
 use crate::pane::{Scene, Stage};
@@ -53,7 +54,7 @@ pub const SCENES: &[Scene] = &[Scene {
 
 pub const KEY: &str = "window.context-menu";
 const HEAD: &str = "window.context-menu-head";
-const SCRIM: &str = "window.context-menu-scrim";
+pub const SCRIM: &str = "window.context-menu-scrim";
 const WIDTH: f32 = 244.0;
 const EDGE: f32 = 4.0;
 const ITEM: f32 = 22.0;
@@ -190,6 +191,10 @@ pub fn heading(thing: &Thing) -> String {
                 format!("{name} lines {first}–{last}")
             }
         }
+        (Kind::File, _) => {
+            let name = address.id().rsplit('/').next();
+            name.unwrap_or(address.id()).to_owned()
+        }
         _ => thing.label.clone(),
     }
 }
@@ -217,13 +222,19 @@ fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
         Hint::Key => table(hub).find(item.command)?.key.map(keycap),
         Hint::Chosen => {
             let grid = &hub.model.grid;
-            let pane = by_kind::pane_named(&thing.address)?;
-            let said = || {
-                let (_, kind, word) = by_kind::word(grid, item.command, &thing.address)?;
-                Some(hub.model.settings.opens().get(&kind) == Some(&word))
+            let of_pane = || {
+                let pane = by_kind::pane_named(&thing.address)?;
+                let said = || {
+                    let (_, kind, word) = by_kind::word(grid, item.command, &thing.address)?;
+                    Some(hub.model.settings.opens().get(&kind) == Some(&word))
+                };
+                by_kind::keeps(grid, item.command, pane).or_else(said)
             };
-            let chosen = by_kind::keeps(grid, item.command, pane).or_else(said)?;
-            chosen.then(|| "✓".to_owned())
+            let chosen = match thing.kind() {
+                Kind::File => file::chosen(hub, win.window, item.command, &thing.address),
+                _ => of_pane(),
+            };
+            chosen?.then(|| "✓".to_owned())
         }
         // A line of a file's own text is asked about by itself: its file's last turn may not be its.
         Hint::Turn if pressed_in(hub, win.window, PaneKind::Code) => None,
@@ -323,23 +334,42 @@ fn edits(hub: &Hub, open: &Open) -> Vec<&'static Item> {
 }
 
 /// The rows the menu offers for the thing it is open on, a rule between the groups.
-fn groups(hub: &Hub, open: &Open) -> Vec<Vec<&'static Item>> {
+fn groups(win: &Win, hub: &Hub, open: &Open) -> Vec<Vec<&'static Item>> {
     let address = &open.thing.address;
     let kind = open.thing.kind();
-    let offered = |item: &&Item| aimed::offered(hub, item.command, address);
-    let own = items(kind).iter().filter(offered).collect();
-    let help = kind == Kind::Lines && hub.model.wire.langs.helps(address.id());
-    let help = HELP.iter().filter(|_| help).filter(offered).collect();
-    let ends = ENDS.iter().map(|group| group.iter().collect());
-    let first = [edits(hub, open), TOP.iter().collect(), own, help];
-    let groups = first.into_iter().chain(ends);
-    groups.filter(|group: &Vec<_>| !group.is_empty()).collect()
+    let offered = |item: &&Item| match whole(kind) {
+        Some(_) => file::offered(hub, win.window, item.command, address),
+        None => aimed::offered(hub, item.command, address),
+    };
+    let of = |items: &'static [Item]| items.iter().filter(offered).collect();
+    let groups: Vec<Vec<_>> = match whole(kind) {
+        Some(groups) => groups.iter().copied().map(of).collect(),
+        None => {
+            let helps = kind == Kind::Lines && hub.model.wire.langs.helps(address.id());
+            let help = if helps { of(HELP) } else { Vec::new() };
+            let first = [
+                edits(hub, open),
+                TOP.iter().collect(),
+                of(items(kind)),
+                help,
+            ];
+            let ends = ENDS.iter().map(|group| group.iter().collect());
+            first.into_iter().chain(ends).collect()
+        }
+    };
+    groups
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .collect()
 }
 
 /// The words of the item that runs `command`, on any kind's menu.
 fn items_titled(command: CommandId) -> Option<&'static str> {
     let all = TOP.iter().chain(HELP).chain(ENDS.iter().copied().flatten());
-    let kinds = Kind::ALL.iter().flat_map(|kind| items(*kind).iter());
+    let whole = |kind: &Kind| whole(*kind).into_iter().flatten().copied().flatten();
+    let kinds = Kind::ALL
+        .iter()
+        .flat_map(|kind| items(*kind).iter().chain(whole(kind)));
     let item = all.chain(kinds).find(|item| item.command == command)?;
     Some(item.label)
 }
@@ -367,6 +397,7 @@ fn icon(named: Named) -> &'static Icon {
         Named::Out => &tabs::OUT,
         Named::X => &tabs::X,
         Named::Pin => &PIN_ICON,
+        Named::Clock => &CLOCK,
         Named::Up => &RAISE,
         Named::Down => &LOWER,
     }
@@ -374,6 +405,10 @@ fn icon(named: Named) -> &'static Icon {
 
 pub static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
 
+static CLOCK: Icon = line_icon!(
+    "clock",
+    r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#
+);
 static RELOAD: Icon = line_icon!(
     "reload",
     r#"<path d="M20 12a8 8 0 1 1-2.600-5.900M20 4v5h-5"/>"#
@@ -473,10 +508,12 @@ impl Drawn<'_> {
             })
             .color(colour(tokens.fg))
             .truncate();
-        let address = text(thing.address.to_string())
-            .font(META.family(CODE))
-            .color(colour(tokens.faint))
-            .truncate();
+        // A file's row may cut its path in the middle, so its menu has all of it.
+        let address = match thing.kind() {
+            Kind::File => text(thing.address.id()).wrap_anywhere(),
+            _ => text(thing.address.to_string()).truncate(),
+        };
+        let address = address.font(META.family(CODE)).color(colour(tokens.faint));
         col()
             .key(HEAD)
             .w_full()
@@ -522,6 +559,7 @@ impl Drawn<'_> {
     /// phone's home bar, so Rune stands the card at `at`, or higher, by the height it lays out.
     fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], wide: f32) -> El {
         let tokens = &self.hub.model.tokens;
+        let own = whole(self.open.thing.kind()).is_some();
         let mut card = popover_shadow(
             col()
                 .key(KEY)
@@ -544,7 +582,7 @@ impl Drawn<'_> {
         )
         .on_background_press(|_: &mut Win, _: &mut Tx| {})
         .child(self.head())
-        .child(self.asks());
+        .children((!own).then(|| self.asks()));
         for (at, group) in groups.iter().enumerate() {
             let first = group.first().map_or("", |item| item.command.0);
             let rule = (at > 0).then(|| self.rule().key(format!("{KEY}.rule.{first}")));
@@ -561,7 +599,7 @@ impl Drawn<'_> {
                 .child(line.wrap())
         });
         // The footer names ⌥ and a system menu, which a phone has neither of.
-        let keys = !touch(tokens);
+        let keys = !touch(tokens) && !own;
         let footer = text(FOOTER).font(META).color(colour(tokens.faint)).wrap();
         let footer = keys.then(|| col().w_full().px(8.0).pt(4.0).pb(3.0).child(footer));
         card.children(said).children(footer)
@@ -587,7 +625,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     let scrim = full_scrim(SCRIM, |win: &mut Win, _: &mut Tx| {
         close(win);
     });
-    vec![scrim, drawn.card(&groups(hub, open), at, wide)]
+    vec![scrim, drawn.card(&groups(win, hub, open), at, wide)]
 }
 
 /// A ground over the whole window that runs `shut` on a press, primary or secondary.

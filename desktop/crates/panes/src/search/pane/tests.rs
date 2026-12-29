@@ -14,6 +14,7 @@ use yd_core::reduce::searches::{SearchAct, stand_in};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::grid_view::view::alone;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
+use yd_ui::theme::look::CODE_LINE;
 use yd_ui::theme::scale::{phone, zoom};
 use yd_ui::win::{Hub, Win, field};
 
@@ -306,6 +307,39 @@ fn with_no_server_the_lines_stay_and_nothing_offers_to_change_them() -> Check {
         desk.says("const LIMIT UPLOAD_LIMIT: u32 = 30;"),
         "until it is back"
     );
+    Ok(())
+}
+
+/// Dies with a file found deep in the folders named only by the start of its path.
+#[test]
+fn a_long_path_is_whole_over_its_lines() -> Check {
+    const DEEP: &str =
+        "crates/runtime/src/permission/scope/fixtures/日本/a_file_with_a_long_name.rs";
+    for small in [true, false] {
+        let mut desk = Desk::sized((393.0, 700.0), |hub| {
+            listed(hub);
+            if small {
+                hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+            }
+        })?;
+        let hit = r#"{"line":1,"at":0,"text":"x","ranges":[{"at":0,"cut":1}]}"#;
+        desk.says = Some(format!(
+            r#"{{"result":{{"ms":3,"files":[{{"path":"{DEEP}","hash":"h","hits":[{hit}]}}]}}}}"#
+        ));
+        desk.tap("search-0.find")?;
+        desk.typed("x")?;
+        let all = desk.rt.elements();
+        let mut said = all.iter().filter(|e| e.text.as_deref() == Some(DEEP));
+        let [x, _, w, h] = said.next().ok_or("no path")?.rect;
+        let one = rune::text::advance(DEEP, CODE_LINE);
+        assert!(one > w && x + w <= 393.0, "{one} in {w}, small: {small}");
+        let [_, y, _, row] = desk.rect(&format!("search-0.file.{DEEP}")).ok_or("row")?;
+        assert!(h > 1.5 * CODE_LINE.line_px() && row >= h, "{h} in {row}");
+        let [_, under, ..] = desk
+            .rect(&format!("search-0.hit.{DEEP}:1"))
+            .ok_or("no line")?;
+        assert!(under >= y + row - 0.5, "the line stands under it");
+    }
     Ok(())
 }
 

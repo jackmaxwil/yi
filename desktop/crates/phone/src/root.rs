@@ -57,7 +57,7 @@ pub fn init() -> Win {
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model.settings.rows.push(lock::SETTING);
         command_box::install(&mut hub, &[], carry);
-        command_box::limit(&mut hub, LACKS, yd_panes::acts::why);
+        command_box::limit(&mut hub, LACKS, yd_panes::acts::why, yd_panes::acts::over);
         let saved = BLANK.slug;
         let window = MAIN;
         step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));
@@ -299,7 +299,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .on_secondary_press_local(yd_ui::menu::context::press)
-        .on_paste(yd_ui::term::view::paste)
+        .on_paste(yd_panes::code_view::begin::pasted)
         .on_window_focus(yd_ui::theme::wash::sky::front)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
         .children(lock::covered(win).then(|| {
@@ -314,7 +314,9 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
 /// run what they do on the Mac.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    lock::open(win) && command_box::keys(win, event, tx)
+    use yd_panes::code_view::begin::{follows, types};
+    lock::open(win)
+        && (follows(win, event, tx) || command_box::keys(win, event, tx) || types(win, event, tx))
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells

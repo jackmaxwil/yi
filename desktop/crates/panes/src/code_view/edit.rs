@@ -6,7 +6,8 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{El, Key, KeyEvent, ScrollPos, TextEdit, Tx};
+use rune::{El, Key, KeyEvent, TextEdit, Tx};
+pub use yd_core::command::by_kind::FIND;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
@@ -30,14 +31,16 @@ use yd_ui::theme::scale::{code_line, touch};
 use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
+use super::begin::{self, Owed, after, owed};
 use super::find::{self, Find, Found};
 use super::help;
 use super::past;
+use super::place::{self, Place, Tops};
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
 use crate::testing::signs::{self, Signs, Text};
 
-pub(crate) mod scenes;
+pub mod scenes;
 mod steps;
 #[cfg(test)]
 pub(super) mod tests;
@@ -47,7 +50,6 @@ pub(super) use why::{NO_CARET, types_in};
 pub(crate) use why::{no_caret, why};
 
 pub const SAVE: CommandId = CommandId("code.save");
-pub const FIND: CommandId = CommandId("code.find");
 pub const CARET: CommandId = CommandId("code.caret-below");
 
 const fn command(
@@ -118,14 +120,22 @@ pub struct Editor {
     pub(super) unmarked: bool,
     /// The file a test's sign was pressed in last: why that ran nothing shows over it.
     pub(crate) pressed: Option<String>,
-    /// How far down its viewport is scrolled.
-    top: Rc<Cell<f32>>,
+    /// How far down each file it showed was read.
+    pub(super) tops: Rc<RefCell<Tops>>,
+    /// The file it was seen to show last, [`place::follow`]'s.
+    pub(super) shown: Option<Place>,
+    /// The middle of its text in the window, where what stands over the file would be.
+    pub(super) middle: Cell<[f32; 2]>,
+    /// How tall that viewport is, and how tall it was when a match was last brought into it.
+    pub(super) tall: Rc<Cell<f32>>,
+    pub(super) shown_in: f32,
     /// How many seconds more the pane says that undo skips some of the person's edits.
     pub(super) skips: u8,
-    /// The time as the last poll that changed what the pane says had it.
-    pub(super) now: Millis,
+    /// The time as the last poll that counted those seconds had it.
+    now: Millis,
     changed: RefCell<Option<Changed>>,
     pub(super) signs: Signs,
+    pub(super) owed: Owed,
 }
 
 /// Files typed into and left, so coming back finds the undo history.
@@ -191,7 +201,7 @@ pub(super) fn act(win: &mut Win, pane: PaneId, act: DraftAct, tx: &mut Tx) {
 
 /// The byte `col` of 0-based `line` in `text`, at a character's start and no further than the
 /// line's end.
-fn byte_at(text: &str, line: LineNo, col: usize) -> usize {
+pub(super) fn byte_at(text: &str, line: LineNo, col: usize) -> usize {
     let starts =
         std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at.saturating_add(1)));
     let start = starts
@@ -249,6 +259,7 @@ pub fn start(
         Some(draft) => Some(draft.text.clone()),
         None => read(&hub, &path).and_then(|row| Some(row.words("text")?.to_owned())),
     };
+    let top = place::top_of(&hub, pane, &path);
     let on = On {
         window: win.window,
         path,
@@ -268,10 +279,6 @@ pub fn start(
     };
     let was = state.on.replace(on.clone());
     let row = code_line(&hub.model.tokens).line_px();
-    let top = hub
-        .panes
-        .get::<Editor>(Some(pane))
-        .map_or(0.0, |editor| editor.top.get());
     drop(hub);
     let same = was
         .as_ref()
@@ -333,6 +340,10 @@ pub fn start(
 /// Back to reading. A file with unsaved words stays an editor, without the keyboard.
 pub(super) fn stop(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     tx.blur();
+    // Nothing shows what is selected while the file is read, so the next letter must not replace it.
+    if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
+        edit.set_caret(edit.range().1);
+    }
     let dirty = win.hub.try_borrow().ok();
     let dirty = dirty.is_some_and(|hub| draft_of(&hub, pane).is_some_and(Draft::dirty));
     if dirty {
@@ -345,6 +356,23 @@ pub(super) fn stop(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     {
         left.push((id, edit));
     }
+}
+
+/// Whether the file `pane` shows has a caret already: it is open, or it was typed into and left.
+pub(super) fn left(win: &Win, pane: PaneId) -> bool {
+    win.hub.try_borrow().ok().is_some_and(|hub| {
+        let id = id_of(&hub, pane);
+        let left = win.local.get::<Left>(Some(pane));
+        held(&hub, pane).is_some()
+            || left.is_some_and(|left| left.0.iter().any(|(of, _)| Some(of) == id.as_ref()))
+    })
+}
+
+/// Where the caret of the file `id` was when `pane` left it.
+pub(super) fn caret_left(win: &Win, pane: PaneId, id: &DraftId) -> Option<usize> {
+    let left = win.local.get::<Left>(Some(pane))?;
+    let (_, edit) = left.0.iter().find(|(of, _)| of == id)?;
+    Some(edit.focus)
 }
 
 /// The editor's text changed. Invariant: the editor may hold a file the pane no longer shows
@@ -409,6 +437,9 @@ pub(super) fn insert(win: &mut Win, pane: PaneId, words: &str, tx: &mut Tx) {
 
 /// The keys the editor gives up before it takes the rest: Esc leaves the find bar, then the file.
 fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if after(win, pane, event, tx) {
+        return true;
+    }
     help::hand(win, pane, tx);
     // A key goes over the words the draft has now, never over ones another window or app changed.
     if behind(win, pane) {
@@ -504,14 +535,19 @@ pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
 }
 
-/// Takes the server's words into the editors, sends what is due and keeps "2 s ago" true. Called
-/// from the window's `poll` after its drain; the view runs again when it returns true.
+/// Takes the server's words into the editors, sends what is due and counts the seconds a word
+/// stays. A window's `poll` calls it after its drain; the view runs again when it returns true.
 pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
+    begin::went(win, tx);
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
         changed |= find::leave(win, pane);
+        // A text that was off the screen as it lost the keyboard has not heard of it.
+        if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
+            edit.focused &= has_keys(pane, tx);
+        }
         let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
         if open.is_ok_and(|over| over.is_none()) {
             let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
@@ -520,6 +556,8 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         let Ok(hub) = win.hub.try_borrow() else {
             return changed;
         };
+        let editor = hub.panes.get::<Editor>(Some(pane));
+        shows |= editor.is_some_and(|editor| editor.skips > 0);
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
@@ -532,7 +570,6 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             continue;
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
-        shows |= draft.dirty() || editor.is_some_and(|editor| editor.skips > 0);
         let settled = draft.settling().is_none();
         let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
@@ -546,6 +583,8 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     }
     for pane in panes(win) {
         changed |= help::follow(win, pane, tx);
+        find::follow(win, pane, tx);
+        changed |= owed(win, pane, tx, now);
     }
     changed |= help::send(win, tx, now);
     let due = win.hub.try_borrow().ok();
@@ -594,6 +633,11 @@ fn changed(editor: &Editor, draft: &Draft) -> Rc<Vec<Range<usize>>> {
             lines
         }
     }
+}
+
+/// Whether the keyboard is the text's of `pane`.
+pub(super) fn has_keys(pane: PaneId, tx: &Tx) -> bool {
+    tx.focus_within(&format!("{}.edit", key_of(pane)))
 }
 
 /// Whether the pane types into the file it shows, and has the keyboard for it.
@@ -651,10 +695,9 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
         menu: help::menu,
         pick: help::pick,
     };
-    let top = Rc::clone(&editor_state.top);
     let lang = Lang::for_path(path);
     let drawn = editor(pane.tokens(), key, text_of(id), edit, lang, over, hears);
-    Some(drawn.on_scroll_offset(move |at: ScrollPos| top.set(at.offset[1])))
+    Some(place::followed(drawn, pane.hub, id, editor_state, path))
 }
 
 /// The tests in the words as they are typed, by their 0-based lines.
@@ -737,20 +780,13 @@ pub fn caret(win: &Win) -> Option<(String, u64)> {
     Some((path, u64::from(line.get())))
 }
 
-/// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so
-/// a touch screen begins with Edit instead.
-pub(super) fn place(win: &mut Win, pane: PaneId, line: LineNo, col: usize, tx: &mut Tx) {
-    let hub = win.hub.try_borrow().ok();
-    let reads = hub.is_none_or(|hub| touch(&hub.model.tokens));
-    if !reads {
-        begin(win, pane, Some((line, col)), tx);
-    }
-}
-
-pub(super) fn begin(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, tx: &mut Tx) {
-    if start(win, pane, at, false, tx) {
+/// Typing begins at `at`, or the pane says why the file only shows and this is false.
+pub(super) fn begin(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, tx: &mut Tx) -> bool {
+    let begun = start(win, pane, at, false, tx);
+    if begun {
         edit::focus(tx, &key_of(pane));
     }
+    begun
 }
 
 /// Whether the open file at `path` has words that are not saved, in the folder shown or in the

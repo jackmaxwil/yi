@@ -842,7 +842,7 @@ mod tests {
             });
         }
         let asks_of = |app: &App, tried: &[SessionId]| {
-            let asked = app.draft_session("/repo é/docs/é.rs", tried);
+            let asked = app.draft_session("/repo é/docs/é.rs", tried, None);
             asked.expect("a chat")
         };
         let first = asks_of(&app, &[]);

@@ -30,6 +30,12 @@ fn open(win: &mut Win, request: PopupMenuRequest, _: &mut Tx) {
     }
 }
 
+/// Whether the window draws a pop-up menu now.
+pub(super) fn shows(win: &Win) -> bool {
+    let open = win.local.get::<Open>(None);
+    open.is_some_and(|open| open.0.is_some())
+}
+
 /// The open menu over the window on the right-click menu's fill; a finger's theme gets rows a
 /// finger's height.
 pub fn layer(win: &Win, hub: &Hub, layer: &mut Vec<El>) {

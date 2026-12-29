@@ -17,14 +17,14 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL;
 use yd_core::reduce::threads::Thread;
-use yd_ui::grid_view::view::{focused, open_file};
+use yd_ui::grid_view::view::{focused, narrow, open_file};
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{
-    agents, changes, chat, code_view, containers, daemons, debugger, design, findings, logs, lsp,
-    plugin_kit, plugins, remote, search, settings, starts, thread_list, trace,
+    agents, changes, chat, code_view, containers, daemons, debugger, design, files, findings, logs,
+    lsp, notifications, plugin_kit, plugins, remote, search, settings, starts, thread_list, trace,
 };
 
 /// Brings a panel to the front as the window does: a phone fills with it, a Mac opens it beside.
@@ -38,6 +38,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
     asked(win, tx, command, target, show)
         // Before the file's last turn is looked for: a line of an open file has its own answer.
         || code_view::past::carry(win, tx, command, target)
+        || files::pane::menu::carry(win, tx, command, target, show)
         || across(win, tx, command, target, show)
         || settings::pane::pane_word(win, tx, command, target)
         || thread_list::order::carry(win, command, target)
@@ -186,6 +187,17 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
         }
         _ => false,
     }
+}
+
+/// The window that draws the bell's panel.
+const MAIN: WindowId = WindowId(0);
+
+/// Whether the bell's panel or a commit sheet lies over what else the window shows. A wide window
+/// draws no such sheet, though one was open as it was made wide.
+pub fn over(hub: &Hub, window: WindowId) -> bool {
+    let drawn = narrow::here(hub, window);
+    let up = drawn.is_some_and(|step| changes::pane::foot::up(hub, step.pane));
+    up || (window == MAIN && notifications::view::open(hub))
 }
 
 /// Why `command` cannot run on `target` just now, said in its row in place of a press.

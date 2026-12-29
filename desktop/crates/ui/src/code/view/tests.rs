@@ -406,16 +406,7 @@ fn leaving_a_line_after_the_hovers_clock_ran_out_leaves_the_end_to_the_poll() ->
     rt.pointer_move(4.0, on_take.1);
     run(&mut rt, 0.3);
     let hear: state::Hear = Rc::new(|win, event, _| change(win, |host| host.heard.push(event)));
-    rt.update(move |win: &mut Win, tx| {
-        let at = win
-            .hub
-            .try_borrow()
-            .ok()
-            .and_then(|hub| state::pointer(&hub, "code"));
-        if let Some(at) = at {
-            state::leave(win, "code", at.line, &hear, tx);
-        }
-    });
+    rt.update(move |win: &mut Win, tx| state::leave(win, "code", line(13), &hear, tx));
     assert_eq!(
         told(&rt).len(),
         1,

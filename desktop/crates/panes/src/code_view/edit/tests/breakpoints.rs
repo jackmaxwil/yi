@@ -189,14 +189,14 @@ fn a_covered_file_takes_no_breakpoint_and_says_why() -> Check {
     assert!(desk.says(why));
     let mut desk = Desk::sized((900.0, 700.0), |_, _| {})?;
     desk.press_line(1)?;
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     assert!(desk.rect("code-0.past.rows").is_some());
     let why = "Close the timeline to set a breakpoint";
     assert_eq!(f9(&mut desk, Target::App)?, []);
     assert!(desk.says(why));
     // It goes with the timeline, and one opened again says nothing by itself.
     for _ in 0..2 {
-        desk.tap("code-0.timeline")?;
+        desk.history()?;
         desk.pass(100)?;
         assert!(!desk.says(why));
     }

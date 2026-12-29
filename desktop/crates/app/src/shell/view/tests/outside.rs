@@ -631,13 +631,7 @@ fn a_typed_address_opens_a_pushed_frame_is_drawn_and_a_press_reaches_the_page() 
     let web = pane_of(&runtime, PaneKind::Web)?;
     let key = format!("web-{}", web.0);
     tap(&mut runtime, &format!("{key}.address.input"))?;
-    let all = Mods {
-        cmd: true,
-        logo: cfg!(target_os = "macos"),
-        ctrl: !cfg!(target_os = "macos"),
-        ..Mods::default()
-    };
-    strike(&mut runtime, Key::Command('a'), all);
+    strike(&mut runtime, Key::Command('a'), main_key());
     strike(
         &mut runtime,
         Key::Text("localhost:5173/upload".to_owned()),
