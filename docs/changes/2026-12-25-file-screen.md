@@ -1,4 +1,6 @@
 ---
+version: 0.1656.0
+decisions: D983
 issue: Closes #3220
 growth: +269 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and the sign of a test whose run did not build; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
 raise: comments +4, crate console +218, crate types +51
