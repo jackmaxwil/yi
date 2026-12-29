@@ -536,15 +536,13 @@ impl LspService {
         for _try in 0..2 {
             let (to, about) = self.server(&root, language, query)?;
             let began = Duration::from_millis(yi_session::now_ms());
-            look_around(
+            let told = look_around(
                 &about.project,
                 &to,
                 &root,
                 language,
                 query.operation.whole(),
             );
-            let told = about.project.try_lock().ok();
-            let told = told.map(|project| Arc::clone(&project.seen));
             let (reply, answer) = sync_channel(1);
             let job = Job {
                 what: method.clone(),
