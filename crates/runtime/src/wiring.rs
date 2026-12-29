@@ -41,8 +41,8 @@ pub struct RuntimeWiring {
     pub summarizer: Option<Model>,
     /// `compaction.*` config: the ceiling, the reserve, the kept tail, and whether it runs.
     pub compact: yi_types::config::CompactionConfig,
-    /// Naming `models.advisor` in config enables the LLM reviewer (D28).
-    pub advisor: Option<Model>,
+    /// Who answers `advise`: `models.advisor` and `advisor.thinking`.
+    pub advisor: Option<crate::advise::Advisor>,
     /// `plan.staleReminderTurns` config; None keeps the default.
     pub plan_stale_turns: Option<u64>,
     /// `plans.dir` config; None reads `.yi/plans` under the cwd. Resolved once
@@ -731,7 +731,6 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     );
     let (service, calls) = attach_kernel(session, &wiring, registry);
     host.attach_kernel(&service);
-    crate::advisor::wire::attach(session, &wiring);
     if wiring.kernel_prewarm {
         crate::kernel_bootstrap::prewarm_on_attach(session, &service);
     }
@@ -743,6 +742,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(Arc::new(annotate));
     tools.push(crate::answer::tool(session.answer_handle()));
     tools.extend(session.shower().map(crate::show::tool));
+    crate::advise::wire(session, &wiring, &host, &mut tools);
     crate::reload::wire(&wiring, &mut tools);
     crate::ask_user::wire(&wiring, &mut tools);
     crate::session_tools::wire_tools(&mut tools, &wiring, session.store_id_hook()());
@@ -752,11 +752,6 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
         broker.set_journal(journal_into(session.store_handle()));
     }
     wire_plan_engine(session, &wiring, &plans_dir, &host, &mut tools, plan);
-    if let (Some(plan), Some(advisor)) = (session.plan_service(), session.advisor()) {
-        plan.set_on_change(Arc::new(move |plan| {
-            advisor.request_review(Some(crate::plan::summary_line(plan)));
-        }));
-    }
     let rule_set = crate::rules::discover_armed(&wiring.cwd, &wiring.home);
     if !rule_set.warnings.is_empty() {
         let notice = session.notice_hook(HostSource::Notice);
@@ -765,7 +760,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
         }
     }
     // Attached even with zero rules: the adapters capture this Arc when tools
-    // are installed, so a rule promoted mid-session (§16) arms immediately.
+    // are installed, so a rule added mid-session arms immediately.
     let engine = Arc::new(crate::rules::RuleEngine::new_with_skills(
         rule_set.rules,
         &wiring.cwd,
@@ -865,8 +860,7 @@ fn wire_plan_compaction(session: &AgentSession, plans_dir: &Path) {
     }));
 }
 
-/// The affordance notice, the advisor note, the kernel peek, and the plan's
-/// windowed re-injection, all off the one post-compaction hook.
+/// The affordance notice, the kernel peek, and the plan's windowed re-injection, all off the one post-compaction hook.
 fn wire_compacted(
     session: &AgentSession,
     service: &Arc<crate::kernel::KernelService>,
@@ -877,7 +871,6 @@ fn wire_compacted(
         let service = Arc::clone(service);
         let notice = session.notice_hook(HostSource::Notice);
         let store = session.store_handle();
-        let advisor = session.advisor();
         let deliver = session.advisory_hook();
         let reinject_dir = plans_dir.to_path_buf();
         session.set_on_compacted(Arc::new(move || {
@@ -893,7 +886,6 @@ fn wire_compacted(
                 false => yi_types::graph::SESSION_IN_MEMORY,
             };
             notice(&crate::affordance::next("compact.run", &[kept], ""));
-            crate::advisor::note_last_compaction(advisor.as_deref(), handle.as_ref());
             tokio::spawn(async move {
                 if let Some(text) = service.sync_after_compaction().await {
                     notice(&text);

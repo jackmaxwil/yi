@@ -124,6 +124,7 @@ struct Shared {
     /// Invariant: an interrupt's ask that its run's end start the queued steers; that settle takes
     /// it, and a run start whose signal reset erased the interrupt drops it.
     resume: std::sync::atomic::AtomicBool,
+    stops: std::sync::atomic::AtomicU64,
     /// The running run took a prompt that runs on its own.
     alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
@@ -194,7 +195,6 @@ pub struct AgentSession {
     compactor: Option<Arc<crate::compaction::Compactor>>,
     on_compacted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     schedule: Mutex<Option<Arc<crate::schedule::HeartbeatService>>>,
-    advisor: Mutex<Option<Arc<crate::advisor::AdvisorRuntime>>>,
     permission: Mutex<Option<Arc<crate::permission::PermissionBroker>>>,
     goal: Mutex<Option<Arc<crate::goal::GoalService>>>,
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
@@ -202,6 +202,7 @@ pub struct AgentSession {
     wall: Mutex<crate::wall::Wall>,
     tool_cwd: Mutex<Option<std::path::PathBuf>>,
     pub(crate) selector: Mutex<Option<Arc<crate::select::Selector>>>,
+    pub(crate) desk: Mutex<Option<crate::advise::Desk>>,
     pub(crate) front: crate::show::FrontEnd,
     kernel: Arc<Mutex<Option<Arc<crate::kernel::KernelService>>>>,
     secret_broker: Mutex<Option<Arc<crate::secret::SecretBroker>>>,
@@ -277,6 +278,7 @@ impl AgentSession {
                 held: false.into(),
                 paused: false.into(),
                 resume: false.into(),
+                stops: 0.into(),
                 alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
@@ -290,7 +292,6 @@ impl AgentSession {
             compactor: None,
             on_compacted: Mutex::new(None),
             schedule: Mutex::new(None),
-            advisor: Mutex::new(None),
             permission: Mutex::new(None),
             goal: Mutex::new(None),
             plan: Mutex::new(None),
@@ -298,6 +299,7 @@ impl AgentSession {
             wall: Mutex::new(crate::wall::Wall::default()),
             tool_cwd: Mutex::new(None),
             selector: Mutex::new(None),
+            desk: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
             kernel: Arc::new(Mutex::new(None)),
             secret_broker: Mutex::new(
@@ -453,16 +455,8 @@ impl AgentSession {
         fill(&self.shared.on_turn_end, hook);
     }
 
-    pub fn set_advisor(&self, advisor: Arc<crate::advisor::AdvisorRuntime>) {
-        fill(&self.advisor, advisor);
-    }
-
     pub fn permission_broker(&self) -> Option<Arc<crate::permission::PermissionBroker>> {
         self.permission.lock().ok().and_then(|slot| slot.clone())
-    }
-
-    pub fn advisor(&self) -> Option<Arc<crate::advisor::AdvisorRuntime>> {
-        self.advisor.lock().ok().and_then(|slot| slot.clone())
     }
 
     pub fn set_schedule(&self, heartbeats: Arc<crate::schedule::HeartbeatService>) {

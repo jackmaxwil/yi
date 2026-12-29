@@ -598,6 +598,33 @@ fn what_a_slash_command_answers_is_kept_as_a_note() -> Check {
     Ok(())
 }
 
+/// Dies with no way to stop a typed ask while no turn runs, or with Stop left up once it answered.
+#[test]
+fn a_typed_ask_can_be_stopped_until_it_is_answered() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let live = ThreadId::new(LIVE);
+    let typed = |model: &mut Model, line: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        let frames = sent(&run(model, SLASH, address(Kind::Thread, LIVE)?, Some(line)))?;
+        Ok(frames.first().ok_or("nothing sent")?["id"].clone())
+    };
+    typed(&mut model, "undo")?;
+    assert!(
+        !model.wire.advising(&live),
+        "every other line answers at once"
+    );
+    let id = typed(&mut model, "advise one table each?")?;
+    assert!(model.wire.advising(&live));
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": {"text": "/advise: stopped"}});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    assert!(!model.wire.advising(&live));
+    let last = thread(&model, LIVE)?.notes.last();
+    assert_eq!(
+        last.map(|note| note.text.as_str()),
+        Some("/advise: stopped")
+    );
+    Ok(())
+}
+
 #[test]
 fn a_slash_line_the_server_refuses_says_why_in_its_thread() -> Check {
     let (mut model, _) = played(&head("lists.jsonl", 27)?)?;

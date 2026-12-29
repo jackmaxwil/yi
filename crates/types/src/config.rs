@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Design §5 model roles. Each role names a `provider/id`. An unset summarizer falls back to the
-/// primary; the advisor, auto reviewer and classifier do nothing until a role names them.
+/// primary, and so does the advisor; the auto reviewer and classifier do nothing until named.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelRoles {
@@ -9,8 +9,7 @@ pub struct ModelRoles {
     pub primary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summarizer: Option<String>,
-    /// Naming this role is what turns the LLM reviewer on (D28/D50: the
-    /// advisor observes and says nothing until a model role names it).
+    /// The model `advise` asks for a second opinion; unset, the session's own model answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
     /// Naming a checkpoint (`english`) turns on the local `classifier` sidecar; unset, nothing
@@ -91,6 +90,7 @@ pub struct UserConfig {
     /// `providers`: endpoints the user declares, each speaking one API, addressed `<id>/<model>`.
     pub providers: Option<Providers>,
     pub rewrite: Option<RewriteConfig>,
+    pub advisor: Option<AdvisorConfig>,
     pub recap: Option<RecapConfig>,
     pub health: Option<HealthConfig>,
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
@@ -175,6 +175,13 @@ impl LocalConfig {
 pub struct RewriteConfig {
     pub skill: Option<String>,
     pub length: Option<RewriteLength>,
+    pub thinking: Option<crate::model::Effort>,
+}
+
+/// `advisor.thinking`: how hard `models.advisor` thinks; unset, as hard as the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdvisorConfig {
     pub thinking: Option<crate::model::Effort>,
 }
 

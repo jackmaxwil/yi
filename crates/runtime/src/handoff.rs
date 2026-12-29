@@ -264,7 +264,7 @@ impl crate::session::AgentSession {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
@@ -279,7 +279,7 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     type Asked = Arc<Mutex<Vec<String>>>;
 
-    fn wiring(root: &std::path::Path, depth: u8) -> crate::RuntimeWiring {
+    pub(crate) fn wiring(root: &std::path::Path, depth: u8) -> crate::RuntimeWiring {
         crate::RuntimeWiring {
             provider: Arc::new(crate::provider::ProviderStream::new(None)),
             system_prompt: String::new(),

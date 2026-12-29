@@ -15,6 +15,7 @@ use crate::mailbox::{ParentLink, timeout_of};
 use crate::schedule::GateFn;
 use crate::session::AgentSession;
 
+pub(crate) use self::reader::Given;
 use self::report::{child_entry, note};
 
 mod build;
@@ -237,6 +238,8 @@ pub struct SubagentHost {
     /// Lock order: `mail`, then `children`, then `grant`, then a session store.
     pub(crate) grant: Mutex<crate::lease::Grant>,
     pub(crate) finished: Mutex<Option<Arc<FinishFn>>>,
+    /// Endings one caller waits on by name: each is told there, and nowhere else.
+    claims: Mutex<HashMap<String, Arc<FinishFn>>>,
     pub(crate) settling: std::sync::atomic::AtomicUsize,
     pub(crate) harvests: Mutex<std::collections::HashSet<String>>,
     pub(crate) waits: std::sync::atomic::AtomicU64,
@@ -315,6 +318,7 @@ impl SubagentHost {
             reviving: Mutex::default(),
             grant: Mutex::default(),
             finished: Mutex::new(None),
+            claims: Mutex::default(),
             settling: std::sync::atomic::AtomicUsize::new(0),
             harvests: Mutex::default(),
             waits: std::sync::atomic::AtomicU64::new(0),
@@ -441,20 +445,12 @@ impl SubagentHost {
         });
     }
 
-    /// Validates, admits, spawns detached, returns the handle at admission.
-    pub fn spawn(
-        self: &Arc<Self>,
-        prompt: String,
-        kwargs: Map<String, Value>,
-    ) -> Result<Map<String, Value>, String> {
-        self.admit(prompt, kwargs, Standing::Worker)
-    }
-
     fn admit(
         self: &Arc<Self>,
         prompt: String,
         kwargs: Map<String, Value>,
         standing: Standing,
+        given: Option<Given>,
     ) -> Result<Map<String, Value>, String> {
         build::require_kwargs(&kwargs)?;
         let mut kwargs = kwargs;
@@ -488,8 +484,12 @@ impl SubagentHost {
             );
         }
         let loaded = self.admits_one(check.as_deref())?;
-        let mut cast = self.cast(&kwargs, &isolation)?;
-        let (seed, prompt) = reader::brief(self, &kwargs, prompt, &mut cast)?;
+        let picked = given.as_ref().and_then(|given| given.model.clone());
+        let mut cast = self.cast(&kwargs, &isolation, picked)?;
+        let (mut seed, prompt) = reader::brief(self, &kwargs, prompt, &mut cast)?;
+        if let (Some(given), Some(reader)) = (given, cast.3.as_mut()) {
+            (seed, reader.voice) = (Some(given.seed), Some(given.voice));
+        }
         let model = cast.0.clone();
         let contract = self.contract(&kwargs, &cast);
         let (mut spawn_dir, child_id) = build::create_child_dir(&self.children_dir())?;

@@ -2,7 +2,7 @@
 #![deny(clippy::string_slice)]
 
 pub mod admission;
-pub mod advisor;
+pub mod advise;
 pub mod affordance;
 mod annotate;
 mod answer;

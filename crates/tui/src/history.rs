@@ -406,6 +406,7 @@ impl History {
                 text: head,
             }) = self.cells.back_mut()
             && head_source == source
+            && source != "advice"
         {
             head.push('\n');
             head.push_str(text);

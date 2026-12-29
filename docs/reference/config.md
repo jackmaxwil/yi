@@ -18,7 +18,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `models.primary` | the main role; wins over model when both are set. | next session |
 | `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
 | `models.summarizer` | compaction and session titles; unset, the primary. | next session |
-| `models.advisor` | naming one turns the advisor on; unset, it is off. | next session |
+| `models.advisor` | the model asked for a second opinion (`advise`); unset, the session's own model answers. | next session |
 | `models.classifier` | naming one (english) runs the local permission classifier. | daemon restart |
 | `models.selector` | naming one picks the lines that explain a cut bash output. | next session |
 | `models.webSearch` | OpenRouter model for web search; unset is deepseek/deepseek-v4-flash. | next session |
@@ -28,6 +28,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `rewrite.skill` | a skill whose body guides the rewriter after its own rules; unset, its rules alone. | next session |
 | `rewrite.length` | where the composer's improve control starts, and where a pick in it is saved: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
 | `rewrite.thinking` | reasoning effort of the rewriter, clamped to its model; unset is low. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
+| `advisor.thinking` | reasoning effort of the advisor, clamped to its model; unset, as hard as the session. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `claude.orgUuid` | orgUUID sent when `yi login claude` builds the authorize URL; --org-uuid overrides it. | next session |
 | `claude.loginHint` | login_hint sent when `yi login claude` builds the authorize URL; --email overrides it. | next session |
 | `claude.loginMethod` | login_method sent when `yi login claude` builds the authorize URL; --sso sets it to sso. | next session |

@@ -77,7 +77,7 @@ const CARDS: [Card; 8] = [
         id: "models.advisor",
         group: Group::Helpers,
         title: "Advisor",
-        why: "A second model that reviews the work and speaks up when it sees a problem.",
+        why: "The model Yi asks for a second opinion on a plan, a design or a stuck fix. Pick one from another family than the primary.",
     },
     Card {
         id: "models.summarizer",

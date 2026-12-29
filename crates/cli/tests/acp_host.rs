@@ -5207,3 +5207,31 @@ fn a_clients_merge_check_is_asked_about_and_a_rejection_lands_nothing() -> TestR
     );
     client.finish()
 }
+
+/// Dies with `/advise` run on the request loop, where a Stop sent while the advisor works is not
+/// read until the answer is in, or with an answer no client is shown.
+#[test]
+fn a_typed_ask_is_answered_off_the_request_loop_and_a_cancel_stops_it() -> TestResult {
+    let dir = scratch_repo("yi-advise-wire")?;
+    let turns = [
+        json!({"text": "change course. Use a tenant column."}),
+        json!({"text": "Changing it."}),
+    ];
+    let script = faux_script(&dir, &turns)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = spawn(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let ask = |id: &str| json!({"jsonrpc": "2.0", "id": id, "method": "_yi/slash", "params": {"sessionId": session, "line": "advise one table each?"}});
+    client.send(&ask("stopped"))?;
+    client.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    )?;
+    let said = first(&mut client, |frame| frame["id"] == "stopped")?;
+    assert_eq!(said["result"]["text"], "/advise: stopped", "{said}");
+    client.send(&ask("asked"))?;
+    let card = first(&mut client, |frame| {
+        frame.to_string().contains("Asked: one table each?")
+    })?;
+    assert!(card.to_string().contains("\"advice\""), "{card}");
+    client.finish()
+}

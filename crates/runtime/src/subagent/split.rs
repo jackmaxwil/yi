@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use super::{SubagentHost, reader};
+use super::service::Standing;
+use super::{Given, SubagentHost, reader};
 
 /// The owner's starting number: "if you think your work will take more than 4 subagents".
 pub(crate) const SPLIT: usize = 4;
@@ -23,6 +24,24 @@ fn shape(prompt: &str, kwargs: &Map<String, Value>) -> String {
 }
 
 impl SubagentHost {
+    /// Validates, admits, spawns detached, returns the handle at admission.
+    pub fn spawn(
+        self: &Arc<Self>,
+        prompt: String,
+        kwargs: Map<String, Value>,
+    ) -> Result<Map<String, Value>, String> {
+        self.admit(prompt, kwargs, Standing::Worker, None)
+    }
+
+    pub(crate) fn spawn_given(
+        self: &Arc<Self>,
+        prompt: String,
+        kwargs: Map<String, Value>,
+        given: Given,
+    ) -> Result<Map<String, Value>, String> {
+        self.admit(prompt, kwargs, Standing::Worker, Some(given))
+    }
+
     /// `rlm.run`'s road. A plan row's child comes by [`SubagentHost::spawn`] and is not counted:
     /// its brief carries its row's label, so every row would read as a brief of its own.
     pub(crate) fn spawn_counted(

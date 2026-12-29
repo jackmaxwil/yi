@@ -8,8 +8,7 @@ description: >
   checks that the claimed end state is actually true.
 match_phrases: |
   ask: review the work | verify the goal | acceptance criteria | cold review
-  ask: adversarially review | adversarial review | critique the plan
-  ask: critique the proposal | critique this design | critically review
+  ask: adversarially review | adversarial review | critically review
   ask: review the plan | review design | review the implementation
   ask: completion review | is it really done | is the goal met
   ask: did you finish everything | fresh look before done

@@ -91,6 +91,8 @@ pub struct App {
     /// A slash line the event loop runs against the session (A5 dispatch).
     pub(crate) pending_command: Option<String>,
     pub(crate) pending_slash: Option<String>,
+    /// Typed `/advise` lines with no reply yet, which Stop reaches while no turn runs.
+    pub(crate) asks: usize,
     pub(crate) pending_clear: bool,
     pub(crate) pending_summary: Option<yi_runtime::BranchStub>,
     pub(crate) pending_stop: Option<String>,
@@ -280,6 +282,7 @@ impl App {
             pending_undo: false,
             pending_command: None,
             pending_slash: None,
+            asks: 0,
             pending_clear: false,
             pending_summary: None,
             pending_stop: None,

@@ -69,7 +69,7 @@ pub(super) fn stream_agent(
     (agent, false)
 }
 
-/// Two deadlines at once is the alternating main/advisor pattern; a third covers a subagent.
+/// Two deadlines at once is a session and its summarizer in turn; a third covers a subagent.
 const POOLED_SLOTS: usize = 3;
 
 pub(super) fn pooled_idle_from_now(read_timeout: std::time::Duration) {

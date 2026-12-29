@@ -213,8 +213,8 @@ fn thing(
     let named = || thread(hub, address);
     match (command, address.kind()) {
         (THREAD_STOP, Kind::Thread) => {
-            let busy = hub.model.wire.busy(&ThreadId::new(address.id()));
-            (!busy).then_some("Nothing is running")
+            let (wire, thread) = (&hub.model.wire, ThreadId::new(address.id()));
+            (!wire.busy(&thread) && !wire.advising(&thread)).then_some("Nothing is running")
         }
         (THREAD_FORK, Kind::Thread) => {
             let last = named().and_then(chat::pane::acts::last);

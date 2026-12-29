@@ -197,14 +197,13 @@ fn the_level_list_follows_the_model_and_a_set_reports_the_clamp() -> TestResult 
 }
 
 #[test]
-fn heartbeat_and_advisor_surfaces_respond() -> TestResult {
+fn heartbeat_surfaces_respond() -> TestResult {
     let dir = temp_dir("surfaces")?;
     let frames = run_rpc(
         &dir,
         &[
             serde_json::json!({"id": "h", "type": "heartbeat", "command": "/heartbeat every 10m run the tests"}),
             serde_json::json!({"id": "s", "type": "heartbeat", "command": "/heartbeat status"}),
-            serde_json::json!({"id": "a", "type": "advisor_stats"}),
         ],
     )?;
     let responses = responses(&frames);
@@ -228,16 +227,6 @@ fn heartbeat_and_advisor_surfaces_respond() -> TestResult {
             .as_str()
             .is_some_and(|text| text.contains("run the tests")),
         "status must list the job: {status}"
-    );
-    let stats = responses
-        .iter()
-        .find(|frame| frame["id"] == "a")
-        .ok_or("missing advisor_stats response")?;
-    assert!(
-        stats["data"]["text"]
-            .as_str()
-            .is_some_and(|text| text.starts_with("advisor:")),
-        "/advisor stats must render: {stats}"
     );
     Ok(())
 }
@@ -649,7 +638,6 @@ fn pi_compatibility_surfaces_answer_what_this_build_honours() -> TestResult {
             "heartbeat",
             "goal",
             "plan",
-            "advisor_stats",
             "steer",
             "follow_up",
             "abort",

@@ -39,6 +39,7 @@ fn look(level: Level, tokens: &Tokens) -> (&'static Icon, &'static str, Rgba) {
         Level::Refused => (&REFUSED, "Refused", tokens.refused),
         Level::Warning => (&WARNING, "Warning", tokens.warn),
         Level::NeedsYou => (&ASKS, "Needs you", tokens.need),
+        Level::Advice => (&NOTE, "Advice", tokens.accent),
         Level::Note => (&NOTE, "Note", tokens.dim),
         Level::Model => (&MODEL, "", tokens.faint),
     }
@@ -102,7 +103,9 @@ fn whole(frame: &Frame, key: &str, notice: &Notice) -> El {
     let first = notice.lines.first().map_or("", String::as_str);
     let (word, said) = match (kind, notice.source.as_str()) {
         ("", source) => (source, first.to_owned()),
-        (kind, "") => (kind, first.to_owned()),
+        (kind, source) if source.is_empty() || kind.eq_ignore_ascii_case(source) => {
+            (kind, first.to_owned())
+        }
         (kind, source) => (kind, format!("{source} {first}")),
     };
     let named = if kind.is_empty() {
@@ -136,11 +139,15 @@ fn whole(frame: &Frame, key: &str, notice: &Notice) -> El {
                 .map(|tag| text(tag.clone()).font(META).color(faint)),
         );
     let indent = if yours { WORD + 33.0 } else { WORD + 25.0 };
+    let (face, dim) = match notice.level {
+        Level::Advice => (BODY, colour(ink)),
+        _ => (META, faint),
+    };
     let rest = notice.lines.iter().skip(1).map(|line| {
         row()
             .w_full()
             .child(el().size(indent, 1.0))
-            .child(text(line.clone()).font(META).color(faint).wrap().grow(1.0))
+            .child(text(line.clone()).font(face).color(dim).wrap().grow(1.0))
     });
     col()
         .key(key)

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::status_mark::StatusMark;
 
-/// What a notice asks of its reader. The first four are for the person; a note is
+/// What a notice asks of its reader. The first five are for the person; a note is
 /// information, and `Model` is host text the model reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -13,6 +13,8 @@ pub enum Level {
     Refused,
     Warning,
     NeedsYou,
+    /// The second opinion a person asked for: its lines are the message, not detail under a head.
+    Advice,
     Note,
     Model,
 }
@@ -52,6 +54,7 @@ impl Level {
             Some("kernel" | "spend" | "cache" | "classifier" | "compaction" | "deadline") => {
                 (Self::Warning, None)
             }
+            Some("advice") => (Self::Advice, None),
             Some(_) => (Self::Model, None),
             None => match class(text) {
                 Some((_, "refusal", detail)) => (Self::Refused, Some(detail)),
@@ -68,6 +71,7 @@ impl Level {
             Self::Refused => "⊘",
             Self::Warning => "▲",
             Self::NeedsYou => StatusMark::NeedsYou.glyph(),
+            Self::Advice => "◆",
             Self::Note => "·",
             Self::Model => "»",
         }
@@ -80,6 +84,7 @@ impl Level {
             Self::Refused => "refused",
             Self::Warning => "warning",
             Self::NeedsYou => "needs you",
+            Self::Advice => "advice",
             Self::Note | Self::Model => "",
         }
     }
@@ -119,7 +124,14 @@ pub fn source(custom_type: &str, details: Option<&Value>) -> String {
 /// Whether a custom message of this type is news that gets an answer of its own, even when a job's
 /// or a watcher's turn is running as it lands.
 pub fn is_news(custom_type: &str) -> bool {
-    matches!(custom_type, "agent_message" | "discovery" | "goal_prompt")
+    matches!(
+        custom_type,
+        "agent_message" | "discovery" | "goal_prompt" | "advice"
+    )
+}
+
+fn is_advice_edge(row: &str) -> bool {
+    row == "</advice>" || (row.starts_with("<advice ") && is_element_row(row))
 }
 
 /// The wrapper a producer puts round a body (`agent_message`, `reaped_child`) is one element.
@@ -156,10 +168,15 @@ pub fn rows(source: Option<&str>, text: &str) -> Vec<String> {
     };
     let rows = said.lines().map(|row| match source {
         Some("advisory") => strip_tags(row),
+        // Advice quotes code: its indent and a lone tag are part of what it says.
+        Some("advice") => row.trim_end().to_owned(),
         _ => row.trim().to_owned(),
     });
     let mut rows: Vec<String> = rows
-        .filter(|row| !row.is_empty() && !is_element_row(row))
+        .filter(|row| match source {
+            Some("advice") => !row.is_empty() && !is_advice_edge(row),
+            _ => !row.is_empty() && !is_element_row(row),
+        })
         .collect();
     if let Some(first) = rows.first_mut()
         && let Some(rest) = first.strip_prefix(&lead)

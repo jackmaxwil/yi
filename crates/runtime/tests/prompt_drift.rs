@@ -52,7 +52,7 @@ fn read_only_requests_stop_before_implementation() {
 #[test]
 fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
     let dir = crate::scratch::Scratch::new("yi-leaf-doctrine")?;
-    let prompt = |can_delegate: bool| {
+    let prompt = |can_delegate: bool, pointer: Option<&str>| {
         let mut host = yi_runtime::ext::install(yi_runtime::ExtOptions {
             cwd: dir.to_path_buf(),
             home: dir.to_path_buf(),
@@ -61,7 +61,7 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             schema_instruction: None,
             context_window: 128_000,
             global_skills: Vec::new(),
-            pointer: None,
+            pointer: pointer.map(str::to_owned),
             source: None,
             can_delegate,
         });
@@ -71,7 +71,15 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let (root, leaf) = (prompt(true), prompt(false));
+    let (root, leaf) = (prompt(true, None), prompt(false, None));
+    let supervisor = prompt(true, Some("history://parent"));
+    let habit = "call `advise` with the decision";
+    assert!(root.contains(habit), "the root is not told when to ask");
+    assert!(
+        !supervisor.contains(habit),
+        "a child has no `advise` to call"
+    );
+    assert!(!leaf.contains(habit), "nor has a leaf");
     for kept in [
         "One program, not many calls",
         "Ground unknowns by exploring",

@@ -1296,6 +1296,7 @@ fn every_deferred_guide_is_one_read_away() -> TestResult {
     assert_eq!(
         pointed,
         [
+            "yi://tools/advise",
             "yi://tools/annotate",
             "yi://tools/answer",
             "yi://tools/ask_user",

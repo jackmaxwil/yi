@@ -69,7 +69,7 @@ settings page (⌥,) shows every key with its help.
 | Key | What it does | Unset |
 |---|---|---|
 | `models.primary` | the model a session starts on, `provider/id` | asked at setup |
-| `models.advisor` | a second model that watches and advises | off |
+| `models.advisor` | the model `advise` asks for a second opinion | the main model |
 | `thinking` | how hard it reasons | `medium` |
 | `permissions.mode` | `auto` never asks: it works freely in the project, runs commands in a sandbox and refuses what neither covers; `ask` asks before each write or command; `yolo` allows nearly everything, with no sandbox | `auto` |
 | `permissions.allow` | in `ask` mode, calls that run unasked, each `TOOL PATTERN` | none |

@@ -425,7 +425,7 @@ fn a_reply_through_answer_to_other_news_keeps_the_plain_answer() -> TestResult {
 /// when it landed: the user saw neither it nor what it asked.
 #[test]
 fn news_inside_a_wake_is_drawn_with_its_reply() -> TestResult {
-    for kind in ["agent_message", "goal_prompt", "discovery"] {
+    for kind in ["agent_message", "goal_prompt", "discovery", "advice"] {
         let news = AgentMessage::host_note(kind, "The worker says hi.".to_owned(), 0);
         let mut entries = wake_turn("The worker is fine.", projection(6, 5, 5, 5, "candidate"))?;
         entries.insert(4, entry(4, news));

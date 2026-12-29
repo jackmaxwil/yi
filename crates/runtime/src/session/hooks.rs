@@ -235,7 +235,19 @@ impl AgentSession {
     }
 
     pub fn abort(&self) {
+        (self.shared.stops).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.shared.signal.fire();
+    }
+
+    /// How often this session was stopped; an interrupt that only sends what is queued is no stop.
+    pub(crate) fn stops(&self) -> u64 {
+        self.shared.stops.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`Self::stops`] for what outlives a borrow of the session.
+    pub(crate) fn stop_count(&self) -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        std::sync::Arc::new(move || shared.stops.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Stops the running run and has its end start the steers queued behind it, which a plain
@@ -469,8 +481,8 @@ impl AgentSession {
         })
     }
 
-    /// Running ⇒ steer queue (next tool boundary); idle ⇒ follow-up queue. The
-    /// advisor never wakes an idle primary.
+    /// Running ⇒ steer queue (next tool boundary); idle ⇒ follow-up queue: a
+    /// message sent through here never wakes an idle session.
     pub fn advisory_hook(&self) -> Arc<dyn Fn(AgentMessage) + Send + Sync> {
         let shared = Arc::clone(&self.shared);
         Arc::new(move |message| {

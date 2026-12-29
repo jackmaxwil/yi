@@ -12,7 +12,6 @@ match_phrases: |
   ask: challenge this plan | find the holes | stress test this design
   ask: propose a design | propose options | multiple options | steelman
   ask: what other ideas | adversarially review | adversarial review
-  ask: critique the plan | critique the proposal | critique this design
   ask: review the plan | review design | help me design
 near_miss: |
   Implement the option we picked.
@@ -120,6 +119,10 @@ instead of defending the frame. When they say it is overbuilt, cut it and
 list it under "Not building".
 
 ## Write up
+
+Before you deliver, get a second opinion with `advise`: name the pick, the
+ideas it beat and what would change your mind. Fold in what holds up and say
+in a line what you took and left.
 
 Short for a small decision, long only when the design is. Use the sections
 that carry something:

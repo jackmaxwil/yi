@@ -704,7 +704,7 @@ impl RuleEngine {
         else {
             return;
         };
-        // Incident: the advisor's session-scoped dedupe would override a user-chosen re-arm gap.
+        // Incident: a session-scoped dedupe here would override a user-chosen re-arm gap.
         for text in reminders {
             deliver(reminder(text), DeliveryMode::Steer);
         }

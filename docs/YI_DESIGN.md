@@ -91,7 +91,7 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 - `yi-browser` starts the user's Chrome, through `yi __fds`, and runs `yi plugin add chrome`
   when there is none, for the console's browser pane; `yi-runtime` depends on it only to retain
   crashed browser profiles.
-- Advisor, schedule, goal, subagent, mailbox, lane, plan, fetch, memory and prompt extensions are
+- Advise, schedule, goal, subagent, mailbox, lane, plan, fetch, memory and prompt extensions are
   modules of `yi-runtime` (`crates/runtime/src/lib.rs`), not crates.
 - `python/yi_runtime` (distribution `yi-runtime`) has two import packages: `rlm`, the host
   bridge, and `yi`, the plan library (§9). `python/skills` holds the kernel skills.
@@ -355,7 +355,7 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   [`crates/ai/src/`](../crates/ai/src/), [`crates/oauth/src/`](../crates/oauth/src/)
 - State: `models { primary, summarizer, advisor, classifier, selector, webSearch }` and
   `webSearch { engine }` in `~/.yi/config.json`
-  ([`config.rs`](../crates/types/src/config.rs)); advisor and classifier off until named;
+  ([`config.rs`](../crates/types/src/config.rs)); classifier off until named;
   [`RetryPolicy`](../crates/ai/src/retry.rs). Shapes: [`model.rs`](../crates/types/src/model.rs).
 - A side model lands with the main-model request it deletes or the capability it buys, judged on
   complete-task cost with its `side:*` usage counted, and it answers an id, a range or an
@@ -434,12 +434,12 @@ A `yi_tools::Tool` adapted to the loop's `AgentTool`; the set is fixed at sessio
 ### 7.1 Table and trait
 | Read | Write | Exec | Ledger |
 |---|---|---|---|
-| `read`, `grep`, `get_context`, `ask_user`, `annotate`, `web_search` | `edit`, `write` | `bash`, `ipython`, `wait` | `plan`, `todo` |
+| `read`, `grep`, `get_context`, `ask_user`, `annotate`, `advise`, `web_search` | `edit`, `write` | `bash`, `ipython`, `wait` | `plan`, `todo` |
 
 - `wait` (`on`, `until`, `for`, `hold`) waits on a background job (`job`, `job://N`), a probe (`exec://<command>?every=30s`, met when `until` holds or it exits 0), a path (`file://`) or the clock (`clock://in 2m`, `clock://at <ISO time>`). It ends the turn (`terminate`) and the wait's end starts the next one: a job through its own wake, a probe or a path as a watcher no todo owns, with a limit (`for`, one hour unset) that ends it as `timed_out`, and the clock as a job that wakes and touches no todo. `hold` (5-300 s) keeps the turn open instead, and a session whose process exits when idle (`RuntimeWiring.exits_idle`) always holds. The `job`, `kill` and wait-only arguments of `bash` are unchanged.
 - `builtin_tools_with` builds `read edit write grep bash get_context`; `session_tools` adds exec
   tools from `~/.yi/tools` (`--schema`, JSON on stdin, exit ≠ 0 is an error); wiring pushes
-  `ipython`, `annotate`, `plan`, `todo`, `ask_user` and `wait`, and `wire_search` adds `web_search` when
+  `ipython`, `advise` (root only), `annotate`, `plan`, `todo`, `ask_user` and `wait`, and `wire_search` adds `web_search` when
   its provider is registered and gates its skill catalog entry on the same availability.
   `show` (address, strength `peek`/`tab`/`front`) is pushed only for a session whose client set
   `_meta.yi.shows` on `session/new` or `session/resume`: it sends that client `_yi/show`
@@ -456,7 +456,7 @@ A `yi_tools::Tool` adapted to the loop's `AgentTool`; the set is fixed at sessio
   a rerun rewrites only what changed and removes the wrappers it wrote for recipes the justfile
   dropped, never a hand-written tool. A name another justfile's wrapper holds refuses the import.
 - Deferred guides: the table is byte-constant for a session, so the documentation is deferred,
-  never the tool. `edit`, `annotate`, `answer`, `get_context`, `plan`, `todo` and `ask_user`
+  never the tool. `advise`, `edit`, `annotate`, `answer`, `get_context`, `plan`, `todo` and `ask_user`
   carry a summary, their full schema (`plan` without field prose below the top level) and
   `read("yi://tools/<name>")`, which serves the whole guide; `read`, `grep`, `bash`, `write`
   and `ipython` stay whole. An edit refusal names the address. There is no dispatcher tool.
@@ -643,14 +643,14 @@ journey is `web_search_offline_citations_and_cost`.
   Settled by: D34.
 
 ## 8. Permission
-A pure `decide` over the call, mode, rules, grants, holds and catastrophic context, then a terminal
+A pure `decide` over the call, mode, rules, grants and catastrophic context, then a terminal
 execution or refusal at the broker.
 
 - Modes `Ask`, `Auto`, `Yolo`, `NoClip`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`,
   `--yolo`, `--noclip`); one prompt fragment each. Order: catastrophic
   (every mode), write scope (every mode), configured deny, session rule or grant, configured
-  allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
-  skips configured asks and holds, so it never asks past a credential store. Commands are decided per segment; an unparseable
+  allow/ask, credential-store deny/ask (every mode), mode; `Yolo`
+  skips configured asks, so it never asks past a credential store. Commands are decided per segment; an unparseable
   command is its own input. Auto never emits a permission request or waits for a person, interactive
   or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
@@ -1345,20 +1345,31 @@ RlmHeartbeat }`, `DeliveryMode { Steer, FollowUp }`, `Overlap`, `CatchUp`, `Cloc
 `HaltRecord`; [`channel.rs`](../crates/types/src/channel.rs): `ChannelEntry`, `ChannelMeta`,
 `Retention`, `ChannelSub`, `ChannelStamp`. Settled by: D86, D246, D283, D287.
 
-## 16. Advisor
-A reviewer that reads a digest of the session's work log and may emit one advice per review.
+## 16. Advice
+A second opinion from a second model, asked for by the agent (`advise`) or by a person (`/advise
+[question]`). Nothing asks on a schedule: no review is forced, and advice holds no call.
 
-- It reviews only when `models.advisor` is set; unset, it keeps the log and never speaks.
-- A review is forced only on a plan change and on compaction (the summary as a `compaction:` line).
-- Each review is a fresh `AgentSession`: fixed system prompt plus the cwd's `ADVISOR.md`, tools
-  `advise` and `transcript{entry_id}`, and the digest since the last review; never thinking.
-- A guard drops blocklisted phrases, dedupes over a 4,096 FIFO, and accepts one advice a review.
-- Note and Warn arrive as `custom{advisory}` (steer while running, follow-up while idle). A Hold is
-  a 1 h permission hold on the target, or a Warn with no asker or no target.
-- `/advisor promote <id>` writes `.yi/rules/<slug>-adv-N.md`, armed live; nothing else persists.
+- The advisor is a reader child of the root, in the root's folder, on `models.advisor` and
+  `advisor.thinking`; unset or unresolved, the session's own model answers and the answer says so.
+- It is seeded with a packet: the person's words, the last `turns` turns of work, the diff and a code
+  map, each part under its own cap with a `[…]` row at every cut and in place of a part that could not
+  be read. It then has six replies, the answer among them, to look for itself with `read` and `grep`,
+  inside the session's own walls.
+- The ask owns its child's ending ([`subagent.rs`](../crates/runtime/src/subagent.rs) `claims`), so an
+  answer arrives once, whole. A tool call waits 240 s; past that the work goes on and the answer comes
+  as a message. A program that exits when its session goes idle (`yi ask`) waits it out instead. A
+  typed ask waits until it ends. Stop ends any of them, with a turn running or not, and wakes nobody.
+- A typed ask lands as `custom{advice}`: every surface draws it, and the model is told that the words
+  are the advisor's and that it decides whether to act.
+- Advice never grants permission. An `ADVISOR.md` at the session's folder, committed or granted by
+  `yi trust`, adds what a project wants watched for; one that is neither is named in the answer.
+- The root's prompt says when to ask ([`advise.md`](../crates/runtime/src/prompts/advise.md)); a child
+  has no `advise` and is not told of it. Three replies point at it, each once
+  ([`nudge.rs`](../crates/runtime/src/advise/nudge.rs)): a plan that opens with four steps, a first
+  list of six, and a check red again after two edits.
 
-Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
-[`advisor.rs`](../crates/types/src/advisor.rs). Settled by: D50, D56, D59, D80.
+Owner: [`advise.rs`](../crates/runtime/src/advise.rs). Amends D50, D56, D59, D80: `custom{advisory}`
+still loads from an old session and is never written.
 
 ## 17. Surfaces
 ### 17.1 CLI
