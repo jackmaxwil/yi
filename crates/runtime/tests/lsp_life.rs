@@ -451,23 +451,30 @@ fn a_place_outside_the_folder_is_shown_as_outside_and_a_walled_one_is_not_shown(
     let service = folder.service(json!({"textDocument/definition": [{"result": [
         at("$ROOT/src/lib.rs".to_owned()), at(yi_lsp::protocol::uri_of(&std)),
         at(yi_lsp::protocol::uri_of(&secret))]}]}))?;
-    let query = Query {
-        deny: vec![secret],
-        ..folder.query(Operation::Definition)
-    };
-    let answer = service.ask(&query).map_err(|why| why.to_string())?;
-    let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
-    let shown: Vec<_> = (typed.items.iter())
-        .map(|item| (item.path.as_str(), item.outside, item.text.as_str()))
-        .collect();
-    let std = std.to_string_lossy().into_owned();
-    assert_eq!(
-        shown,
-        [
-            ("src/lib.rs", false, "fn main() {"),
-            (std.as_str(), true, "pub struct Core;")
-        ]
-    );
+    // A write less than 10 ms before a question counts as one after it.
+    std::thread::sleep(Duration::from_millis(50));
+    let names = [&std, &secret].map(|place| place.to_string_lossy().into_owned());
+    let all = [
+        ("src/lib.rs", false, "fn main() {"),
+        (names[0].as_str(), true, "pub struct Core;"),
+        (names[1].as_str(), true, "pub struct Key;"),
+    ];
+    for (deny, expected) in [(Vec::new(), &all[..]), (vec![secret.clone()], &all[..2])] {
+        // A server is refused to a walled session where no sandbox can hold it, as in a Linux test.
+        if !deny.is_empty() && !yi_tools::Sandbox::available() {
+            continue;
+        }
+        let query = Query {
+            deny,
+            ..folder.query(Operation::Definition)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        let shown: Vec<_> = (typed.items.iter())
+            .map(|item| (item.path.as_str(), item.outside, item.text.as_str()))
+            .collect();
+        assert_eq!(shown, expected);
+    }
     Ok(())
 }
 
