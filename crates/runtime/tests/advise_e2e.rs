@@ -188,6 +188,132 @@ async fn a_flood_in_one_part_starves_no_other() -> TestResult {
     Ok(())
 }
 
+/// Dies with a key sent to the second model from any part of what it is shown, half a key left by a
+/// cut, or a file whose text is held back left out as if it had not changed.
+#[tokio::test]
+async fn no_key_reaches_the_advisor_and_a_held_file_is_named() -> TestResult {
+    let token = |fill: &str| format!("ghp_{}", fill.repeat(36));
+    let (typed, ran, coded, planned) = (token("a"), token("b"), token("c"), token("d"));
+    let rows: String = (0..130).map(|n| format!("MIIEvQIBADA{n:021}\n")).collect();
+    let armor = |end: &str| format!("-----{end} PRIVATE KEY-----\n");
+    let pem = [armor("BEGIN"), rows, armor("END")].concat();
+    let moved = |more: &str| format!("PIN=hunter2\n{}{more}", "# é a setting\n".repeat(20));
+    let write = |path: &str, text: &str| calls("write", json!({"path": path, "content": text}));
+    let ask = || calls("advise", json!({"question": "Right?"}));
+
+    let asking_files = asking("yi-advise-keys", None)?;
+    std::fs::write(asking_files.root.join("old.txt"), &pem)?;
+    std::fs::write(asking_files.root.join("old.env"), moved(""))?;
+    asking_files.provider.queue_faux(vec![
+        write("config.py", &format!("port = 8080\nhub = '{coded}'\n")),
+        calls("bash", json!({"command": "cat old.txt; exit 3"})),
+        write("old.txt", "no key here\n"),
+        write("deploy/.env", "PIN=hunter2\n"),
+        calls("bash", json!({"command": "mv old.env plain.txt"})),
+        write("plain.txt", &moved("more\n")),
+        calls("bash", json!({"command": format!("echo {ran} >/dev/null")})),
+        ask(),
+        says("go ahead."),
+        says("Done."),
+    ]);
+    (asking_files.session).prompt(&format!("Deploy with {typed}\n{pem}"))?;
+    asking_files.session.wait_idle().await;
+    let files = shown(&asking_files)?;
+
+    let asking_plan = asking("yi-advise-keys-plan", None)?;
+    let list = format!("- [ ] Send {planned}\n- [ ] Check it");
+    asking_plan.provider.queue_faux(vec![
+        calls("plan", json!({"op": "set", "goal": "Ship", "list": list})),
+        ask(),
+        says("go ahead."),
+        says("Done."),
+    ]);
+    asking_plan.session.prompt("Ship it")?;
+    asking_plan.session.wait_idle().await;
+    let plan = shown(&asking_plan)?;
+
+    for key in [&typed, &ran, &coded, &planned, "hunter2", "MIIEvQIBADA"] {
+        assert!(!files.contains(key), "{key} is in {files}");
+        assert!(!plan.contains(key), "{key} is in {plan}");
+    }
+    for part in [
+        "+port = 8080",
+        "+hub = '[redacted: github-token, 40 chars]'",
+        "since that work began",
+        "[… deploy/.env changed; its text is not shown, since keys are kept in it]",
+        "[… plain.txt changed; its text is not shown, since keys are kept in it]",
+    ] {
+        assert!(files.contains(part), "missing {part:?} in {files}");
+    }
+    assert!(plan.contains("Send [redacted: github-token"), "{plan}");
+    Ok(())
+}
+
+/// Dies with a key in the question sent as it was typed.
+#[tokio::test]
+async fn a_key_in_the_question_is_marked_out() -> TestResult {
+    let asking = asking("yi-advise-asked-key", None)?;
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let question = format!("Why does {token} get a 401?");
+    asking.provider.queue_faux(vec![
+        calls("advise", json!({"question": question})),
+        says("go ahead."),
+        says("Done."),
+    ]);
+    asking.session.prompt("Fix the login")?;
+    asking.session.wait_idle().await;
+    let shown = shown(&asking)?;
+    assert!(!shown.contains(&token), "{shown}");
+    let marked = "Why does [redacted: github-token, 40 chars] get a 401?";
+    assert!(shown.contains(marked), "{shown}");
+    Ok(())
+}
+
+/// Dies with half a key sent: a plan cut at its cap, or a line that git itself cuts to put it in a
+/// hunk's header.
+#[tokio::test]
+async fn no_cut_leaves_half_a_key() -> TestResult {
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    // The goal's length puts the plan's cap 20 characters into a key.
+    let long = |n| format!("- [ ] {n} ghp_{}", "a1B2".repeat(18));
+    let list: Vec<String> = (0..180).map(long).collect();
+    let named = "deployment_client_for_continuous_integration";
+    let code = |last: &str| {
+        let body = "    step()\n".repeat(8);
+        format!("{named} = Client(\"{token}\")\n{body}    {last}()\n")
+    };
+    let plan = json!({"op": "set", "goal": "Ship".repeat(12), "list": list.join("\n")});
+    let edit = json!({"path": "deploy.py", "content": code("after")});
+    for (tool, input, part) in [
+        ("plan", plan, "source budget 16384"),
+        ("write", edit, "+    after()"),
+    ] {
+        let asking = asking("yi-advise-half", None)?;
+        std::fs::write(asking.root.join("deploy.py"), code("before"))?;
+        asking.provider.queue_faux(vec![
+            calls(tool, input),
+            calls("advise", json!({"question": "Right?"})),
+            says("go ahead."),
+            says("Done."),
+        ]);
+        asking.session.prompt("Ship it")?;
+        asking.session.wait_idle().await;
+        let shown = shown(&asking)?;
+        assert!(shown.contains(part), "missing {part:?} in {shown}");
+        let half = shown.split_once("ghp_").map(|(_, rest)| rest.get(..40));
+        assert!(half.is_none(), "{tool}: {half:?}");
+        if tool == "plan" {
+            let url = format!("plan://{}", "ship".repeat(10)).parse()?;
+            let drawn = asking.host.resolver().ok_or("no resolver")?.fetch(&url)?;
+            let kept = drawn.text.get(..16_384).ok_or("a plan under its cap")?;
+            let (_, half) = kept.rsplit_once("ghp_").ok_or("no key before the cap")?;
+            let inside = (1..36).contains(&half.len()) && !half.contains('"');
+            assert!(inside, "move the cap back into a key: {half:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Dies with the plan left out because opening it wrote its own file, or older edits passed off as
 /// the latest work.
 #[tokio::test]
