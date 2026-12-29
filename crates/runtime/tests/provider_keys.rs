@@ -7,6 +7,7 @@
 //! | `a_child_model_streams_with_its_own_providers_key` | T1 | An `anthropic` model on a stream that also holds an `openrouter` key sends the `anthropic` one. | `ProviderStream::credential` keyed by `model.provider`. | One stored secret: the last seeded key goes to every provider (the dogfood 401). |
 //! | `a_model_with_no_credential_never_reaches_the_wire` | T1 | A provider with no credential gets one `Error` event carrying the startup refusal text, and no connection. | `stream_raw` resolves before it opens a request. | The request goes out with another provider's key. |
 //! | `an_entry_near_its_expiry_is_resolved_again_before_use` | T1 | A held credential within 30 s of expiry is resolved again before the request; one two minutes out is kept. | The expiry check in `credential` (D191). | Keep an expiring entry and a days-long session streams a dead token turn by turn. |
+//! | `a_login_saved_while_one_is_held_is_the_next_requests` | T1 | A second `yi login` replaces the held, unexpired token on the next call, for sixteen callers at once, with the file's length and time unchanged; a deleted file keeps the held one. | `credential` compares the login file's stamp. | Subagents kept sending a revoked token after a new login until Yi was restarted. |
 //! | `only_credentialed_models_are_offered_or_spawned` | T1 | On an OpenRouter-only setup `find_models` lists only `openrouter` models and `rlm.run(model="anthropic/claude-haiku-4-5")` is refused with the missing-credential text. | `has_credential` filters the listing; `cast` checks before a lane or a lease. | A text-only filter offers models the child then fails on with 401. |
 
 use crate::scratch::Scratch;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use serde_json::json;
 use yi_loop::run::StreamFn;
 use yi_runtime::ProviderStream;
-use yi_runtime::auth::{AuthKind, Resolved, Secret, missing_message};
+use yi_runtime::auth::{AuthKind, Resolved, Secret, missing_message, save_key_at};
 use yi_types::event::AssistantMessageEvent;
 use yi_types::message::AgentMessage;
 use yi_types::model::{Effort, LlmContext, Model};
@@ -147,6 +148,145 @@ fn an_entry_near_its_expiry_is_resolved_again_before_use() -> TestResult {
     assert_eq!(near.secret.expose(), "key-fresh");
     let far = held(120).credential("openrouter")?;
     assert_eq!(far.secret.expose(), "key-stale");
+    Ok(())
+}
+
+#[test]
+fn a_replaced_token_file_is_resolved_again() -> TestResult {
+    let root = Scratch::new("yi-provider-token-change")?;
+    let home = root.home()?;
+    unsafe { std::env::set_var("HOME", &home) };
+    for variable in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
+        unsafe { std::env::remove_var(variable) };
+    }
+    save_key_at(&home, "openrouter", "old-key")?;
+    let stream = ProviderStream::new(None);
+    assert_eq!(stream.credential("openrouter")?.secret.expose(), "old-key");
+    save_key_at(&home, "openrouter", "new-key")?;
+    assert_eq!(stream.credential("openrouter")?.secret.expose(), "new-key");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_401_evicts_the_cached_credential() -> TestResult {
+    let root = Scratch::new("yi-provider-401")?;
+    let home = root.home()?;
+    unsafe { std::env::set_var("HOME", &home) };
+    for variable in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
+        unsafe { std::env::remove_var(variable) };
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (sender, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let _ = sender.send(String::from_utf8_lossy(&buf[..read]).into_owned());
+            let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let provider = ProviderStream::new(None).with_auth("probe-401", key("old-key"));
+    let events = stream(&provider, &model("probe-401", port)?).await;
+    let request = requests.recv_timeout(Duration::from_secs(10))?;
+    assert!(
+        request.to_ascii_lowercase().contains("x-api-key: old-key"),
+        "{request}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AssistantMessageEvent::Error {
+                error: AgentMessage::Assistant {
+                    error_message: Some(message),
+                    ..
+                },
+                ..
+            } if message.starts_with("HTTP 401")
+        )),
+        "{events:?}"
+    );
+    assert!(provider.credential("probe-401").is_err());
+    Ok(())
+}
+
+/// `yi login`'s own write: a fresh file renamed over the old one.
+fn save_login(home: &std::path::Path, access: &str, expires: u64) -> TestResult {
+    let dir = home.join(".yi/providers/tokens");
+    std::fs::create_dir_all(&dir)?;
+    let file = json!({"version": 1, "kind": "oauth", "access": access, "refresh": "fake", "expires_ms": expires});
+    std::fs::write(dir.join("anthropic.json.tmp"), file.to_string())?;
+    std::fs::rename(dir.join("anthropic.json.tmp"), dir.join("anthropic.json"))?;
+    Ok(())
+}
+
+/// Nextest runs each test in its own process, so HOME set here reaches no other test.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the logins expire against the clock credential() reads"
+)]
+fn a_login_saved_while_one_is_held_is_the_next_requests() -> TestResult {
+    let root = Scratch::new("yi-provider-relogin")?;
+    let home = root.home()?;
+    unsafe { std::env::set_var("HOME", &home) };
+    unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .saturating_add(Duration::from_secs(86_400));
+    let expires = u64::try_from(day.as_millis())?;
+    let file = home.join(".yi/providers/tokens/anthropic.json");
+
+    save_login(&home, "revoked", expires)?;
+    let provider = ProviderStream::new(None);
+    let first = provider.credential("anthropic")?;
+    assert_eq!(first.secret.expose(), "revoked");
+    let again = provider.credential("anthropic")?;
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &again),
+        "an unchanged file is not read again"
+    );
+
+    let saved = std::fs::metadata(&file)?.modified()?;
+    save_login(&home, "renewed", expires)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(saved)?;
+    let seen = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| provider.credential("anthropic")))
+            .collect();
+        (calls.into_iter())
+            .map(|call| match call.join() {
+                Ok(Ok(held)) => held.secret.expose().to_owned(),
+                other => format!("{:?}", other.map(|held| held.is_ok())),
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(seen, ["renewed"; 16]);
+
+    std::fs::remove_file(&file)?;
+    let kept = provider.credential("anthropic")?;
+    assert_eq!(kept.secret.expose(), "renewed");
     Ok(())
 }
 

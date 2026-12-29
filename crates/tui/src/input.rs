@@ -530,8 +530,9 @@ pub(crate) fn handle_action(
             match app.ctrl_c_at {
                 Some(at) if now.duration_since(at) < Duration::from_secs(1) => app.quit = true,
                 _ => {
-                    if app.running {
+                    if app.running || app.asks > 0 {
                         let _ = cmd_tx.send(Command::Abort);
+                        app.asks = 0;
                     }
                     app.ctrl_c_at = Some(now);
                 }
@@ -658,13 +659,19 @@ pub(crate) fn handle_slash(
             Ok(name) => app.open_secret(name, cmd_tx.clone()),
             Err(reason) => app.commit_cell(&Cell::Notice { text: reason }),
         },
-        "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
-        | "todo" | "pin" => {
+        "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch" | "todo" | "pin" => {
             app.pending_command = Some(if args.is_empty() {
                 command.to_owned()
             } else {
                 format!("{command} {args}")
             });
+        }
+        "advise" => {
+            app.commit_cell(&Cell::Notice {
+                text: "/advise: asking the advisor · esc twice stops it".to_owned(),
+            });
+            app.asks = app.asks.saturating_add(1);
+            app.pending_slash = Some(line.trim().to_owned());
         }
         "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" | "host"
         | "update" | "reload" => {
@@ -693,7 +700,7 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
         set_focus(app, None);
         return;
     }
-    if app.running {
+    if app.running || app.asks > 0 {
         if !app.steering.is_empty() {
             // Invariant: sent once; a habitual second Esc only arms, so it cannot stop the new turn.
             (app.esc_armed_at, app.steering) = (None, Vec::new());
@@ -703,7 +710,7 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
         match app.esc_armed_at {
             Some(at) if now.duration_since(at) < ESC_WINDOW => {
                 let _ = cmd_tx.send(Command::Abort);
-                app.esc_armed_at = None;
+                (app.esc_armed_at, app.asks) = (None, 0);
             }
             _ => app.esc_armed_at = Some(now),
         }

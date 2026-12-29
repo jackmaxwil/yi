@@ -143,7 +143,7 @@ impl SubagentHost {
             stopped: false,
             prompt: prompt.clone(),
         };
-        self.admit(prompt, kwargs, Standing::Service(service))
+        self.admit(prompt, kwargs, Standing::Service(service), None)
     }
 
     /// Invariant: only a crash respawns, never a stop anyone asked for, and the new lease is

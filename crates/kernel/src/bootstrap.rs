@@ -48,7 +48,7 @@ const DEFAULT_RLM_EXTRA_IMPORT_NAMES: [&str; 15] = [
     "openpyxl",
 ];
 /// csv is left out because read shows it as the text it is; the alias candidates are checked live.
-const DOCUMENT_FORMATS_PROBE: &str = r#"import json, typing, anydoc
+pub const DOCUMENT_FORMATS_PROBE: &str = r#"import json, typing, anydoc
 kinds = [kind for kind in typing.get_args(anydoc.Format) if kind != "csv"]
 aliases = {}
 for ext in ("docm", "dot", "dotx", "dotm", "xls", "xlsm", "xlsb", "xlt", "xltx", "xltm", "pps", "ppsx", "ppsm", "pot", "potx", "potm", "pptm", "fodt", "fods", "fodp"):
@@ -59,14 +59,21 @@ print(json.dumps([kind + (f" ({', '.join(aliases[kind])})" if kind in aliases el
 /// The converter wheels are the only extras a `YI_KERNEL_PYTHON` may lack: without them read
 /// shows a document as bytes and nothing else changes.
 const OPTIONAL_IMPORT_NAMES: [&str; 2] = ["anydoc", "pdf_inspector"];
-const DOCUMENT_FORMATS_KEY: &str = "documentFormats";
-/// The probe's own hash rides in the record, so a reworded probe re-asks the wheel on the next
-/// readiness check instead of serving a list the code no longer produces (no rebuild needed).
-const DOCUMENT_PROBE_KEY: &str = "documentProbe";
-
-fn document_probe_hash() -> String {
-    format!("{:016x}", fnv1a(DOCUMENT_FORMATS_PROBE.as_bytes()))
-}
+/// Invariant: what [`DOCUMENT_FORMATS_PROBE`] prints for the pinned wheel, held here so the tool
+/// table sent before the venv is built equals the one sent after it.
+pub const DOCUMENT_FORMATS: [&str; 11] = [
+    "doc",
+    "docx (docm)",
+    "odt",
+    "pdf",
+    "ppt (pps, pot)",
+    "pptx (ppsx, ppsm, pptm)",
+    "rtf",
+    "epub",
+    "xlsx (xls, xlsm, xlsb)",
+    "ods",
+    "odp",
+];
 pub const RUNTIME_READY_CHECK: &str = "import inspect; import rlm; assert callable(rlm.tree); import rlm.mcp as mcp; assert callable(mcp.list_tools); assert callable(mcp.call_tool); assert callable(rlm); assert all(hasattr(rlm, _name) for _name in rlm.__all__); assert not hasattr(rlm, 'rlm'); assert not hasattr(rlm, 'harness'); assert not inspect.iscoroutinefunction(rlm.bash); assert hasattr(rlm.BashHandle, '__await__'); assert not hasattr(rlm, 'background'); from pathlib import Path as _P; assert rlm.RLMSubagent(rlm_child_id='c', active_session_id=None, session_id=None, session_name='kid', session_dir=_P('.'), status='idle').name == 'kid'";
 const BOOTSTRAP_VERSION_FILE: &str = ".bootstrap-version";
 /// `python/yi_runtime` and `python/skills`, deflated by `build.rs`.
@@ -608,29 +615,11 @@ pub fn document_converter(home: &Path) -> (PathBuf, Vec<String>) {
         .into_iter()
         .find(|venv| kernel_python(venv).is_file())
         .unwrap_or(primary);
-    let formats = read_bootstrap_version(&venv)
-        .and_then(|version| version.extra.get(DOCUMENT_FORMATS_KEY).cloned())
-        .and_then(|formats| serde_json::from_value(formats).ok())
-        .unwrap_or_default();
+    let formats = DOCUMENT_FORMATS.map(str::to_owned).to_vec();
     (kernel_python(&venv), formats)
 }
 
-pub(crate) fn write_bootstrap_version(
-    venv: &Path,
-    runtime_identity: &str,
-    document_formats: Vec<String>,
-) -> Result<(), String> {
-    let mut extra = serde_json::Map::new();
-    extra.insert(
-        DOCUMENT_PROBE_KEY.to_owned(),
-        serde_json::Value::from(document_probe_hash()),
-    );
-    if !document_formats.is_empty() {
-        extra.insert(
-            DOCUMENT_FORMATS_KEY.to_owned(),
-            serde_json::Value::from(document_formats),
-        );
-    }
+pub(crate) fn write_bootstrap_version(venv: &Path, runtime_identity: &str) -> Result<(), String> {
     let version = BootstrapVersion {
         schema: BOOTSTRAP_SCHEMA,
         ipykernel: IPYKERNEL_REQUIREMENT.to_owned(),
@@ -641,24 +630,11 @@ pub(crate) fn write_bootstrap_version(
             .collect(),
         skills: expected_skills(),
         snapshot: Some(STATE_SNAPSHOT_REQUIREMENT.to_owned()),
-        extra,
+        extra: serde_json::Map::new(),
     };
     let text = serde_json::to_string(&version).map_err(|error| error.to_string())?;
     std::fs::write(venv.join(BOOTSTRAP_VERSION_FILE), format!("{text}\n"))
         .map_err(|error| error.to_string())
-}
-
-fn refresh_document_formats(
-    venv: &Path,
-    runtime_identity: &str,
-    python: &Path,
-    version: Option<&BootstrapVersion>,
-) {
-    let probe = serde_json::Value::from(document_probe_hash());
-    if version.is_some_and(|version| version.extra.get(DOCUMENT_PROBE_KEY) != Some(&probe)) {
-        let _record_refreshed =
-            write_bootstrap_version(venv, runtime_identity, document_formats_of(python));
-    }
 }
 
 /// The version file, then the import probe, which a stamp of the files it last proved
@@ -681,9 +657,6 @@ pub(crate) fn kernel_ready(python: &Path, venv: &Path, runtime_identity: &str) -
     span.set("stamped", stamped);
     if live && !stamped {
         crate::probe::stamp(python, venv);
-    }
-    if live {
-        refresh_document_formats(venv, runtime_identity, python, version.as_ref());
     }
     if live {
         restart_sweep_clock(venv);
@@ -752,15 +725,7 @@ fn bootstrap_venv(venv: &Path, options: &BootstrapOptions) -> Result<(), String>
             extras.join(", ")
         ));
     }
-    let probing = yi_types::trace::span("kernel.formats_probe");
-    let document_formats = document_formats_of(&python);
-    drop(probing);
-    if document_formats.is_empty() && python_imports(&python, "anydoc") {
-        options.progress(
-            "Warning: anydoc reports no formats; read will not list documents until it does",
-        );
-    }
-    write_bootstrap_version(venv, DEPENDENCY_RUNTIME, document_formats)
+    write_bootstrap_version(venv, DEPENDENCY_RUNTIME)
 }
 
 fn create_overlay(toolchain: &Toolchain, deps: &Path, overlay: &Path) -> Result<(), String> {
@@ -805,7 +770,7 @@ fn bootstrap_overlay(
     let runtime_dir = options.runtime_source_dir.to_string_lossy().into_owned();
     pip_install(&toolchain, &python, &["--no-deps", &runtime_dir])?;
     install_skills(&toolchain, &python, options, &["--no-deps"]);
-    write_bootstrap_version(overlay, runtime_identity, Vec::new())
+    write_bootstrap_version(overlay, runtime_identity)
 }
 
 pub fn kernel_python(venv: &Path) -> PathBuf {
@@ -819,12 +784,6 @@ fn dependencies_ready(deps: &Path) -> bool {
     if !ready {
         return false;
     }
-    refresh_document_formats(
-        deps,
-        DEPENDENCY_RUNTIME,
-        &kernel_python(deps),
-        version.as_ref(),
-    );
     restart_sweep_clock(deps);
     true
 }
@@ -1149,21 +1108,19 @@ mod tests {
         );
     }
 
+    /// Incident: the first turn in a fresh home named no format and the second named eleven, so
+    /// the tool table changed and the cached prefix behind it was billed again.
     #[test]
-    fn the_converter_reads_back_the_formats_its_venv_recorded() -> Result<(), String> {
+    fn the_named_formats_are_the_same_before_and_after_the_venv_is_built() -> Result<(), String> {
         let home = Scratch::new("yi-formats").map_err(|error| error.to_string())?;
         let venv = kernel_venv_dir(&home);
+        let fresh = document_converter(&home);
+        assert!(fresh.1.iter().any(|format| format == "pdf"), "{fresh:?}");
         std::fs::create_dir_all(venv.join("bin")).map_err(|error| error.to_string())?;
         std::fs::write(kernel_python(&venv), "").map_err(|error| error.to_string())?;
-        let formats = vec!["docx".to_owned(), "pdf".to_owned()];
-        write_bootstrap_version(&venv, "sha256:abc", formats.clone())?;
-        assert_eq!(document_converter(&home), (kernel_python(&venv), formats));
-        write_bootstrap_version(&venv, "sha256:abc", Vec::new())?;
-        assert_eq!(
-            document_converter(&home).1,
-            Vec::<String>::new(),
-            "a venv built without the converter claims no format"
-        );
+        assert_eq!(document_converter(&home), fresh, "the venv is half built");
+        write_bootstrap_version(&venv, "sha256:abc")?;
+        assert_eq!(document_converter(&home), fresh, "the venv is built");
         Ok(())
     }
 
@@ -1174,7 +1131,7 @@ mod tests {
         let venv = root.join("kernel-venv-aaaa0000");
         std::fs::create_dir_all(venv.join("bin")).map_err(|error| error.to_string())?;
         let python = write_executable(&venv.join("bin"), "python", "#!/bin/sh\nexit 0\n")?;
-        write_bootstrap_version(&venv, "sha256:old", Vec::new())?;
+        write_bootstrap_version(&venv, "sha256:old")?;
         #[expect(
             clippy::disallowed_methods,
             reason = "the sweep reads real directory ages"

@@ -21,7 +21,8 @@ pub(crate) const CLIENT_TOOL_WAIT_MAX_MS: u64 = 600_000;
 pub const CLIENT_TOOL_REPLY_MAX: usize = 65_536;
 /// Invariant: every name a tool of Yi's own goes by, wired in this session or not, so a rule or
 /// hook written for one never judges a lent tool; a test holds it to the tool-surface lock.
-const OFFERED: [&str; 21] = [
+const OFFERED: [&str; 22] = [
+    "advise",
     "annotate",
     "answer",
     "ask_user",

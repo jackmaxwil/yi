@@ -52,7 +52,7 @@ fn read_only_requests_stop_before_implementation() {
 #[test]
 fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
     let dir = crate::scratch::Scratch::new("yi-leaf-doctrine")?;
-    let prompt = |can_delegate: bool| {
+    let prompt = |can_delegate: bool, pointer: Option<&str>| {
         let mut host = yi_runtime::ext::install(yi_runtime::ExtOptions {
             cwd: dir.to_path_buf(),
             home: dir.to_path_buf(),
@@ -61,7 +61,7 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             schema_instruction: None,
             context_window: 128_000,
             global_skills: Vec::new(),
-            pointer: None,
+            pointer: pointer.map(str::to_owned),
             source: None,
             can_delegate,
         });
@@ -71,7 +71,15 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let (root, leaf) = (prompt(true), prompt(false));
+    let (root, leaf) = (prompt(true, None), prompt(false, None));
+    let supervisor = prompt(true, Some("history://parent"));
+    let habit = "call `advise` with the decision";
+    assert!(root.contains(habit), "the root is not told when to ask");
+    assert!(
+        !supervisor.contains(habit),
+        "a child has no `advise` to call"
+    );
+    assert!(!leaf.contains(habit), "nor has a leaf");
     for kept in [
         "One program, not many calls",
         "Ground unknowns by exploring",
@@ -200,42 +208,20 @@ fn read_names_exactly_the_formats_the_installed_wheel_converts() -> TestResult {
             venv_dir: None,
         })?;
     let probe = yi_tools::command(&python)
-        .args([
-            "-c",
-            "import json, typing, anydoc; print(json.dumps([kind for kind in typing.get_args(anydoc.Format) if kind != 'csv']))",
-        ])
+        .args(["-c", yi_kernel::bootstrap::DOCUMENT_FORMATS_PROBE])
         .output()?;
     let live: Vec<String> = serde_json::from_slice(&probe.stdout)?;
     let read = yi_runtime::builtin_tools_with(false, Some(yi_runtime::documents(&home)))
         .into_iter()
         .find(|tool| tool.name() == "read")
         .ok_or("no read tool")?;
-    let claimed: Vec<String> = read
-        .description()
-        .split("converted to Markdown: ")
-        .nth(1)
-        .and_then(|rest| rest.split('.').next())
-        .map(|list| {
-            let mut depth = 0_u32;
-            let canonical: String = list
-                .chars()
-                .filter(|character| {
-                    depth = match character {
-                        '(' => depth.saturating_add(1),
-                        ')' => depth.saturating_sub(1),
-                        _ => depth,
-                    };
-                    depth == 0 && *character != ')'
-                })
-                .collect();
-            canonical
-                .split(", ")
-                .map(|entry| entry.trim().to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
     assert!(!live.is_empty(), "the venv carries the converter");
-    assert_eq!(claimed, live);
+    let claim = format!("converted to Markdown: {}. ", live.join(", "));
+    assert!(
+        read.description().contains(&claim),
+        "{}",
+        read.description()
+    );
     Ok(())
 }
 

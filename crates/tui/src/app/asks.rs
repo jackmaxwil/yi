@@ -13,6 +13,13 @@ pub(crate) struct ReplyTarget {
 }
 
 impl App {
+    /// What a slash line came to; an `/advise` that is answered has nothing left to stop.
+    pub(crate) fn replied(&mut self, text: String) {
+        let answered = usize::from(text.starts_with("/advise: "));
+        self.asks = self.asks.saturating_sub(answered);
+        self.notice(text);
+    }
+
     pub(crate) fn reply_target(&self) -> Option<ReplyTarget> {
         let id = self.focused.as_ref().or(self.reply_pick.as_ref())?;
         let state = self.tasks.get(id)?;
@@ -126,9 +133,7 @@ impl App {
 
     pub(crate) fn act_on_pick(&mut self, act: Option<crate::pick::Act>) {
         match act {
-            Some(crate::pick::Act::Stop(id)) if id != crate::pick::CLOSE => {
-                self.stop_child(&id);
-            }
+            Some(crate::pick::Act::Stop(id)) => self.stop_child(&id),
             Some(crate::pick::Act::Close) => self.dismiss_finished(),
             Some(crate::pick::Act::Open(id)) => {
                 let asks = self.tasks.get(&id).is_some_and(|state| {
@@ -142,7 +147,7 @@ impl App {
                     crate::focus::set_focus(self, Some(id));
                 }
             }
-            Some(crate::pick::Act::Stop(_)) | None => {}
+            None => {}
         }
         self.scheduler.request();
     }

@@ -3,10 +3,10 @@ use std::process::Command;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use yi_ai::auth::Resolved;
+use yi_ai::auth::{AuthKind, Resolved};
+use yi_types::CODEX_ORIGINATOR;
+use yi_types::model::Model;
 
-pub const REFERENCE_VERSION: &str = "0.177.4";
-pub const REFERENCE_ORIGINATOR: &str = "codex_exec";
 const STREAM_EXCLUSIONS: &str = "delta.sequence_number,reasoning.added.encrypted_content";
 const DEFAULT_BETA_FEATURES: &str = "remote_compaction_v2";
 
@@ -22,7 +22,6 @@ pub struct RequestContext {
     pub turn_state: yi_ai::request::CodexTurnState,
     pub residency: Option<String>,
     pub subagent: Option<String>,
-    pub responses_lite: bool,
     pub compress_body: bool,
     pub window_number: u32,
     pub installation_id: String,
@@ -56,15 +55,14 @@ impl RequestContext {
         Self {
             thread_id: session_id.clone(),
             session_id,
-            originator: REFERENCE_ORIGINATOR.to_owned(),
+            originator: CODEX_ORIGINATOR.to_owned(),
             user_agent: std::sync::OnceLock::new(),
-            organization: std::env::var("OPENAI_ORG_ID").ok(),
-            project: std::env::var("OPENAI_PROJECT_ID").ok(),
+            organization: std::env::var("OPENAI_ORGANIZATION").ok(),
+            project: std::env::var("OPENAI_PROJECT").ok(),
             beta_features: Some(DEFAULT_BETA_FEATURES.to_owned()),
             turn_state: yi_ai::request::CodexTurnState::default(),
             residency: None,
             subagent: None,
-            responses_lite: false,
             compress_body: true,
             window_number: 0,
             installation_id: id_v4_from(&format!("installation:{seed}")),
@@ -105,15 +103,18 @@ impl RequestContext {
     pub fn headers(
         &self,
         credential: &Resolved,
-        model_id: &str,
+        model: &Model,
         reasoning_effort: &str,
     ) -> Vec<(String, String)> {
+        let chatgpt = credential.kind == AuthKind::Oauth;
+        let model_id = model.id.as_str();
         let mut headers = credential.headers.clone();
-        push(&mut headers, "originator", &self.originator);
         let user_agent = self
             .user_agent
-            .get_or_init(|| host_user_agent(&self.originator));
-        push(&mut headers, "user-agent", user_agent);
+            .get_or_init(|| yi_ai::codex_client_user_agent(&self.originator));
+        for (name, value) in yi_ai::refresh::codex_client_headers(&self.originator, user_agent) {
+            push(&mut headers, name, &value);
+        }
         if let Some(session_id) = &self.session_id {
             push(&mut headers, "session-id", session_id);
             push(
@@ -128,7 +129,7 @@ impl RequestContext {
         }
         push(&mut headers, "accept", "text/event-stream");
         push(&mut headers, "accept-encoding", "zstd,gzip");
-        if self.compress_body {
+        if self.compress_body && chatgpt {
             push(&mut headers, "content-encoding", "zstd");
         }
         push(&mut headers, "x-codex-exclude", "tools,usage.attribution");
@@ -142,7 +143,7 @@ impl RequestContext {
             "x-codex-beta-features",
             self.beta_features.as_deref(),
         );
-        if !model_id.is_empty() {
+        if chatgpt && !model_id.is_empty() {
             push(
                 &mut headers,
                 "x-codex-routing-hint",
@@ -152,7 +153,7 @@ impl RequestContext {
         push(
             &mut headers,
             "x-codex-turn-metadata",
-            &self.turn_metadata(model_id, reasoning_effort),
+            &self.turn_metadata(model, reasoning_effort),
         );
         let turn_state = self.turn_state.lock().ok().and_then(|held| held.clone());
         push_opt(&mut headers, "x-codex-turn-state", turn_state.as_deref());
@@ -168,7 +169,7 @@ impl RequestContext {
             self.residency.as_deref(),
         );
         push_opt(&mut headers, "x-openai-subagent", self.subagent.as_deref());
-        if self.responses_lite {
+        if model.use_responses_lite() {
             push(
                 &mut headers,
                 "x-openai-internal-codex-responses-lite",
@@ -181,7 +182,7 @@ impl RequestContext {
         headers
     }
 
-    fn turn_metadata(&self, model_id: &str, effort: &str) -> String {
+    fn turn_metadata(&self, model: &Model, effort: &str) -> String {
         let window_id = self
             .session_id
             .as_ref()
@@ -236,11 +237,12 @@ impl RequestContext {
             Value::String(self.sandbox_mode.clone()),
         );
         metadata.insert("auto_review_enabled".to_owned(), Value::Bool(false));
-        metadata.insert(
-            "node_repl_auto_review_required".to_owned(),
-            Value::Bool(false),
-        );
-        metadata.insert("node_repl_disabled".to_owned(), Value::Bool(false));
+        for flag in ["node_repl_auto_review_required", "node_repl_disabled"] {
+            let set = model
+                .codex_meta()
+                .and_then(|meta| meta.get("extra")?.get(flag)?.as_bool());
+            metadata.insert(flag.to_owned(), Value::Bool(set.unwrap_or(false)));
+        }
         let (workspace_cwd, workspace) = self.workspace.get_or_init(workspace_metadata);
         if !workspace_cwd.is_empty() && workspace.is_object() {
             let mut workspaces = Map::new();
@@ -255,7 +257,7 @@ impl RequestContext {
             "analytics_enabled".to_owned(),
             Value::Bool(self.analytics_enabled),
         );
-        metadata.insert("model".to_owned(), Value::String(model_id.to_owned()));
+        metadata.insert("model".to_owned(), Value::String(model.id.clone()));
         if !effort.is_empty() {
             metadata.insert(
                 "reasoning_effort".to_owned(),
@@ -310,11 +312,6 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
         bytes[14],
         bytes[15]
     )
-}
-
-fn host_user_agent(originator: &str) -> String {
-    let base = yi_ai::codex_user_agent(originator);
-    format!("{base} ({originator}; {REFERENCE_VERSION})")
 }
 
 fn platform_sandbox() -> String {
@@ -416,6 +413,26 @@ mod tests {
         }
     }
 
+    fn catalog_model(id: &str) -> Model {
+        yi_ai::catalog::Catalog::bundled()
+            .get("openai-codex", id)
+            .cloned()
+            .unwrap()
+    }
+
+    fn model() -> Model {
+        let mut model = catalog_model("gpt-6.3-astra");
+        model.id = "gpt-5.5".to_owned();
+        model.compat = None;
+        model
+    }
+
+    fn names(headers: &[(String, String)]) -> Vec<&str> {
+        let mut names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        names
+    }
+
     fn context() -> RequestContext {
         let mut context = RequestContext::new(Some("session-reference".to_owned()));
         context.thread_id = Some("thread-reference".to_owned());
@@ -429,7 +446,7 @@ mod tests {
             .set(("/workspace".to_owned(), json!({"has_changes": true})));
         context.compress_body = true;
         let _ = context.user_agent.set(
-            "codex_exec/0.177.4 (Mac OS 27.3.0; arm64) ghostty/1.4.0 (codex_exec; 0.177.4)"
+            "codex_exec/0.180.0 (Mac OS 27.4.0; arm64) ghostty/1.4.0 (codex_exec; 0.180.0)"
                 .to_owned(),
         );
         context
@@ -476,20 +493,17 @@ mod tests {
 
     #[test]
     fn fixed_headers_match_the_reference_vector_exactly() {
-        let headers = context().headers(&credential(), "gpt-5.5", "medium");
+        let headers = context().headers(&credential(), &model(), "medium");
         let map: std::collections::BTreeMap<_, _> = headers.iter().cloned().collect();
-        assert_eq!(
-            map.get("originator"),
-            Some(&REFERENCE_ORIGINATOR.to_owned())
-        );
+        assert_eq!(map.get("originator"), Some(&CODEX_ORIGINATOR.to_owned()));
         assert_eq!(
             map.get("user-agent"),
             Some(
-                &"codex_exec/0.177.4 (Mac OS 27.3.0; arm64) ghostty/1.4.0 (codex_exec; 0.177.4)"
+                &"codex_exec/0.180.0 (Mac OS 27.4.0; arm64) ghostty/1.4.0 (codex_exec; 0.180.0)"
                     .to_owned()
             )
         );
-        assert_eq!(map.get("version"), None);
+        assert_eq!(map.get("version"), Some(&"0.180.0".to_owned()));
         assert_eq!(map.get("session-id"), Some(&"session-reference".to_owned()));
         assert_eq!(map.get("thread-id"), Some(&"thread-reference".to_owned()));
         assert_eq!(
@@ -540,13 +554,12 @@ mod tests {
     fn conditional_headers_require_real_values_and_are_absent_by_default() {
         let mut context = context();
         context.beta_features = None;
-        let absent = context.headers(&credential(), "gpt-5.5", "medium");
+        let absent = context.headers(&credential(), &model(), "medium");
         for name in [
             "x-codex-beta-features",
             "x-codex-turn-state",
             "x-openai-internal-codex-residency",
             "x-openai-subagent",
-            "x-openai-internal-codex-responses-lite",
         ] {
             assert!(
                 !absent.iter().any(|(candidate, _)| candidate == name),
@@ -561,8 +574,7 @@ mod tests {
         }
         context.residency = Some("us".to_owned());
         context.subagent = Some("worker".to_owned());
-        context.responses_lite = true;
-        let present = context.headers(&credential(), "gpt-5.5", "medium");
+        let present = context.headers(&credential(), &model(), "medium");
         for (name, value) in [
             ("OpenAI-Organization", "org-test"),
             ("OpenAI-Project", "project-test"),
@@ -570,7 +582,6 @@ mod tests {
             ("x-codex-turn-state", "turn-token"),
             ("x-openai-internal-codex-residency", "us"),
             ("x-openai-subagent", "worker"),
-            ("x-openai-internal-codex-responses-lite", "true"),
         ] {
             assert_eq!(
                 present
@@ -589,7 +600,7 @@ mod tests {
         let mut context = context();
         context.session_id = Some(session.clone());
         context.thread_id = Some(session.clone());
-        let headers = context.headers(&credential(), "gpt-5.5", "medium");
+        let headers = context.headers(&credential(), &model(), "medium");
         assert!(
             headers
                 .iter()
@@ -608,18 +619,59 @@ mod tests {
         context.organization = None;
         context.project = None;
         context.residency = None;
-        context.responses_lite = false;
-        let headers = context.headers(&credential(), "gpt-5.5", "medium");
+        let headers = context.headers(&credential(), &model(), "medium");
         for name in [
             "OpenAI-Organization",
             "OpenAI-Project",
             "x-openai-internal-codex-residency",
-            "x-openai-internal-codex-responses-lite",
         ] {
             assert!(
                 !headers.iter().any(|(candidate, _)| candidate == name),
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn each_auth_mode_sends_the_header_set_codex_0_180_0_sends() {
+        let astra = catalog_model("gpt-6.3-astra");
+        let mut chatgpt = vec![
+            "accept",
+            "accept-encoding",
+            "chatgpt-account-id",
+            "content-encoding",
+            "originator",
+            "session-id",
+            "thread-id",
+            "user-agent",
+            "version",
+            "x-client-request-id",
+            "x-codex-beta-features",
+            "x-codex-exclude",
+            "x-codex-exclude-stream-fields",
+            "x-codex-routing-hint",
+            "x-codex-turn-metadata",
+            "x-codex-window-id",
+            "x-openai-internal-codex-responses-lite",
+        ];
+        let headers = context().headers(&credential(), &astra, "low");
+        assert_eq!(names(&headers), chatgpt);
+        let metadata: Value = headers
+            .iter()
+            .find(|(name, _)| name == "x-codex-turn-metadata")
+            .and_then(|(_, value)| serde_json::from_str(value).ok())
+            .unwrap();
+        assert_eq!(metadata["node_repl_auto_review_required"], true);
+        assert_eq!(metadata["node_repl_disabled"], false);
+        let mut key = credential();
+        key.kind = AuthKind::ApiKey;
+        key.org = None;
+        chatgpt.retain(|name| {
+            !matches!(
+                *name,
+                "chatgpt-account-id" | "content-encoding" | "x-codex-routing-hint"
+            )
+        });
+        assert_eq!(names(&context().headers(&key, &astra, "low")), chatgpt);
     }
 }

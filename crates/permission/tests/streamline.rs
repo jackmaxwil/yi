@@ -68,7 +68,6 @@ fn rule(tool: &str, pattern: &str, action: ConfigRuleAction) -> Result<ConfigRul
 fn yolo_rules_are_config_deny_only() -> TestResult {
     let context = context();
     let session = rules()?;
-    let holds: [yi_permission::Hold; 0] = [];
     for command in [
         "agent-desktop snapshot --app Safari",
         "agent-browser open https://example.com",
@@ -77,7 +76,7 @@ fn yolo_rules_are_config_deny_only() -> TestResult {
         "echo changed > /tmp/outside.txt",
     ] {
         let call = bash(command);
-        let decision = decide(&call, PermissionMode::Yolo, &[], &session, &holds, &context);
+        let decision = decide(&call, PermissionMode::Yolo, &[], &session, &context);
         assert!(
             matches!(decision, Decision::Allow { .. }),
             "{command}: {decision:?}"
@@ -86,37 +85,23 @@ fn yolo_rules_are_config_deny_only() -> TestResult {
     let targets = [PathBuf::from("/tmp/outside.txt")];
     let call = write_call(&targets, targets[0].starts_with("/home/user/project"));
     assert!(matches!(
-        decide(&call, PermissionMode::Auto, &[], &session, &holds, &context),
+        decide(&call, PermissionMode::Auto, &[], &session, &context),
         Decision::Deny { .. }
     ));
     assert!(matches!(
-        decide(&call, PermissionMode::Yolo, &[], &session, &holds, &context),
+        decide(&call, PermissionMode::Yolo, &[], &session, &context),
         Decision::Allow { .. }
     ));
     let deny = [rule("bash", "*rm -rf*", ConfigRuleAction::Deny)?];
     let call = bash("rm -rf /tmp/outside");
     assert!(matches!(
-        decide(
-            &call,
-            PermissionMode::Yolo,
-            &deny,
-            &session,
-            &holds,
-            &context
-        ),
+        decide(&call, PermissionMode::Yolo, &deny, &session, &context),
         Decision::Deny { .. }
     ));
     let ask = [rule("bash", "*curl*", ConfigRuleAction::Ask)?];
     let call = bash("curl https://example.com");
     assert!(matches!(
-        decide(
-            &call,
-            PermissionMode::Yolo,
-            &ask,
-            &session,
-            &holds,
-            &context
-        ),
+        decide(&call, PermissionMode::Yolo, &ask, &session, &context),
         Decision::Allow { .. }
     ));
     Ok(())
@@ -126,7 +111,6 @@ fn yolo_rules_are_config_deny_only() -> TestResult {
 fn auto_rules_keep_public_network_without_classifier() -> TestResult {
     let context = context();
     let session = rules()?;
-    let holds: [yi_permission::Hold; 0] = [];
     for command in [
         "curl https://example.com",
         "curl -sS https://example.com | head -3",
@@ -136,7 +120,7 @@ fn auto_rules_keep_public_network_without_classifier() -> TestResult {
         "rm -rf /tmp/x",
     ] {
         let call = bash(command);
-        let decision = decide(&call, PermissionMode::Auto, &[], &session, &holds, &context);
+        let decision = decide(&call, PermissionMode::Auto, &[], &session, &context);
         assert!(
             matches!(decision, Decision::Allow { .. } | Decision::Contain { .. }),
             "{command}: {decision:?}"
@@ -148,7 +132,7 @@ fn auto_rules_keep_public_network_without_classifier() -> TestResult {
         "curl http://127.0.0.1:8080/",
     ] {
         let call = bash(command);
-        let decision = decide(&call, PermissionMode::Auto, &[], &session, &holds, &context);
+        let decision = decide(&call, PermissionMode::Auto, &[], &session, &context);
         assert!(
             matches!(decision, Decision::Deny { .. }),
             "{command}: {decision:?}"
@@ -157,7 +141,7 @@ fn auto_rules_keep_public_network_without_classifier() -> TestResult {
     let targets = [PathBuf::from("/home/user/project/src/lib.rs")];
     let call = write_call(&targets, targets[0].starts_with("/home/user/project"));
     assert!(matches!(
-        decide(&call, PermissionMode::Auto, &[], &session, &holds, &context),
+        decide(&call, PermissionMode::Auto, &[], &session, &context),
         Decision::Allow { .. }
     ));
     Ok(())
@@ -167,41 +151,19 @@ fn auto_rules_keep_public_network_without_classifier() -> TestResult {
 fn ask_rules_are_config_allow_scope_and_read_only() -> TestResult {
     let context = context();
     let mut session = rules()?;
-    let holds: [yi_permission::Hold; 0] = [];
     let credential = ToolCall {
         reads_only: true,
         irreversible: false,
         ..bash("cat /home/user/.ssh/id_rsa")
     };
-    let decision = decide(
-        &credential,
-        PermissionMode::Ask,
-        &[],
-        &session,
-        &holds,
-        &context,
-    );
+    let decision = decide(&credential, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     let destructive = bash("rm -rf /");
-    let decision = decide(
-        &destructive,
-        PermissionMode::Ask,
-        &[],
-        &session,
-        &holds,
-        &context,
-    );
+    let decision = decide(&destructive, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     let targets = [PathBuf::from("/home/user/project/other/file.txt")];
     let outside = write_call(&targets, true);
-    let decision = decide(
-        &outside,
-        PermissionMode::Ask,
-        &[],
-        &session,
-        &holds,
-        &context,
-    );
+    let decision = decide(&outside, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     session.insert(
         RuleKind::Command,
@@ -210,35 +172,14 @@ fn ask_rules_are_config_allow_scope_and_read_only() -> TestResult {
         RuleDecision::Allow,
     )?;
     let allowed = bash("make deploy");
-    let decision = decide(
-        &allowed,
-        PermissionMode::Ask,
-        &[],
-        &session,
-        &holds,
-        &context,
-    );
+    let decision = decide(&allowed, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Allow { .. }), "{decision:?}");
     let deny = [rule("bash", "*deploy*", ConfigRuleAction::Deny)?];
-    let decision = decide(
-        &allowed,
-        PermissionMode::Ask,
-        &deny,
-        &session,
-        &holds,
-        &context,
-    );
+    let decision = decide(&allowed, PermissionMode::Ask, &deny, &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     let build = bash("make build");
     let allow = [rule("bash", "*build*", ConfigRuleAction::Allow)?];
-    let decision = decide(
-        &build,
-        PermissionMode::Ask,
-        &allow,
-        &session,
-        &holds,
-        &context,
-    );
+    let decision = decide(&build, PermissionMode::Ask, &allow, &session, &context);
     assert!(matches!(decision, Decision::Allow { .. }), "{decision:?}");
     Ok(())
 }

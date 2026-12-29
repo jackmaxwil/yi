@@ -90,7 +90,8 @@ Once the user picks, sketch the new interface two different ways before
 choosing: the smallest one, and the one that makes the commonest caller
 trivial. Write a real call site for each; the better design is the one whose
 call site needs no comment. The ideate skill takes over when the choice has
-forks only the user can settle.
+forks only the user can settle. Get a second opinion with `advise` before
+you deliver the design: a boundary is hard to move once callers rest on it.
 
 Then stage it, so the program works after every step:
 

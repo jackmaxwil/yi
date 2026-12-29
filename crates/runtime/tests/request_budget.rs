@@ -68,28 +68,6 @@ fn options() -> AnthropicOptions {
     }
 }
 
-/// The `documentFormats` the kernel venv's anydoc 0.2.x wheel reports, recorded
-/// 2026-09-11, so the read tool's document clause joins the locked table on a
-/// machine with no venv.
-///
-/// ponytail: the lock pins this recorded list, not the live wheel — an anydoc
-/// upgrade that changes the real formats drifts silently until someone re-probes
-/// the venv and edits the list. The upgrade path is a live-lane test that builds
-/// the venv and asserts the wheel's list equals this one.
-const RECORDED_DOCUMENT_FORMATS: [&str; 11] = [
-    "doc",
-    "docx (docm)",
-    "odt",
-    "pdf",
-    "ppt (pps, pot)",
-    "pptx (ppsx, ppsm, pptm)",
-    "rtf",
-    "epub",
-    "xlsx (xls, xlsm, xlsb)",
-    "ods",
-    "odp",
-];
-
 /// The table a real session registers, built the way the CLI builds it:
 /// `session_tools` for the builtins and `attach_runtime` for ipython, ask_user,
 /// plan and todo, over scratch dirs so nothing touches the real HOME. Pricing
@@ -103,16 +81,15 @@ fn session_tool_defs() -> Result<Vec<ToolDef>, Box<dyn Error>> {
 
 type SessionTools = Vec<std::sync::Arc<dyn yi_loop::tool::AgentTool>>;
 
-/// The session's builtins with the recorded document formats, as yi-cli registers them.
+/// The session's builtins with the document formats named, as yi-cli registers them.
 fn recorded_tools(home: &std::path::Path) -> upstream::Tools {
     let fixed = yi_tools::Documents::fixed(
         home.to_path_buf(),
         yi_tools::Converter {
             python: std::path::PathBuf::new(),
-            formats: RECORDED_DOCUMENT_FORMATS
-                .iter()
-                .map(|&format| format.to_owned())
-                .collect(),
+            formats: yi_kernel::bootstrap::DOCUMENT_FORMATS
+                .map(str::to_owned)
+                .to_vec(),
         },
     );
     std::sync::Arc::new(move || yi_runtime::session_tools(false, Some(fixed.clone()), None))
@@ -1329,6 +1306,7 @@ fn every_deferred_guide_is_one_read_away() -> TestResult {
     assert_eq!(
         pointed,
         [
+            "yi://tools/advise",
             "yi://tools/annotate",
             "yi://tools/answer",
             "yi://tools/ask_user",

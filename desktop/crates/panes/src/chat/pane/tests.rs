@@ -625,7 +625,7 @@ fn no_button_of_the_card_or_the_composer_is_cut_in_a_narrow_pane() -> Result<(),
     Ok(())
 }
 
-/// Dies with a refusal, a spend alert and an advisor's hold absent from the chat, a finished
+/// Dies with a refusal, a spend alert, an answer from the advisor and an old session's hold absent from the chat, a finished
 /// child drawn as the user's own words, and every notice `INFO` in the logs.
 #[test]
 fn a_notice_is_a_row_of_its_kind_and_words_to_the_model_fold() -> Result<(), Box<dyn Error>> {
@@ -648,6 +648,10 @@ fn a_notice_is_a_row_of_its_kind_and_words_to_the_model_fold() -> Result<(), Box
         held.contains("pending bash call is irreversible."),
         "{held}"
     );
+    let advice = row("Advice").ok_or_else(|| texts(&tree))?;
+    assert_eq!(advice, "Advice: Asked: one table per tenant?");
+    assert!(has(&tree, "change course"), "{}", texts(&tree));
+    assert!(!has(&tree, "asked by the person"), "the model's own note");
     let note = row("Note").ok_or_else(|| texts(&tree))?;
     assert!(
         note.contains("[subagent scout (01a2f3c9) finished]"),

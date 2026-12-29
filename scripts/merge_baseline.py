@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Git merge driver for the ratchet baselines: two branches that both ratcheted never
 conflict again. A ceiling merges to the looser side and `just ratchet` re-measures and
-shrinks it in its own commit; the schema lock merges to the union, since shapes only grow.
+shrinks it in its own commit; the schema lock merges to the union, less what one side removed.
 
     .gitattributes: scripts/guardrails/baselines/*.json merge=baseline
                     scripts/guardrails/baselines/schemas.lock merge=baseline
@@ -23,6 +23,10 @@ def merge(ours, theirs, base=None):
         out = {}
         for key in sorted(set(ours) | set(theirs)):
             a, b = ours.get(key), theirs.get(key)
+            # Incident: a shape one side removed came back from the other's untouched copy, so the queue
+            # could never land its removal (#3292, #3308).
+            if key in base and (key not in ours or key not in theirs) and atom(a if key in ours else b) == atom(base[key]):
+                continue
             if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
                 out[key] = max(a, b)
             elif isinstance(a, dict) and isinstance(b, dict) and "hash" not in a:
@@ -56,6 +60,11 @@ def selfcheck():
     assert merge({"volume": 2283, "over_cap": 0}, {"volume": 2256, "over_cap": 1}) == {"volume": 2283, "over_cap": 1}
     lock = merge({"a::X": "shape a", "c::Z": "old"}, {"b::Y": "shape b", "c::Z": "new"})
     assert lock == {"a::X": "shape a", "b::Y": "shape b", "c::Z": "old"}, "union, ours on a clash"
+    held = {"a::X": "shape a", "c::Z": "old"}
+    dropped = {"a::X": "shape a"}
+    assert merge(dropped, {**held, "b::Y": "new"}, held) == {**dropped, "b::Y": "new"}, "ours removed it, theirs left it alone"
+    assert merge({**held, "b::Y": "new"}, dropped, held) == {**dropped, "b::Y": "new"}, "theirs removed it, ours left it alone"
+    assert merge(dropped, {**held, "c::Z": "moved"}, held) == {**held, "c::Z": "moved"}, "removed here, moved there: kept"
     surface = merge({"tool:bash": "old", "tool:plan": "ours"}, {"tool:bash": "main", "tool:plan": "old"},
                     {"tool:bash": "old", "tool:plan": "old"})
     assert surface == {"tool:bash": "main", "tool:plan": "ours"}, "a value only theirs moved is theirs"

@@ -269,7 +269,7 @@ fn clear(win: &mut Win, pane: PaneId) {
 
 /// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
 fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
-    if *to == Send::Prompt && (again::submitted(win, pane) || question::unread(win, tx, pane)) {
+    if *to == Send::Prompt && again::submitted(win, pane) {
         return;
     }
     if *to != Send::Prompt || !rewrite::submitted(win, pane) {
@@ -606,7 +606,9 @@ fn escape(win: &mut Win, pane: PaneId) -> bool {
         let Ok(hub) = win.hub.try_borrow() else {
             return false;
         };
-        let running = |t: &&Thread| matches!(t.state, State::Running | State::NeedsYou);
+        let running = |t: &&Thread| {
+            matches!(t.state, State::Running | State::NeedsYou) || hub.model.wire.advising(&t.id)
+        };
         let Some(thread) = shown(&hub, pane).filter(running) else {
             return false;
         };
@@ -994,6 +996,8 @@ pub struct Composer<'a> {
     pub tokens: &'a Tokens,
     /// The thread whose mode and model the chips show, and whose turn send stops.
     pub thread: Option<&'a Thread>,
+    /// A typed `/advise` of that thread is out, which send stops too.
+    pub advising: bool,
     /// What the thread New chat makes starts on, shown in place of [`Composer::thread`]'s.
     pub starting: &'a [(String, String)],
     /// The field to draw: [`drawn`].
@@ -1273,7 +1277,7 @@ impl Composer<'_> {
 
     fn running(&self) -> bool {
         let busy = |t: &Thread| matches!(t.state, State::Running | State::NeedsYou);
-        self.thread.is_some_and(busy) && self.send == Send::Prompt
+        (self.advising || self.thread.is_some_and(busy)) && self.send == Send::Prompt
     }
 
     /// The model's short name with its effort's, and the mode, as the thread's options name them.

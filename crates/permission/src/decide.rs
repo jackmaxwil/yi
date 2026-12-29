@@ -76,42 +76,6 @@ pub fn mode_fragment(mode: PermissionMode) -> &'static str {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HoldSource {
-    Advisor,
-    User,
-}
-
-#[derive(Debug, Clone)]
-pub struct HoldPattern(String);
-
-impl HoldPattern {
-    pub fn new(pattern: &str) -> Option<Self> {
-        let pattern = pattern.trim();
-        (!pattern.is_empty()).then(|| Self(pattern.to_owned()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Soft-block (design §8): a matching call becomes Ask with the hold's
-/// reason attached; an expired hold is inert.
-#[derive(Debug, Clone)]
-pub struct Hold {
-    pub pattern: HoldPattern,
-    pub reason: String,
-    pub source: HoldSource,
-    pub expires_at_ms: Option<u64>,
-}
-
-impl Hold {
-    pub fn expired(&self, now_ms: u64) -> bool {
-        self.expires_at_ms.is_some_and(|at| at <= now_ms)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoverableBy {
     Agent,
     Operator,
@@ -134,7 +98,7 @@ pub enum Decision {
         title: String,
         description: String,
         /// Invariant: jurisdiction of the classifier, set here and never by it — true
-        /// only for auto-mode fallback asks, false for holds, rules and catastrophic targets.
+        /// only for auto-mode fallback asks, false for rules and catastrophic targets.
         reviewable: bool,
     },
 }
@@ -218,7 +182,6 @@ pub fn decide(
     mode: PermissionMode,
     config_rules: &[ConfigRule],
     session_rules: &SessionRules,
-    holds: &[Hold],
     catastrophic_context: &CatastrophicContext,
 ) -> Decision {
     let yolo = mode == PermissionMode::Yolo;
@@ -340,7 +303,7 @@ pub fn decide(
             reason: "allowed by noclip mode".to_owned(),
         },
         PermissionMode::Auto => auto(call),
-        PermissionMode::Ask => ask_mode(call, config_rules, session_rules, holds),
+        PermissionMode::Ask => ask_mode(call, config_rules, session_rules),
     }
 }
 
@@ -348,7 +311,6 @@ fn ask_mode(
     call: &ToolCall<'_>,
     config_rules: &[ConfigRule],
     session_rules: &SessionRules,
-    holds: &[Hold],
 ) -> Decision {
     match session_rules.decision_for(call.rule_kind, call.canonical) {
         Some(RuleDecision::Allow) => {
@@ -385,11 +347,6 @@ fn ask_mode(
             }
             ConfigRuleAction::Deny => {}
         }
-    }
-    if let Some(hold) = holds.iter().find(|hold| {
-        hold.pattern.as_str() == call.tool_name || subject.contains(hold.pattern.as_str())
-    }) {
-        return ask(call, &hold.reason);
     }
     if call.reads_only && !call.irreversible {
         Decision::Allow {

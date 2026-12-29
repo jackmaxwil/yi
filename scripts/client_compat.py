@@ -31,7 +31,8 @@ FIRST_PARTY = {"x-claude-1p-request-class", "x-claude-code-prompt-id", "x-claude
                "x-claude-code-sandy-plover", "x-client-request-id"}
 SKIP = {"accept-encoding", "content-length"}
 CLAUDE_VALUES = ("user-agent", "anthropic-beta", "x-stainless-runtime-version", "x-stainless-package-version",
-                 "anthropic-version")
+                 "anthropic-version", "anthropic-dangerous-direct-browser-access", "x-app",
+                 "x-stainless-lang", "x-stainless-retry-count", "x-stainless-runtime", "x-stainless-timeout")
 DEAD = "http://127.0.0.1:9"
 
 
@@ -219,12 +220,14 @@ def apply_bumps(captured_claude, captured_agy, data, claude_fixture, agy_fixture
     return data
 
 
-def live(update):
+def live(update, only=None):
     server = serve()
     port = server.server_address[1]
     results = {}
     with tempfile.TemporaryDirectory(prefix="yi-client-compat-") as work:
         for name, runner in (("claude", run_claude), ("agy", run_agy)):
+            if only and name != only:
+                continue
             sub = pathlib.Path(work) / name
             sub.mkdir()
             Mock.log.clear()
@@ -232,19 +235,21 @@ def live(update):
             results[name] = (version, list(Mock.log))
     claude_fixture = latest("claude_code_*.json")
     agy_fixture = latest("antigravity_*.json")
-    claude_req = next((r for r in results["claude"][1] if r["path"].startswith("/v1/messages")), None)
+    claude_req = next((r for r in results.get("claude", (None, []))[1] if r["path"].startswith("/v1/messages")), None)
     problems = []
-    if claude_req is None:
-        problems.append(("shape", "claude sent no /v1/messages request to the mock"))
-    else:
-        problems += claude_diff(claude_req["headers"], claude_fixture, load(DATA)["claude_code"]["betas_gateway"])
-    if not any("loadCodeAssist" in r["path"] for r in results["agy"][1]):
-        problems.append(("shape", "agy sent no Cloud Code request to the mock"))
-    else:
-        problems += agy_diff(results["agy"][1], agy_fixture)
-    for level, message in problems:
-        print(f"client_compat: {level}: {message}")
-    shape = [p for p in problems if p[0] == "shape"]
+    if "claude" in results:
+        if claude_req is None:
+            problems.append(("claude", "shape", "claude sent no /v1/messages request to the mock"))
+        else:
+            problems += [("claude", *p) for p in claude_diff(claude_req["headers"], claude_fixture, load(DATA)["claude_code"]["betas_gateway"])]
+    if "agy" in results:
+        if not any("loadCodeAssist" in r["path"] for r in results["agy"][1]):
+            problems.append(("agy", "shape", "agy sent no Cloud Code request to the mock"))
+        else:
+            problems += [("agy", *p) for p in agy_diff(results["agy"][1], agy_fixture)]
+    for client, level, message in problems:
+        print(f"client_compat: {client}: {level}: {message}")
+    shape = [p for p in problems if p[1] == "shape"]
     if shape:
         return 1
     if problems and update:
@@ -256,7 +261,9 @@ def live(update):
         return 0
     if problems:
         return 1
-    print(f"client_compat: ok (claude {results['claude'][0]}, agy {results['agy'][0]})")
+    verdict = ", ".join(f"{name} {results[name][0]}" for name in ("claude", "agy") if name in results)
+    print(f"client_compat: ok ({verdict})")
+    return 0
     return 0
 
 
@@ -295,11 +302,23 @@ def selfcheck():
 
 
 def main():
-    if "--selfcheck" in sys.argv:
+    args = sys.argv[1:]
+    if "--selfcheck" in args:
         return selfcheck()
-    if "--live" in sys.argv:
-        return live("--update" in sys.argv)
-    print("usage: client_compat.py --selfcheck | --live [--update]", file=sys.stderr)
+    only = None
+    if "--only" in args:
+        at = args.index("--only")
+        value = args[at + 1] if at + 1 < len(args) else ""
+        if value not in ("claude", "agy"):
+            print("usage: client_compat.py --live [--update] [--only claude|agy]", file=sys.stderr)
+            return 2
+        only = value
+    if "--live" in args:
+        if only and "--update" in args:
+            print("client_compat: --update needs both clients", file=sys.stderr)
+            return 2
+        return live("--update" in args, only)
+    print("usage: client_compat.py --selfcheck | --live [--update] [--only claude|agy]", file=sys.stderr)
     return 2
 
 

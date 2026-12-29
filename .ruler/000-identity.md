@@ -2,7 +2,7 @@ Primitives, governing principles, and naming rules are contract `methodology` (`
 
 Yi is a personal native-Rust coding agent: one `yi` binary, a persistent Jupyter-kernel
 runtime (subagents, mailbox, plans, heartbeats), hashline editing, worktree lanes, and an
-advisor. Its sessions are stored in Pi's v4 session JSONL format.
+advisor it can ask. Its sessions are stored in Pi's v4 session JSONL format.
 
 Authority order: docs/YI_DESIGN.md is the law — the deep design with primitive
 tables. docs/ARCHITECTURE.md is the map — version, feature ledger, decision

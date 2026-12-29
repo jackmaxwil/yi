@@ -204,7 +204,7 @@ That is every default written out; an empty file does the same. `model` has no d
 | key | default | meaning |
 |---|---|---|
 | `model`, `thinking` | none, `medium` | `provider/id`; `off` to `max` effort |
-| `models.summarizer`, `.advisor` | main, off | compaction, titles; a second model that reviews the work |
+| `models.summarizer`, `.advisor` | main, off | compaction, titles; the model asked for a second opinion |
 | `models.rewriter`, `.suggester` | off | restate your draft before it is sent; suggest the next prompt |
 | `models.classifier` | off | TypeSafe's Jev through OpenRouter (`typesafe/jev-1.13`) as the permission and skill classifier; typed messages and judged commands leave the machine |
 | `theme.dark`, `.light`, `.callColor`, `.resultColor` | built in, on, on | one of 104 shipped themes or `~/.yi/themes/<name>.json`; colour a tool call, and its result, or draw either grey |
@@ -225,7 +225,7 @@ That is every default written out; an empty file does the same. `model` has no d
 [every slash command](docs/reference/slash-commands.md) are rendered from the code. In a session, `/`
 opens the commands: `/model`, `/queue`, `/compact`, `/mcp`, `/theme`.
 
-- **Advisor.** A second model that watches the first and may leave one note per review.
+- **Advice.** A second model judges a plan or a design when Yi, or you with `/advise`, ask it.
   [docs/guide/advisor.md](docs/guide/advisor.md)
 - **Memory.** Short notes that outlive a session, one markdown file per fact.
   [docs/guide/memory.md](docs/guide/memory.md)
@@ -292,7 +292,7 @@ flowchart TB
         subagents["subagents<br/>mailbox"]
         plans["plans<br/>contracts"]
         lanes["lanes<br/>worktrees"]
-        more["goals · schedule<br/>advisor"]
+        more["goals · schedule<br/>advice"]
     end
 
     loop["yi-loop<br/>one model turn"]

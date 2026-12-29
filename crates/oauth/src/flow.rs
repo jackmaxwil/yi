@@ -39,8 +39,6 @@ fn agent_builder(proxy: Option<&ureq::Proxy>, user_agent: Option<&str>) -> ureq:
     builder
 }
 
-const CODEX_VERSION: &str = "0.177.4";
-
 pub fn codex_user_agent(originator: &str) -> String {
     let info = os_info::get();
     let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
@@ -55,12 +53,21 @@ pub fn codex_user_agent(originator: &str) -> String {
         std::env::var("TERM").unwrap_or_else(|_| "unknown".to_owned())
     };
     format!(
-        "{originator}/{CODEX_VERSION} ({} {}; {}) {terminal}",
+        "{originator}/{} ({} {}; {}) {terminal}",
+        yi_types::CODEX_CLIENT_VERSION,
         info.os_type(),
         info.version(),
         info.architecture().unwrap_or("unknown")
     )
 }
+pub fn codex_client_user_agent(originator: &str) -> String {
+    format!(
+        "{} ({originator}; {})",
+        codex_user_agent(originator),
+        yi_types::CODEX_CLIENT_VERSION
+    )
+}
+
 pub(crate) fn seconds(body: &Value, key: &str) -> Option<std::time::Duration> {
     body.get(key)
         .and_then(Value::as_f64)
@@ -101,8 +108,11 @@ pub(crate) fn parse_tokens(body: &Value) -> Result<Credential> {
 /// ChatGPT's token response carries no `/organization/uuid`; the account id is the
 /// id_token JWT's `https://api.openai.com/auth` claim, the only place it appears.
 fn id_token_account(body: &Value) -> Option<String> {
-    let id_token = body.get("id_token").and_then(Value::as_str)?;
-    let payload = id_token.split('.').nth(1)?;
+    chatgpt_account(body.get("id_token").and_then(Value::as_str)?)
+}
+
+pub fn chatgpt_account(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
     let claims: Value = serde_json::from_slice(&base64url_decode(payload)?).ok()?;
     claims
         .get("https://api.openai.com/auth")?
@@ -165,8 +175,8 @@ fn post_token(
         let host = rest.split('/').next().unwrap_or(rest);
         if refresh {
             request = request
-                .set("originator", "codex_exec")
-                .set("user-agent", &codex_user_agent("codex_exec"));
+                .set("originator", yi_types::CODEX_ORIGINATOR)
+                .set("user-agent", &codex_user_agent(yi_types::CODEX_ORIGINATOR));
         }
         request = request
             .set("accept", "*/*")
@@ -526,7 +536,7 @@ pub fn refresh(
         fields.push(("scope", scopes));
     }
     if spec.id == crate::registry::CODEX_ID {
-        fields.push(("refresh_reason", "scheduled"));
+        fields.push(("refresh_reason", "proactive_expiry"));
     }
     if let Some(secret) = spec.client_secret.as_deref() {
         fields.push(("client_secret", secret));

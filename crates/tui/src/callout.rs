@@ -15,6 +15,7 @@ fn tone(level: Level, theme: &Theme) -> Style {
         Level::Refused => hue(theme.orange),
         Level::Warning => hue(theme.warning),
         Level::NeedsYou => hue(theme.teal),
+        Level::Advice => hue(theme.accent),
         Level::Note => theme.quiet_style(),
         Level::Model => theme.muted_style(),
     }
@@ -37,7 +38,11 @@ pub(crate) fn callout(
     let (lead, body, rest) = if yours {
         let rail = Span::styled(format!("  {CALLOUT_RAIL} "), tone);
         let said = Style::default().fg(theme.text);
-        (rail, said, theme.muted_style())
+        let rest = match level {
+            Level::Advice => said,
+            _ => theme.muted_style(),
+        };
+        (rail, said, rest)
     } else {
         (Span::raw("    "), tone, tone)
     };

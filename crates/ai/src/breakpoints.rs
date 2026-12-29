@@ -376,13 +376,18 @@ pub fn encode(
         match (dialect, mark.position) {
             (Dialect::AnthropicBlocks, Position::UniversalEnd) => {
                 // A lone block is the system end's already.
-                if let Some(block) = params
+                if let Some(blocks) = params
                     .get_mut("system")
                     .and_then(Value::as_array_mut)
                     .filter(|blocks| blocks.len() > 1)
-                    .and_then(|blocks| blocks.first_mut())
                 {
-                    block["cache_control"] = control;
+                    let billing = blocks
+                        .first()
+                        .and_then(|block| block["text"].as_str())
+                        .is_some_and(|text| text.starts_with("x-anthropic-billing-header:"));
+                    if let Some(block) = blocks.get_mut(usize::from(billing)) {
+                        block["cache_control"] = control;
+                    }
                 }
             }
             (Dialect::AnthropicBlocks, Position::SystemEnd) => {

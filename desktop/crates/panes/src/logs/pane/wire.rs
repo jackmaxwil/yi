@@ -53,7 +53,7 @@ fn level(level: Level) -> &'static str {
     match level {
         Level::Failed | Level::Refused => "ERROR",
         Level::Warning | Level::NeedsYou => "WARN",
-        Level::Note => "INFO",
+        Level::Advice | Level::Note => "INFO",
         Level::Model => "DEBUG",
     }
 }

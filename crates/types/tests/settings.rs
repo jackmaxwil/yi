@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 use yi_types::config::{
-    BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, ClaudeConfig,
-    CompactionConfig, ConsoleConfig, EditConfig, HealthConfig, KernelConfig, LocalConfig,
-    LspConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig, PermissionsConfig,
-    PlanConfig, PlansConfig, RecapConfig, RelayConfig, RewriteConfig, RlmConfig, SandboxConfig,
-    SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
+    AdvisorConfig, BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig,
+    ClaudeConfig, CompactionConfig, ConsoleConfig, EditConfig, HealthConfig, KernelConfig,
+    LocalConfig, LspConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig,
+    PermissionsConfig, PlanConfig, PlansConfig, RecapConfig, RelayConfig, RewriteConfig, RlmConfig,
+    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
     WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
@@ -77,6 +77,7 @@ fn leaves() -> Vec<String> {
         providers,
         web_search,
         rewrite,
+        advisor,
         recap,
         health,
         local,
@@ -238,6 +239,7 @@ fn leaves() -> Vec<String> {
         ("mail", fields!(MailConfig { hop_limit })),
         ("relay", fields!(RelayConfig { url, listen })),
         ("memory", fields!(MemoryConfig { import_claude })),
+        ("advisor", fields!(AdvisorConfig { thinking })),
         (
             "rewrite",
             fields!(RewriteConfig {
@@ -545,9 +547,12 @@ fn providers_with_secrets_are_not_editable_in_the_pane() {
 fn the_unset_roles_notice_names_each_role_and_what_stays_off_and_is_silent_when_none() {
     use yi_types::settings::unset_roles_notice;
     assert_eq!(unset_roles_notice(&[]), None);
-    let said = unset_roles_notice(&["models.suggester", "models.advisor"]).unwrap_or_default();
+    let said = unset_roles_notice(&["models.suggester", "models.selector"]).unwrap_or_default();
     assert!(said.contains("suggester (no next-prompt line)"), "{said}");
-    assert!(said.contains("advisor (no review of the work)"), "{said}");
+    assert!(
+        said.contains("selector (cut bash output is not narrowed)"),
+        "{said}"
+    );
     assert!(said.contains("Settings > Models"), "{said}");
 }
 

@@ -11,7 +11,7 @@ use yi_types::commit::{
     PUSH_METHOD,
 };
 pub use yi_types::commit::{
-    ChangedFile, ChangesResult, CommitRun, Doing, FileState, Picks, PushStep, PushTo, Tally, Tick,
+    ChangedFile, ChangesResult, CommitRun, Doing, FileState, Picks, PushTo, Tally, Tick,
 };
 
 use crate::ids::{Millis, ThreadId};
@@ -63,8 +63,6 @@ pub enum CommitAct {
     Commit {
         push: bool,
     },
-    /// Yes, or no, to the push the question names.
-    Confirm(bool),
     /// Puts the piece of the file at this path back as the last commit has it.
     PutBack(String, String),
     Stop,
@@ -82,10 +80,6 @@ pub struct Uncommitted {
     pub said: Option<(bool, String)>,
     /// What git and its hooks printed the last time.
     pub output: String,
-    /// The branch a push waits to be confirmed for, by [`PushTo::question`].
-    pub confirm: Option<String>,
-    /// The commit is made, and only its push waits on [`Uncommitted::confirm`].
-    owed: bool,
     /// The host answers no `_yi/changes`: it is an older Yi.
     pub older: bool,
     /// The words Yi drafted; the person's from their first change on.
@@ -94,8 +88,8 @@ pub struct Uncommitted {
     before: Option<String>,
     /// The message the running commit was sent with.
     sent: String,
-    /// A push follows the commit, to the main branch only by the name in it.
-    push: Option<Option<String>>,
+    /// A push follows the commit.
+    push: bool,
     /// This app's own commit or push is not answered yet: only its answer ends it here.
     mine: bool,
     asked: Option<Millis>,
@@ -168,31 +162,23 @@ impl Uncommitted {
         Some(json!(pieces))
     }
 
-    /// The ask a press makes, or why it makes none. `push` is the push that follows: none, or
-    /// one confirmed by the main branch's name.
-    fn commit(&mut self, push: Option<Option<String>>) -> Option<(&'static str, Value)> {
+    fn push(&self) -> Value {
+        json!({ "confirm": self.branch(), "branch": self.branch() })
+    }
+
+    /// The ask a press makes, or why it makes none.
+    fn commit(&mut self, push: bool) -> Option<(&'static str, Value)> {
         if self.run.is_some() {
             return None;
         }
-        self.confirm = None;
-        let owed = std::mem::take(&mut self.owed);
-        if let Some(confirmed) = &push {
-            let Some(to) = self.to().cloned() else {
+        if push {
+            let Some(to) = self.to() else {
                 self.fail("There is nowhere to push from here.");
                 return None;
             };
-            let sure = confirmed.as_ref() == Some(&to.branch);
-            match to.step(sure, owed && confirmed.is_some(), self.tally().picked) {
-                PushStep::Ask => {
-                    (self.confirm, self.said) = (Some(to.branch), None);
-                    return None;
-                }
-                PushStep::Push => {
-                    let params = json!({ "confirm": confirmed, "branch": self.branch() });
-                    self.began(Doing::Push);
-                    return Some((PUSH_METHOD, params));
-                }
-                PushStep::Commit => {}
+            if to.alone(self.tally().picked) {
+                self.began(Doing::Push);
+                return Some((PUSH_METHOD, self.push()));
             }
         }
         let pieces = self.pieces()?;
@@ -214,10 +200,7 @@ impl Uncommitted {
     fn ended(&mut self, answer: CommitResult) -> Option<Value> {
         self.over();
         self.output = answer.output;
-        let follows = self.push.take();
-        if let Some(branch) = answer.confirm {
-            (self.confirm, self.owed) = (Some(branch), true);
-        }
+        let follows = std::mem::take(&mut self.push);
         // A commit that needs something done by hand still says so once its push is over.
         let before = self.said.clone().filter(|(well, _)| !well);
         let well = before.is_none() && answer.note.is_none();
@@ -240,7 +223,7 @@ impl Uncommitted {
         if self.message == self.sent {
             self.message.clear();
         }
-        follows.map(|confirm| json!({ "confirm": confirm, "branch": self.branch() }))
+        follows.then(|| self.push())
     }
 }
 
@@ -291,12 +274,7 @@ impl Wire {
                 (commit.before, commit.said) = (Some(commit.message.clone()), None);
                 (COMMIT_MESSAGE_METHOD, json!({ "pieces": pieces }))
             }),
-            CommitAct::Commit { push } => commit.commit(push.then_some(None)),
-            CommitAct::Confirm(yes) => {
-                let named = commit.confirm.take().filter(|_| yes);
-                commit.owed &= yes;
-                named.and_then(|branch| commit.commit(Some(Some(branch))))
-            }
+            CommitAct::Commit { push } => commit.commit(push),
             CommitAct::PutBack(path, id) => Some((REVERT_HUNK, json!({ "path": path, "id": id }))),
             CommitAct::Stop => Some((COMMIT_STOP_METHOD, json!({}))),
         };
@@ -393,7 +371,7 @@ impl Wire {
             }
             (CommitAsk::Commit | CommitAsk::Push, Err(why)) => {
                 commit.over();
-                commit.push = None;
+                commit.push = false;
                 commit.fail(why);
             }
             (_, Err(why)) => commit.fail(why),
@@ -438,18 +416,7 @@ impl Uncommitted {
             if shown.files.is_empty() && shown.refused.is_none() {
                 self.picks = Picks::default();
             }
-            let goes = |shown: Option<&ChangesResult>| Some(shown?.push.as_ref()?.name());
-            // A refusal says nothing of where a push goes.
-            let told = shown.refused.is_none();
-            let moved = told && goes(self.shown.as_ref()) != goes(Some(&shown));
-            let was = self.shown.replace(shown);
-            // The host may have asked by a branch the last look had not shown, or had refused to.
-            let blind = self.owed || was.is_some_and(|was| was.refused.is_some());
-            let named = blind && self.to().map(|to| &to.branch) == self.confirm.as_ref();
-            if moved && !named && self.confirm.take().is_some() {
-                self.owed = false;
-                self.fail("A push goes somewhere else now, so nothing was pushed.");
-            }
+            self.shown = Some(shown);
         }
     }
 

@@ -4,7 +4,7 @@ use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
 pub const SESSION_VERBS: [&str; 18] = [
-    "advisor",
+    "advise",
     "plan",
     "goal",
     "permissions",
@@ -156,7 +156,7 @@ fn listing(
 pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> {
     Some(match command {
         "quota" => crate::quota_view::verb(session, args),
-        "advisor" => advisor(session, args),
+        "advise" => crate::advise::typed(session, args, session.stops()),
         "plan" => plan(session),
         "goal" => goal(session),
         "pin" => pin(session, &daemon_socket()),
@@ -283,42 +283,6 @@ fn watch(session: &AgentSession, args: &str) -> String {
             .cancel_watcher(rest, now_ms)
             .unwrap_or_else(|error| format!("/watch: {error}")),
         _ => "/watch [list | show <id> | check <id> | cancel <id>]".to_owned(),
-    }
-}
-
-/// Invariant: advice promotion has no host request behind it, so this command is
-/// the only writer.
-fn advisor(session: &AgentSession, args: &str) -> String {
-    let Some(advisor) = session.advisor() else {
-        return "/advisor: no advisor is attached to this session".to_owned();
-    };
-    match args.split_once(char::is_whitespace) {
-        Some(("promote", id)) => match crate::advisor::promote_advice(session, id.trim()) {
-            Ok(path) => format!(
-                "/advisor promote {}: armed now and standing in {}",
-                id.trim(),
-                path.display()
-            ),
-            Err(error) => format!("/advisor promote: {error}"),
-        },
-        _ if args == "promote" => {
-            "/advisor promote <advice-id> — the id is in the advisory's details".to_owned()
-        }
-        _ => {
-            let promotable = advisor.promotable();
-            let listed = if promotable.is_empty() {
-                "nothing to promote yet".to_owned()
-            } else {
-                promotable
-                    .iter()
-                    .rev()
-                    .take(5)
-                    .map(|(id, advice)| format!("  {id}  {advice}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            format!("{}\npromotable:\n{listed}", advisor.stats())
-        }
     }
 }
 
@@ -493,7 +457,7 @@ pub fn prompt_named(command: &str) -> Option<(&str, &str)> {
 }
 
 /// A `/<server>:<prompt>` line as it was asked for.
-pub struct PromptAsk {
+struct PromptAsk {
     session: std::sync::Arc<AgentSession>,
     begun: u64,
     server: String,
@@ -503,7 +467,7 @@ pub struct PromptAsk {
 
 /// Invariant: made where the line is taken, before its slow work moves to another thread, so
 /// that a Stop from then on, a reload, a close or the host's end stops the fetch and the turn.
-pub fn mcp_prompt(session: &std::sync::Arc<AgentSession>, line: &str) -> Option<PromptAsk> {
+fn mcp_prompt(session: &std::sync::Arc<AgentSession>, line: &str) -> Option<PromptAsk> {
     let (command, args) = split(line);
     let (server, name) = prompt_named(command)?;
     Some(PromptAsk {
@@ -515,12 +479,28 @@ pub fn mcp_prompt(session: &std::sync::Arc<AgentSession>, line: &str) -> Option<
     })
 }
 
+/// A line's slow work, to run off the thread that took it.
+pub type Taken = Box<dyn FnOnce(&crate::subagent::SubagentHost) -> String + Send>;
+
+/// Invariant: made where the line is taken, for the reason [`mcp_prompt`] is.
+pub fn taken(session: &std::sync::Arc<AgentSession>, line: &str) -> Option<Taken> {
+    if let ("advise", question) = split(line) {
+        let (session, question) = (std::sync::Arc::clone(session), question.to_owned());
+        let stops = session.stops();
+        return Some(Box::new(move |_| {
+            crate::advise::typed(&session, &question, stops)
+        }));
+    }
+    let ask = mcp_prompt(session, line)?;
+    Some(Box::new(move |host| ask.run(host)))
+}
+
 type Invoke<'a> = &'a dyn Fn(&[&str], &yi_tools::CancelFlag) -> Result<String, String>;
 
 impl PromptAsk {
     /// Fetches through the one-shot CLI and attaches the fenced, untrusted prompt to this turn's
     /// request tail.
-    pub fn run(self, host: &crate::subagent::SubagentHost) -> String {
+    fn run(self, host: &crate::subagent::SubagentHost) -> String {
         self.told(&|argv, stop| host.mcp_invoke(argv, stop))
     }
 

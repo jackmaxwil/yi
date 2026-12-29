@@ -774,6 +774,11 @@ pub(crate) fn notices(hub: &mut Hub) {
         ),
         custom("goal_prompt", "The goal has reached its token budget.", ""),
         custom(
+            "advice",
+            "<advice note=\"asked by the person\">\nAsked: one table per tenant?\nopenai/gpt-6.1-sol · 41 s · $0.070 · history://advisor-1f\n\nchange course\n\n1. The nightly report joins across tenants (reports/nightly.py:88).\n\nI could not see how many tenants you expect.\n</advice>",
+            "",
+        ),
+        custom(
             "spend_alert",
             "[spend] this session $57.13, past the alert at $50.00; the next alert is at $75.00.",
             "",

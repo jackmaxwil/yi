@@ -565,7 +565,7 @@ impl Wire {
                 }
             },
             Asked::Unsteer { .. } => {}
-            Asked::Slash(told) => {
+            Asked::Slash(told) | Asked::Advise(told) => {
                 if let Some(said) = text(&result, "/text") {
                     self.thread(&told).answer(at, said);
                 }
@@ -780,7 +780,7 @@ impl Wire {
                 self.gone(thread, child, true, at);
             }
             // A typed slash line was the person's own: its refusal is said where they typed it.
-            (Asked::Slash(told), Refusal::Server { message, .. }) => {
+            (Asked::Slash(told) | Asked::Advise(told), Refusal::Server { message, .. }) => {
                 self.thread(told).answer(at, message.clone());
             }
             // A restart onto the new release takes the line with it: no failure of the update.
@@ -823,7 +823,9 @@ impl Wire {
                     });
                 }
             }
-            (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
+            (Asked::Slash(told) | Asked::Advise(told), other) => {
+                self.thread(told).answer(at, other.to_string())
+            }
             (Asked::Plan(read), Refusal::Server { message, .. }) => {
                 self.thread(read).ledger = Some(Ledger::Refused(message.clone()));
             }

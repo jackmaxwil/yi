@@ -312,6 +312,7 @@ pub static ROWS: &[Row] = &[
     all("plan", ARMED),
     row("web_search", Inert("asks the search provider; it opens no file on this machine"), NOTHING, SEARCH),
     all("answer", Inert("writes only its own draft under this session's spill directory; the model names no path")),
+    all("advise", Inert("spawns one reader under this session's own wall, and shows it nothing that wall hides; the model names no path")),
     all("annotate", Inert("records a note about an earlier call in this session's own ledger; it names no path")),
     all("ask_user", Inert("asks the person and reads back the answer; it reaches no file or address")),
     all("offer", Inert("asks the user to place an offered task; it writes no file and names no path")),

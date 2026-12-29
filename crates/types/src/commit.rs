@@ -64,8 +64,7 @@ pub struct ChangesResult {
     pub extra: Map<String, Value>,
 }
 
-/// Where `_yi/push` sends the branch: `new` when the remote has no such branch yet, `main` when it
-/// is the branch the project lands on, or may be, which asks first.
+/// Where `_yi/push` sends the branch: `new` when the remote has no such branch yet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushTo {
@@ -73,6 +72,7 @@ pub struct PushTo {
     pub branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
+    /// An older host's word that this may be the main branch; nothing writes or reads it now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main: bool,
     /// Commits the remote's branch lacks, as last fetched.
@@ -82,38 +82,15 @@ pub struct PushTo {
     pub extra: Map<String, Value>,
 }
 
-/// What a press of push does next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushStep {
-    /// Asks first, by [`PushTo::question`].
-    Ask,
-    Push,
-    /// Commits what is ticked first.
-    Commit,
-}
-
 impl PushTo {
     pub fn name(&self) -> String {
         format!("{}/{}", self.remote, self.branch)
     }
 
-    /// The question before a push that the project's work may land by.
-    pub fn question(&self) -> String {
-        let lands = match self.branch.as_str() {
-            "main" | "master" => "lands",
-            _ => "may land",
-        };
-        format!("Push to {}? The project's work {lands} there.", self.name())
-    }
-
-    /// `sure` once the question was answered; `owed` when the commit is made and only its push
-    /// waits. What was left out of the last commit does not hold that commit back.
-    pub fn step(&self, sure: bool, owed: bool, picked: usize) -> PushStep {
-        match (sure, owed || (self.ahead > 0 && picked == 0)) {
-            (false, _) if self.main => PushStep::Ask,
-            (_, true) => PushStep::Push,
-            (_, false) => PushStep::Commit,
-        }
+    /// Whether a press of push sends what is committed as it stands, with `picked` pieces ticked:
+    /// what was left out of the last commit does not hold that commit back.
+    pub fn alone(&self, picked: usize) -> bool {
+        self.ahead > 0 && picked == 0
     }
 }
 
@@ -281,7 +258,7 @@ pub struct CommitResult {
     pub pushed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
-    /// The branch to name in `confirm` before a push to it is made.
+    /// An older host asked by this before a push to the main branch; nothing writes or reads it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
     /// What else happened, good or bad, that a person must know: the commit or push stands.
@@ -293,7 +270,8 @@ pub struct CommitResult {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/push` params: `confirm` names the main branch when the push goes to it.
+/// `_yi/push` params. An older host pushes to the main branch only when `confirm` names it, so the
+/// apps send the branch there too.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushParams {

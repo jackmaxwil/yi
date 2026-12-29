@@ -745,10 +745,15 @@ pub struct Wire<'a> {
     pub settle: Option<&'a crate::settle::Settle>,
 }
 
+/// A 401 means the credential was rejected; the provider body dump helps nobody.
+pub fn credential_refused(message: &str) -> bool {
+    message.starts_with("HTTP 401")
+}
+
 /// A 401 with a stored OAuth credential means the login was rejected or expired past
-/// repair; the provider's body dump helps nobody. Name the verb that fixes it.
+/// repair; name the verb that fixes it.
 pub fn auth_hint(message: &str, oauth: bool, provider: &str) -> String {
-    if oauth && message.starts_with("HTTP 401") {
+    if oauth && credential_refused(message) {
         format!("{message} — credential rejected; run: yi login {provider}")
     } else {
         message.to_owned()

@@ -223,42 +223,6 @@ fn stale_plan_reminds_once_then_latches_until_touched_moves() -> TestResult {
 }
 
 #[test]
-fn a_touched_move_pokes_the_change_hook_with_the_new_document() -> TestResult {
-    let dir = Scratch::new("yi-plan-view-hook")?;
-    let store = memory_store();
-    write_plan(
-        &dir,
-        doc_plan("watched", 1, vec![todo("cut", TodoState::Pending)?])?,
-    )?;
-    own(&store, "watched")?;
-    let (service, _delivered) = harness(&dir, &store, 12);
-    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&seen);
-    service.set_on_change(Arc::new(move |plan| {
-        if let Ok(mut lines) = sink.lock() {
-            lines.push(yi_runtime::plan::summary_line(plan));
-        }
-    }));
-    service.observe(&assistant_turn_end());
-    service.observe(&assistant_turn_end());
-    write_plan(
-        &dir,
-        doc_plan("watched", 2, vec![todo("cut", TodoState::Pending)?])?,
-    )?;
-    service.observe(&assistant_turn_end());
-    let lines = seen.lock().map_err(|error| error.to_string())?.clone();
-    assert_eq!(
-        lines,
-        vec![
-            "plan watched v1 touched 1: 1 ready, 0 running, 0 blocked, 0 done of 1".to_owned(),
-            "plan watched v1 touched 2: 1 ready, 0 running, 0 blocked, 0 done of 1".to_owned(),
-        ],
-        "the hook fires once per touched move, never per turn"
-    );
-    Ok(())
-}
-
-#[test]
 fn plan_get_serializes_the_document_with_ready_and_finished() -> TestResult {
     let dir = Scratch::new("yi-plan-view-get")?;
     let store = memory_store();

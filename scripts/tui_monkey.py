@@ -31,7 +31,7 @@ WORDS = ["hello", "make the rail calmer", "/", "@", "!ls", "ok", "x" * 200, "易
          "\U0001F469‍\U0001F4BB", "日本語のテキスト", "a‮b", "​"]
 # What a paste can carry that no key produces: the cells must never show these raw.
 PASTED = ["\t", "\x07", "\x08", "\x1b[31mred", "\x7f", "\x00", "\x9b", " ", "﻿", "\x01\x02"]
-SLASH = ["new", "undo", "tree", "editor", "advisor", "plan", "plantree", "goal", "agents", "model",
+SLASH = ["new", "undo", "tree", "editor", "advise", "plan", "plantree", "goal", "agents", "model",
          "permissions", "compact", "sessions", "todo", "nope"]
 FUNCTION = [f"f{n}" for n in range(1, 13)]
 SOLO_KEYS = (["enter", "esc", "tab", "shift-tab", "backspace", "delete", "up", "down", "left",
