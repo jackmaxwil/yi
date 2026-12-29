@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex};
 pub use yi_context::Tokens;
 use yi_context::{
     Charge, CompiledView, ContextUsage, OverheadTooLarge, Preparation, Settings, compose_summary,
-    drop_internal, estimate_context, keep_values, prepare_compaction, reply_tokens, should_compact,
-    should_compact_with, usage_level,
+    drop_internal, estimate_context, keep_values, prepare_compaction, reply_tokens, usage_level,
 };
 
 use yi_loop::interrupt::InterruptSignal;
@@ -17,7 +16,11 @@ use yi_types::message::{AgentMessage, StopReason, Usage};
 use yi_types::model::{Effort, LlmContext, Model, ToolDef};
 
 use crate::provider::ProviderStream;
+mod due;
+mod kept;
 mod summary;
+
+pub(crate) use due::Moment;
 
 pub type CompactFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<AgentMessage>>> + Send>>;
@@ -300,6 +303,8 @@ pub struct LoopRequest {
     pub effort: Effort,
     pub convert: Convert,
     pub tail: Vec<AgentMessage>,
+    /// The session's `read`, walls and tags included: a kept file is read again through it.
+    read: Option<Arc<dyn yi_loop::AgentTool>>,
 }
 
 impl LoopRequest {
@@ -310,6 +315,7 @@ impl LoopRequest {
         effort: Effort,
         convert: Convert,
     ) -> Self {
+        let read = tools.iter().find(|tool| tool.name() == "read").cloned();
         let tools: Vec<ToolDef> = tools.iter().map(|tool| tool.definition()).collect();
         Self {
             system_prompt,
@@ -317,6 +323,7 @@ impl LoopRequest {
             effort,
             convert,
             tail: Vec::new(),
+            read,
         }
     }
 
@@ -474,6 +481,13 @@ pub struct Compactor {
     live_tokens: AtomicU64,
 }
 
+type Request<'a> = (
+    &'a LoopRequest,
+    &'a ProviderStream,
+    Option<&'a yi_session::SharedSession>,
+    &'a InterruptSignal,
+);
+
 struct Raised<'a>(&'a AtomicBool);
 
 impl<'a> Raised<'a> {
@@ -574,24 +588,6 @@ impl Compactor {
             render: crate::levers::get().compaction_render == 1,
             ..Self::default()
         }
-    }
-
-    /// The reason when `tokens` is under what a compaction keeps and was raised to it.
-    pub fn set_ceiling(&self, tokens: Option<u64>, model: &Model) -> Option<String> {
-        let tokens = tokens.unwrap_or(0);
-        // Invariant: a compaction keeps `keep_recent` plus the prefix and summary, which a second
-        // reserve covers; a ceiling under that would compact again on every request.
-        let reserve = self.settings.reserve_for(model).0;
-        let floor = self
-            .settings
-            .keep_recent_tokens
-            .0
-            .saturating_add(reserve.saturating_mul(2));
-        let at = if tokens == 0 { 0 } else { tokens.max(floor) };
-        self.ceiling.store(at, Ordering::Relaxed);
-        (at > tokens && tokens > 0).then(|| {
-            format!("compaction.at {tokens} is under the {floor} tokens a compaction keeps; using {floor}")
-        })
     }
 
     /// Rebuilds the stale reply from the latest compaction entry's kept tail; resume would
@@ -722,12 +718,6 @@ impl Compactor {
         }
     }
 
-    fn refilling(&self) -> bool {
-        self.refills.lock().is_ok_and(|gaps| {
-            gaps.len() >= MAX_REFILL_GAPS && gaps.iter().all(|gap| *gap <= MAX_REFILL_RUNS)
-        })
-    }
-
     pub fn announce_pause(&self, reports: &CompactReports) {
         let text = if self.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
             PAUSED_AFTER_FAILURES
@@ -763,52 +753,6 @@ impl Compactor {
         }
     }
 
-    fn wanted(&self, messages: &[AgentMessage], model: &Model) -> bool {
-        self.settings.enabled && self.due(messages, model)
-    }
-
-    fn due(&self, messages: &[AgentMessage], model: &Model) -> bool {
-        if self.pending.load(Ordering::Relaxed) {
-            return true;
-        }
-        if self.unsaved.load(Ordering::Relaxed) {
-            return false;
-        }
-        if self.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
-            return false;
-        }
-        if self.refilling() {
-            return false;
-        }
-        let sent = self.sent(messages);
-        let reserve = self.settings.reserve_for(model);
-        let usable = model.usable_context_window();
-        let base_window = if model.codex_meta().is_some() {
-            usable.min(model.auto_compact_token_limit())
-        } else {
-            usable
-        };
-        let window = match self.ceiling.load(Ordering::Relaxed) {
-            0 => base_window,
-            at => {
-                let capped = at.saturating_add(reserve.0);
-                match base_window {
-                    0 => capped,
-                    window => window.min(capped),
-                }
-            }
-        };
-        let windowed = Settings {
-            reserve_tokens: reserve,
-            ..self.settings
-        };
-        let settled = self.settled.load(Ordering::Relaxed);
-        let grown =
-            settled == 0 || left(messages) > settled.saturating_add(self.settings.reserve_tokens.0);
-        (should_compact_with(sent, model, &self.settings))
-            || (grown && should_compact(sent, Tokens(window), &windowed))
-    }
-
     /// The loop's request plus the directive, a cache read on its model (§7). A failed summary
     /// retries once trimmed and cold, then keeps the history (#871) unless `elide` must make room.
     pub async fn maybe_compact(
@@ -820,7 +764,23 @@ impl Compactor {
         store: Option<&yi_session::SharedSession>,
         signal: &InterruptSignal,
     ) -> Result<Compacted, CompactError> {
-        if !self.wanted(messages, model) {
+        let request = (loop_request, provider, store, signal);
+        self.compact_at(Moment::Working, messages, model, request)
+            .await
+    }
+
+    pub(crate) async fn compact_at(
+        &self,
+        moment: Moment,
+        messages: &[AgentMessage],
+        model: &Model,
+        (loop_request, provider, store, signal): Request<'_>,
+    ) -> Result<Compacted, CompactError> {
+        let due = match moment {
+            Moment::Working => self.wanted(messages, model),
+            Moment::Answered => self.answer_due(messages, model),
+        };
+        if !due {
             return Ok(Compacted::NotDue);
         }
         let Some(_in_flight) = Raised::new(&self.running) else {
@@ -851,25 +811,27 @@ impl Compactor {
             .map(crate::annotate::findings)
             .unwrap_or_default();
         let over_wall = self.over_wall(messages, model, loop_request);
-        let prepared =
-            match entries.and_then(|entries| prepare_compaction(&entries, &self.settings)) {
-                Some(prepared) => prepared,
-                None if over_wall => {
-                    let previous_summary = messages.first().and_then(|message| match message {
-                        AgentMessage::CompactionSummary { summary, .. } => Some(summary.clone()),
-                        _ => None,
-                    });
-                    Preparation {
-                        retained_tail: Vec::new(),
-                        is_split_turn: false,
-                        tokens_before: estimate_context(messages).tokens,
-                        previous_summary,
-                        file_ops: yi_context::FileOps::default(),
-                        view: CompiledView::default(),
-                    }
+        let prepared = match entries
+            .as_deref()
+            .and_then(|entries| prepare_compaction(entries, &self.settings))
+        {
+            Some(prepared) => prepared,
+            None if over_wall => {
+                let previous_summary = messages.first().and_then(|message| match message {
+                    AgentMessage::CompactionSummary { summary, .. } => Some(summary.clone()),
+                    _ => None,
+                });
+                Preparation {
+                    retained_tail: Vec::new(),
+                    is_split_turn: false,
+                    tokens_before: estimate_context(messages).tokens,
+                    previous_summary,
+                    file_ops: yi_context::FileOps::default(),
+                    view: CompiledView::default(),
                 }
-                None => return Ok(Compacted::NotDue),
-            };
+            }
+            None => return Ok(Compacted::NotDue),
+        };
         let mut prepared = prepared;
         prepared.view.findings = findings;
         let inputs = store.and_then(|store| crate::fetch::user_inputs(store).ok());
@@ -906,9 +868,12 @@ impl Compactor {
                 let (composed, details) =
                     compose_summary(&text, &prepared.file_ops, &prepared.view);
                 let tail = drop_internal(&prepared.retained_tail);
+                let budget = (self.settings.keep_recent_tokens, self.charge());
+                let live = (messages, entries.as_deref().unwrap_or_default());
+                let lead = kept::kept(live, &tail, loop_request, budget, signal).await;
                 let fit = self.fit_replacement(
                     composed,
-                    tail,
+                    (lead, tail),
                     prepared.tokens_before.0,
                     model,
                     loop_request,
@@ -962,8 +927,10 @@ impl Compactor {
         replacement.extend(retained_tail);
         self.settled.store(left(&replacement), Ordering::Relaxed);
         self.failures.store(0, Ordering::Relaxed);
-        let gap = self.runs_since.swap(0, Ordering::Relaxed);
-        if let Ok(mut gaps) = self.refills.lock() {
+        if moment == Moment::Working
+            && let Ok(mut gaps) = self.refills.lock()
+        {
+            let gap = self.runs_since.swap(0, Ordering::Relaxed);
             gaps.push_back(gap);
             while gaps.len() > MAX_REFILL_GAPS {
                 gaps.pop_front();

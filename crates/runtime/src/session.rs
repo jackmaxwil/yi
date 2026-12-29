@@ -99,6 +99,8 @@ struct Shared {
     spills: Mutex<Option<std::path::PathBuf>>,
     projection: Mutex<Option<projection::Candidate>>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
+    /// Whether nothing the session started is still going; unset, an answer never compacts.
+    at_rest: Mutex<Option<Arc<AtRest>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
     /// Fenced MCP prompt text for the current turn's request tail only.
     mcp_tail: Mutex<Option<String>>,
@@ -149,6 +151,8 @@ pub struct TurnCoupling {
 }
 
 pub type TurnHook = dyn Fn() + Send + Sync;
+
+pub type AtRest = dyn Fn() -> bool + Send + Sync;
 
 pub type EnvironmentFn = dyn Fn() -> Option<String> + Send + Sync;
 
@@ -208,14 +212,6 @@ pub struct AgentSession {
     on_attach: Mutex<Vec<Box<hooks::LedgerFold>>>,
 }
 
-struct CompactionRun(RunParts);
-
-impl Drop for CompactionRun {
-    fn drop(&mut self) {
-        run::end_compaction(&self.0);
-    }
-}
-
 fn fill<T: ?Sized>(slot: &Mutex<Option<Arc<T>>>, value: Arc<T>) {
     if let Ok(mut held) = slot.lock() {
         *held = Some(value);
@@ -268,6 +264,7 @@ impl AgentSession {
                 spills: Mutex::new(None),
                 projection: Mutex::new(None),
                 waits: Mutex::new(None),
+                at_rest: Mutex::new(None),
                 deadline: Arc::default(),
                 turn_cap: Mutex::new(None),
                 lease: Mutex::default(),
@@ -562,6 +559,11 @@ impl AgentSession {
         fill(&self.shared.waits, count);
     }
 
+    /// Lets a finished answer compact the session once `at_rest` says nothing is still going.
+    pub fn set_at_rest(&self, at_rest: Arc<AtRest>) {
+        fill(&self.shared.at_rest, at_rest);
+    }
+
     pub fn set_on_compacted(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         fill(&self.on_compacted, hook);
     }
@@ -817,14 +819,6 @@ impl AgentSession {
             *tail = None;
         }
     }
-    fn reserve_compaction(&self) -> Option<CompactionRun> {
-        let mut status = self.shared.status.lock().ok()?;
-        if *status == Status::Running {
-            return None;
-        }
-        *status = Status::Running;
-        Some(CompactionRun(self.parts()))
-    }
 
     /// Invariant: idle only (§11) — mid-run it races the appending turn.
     pub fn seed_messages(&self, seed: Vec<AgentMessage>) {
@@ -846,48 +840,12 @@ impl AgentSession {
         if compactor.compacting() {
             return Ok(CompactOutcome::Busy);
         }
-        let Some(_run) = self.reserve_compaction() else {
-            return Ok(CompactOutcome::NotApplied);
-        };
-        let (messages, store) = (self.messages(), self.store());
-        let (model, effort) = hooks::settings_of(&self.shared);
-        let request = run::loop_request(self, effort);
-        let tokens = compactor.status(&messages, &model).tokens;
-        let _wait = crate::compaction::Closing::compaction(self.wait_hook(), tokens);
-        let replaced = compactor
-            .maybe_compact(
-                &messages,
-                &model,
-                &request,
-                self.provider.as_ref(),
-                store.as_ref(),
-                &Default::default(),
-            )
-            .await;
-        match replaced {
-            Ok(crate::compaction::Compacted::Applied(replaced)) => {
-                if let Ok(mut slot) = self.shared.messages.lock() {
-                    *slot = replaced.messages;
-                }
-                if let Some(elision) = replaced.elision {
-                    run::queue_compaction_notice(&self.parts(), &elision.to_string());
-                }
-                dispatch_ext(&self.shared, &crate::ext::Event::Compacted);
-                if let Ok(slot) = self.on_compacted.lock()
-                    && let Some(hook) = slot.as_ref()
-                {
-                    hook();
-                }
-                Ok(replaced
-                    .elision
-                    .map_or(CompactOutcome::Summarized, CompactOutcome::Elided))
-            }
-            Ok(compacted) => Ok(compacted.outcome()),
-            Err(error) => {
-                run::failed_compaction(&self.parts(), &error);
-                Err(error)
-            }
-        }
+        run::compact::compact(
+            &self.parts(),
+            self.system_prompt(),
+            crate::compaction::Moment::Working,
+        )
+        .await
     }
 
     /// In-memory usage aggregates; an attached store gains a

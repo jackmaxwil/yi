@@ -7,7 +7,7 @@ use yi_context::{
     FileOps, KEY_ROWS, OUTSTANDING_CAP, Settings, Tokens, VALUES_CARRIED_CAP,
     attribute_child_usage, compile_view, compose_summary, context_tokens, convert_to_llm,
     drop_internal, estimate_context, fit, internal_source, keep_values, mark_unmatched_quotes,
-    prepare_compaction, project, retain_floor, select_cut, serialize_conversation, should_compact,
+    prepare_compaction, project, retain_floor, select_cut, serialize_conversation,
     should_compact_with, usage_level, user_key, wrap_internal,
 };
 use yi_types::entry::Entry;
@@ -237,24 +237,6 @@ fn projection_drops_deferred_assistants_and_non_message_entries() -> TestResult 
     Ok(())
 }
 
-#[test]
-fn should_compact_triggers_inside_the_reserve() -> TestResult {
-    let settings = Settings::default();
-    assert!(!should_compact(Tokens(100_000), Tokens(128_000), &settings));
-    assert!(should_compact(Tokens(120_000), Tokens(128_000), &settings));
-    assert!(!should_compact(
-        Tokens(120_000),
-        Tokens(0),
-        &Settings::default()
-    ));
-    let disabled = Settings {
-        enabled: false,
-        ..Settings::default()
-    };
-    assert!(!should_compact(Tokens(120_000), Tokens(128_000), &disabled));
-    Ok(())
-}
-
 fn window(context_window: u64, max_tokens: u64) -> Model {
     Model {
         id: "test".to_owned(),
@@ -314,6 +296,27 @@ fn the_reserve_is_the_output_ceiling_plus_the_summary_gap() {
     ));
 }
 
+/// Dies with unfinished work compacted earlier than it must be, or a finished answer never: 80%
+/// and 45% of a large window, and on a small one the reserve and what a compaction leaves.
+#[test]
+fn the_two_limits_are_parts_of_the_window_that_leave_room_to_compact() {
+    let settings = Settings::default();
+    let limits = |window: u64, output: u64| {
+        let reserve = settings.reserve_for(&self::window(window, output));
+        (
+            settings.working_limit(Tokens(window), reserve),
+            settings.answered_limit(Tokens(window), reserve),
+        )
+    };
+    assert_eq!(
+        limits(1_000_000, 64_000),
+        (Tokens(800_000), Tokens(450_000))
+    );
+    assert_eq!(limits(200_000, 20_000), (Tokens(160_000), Tokens(90_000)));
+    assert_eq!(limits(128_000, 20_000), (Tokens(95_000), Tokens(86_000)));
+    assert_eq!(limits(0, 0).0, Tokens(0));
+}
+
 /// Dies with a surface that cannot say a request is close to the wall, or that says so only
 /// once it is already past it: the warning, the trigger and the refusal are three sizes.
 #[test]
@@ -321,13 +324,10 @@ fn the_usage_level_names_the_warning_the_trigger_and_the_wall() {
     let settings = Settings::default();
     let model = window(200_000, 20_000);
     let level = |sent: u64| usage_level(Tokens(sent), &model, &settings);
-    assert_eq!(level(100_000), ContextUsage::Ok);
-    assert_eq!(level(146_999), ContextUsage::Ok);
-    assert_eq!(level(147_000), ContextUsage::Ok);
-    assert_eq!(level(147_001), ContextUsage::Warn);
-    assert_eq!(level(166_999), ContextUsage::Warn);
-    assert_eq!(level(167_000), ContextUsage::Warn);
-    assert_eq!(level(167_001), ContextUsage::Compact);
+    assert_eq!(level(140_000), ContextUsage::Ok);
+    assert_eq!(level(140_001), ContextUsage::Warn);
+    assert_eq!(level(160_000), ContextUsage::Warn);
+    assert_eq!(level(160_001), ContextUsage::Compact);
     assert_eq!(level(197_000), ContextUsage::Compact);
     assert_eq!(level(197_001), ContextUsage::Blocked);
     assert_eq!(level(200_000), ContextUsage::Blocked);

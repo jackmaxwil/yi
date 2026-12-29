@@ -11,7 +11,7 @@ use yi_tui::app::{App, TuiOptions};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::keymap::default_keymap;
 use yi_tui::port::Reply;
-use yi_types::event::AgentEvent;
+use yi_types::event::{AgentEvent, Wait};
 use yi_types::message::{AgentMessage, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -99,6 +99,37 @@ fn a_steer_leaves_the_queued_row_when_the_loop_injects_it() -> TestResult {
 
     app.reduce_agent(injected("then run the tests"));
     let rows = common::live_rows(&mut app)?;
+    assert!(!has_row(&rows, "Steering"), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies with a message sent while an idle session compacts gone from the screen until it runs,
+/// or with the key that takes a queued message back finding none.
+#[test]
+fn a_message_sent_during_a_compaction_shows_as_queued() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.reduce_agent(AgentEvent::Wait {
+        wait: Some(Wait::Compaction { tokens: 92_000 }),
+    });
+    let text = "now the na\u{ef}ve docs";
+    type_text(&mut app, &tx, text);
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = common::live_rows(&mut app)?;
+    assert!(has_row(&rows, "Queued · 1"), "{rows:#?}");
+    assert!(has_row(&rows, text), "{rows:#?}");
+
+    press(&mut app, &tx, KeyCode::Up, KeyModifiers::NONE);
+    assert!(!app.awaiting_turn(), "still waited for after it came back");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    let (prompt, back) = (format!("prompt {text}"), format!("unsteer {text}"));
+    assert_eq!(sent(&mut rx), [&*prompt, &*back, &*prompt]);
+
+    app.reduce_agent(AgentEvent::Wait { wait: None });
+    app.reduce_agent(AgentEvent::AgentStart);
+    app.reduce_agent(injected(text));
+    let rows = common::live_rows(&mut app)?;
+    assert!(!has_row(&rows, "Queued"), "{rows:#?}");
     assert!(!has_row(&rows, "Steering"), "{rows:#?}");
     Ok(())
 }

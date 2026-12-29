@@ -244,7 +244,9 @@ impl Tool for AnnotateTool {
         let value = (context.program).then(|| serde_json::to_value(&record).unwrap_or(Value::Null));
         let call = call.unwrap_or_default();
         let mut output = text_output(match kind.as_str() {
-            "pin" => format!("Pinned {call}: no cut takes it, however old."),
+            "pin" => format!(
+                "Pinned {call}: no cut takes it, however old, and a compaction carries it over."
+            ),
             "discard" => format!(
                 "Discarded {call}: a cut may now take it however young or short; cuts come once dropping pays, and the placeholder names the read that restores it."
             ),

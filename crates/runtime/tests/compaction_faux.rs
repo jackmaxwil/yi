@@ -777,7 +777,7 @@ async fn a_kept_tail_near_the_window_still_compacts_at_the_reserve() -> Result<(
 }
 
 /// Dies with the unknown-window arm of `Compactor::due` dropped: a model whose window is
-/// unknown (0) never passes `should_compact`'s reserve rule, so only the ceiling can compact.
+/// unknown (0) never passes a limit read off the window, so only the ceiling can compact.
 #[tokio::test]
 async fn a_compaction_ceiling_compacts_when_the_window_is_unknown() -> Result<(), Box<dyn Error>> {
     assert!(

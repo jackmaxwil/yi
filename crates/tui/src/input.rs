@@ -449,6 +449,7 @@ fn recall_queued(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Comm
     let Some(text) = app.steering.pop() else {
         return false;
     };
+    app.awaited.retain(|sent| *sent != text);
     let _ = cmd_tx.send(Command::Unsteer(text.clone()));
     app.composer.set_text(&text);
     app.scheduler.request();
@@ -473,6 +474,9 @@ fn send_message(
         });
     } else {
         app.note_submission(&text);
+        if app.condensing() {
+            app.steering.push(text.clone());
+        }
         let _ = cmd_tx.send(if images.is_empty() {
             Command::Prompt(text)
         } else {
