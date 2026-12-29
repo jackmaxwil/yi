@@ -96,7 +96,6 @@ pub struct ProviderStream {
     pub faux_hold: Arc<FauxHold>,
     pub faux_time: Arc<FauxTime>,
     long_cache: bool,
-    continuation: Arc<Mutex<yi_ai::openai_responses::ResponseContinuation>>,
     pub prompt_cache_ttl: Option<String>,
     pub reasoning_summary: Option<String>,
     pub verbosity: Option<String>,
@@ -141,7 +140,6 @@ impl ProviderStream {
             faux_hold: Arc::default(),
             faux_time: Arc::default(),
             long_cache: false,
-            continuation: Arc::default(),
             prompt_cache_ttl: None,
             reasoning_summary: None,
             verbosity: None,
@@ -188,7 +186,6 @@ impl ProviderStream {
             faux_hold: Arc::default(),
             faux_time: Arc::default(),
             long_cache: false,
-            continuation: Arc::default(),
             prompt_cache_ttl: self.prompt_cache_ttl.clone(),
             reasoning_summary: self.reasoning_summary.clone(),
             verbosity: self.verbosity.clone(),
@@ -364,7 +361,7 @@ fn openai_extra(
     effort: Effort,
 ) -> Vec<(String, String)> {
     if model.provider == "openai-codex" {
-        return context.headers(credential, &model.id, &codex_metadata_effort(model, effort));
+        return context.headers(credential, model, &codex_metadata_effort(model, effort));
     }
     let mut extra = credential.headers.clone();
     if let Some(org) = &credential.org {
@@ -542,12 +539,11 @@ impl ProviderStream {
             reasoning_summary: self.reasoning_summary.clone(),
             verbosity: self.verbosity.clone(),
             include_output_encrypted_content: self.include_output_encrypted_content,
-            continuation: Some(Arc::clone(&self.continuation)),
             session_id: self.session_id.clone(),
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
             codex_turn_state: (model.provider == "openai-codex").then(|| self.codex.turn_state()),
-            codex_compress_body: model.provider == "openai-codex",
+            codex_compress_body: oauth && model.provider == "openai-codex",
             pin: self.pinned_upstream(model),
             avoid: self.avoided_upstreams(model),
             stop: Some(signal.cut_flag()),
@@ -556,7 +552,7 @@ impl ProviderStream {
             settle: self.settle.lock().ok().and_then(|hook| hook.clone()),
             ..OpenAiOptions::default()
         };
-        match api {
+        let receiver = match api {
             ProviderApi::AnthropicMessages => {
                 let options = AnthropicOptions {
                     thinking: yi_ai::compat::anthropic_thinking(model, effort),
@@ -593,7 +589,42 @@ impl ProviderStream {
                     &options,
                 )
             }
-        }
+        };
+        self.watch_credential_refusal(&model.provider, receiver)
+    }
+
+    fn watch_credential_refusal(
+        &self,
+        provider: &str,
+        mut receiver: Receiver<AssistantMessageEvent>,
+    ) -> Receiver<AssistantMessageEvent> {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return receiver;
+        };
+        let (sender, out) = tokio::sync::mpsc::channel(32);
+        let credentials = Arc::clone(&self.credentials);
+        let provider = provider.to_owned();
+        handle.spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if let AssistantMessageEvent::Error {
+                    error:
+                        AgentMessage::Assistant {
+                            error_message: Some(message),
+                            ..
+                        },
+                    ..
+                } = &event
+                    && yi_ai::request::credential_refused(message)
+                    && let Ok(mut credentials) = credentials.lock()
+                {
+                    credentials.remove(&provider);
+                }
+                if sender.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        out
     }
 
     fn faux_stream(&self) -> Receiver<AssistantMessageEvent> {

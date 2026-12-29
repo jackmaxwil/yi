@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::json;
 use yi_loop::run::StreamFn;
 use yi_runtime::ProviderStream;
-use yi_runtime::auth::{AuthKind, Resolved, Secret, missing_message};
+use yi_runtime::auth::{AuthKind, Resolved, Secret, missing_message, save_key_at};
 use yi_types::event::AssistantMessageEvent;
 use yi_types::message::AgentMessage;
 use yi_types::model::{Effort, LlmContext, Model};
@@ -148,6 +148,83 @@ fn an_entry_near_its_expiry_is_resolved_again_before_use() -> TestResult {
     assert_eq!(near.secret.expose(), "key-fresh");
     let far = held(120).credential("openrouter")?;
     assert_eq!(far.secret.expose(), "key-stale");
+    Ok(())
+}
+
+#[test]
+fn a_replaced_token_file_is_resolved_again() -> TestResult {
+    let root = Scratch::new("yi-provider-token-change")?;
+    let home = root.home()?;
+    unsafe { std::env::set_var("HOME", &home) };
+    for variable in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
+        unsafe { std::env::remove_var(variable) };
+    }
+    save_key_at(&home, "openrouter", "old-key")?;
+    let stream = ProviderStream::new(None);
+    assert_eq!(stream.credential("openrouter")?.secret.expose(), "old-key");
+    save_key_at(&home, "openrouter", "new-key")?;
+    assert_eq!(stream.credential("openrouter")?.secret.expose(), "new-key");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_401_evicts_the_cached_credential() -> TestResult {
+    let root = Scratch::new("yi-provider-401")?;
+    let home = root.home()?;
+    unsafe { std::env::set_var("HOME", &home) };
+    for variable in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
+        unsafe { std::env::remove_var(variable) };
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (sender, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let _ = sender.send(String::from_utf8_lossy(&buf[..read]).into_owned());
+            let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let provider = ProviderStream::new(None).with_auth("probe-401", key("old-key"));
+    let events = stream(&provider, &model("probe-401", port)?).await;
+    let request = requests.recv_timeout(Duration::from_secs(10))?;
+    assert!(
+        request.to_ascii_lowercase().contains("x-api-key: old-key"),
+        "{request}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AssistantMessageEvent::Error {
+                error: AgentMessage::Assistant {
+                    error_message: Some(message),
+                    ..
+                },
+                ..
+            } if message.starts_with("HTTP 401")
+        )),
+        "{events:?}"
+    );
+    assert!(provider.credential("probe-401").is_err());
     Ok(())
 }
 

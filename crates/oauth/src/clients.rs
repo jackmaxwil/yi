@@ -254,7 +254,7 @@ mod tests {
     fn fixture() -> Result<Value, Box<dyn std::error::Error>> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/clients/claude_code_2.1.337.json"
+            "/tests/fixtures/clients/claude_code_2.1.358.json"
         );
         Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
     }
@@ -280,7 +280,7 @@ mod tests {
     fn the_fingerprint_matches_the_one_the_real_client_sent() {
         assert_eq!(
             claude_code_fingerprint("Reply with the single word: ok"),
-            "36b"
+            "bc2"
         );
         assert_eq!(claude_code_fingerprint(""), claude_code_fingerprint(""));
     }
@@ -289,11 +289,11 @@ mod tests {
     fn the_billing_block_is_the_one_the_real_client_writes() {
         assert_eq!(
             claude_code_billing_block("Reply with the single word: ok", None, 0, 1),
-            "x-anthropic-billing-header: cc_version=2.1.337.36b; cc_entrypoint=sdk-cli; cch=00000;"
+            "x-anthropic-billing-header: cc_version=2.1.358.bc2; cc_entrypoint=sdk-cli; cch=00000;"
         );
         assert_eq!(
             claude_code_billing_block("Reply with the single word: ok", Some("p"), 0, 1),
-            "x-anthropic-billing-header: cc_version=2.1.337.36b; cc_entrypoint=sdk-cli; cch=00000; cc_prompt_id=p; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;"
+            "x-anthropic-billing-header: cc_version=2.1.358.bc2; cc_entrypoint=sdk-cli; cch=00000; cc_prompt_id=p; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;"
         );
     }
 

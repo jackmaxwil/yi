@@ -1,0 +1,165 @@
+[
+  {
+    "type": "additional_tools",
+    "id": "at_01a2beab-bb0c-72d1-8a64-b27fa0124ff2",
+    "role": "developer",
+    "tools": [
+      {
+        "type": "namespace",
+        "name": "functions",
+        "description": "",
+        "tools": [
+          {
+            "type": "custom",
+            "name": "exec",
+            "description": "Run JavaScript code to orchestrate/compose tool calls\n- Eval",
+            "format": {
+              "type": "grammar",
+              "syntax": "lark",
+              "definition": "\nstart: pragma_source | plain_source\npragma_source: PRAGMA_L"
+            }
+          },
+          {
+            "type": "function",
+            "name": "wait",
+            "description": "Waits on a yielded `exec` cell and returns new output or com",
+            "strict": false,
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "cell_id": {
+                  "type": "string",
+                  "description": "Identifier of the running exec cell."
+                },
+                "max_tokens": {
+                  "type": "number",
+                  "description": "Output token budget for this wait call. Defaults to 10000 to"
+                },
+                "terminate": {
+                  "type": "boolean",
+                  "description": "True stops the running exec cell; false or omitted waits for"
+                },
+                "yield_time_ms": {
+                  "type": "number",
+                  "description": "Wait before yielding more output. Defaults to 10000 ms."
+                }
+              },
+              "required": [
+                "cell_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "type": "message",
+    "id": "msg_01a2beab-bb0c-72d1-8a64-b28e2d4e16d8",
+    "role": "developer",
+    "content": [
+      {
+        "type": "input_text",
+        "text": "You are Codex, an agent based on GPT-6. You and the user sha"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "01a2beab-bb03-7572-809c-c8930a91b972",
+      "create_time": 1798495255.308195,
+      "content_item_kinds": [
+        "model.base_instructions"
+      ],
+      "content_item_metadata": [
+        {
+          "provenance": {
+            "type": "harness",
+            "hook": false
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "message",
+    "id": "msg_01a2beab-bb0c-72d1-8a64-b2cba50a6ad2",
+    "role": "user",
+    "content": [
+      {
+        "type": "input_text",
+        "text": "<environment_context>\n  <cwd>/workspace</cwd>"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "01a2beab-bb03-7572-809c-c8930a91b972",
+      "create_time": 1798495255.3082,
+      "content_item_kinds": [
+        "environments.environment_context"
+      ],
+      "content_item_metadata": [
+        {
+          "provenance": {
+            "type": "harness",
+            "hook": false
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "message",
+    "id": "msg_01a2beab-bb0e-75b1-bb85-605b323d6406",
+    "role": "user",
+    "content": [
+      {
+        "type": "input_text",
+        "text": "say hello"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "01a2beab-bb03-7572-809c-c8930a91b972",
+      "create_time": 1798495255.310601,
+      "content_item_kinds": [
+        "user.text"
+      ],
+      "content_item_metadata": [
+        {
+          "provenance": {
+            "type": "user"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "custom_tool_call",
+    "id": "ctc_1",
+    "status": "completed",
+    "call_id": "call_1",
+    "name": "exec",
+    "namespace": "functions",
+    "input": "text('hi')",
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "01a2beab-bb03-7572-809c-c8930a91b972"
+    }
+  },
+  {
+    "type": "custom_tool_call_output",
+    "id": "ctco_01a2beab-bb62-7272-8e32-d84d9eb72b2e",
+    "call_id": "call_1",
+    "output": [
+      {
+        "type": "input_text",
+        "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"
+      },
+      {
+        "type": "input_text",
+        "text": "hi"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "01a2beab-bb03-7572-809c-c8930a91b972",
+      "create_time": 1798495255.394774
+    }
+  }
+]
