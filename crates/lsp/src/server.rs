@@ -212,8 +212,8 @@ pub fn which(program: &str) -> Option<PathBuf> {
     })
 }
 
-/// `found` itself, unless it is a rustup proxy: then the program of the last toolchain by name
-/// that has it, since the proxy fails where the folder's toolchain lacks it.
+/// `found` itself, unless it is a rustup proxy: then that of the newest toolchain that has it, a
+/// channel before any number, since the proxy fails where the folder's toolchain lacks it.
 pub fn unproxied(found: PathBuf, toolchains: &Path) -> PathBuf {
     let real = std::fs::canonicalize(&found).ok();
     if real.as_deref().and_then(Path::file_name) != Some("rustup".as_ref()) {
@@ -227,7 +227,15 @@ pub fn unproxied(found: PathBuf, toolchains: &Path) -> PathBuf {
         .flatten()
         .flatten();
     let have = listed.map(|toolchain| toolchain.path().join("bin").join(program));
-    have.filter(|at| at.is_file()).max().unwrap_or(found)
+    let version = |at: &PathBuf| {
+        let name = at.ancestors().nth(2).and_then(Path::file_name);
+        let name = name.unwrap_or_default().to_string_lossy();
+        let numbers = name.split(['.', '-']).map_while(|part| part.parse().ok());
+        let numbers: Vec<u64> = numbers.collect();
+        (numbers.is_empty(), numbers, at.clone())
+    };
+    let have = have.filter(|at| at.is_file());
+    have.max_by_key(version).unwrap_or(found)
 }
 
 /// Opens a file that an agent can write. Invariant: a pipe put there would hold the open until
@@ -557,6 +565,32 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/fake/shutdown-timeout.json"
     );
+
+    /// Dies with 1.97.1 taken for newer than 1.100.0, or one with no such program picked.
+    #[test]
+    fn a_proxy_gives_way_to_the_newest_toolchain_that_has_the_program() -> Result<(), Box<dyn Error>>
+    {
+        let root = std::env::temp_dir().join(format!("yi-lsp-toolchains-{}", std::process::id()));
+        let bin = |name: &str| root.join("toolchains").join(name).join("bin");
+        let has = |at: std::path::PathBuf| {
+            std::fs::create_dir_all(&at)?;
+            std::fs::write(at.join("ra"), "")
+        };
+        std::fs::create_dir_all(root.join("proxy"))?;
+        std::fs::write(root.join("proxy/rustup"), "")?;
+        std::os::unix::fs::symlink("rustup", root.join("proxy/ra"))?;
+        std::fs::create_dir_all(bin("1.101.0-é"))?;
+        let newest = |name: &str| {
+            has(bin(name))?;
+            let found = super::unproxied(root.join("proxy/ra"), &root.join("toolchains"));
+            Ok::<_, std::io::Error>(found == bin(name).join("ra"))
+        };
+        for name in ["1.97.1-é", "1.100.0-é", "stable-é"] {
+            assert!(newest(name)?, "{name}");
+        }
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 
     #[test]
     fn a_server_that_ignores_shutdown_is_killed_after_grace_without_an_exit_message()
