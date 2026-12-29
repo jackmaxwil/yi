@@ -112,9 +112,11 @@ impl AcpState {
     }
 
     pub(crate) fn bring(&mut self, request: Value, params: &Value) -> Answer {
-        let found = (self.folder(params))
-            .and_then(|root| Ok((root, self.session(params)?.0.session.store())));
-        let (root, store) = match found {
+        let found = (self.folder(params)).and_then(|root| {
+            let session = &self.session(params)?.0.session;
+            Ok((root, session.store(), session.lsp_tool()))
+        });
+        let (root, store, lsp) = match found {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
@@ -124,14 +126,20 @@ impl AcpState {
         };
         let (home, sink) = (self.home.clone(), Arc::clone(&self.sink));
         let (at, writes) = (home.clone(), asked.ask != BringAsk::Look);
+        let folder = root.clone();
         let work = move || {
             let (done, landed) = yi_runtime::draft::bring_telling(&at, &root, asked.ask)?;
             Ok((json(serde_json::to_value(done)), landed))
         };
         let merging = writes.then_some(&self.merging);
         self.away(request, merging, work, move |landed| {
-            if let (Some(store), Some(landed)) = (&store, landed.flatten()) {
-                record_merge(store, &landed);
+            if let Some(landed) = landed.flatten() {
+                if let Some(store) = &store {
+                    record_merge(store, &landed);
+                }
+                if let Some(lsp) = lsp {
+                    lsp.service().changed(&folder);
+                }
             }
             look(&home, &sink);
         });
@@ -148,12 +156,18 @@ impl AcpState {
             Err(error) => return refused(MERGE_METHOD, &error),
         };
         let (home, writes) = (self.home.clone(), !asked.dry);
+        let lsp = (self.session(params).ok()).and_then(|(handle, _)| handle.session.lsp_tool());
+        let project = self.cwd.clone();
         let work = move || {
             let done = yi_runtime::environment::merge(&home, &root, &asked);
             Ok((json(serde_json::to_value(done)), ()))
         };
         let merging = writes.then_some(&self.merging);
-        self.away(request, merging, work, |_| ());
+        self.away(request, merging, work, move |_| {
+            if let Some(lsp) = lsp.filter(|_| writes) {
+                lsp.service().changed(&project);
+            }
+        });
         None
     }
 }

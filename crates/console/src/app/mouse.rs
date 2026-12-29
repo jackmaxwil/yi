@@ -221,14 +221,14 @@ impl App {
         }
     }
 
-    fn editor_cell(&self, pane_id: PaneId, x: u16, y: u16) -> Option<(usize, usize)> {
+    pub(super) fn editor_cell(&self, pane_id: PaneId, x: u16, y: u16) -> Option<(usize, usize)> {
         let rect = self.hits.as_ref()?.rect_of(pane_id)?;
         let inner = rect.inner(crate::layout::pane_margin(true, false));
         let PaneContent::Editor(editor) = &self.state.panes.get(&pane_id)?.content else {
             return None;
         };
         let under = y.checked_sub(editor.room.y)?;
-        let hidden = editor.draft.text_hidden() || editor.past.is_some();
+        let hidden = editor.covered();
         if under >= editor.room.height || hidden {
             return None;
         }
@@ -592,7 +592,7 @@ impl App {
                 self.release_browser_presses();
                 return self.menu_mouse(outbound, kind, x, y);
             }
-            Mode::Navigator { .. } => {
+            Mode::Navigator { .. } | Mode::Code(_) => {
                 self.release_browser_presses();
                 self.overlay_press(kind, x, y);
                 return;
@@ -617,6 +617,7 @@ impl App {
                 let delta: isize = if kind == MouseKind::ScrollUp { 3 } else { -3 };
                 self.scroll_pane_under(x, y, delta);
             }
+            MouseKind::Down if self.code_press(x, y) => {}
             MouseKind::Down => self.press(outbound, x, y),
             MouseKind::RightDown => self.right_click(x, y),
             MouseKind::Moved => {

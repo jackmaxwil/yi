@@ -40,9 +40,16 @@ session in front wears a tinted row.
 | `⌘P` `⌘⇧N` `⌘\` `⌘⇧\` `⌘X` `⌘⇧M` | over kitty or Ghostty: palette, new session, split right, split down, close, zoom |
 | `⌘I` `⌘⇧R` `⌘Y` `⌘O` `⌘B` `⌘⇧O` `⌘/` | notebook, review, terminal, open a file, sidebar, new tab, all keys |
 | `⌘S` `⌘⇧L` `⌘U` `⌘⇧U` | in an editor pane: save, find, undo, redo (`⌘U` `⌘⇧U` also in a chat draft) |
+| `⌥i` `⌥o` `⌥u` `⌥r` `⌥.` | in an editor pane, about the name at the cursor: what it is, its definition, its references, rename, quick fix |
+| `⌥a` `⌥m` `ctrl+space` `⌥c` | in an editor pane: outline of the file, a symbol by name, completions, the menu of all code help |
 
 No ⌘ chord is one Ghostty or kitty binds by default, so every one reaches the console;
 digits, ⌘T, ⌘W and the rest belong to the terminal.
+
+An editor pane has language help from the host's language servers, the same in every app.
+Completions open as you type; `↑` `↓` choose one, `Tab` or Enter takes the one chosen, and
+with none chosen both keys do what they always do. Esc closes what is open. A server runs what
+the folder's own project files name, such as build scripts and macros, as in any other editor.
 
 A chat pane is solo's chat, the same code: composer with history and paste
 markers, `/` verbs, `@` files, `esc esc` for the entry tree, `/plantree`, the

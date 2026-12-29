@@ -4,7 +4,7 @@
 use yd_core::feed::FeedDef;
 use yd_core::ids::FeedId;
 
-use crate::{browser, docker, fetch, fs, git, hosts, launchd, logs, lsp, pty};
+use crate::{browser, docker, fetch, fs, git, hosts, launchd, logs, pty};
 
 pub const FEEDS: &[FeedDef] = &[
     FeedDef {
@@ -42,10 +42,6 @@ pub const FEEDS: &[FeedDef] = &[
     FeedDef {
         id: launchd::FEED,
         run: launchd::run,
-    },
-    FeedDef {
-        id: lsp::client::FEED,
-        run: lsp::client::run,
     },
 ];
 

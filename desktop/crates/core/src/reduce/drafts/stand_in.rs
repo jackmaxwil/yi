@@ -1,6 +1,8 @@
 //! A server's side of one draft, with no server: a scene and a test answer the app's real asks
 //! with it, so what they show is the reducer's own state.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 use yi_types::settle::{
@@ -12,6 +14,25 @@ use super::DraftId;
 use crate::model::Model;
 use crate::msg::{Effect, Msg, step};
 use crate::wire::event::WireEvent;
+
+/// The question about code `effect` sends: `hover 20:30 src/a.rs`.
+pub fn code_ask(effect: &Effect) -> Option<String> {
+    let Effect::Wire(request) = effect else {
+        return None;
+    };
+    let asked: Value = serde_json::from_str(&request.line).ok()?;
+    (asked["method"] == "_yi/lsp").then(|| named(&asked["params"]))
+}
+
+fn named(ask: &Value) -> String {
+    let word = |field: &str| ask[field].as_str().unwrap_or_default().to_owned();
+    let at = match (&ask["line"], &ask["col"]) {
+        (Value::Number(line), Value::Number(col)) => format!(" {line}:{col}"),
+        _ => String::new(),
+    };
+    let said = format!("{}{at} {}", word("operation"), word("path"));
+    said.trim_end().to_owned()
+}
 
 /// The server's side of one file: what it holds for the person, and the file.
 #[derive(Debug, Clone, Default)]
@@ -34,6 +55,13 @@ pub struct Host {
     pub older: bool,
     /// One side is gone or no text, so nothing is settled by line.
     pub whole: Option<Whole>,
+    /// What its language server finds, by the operation that asks for it; one with nothing here
+    /// is left waiting. The server says so itself with `state` in place of `items`.
+    pub finds: BTreeMap<&'static str, Value>,
+    /// Every question about code, as [`code_ask`] writes it, oldest first.
+    pub code_asks: Vec<String>,
+    /// The questions about code it has not answered.
+    waiting: Vec<(Value, Value)>,
 }
 
 impl Host {
@@ -52,6 +80,9 @@ impl Host {
             yours: String::new(),
             older: false,
             whole: None,
+            finds: BTreeMap::new(),
+            code_asks: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -60,6 +91,52 @@ impl Host {
         self.text.clone_from(&self.disk);
         self.was.clone_from(&self.disk);
         self.base.clone_from(&self.disk);
+    }
+
+    /// Its language server answers `does` with these items, written as JSON.
+    pub fn find(&mut self, does: &'static str, items: &str) {
+        let items = serde_json::from_str(items).unwrap_or_default();
+        self.finds.insert(does, items);
+    }
+
+    /// The answer of its language server, when there is one.
+    fn helps(&mut self, ask: &Value) -> Option<Value> {
+        let does = ask["operation"].as_str().unwrap_or_default();
+        self.code_asks.push(named(ask));
+        let mut said = json!({"operation": does, "state": "ready", "server": "rust-analyzer",
+            "hash": ask["over"]});
+        match self.finds.get(does)? {
+            Value::Array(items) => said["items"] = json!(items),
+            Value::Object(whole) => said.as_object_mut()?.extend(whole.clone()),
+            _ => return None,
+        }
+        Some(said)
+    }
+
+    /// Answers the last question a person waits for, about the text it was asked on.
+    pub fn late(&mut self, model: &mut Model, items: &str) {
+        let items: Value = serde_json::from_str(items).unwrap_or_default();
+        let person = |(_, ask): &(Value, Value)| {
+            let does = ask["operation"].as_str();
+            !matches!(does, Some("diagnostics" | "hints" | "servers"))
+        };
+        let Some(at) = self.waiting.iter().rposition(person) else {
+            return;
+        };
+        let (id, ask) = self.waiting.remove(at);
+        let said = json!({"operation": ask["operation"], "state": "ready", "hash": ask["over"],
+            "server": "rust-analyzer", "items": items});
+        let line = json!({"jsonrpc": "2.0", "id": id, "result": said});
+        let effects = step(model, Msg::Wire(WireEvent::Line(line.to_string())));
+        self.answer(model, effects);
+    }
+
+    /// The answer to a change over several files, when there is one, noted by the edits it keeps.
+    fn edits(&mut self, ask: &Value) -> Option<Value> {
+        let kept = ask["keep"].as_array().into_iter().flatten();
+        let kept: Vec<&str> = kept.filter_map(Value::as_str).collect();
+        self.code_asks.push(format!("edits {}", kept.join(" ")));
+        self.finds.get("edits").cloned()
     }
 
     fn standing(&self, whole: bool) -> Value {
@@ -182,7 +259,7 @@ impl Host {
         }
     }
 
-    /// Answers every draft ask among `effects`, and what those answers ask for.
+    /// Answers every draft and language ask among `effects`, and what those answers ask for.
     pub fn answer(&mut self, model: &mut Model, mut effects: Vec<Effect>) {
         while !effects.is_empty() {
             let mut next = Vec::new();
@@ -194,13 +271,26 @@ impl Host {
                     continue;
                 };
                 let settles = asked["method"] == SETTLE_METHOD;
-                let result = match serde_json::from_value::<SettleParams>(asked["params"].clone()) {
-                    _ if asked["method"] == "_yi/draft" => self.carry(&asked["params"]),
-                    Ok(params) if settles && !self.older => {
-                        json!(self.settle(params.ask, model.now.0))
+                let result = match asked["method"].as_str() {
+                    Some("_yi/draft") => Some(self.carry(&asked["params"])),
+                    Some("_yi/lsp") => self.helps(&asked["params"]),
+                    Some("_yi/edits") => self.edits(&asked["params"]),
+                    Some(SETTLE_METHOD) if self.older => Some(Value::Null),
+                    Some(SETTLE_METHOD) => {
+                        let params =
+                            serde_json::from_value::<SettleParams>(asked["params"].clone());
+                        params
+                            .ok()
+                            .map(|params| json!(self.settle(params.ask, model.now.0)))
                     }
-                    _ if !settles => continue,
-                    _ => Value::Null,
+                    _ => None,
+                };
+                let Some(result) = result else {
+                    if asked["method"] == "_yi/lsp" {
+                        self.waiting
+                            .push((asked["id"].clone(), asked["params"].clone()));
+                    }
+                    continue;
                 };
                 let line = match settles && self.older {
                     true => json!({"jsonrpc": "2.0", "id": asked["id"],

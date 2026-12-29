@@ -98,18 +98,24 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Skill> {
     found.into_values().collect()
 }
 
-/// Whether this install holds what a skill says it needs: a `requires:` plugin, `needs: source`.
+/// Whether this install holds what a skill says it needs: a `requires:` plugin, `needs: source`
+/// or `needs: lsp`, the model's own language tool turned on.
 pub(crate) fn readiness(home: &Path) -> impl Fn(&Skill) -> bool + Copy + '_ {
     let checkout = source(home).is_some_and(|path| crate::ext::source_line(&path, "").is_some());
+    let config = crate::settings::user_config(home).unwrap_or_default();
+    let asks = crate::lsp_service::tool_enabled(config.lsp.as_ref());
     move |skill| {
-        let sourced = checkout || skill.frontmatter.get("needs").is_none_or(|n| n != "source");
-        sourced
-            && skill.frontmatter.get("requires").is_none_or(|name| {
-                yi_tools::plugin::Plugin::named(name).is_some_and(|plugin| {
-                    plugin.installed(home).is_some()
-                        && (plugin.skills.is_empty() || plugin.skill_root(home).is_some())
-                })
+        let has = match skill.frontmatter.get("needs").map(String::as_str) {
+            Some("source") => checkout,
+            Some("lsp") => asks,
+            _ => true,
+        };
+        has && skill.frontmatter.get("requires").is_none_or(|name| {
+            yi_tools::plugin::Plugin::named(name).is_some_and(|plugin| {
+                plugin.installed(home).is_some()
+                    && (plugin.skills.is_empty() || plugin.skill_root(home).is_some())
             })
+        })
     }
 }
 

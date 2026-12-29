@@ -3,6 +3,7 @@
 mod bars;
 pub mod edit;
 mod find;
+pub mod help;
 pub mod pane;
 pub mod past;
 pub mod refs;

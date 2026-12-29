@@ -360,6 +360,87 @@ fn a_link_to_a_store_is_no_way_around_it() -> TestResult {
     Ok(())
 }
 
+/// Yi's folder reached through a link, with one session's own files spared in the closed store.
+fn a_linked_store(base: &Path) -> Result<Sandbox, Box<dyn Error>> {
+    for name in ["own", "other"] {
+        std::fs::create_dir_all(base.join("disk/sessions").join(name))?;
+        std::fs::write(base.join("disk/sessions").join(name).join("spill"), "x")?;
+    }
+    std::os::unix::fs::symlink("disk", base.join("yi"))?;
+    let mut sandbox = plain(Vec::new());
+    sandbox.deny_read = vec![base.join("yi/sessions")];
+    sandbox.spared = vec![base.join("yi/sessions/own")];
+    Ok(sandbox)
+}
+
+/// Dies with a session that lost its own spilled output, or that reads another's, where Yi's
+/// folder is a link.
+#[test]
+fn a_spare_reached_through_a_link_is_granted_and_nothing_beside_it() -> TestResult {
+    let base = Scratch::new("yi-contain-spare")?;
+    let grants = a_linked_store(&base)?.read_grants(None);
+    let real = grants.iter().filter_map(|grant| grant.canonicalize().ok());
+    let real: Vec<PathBuf> = real.collect();
+    let sessions = base.join("disk/sessions").canonicalize()?;
+    assert!(covers(&real, &sessions.join("own")), "{grants:?}");
+    assert!(!covers(&real, &sessions.join("other")), "{grants:?}");
+    Ok(())
+}
+
+/// Dies with a project outside home reading as absent to its own language server, or with a walled
+/// file in it read, or a folder that lies in a credential store opened by being the project.
+#[test]
+fn a_language_server_reads_its_project_wherever_that_is() -> TestResult {
+    let base = Scratch::new("yi-contain-project")?;
+    let (home, root) = (base.join("home"), base.join("srv/project"));
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(root.join("secret"), "x")?;
+    std::fs::create_dir_all(home.join(".ssh/project"))?;
+    let reads = |root: &Path, walls: &[PathBuf], path: &Path| {
+        let sandbox = Sandbox::for_languages(&base.join("cache"), &home, root, walls);
+        covers(&sandbox.read_grants(None), path)
+    };
+    let (source, secret) = (root.join("src"), root.join("secret"));
+    assert!(reads(&root, &[], &secret) && reads(&root, &[], &source));
+    let wall = [secret.clone()];
+    assert!(reads(&root, &wall, &source) && !reads(&root, &wall, &secret));
+    let keys = home.join(".ssh/project");
+    assert!(!reads(&keys, &[], &keys));
+    Ok(())
+}
+
+/// Dies with keys the project holds read by its language server because the store or the wall is a
+/// link to them, or with a project read that lies in a store reached through one.
+#[test]
+fn a_wall_named_by_a_link_is_one_to_a_language_server() -> TestResult {
+    let base = Scratch::new("yi-contain-linked")?;
+    let base = base.canonicalize()?;
+    let (home, root) = (base.join("home"), base.join("srv/project"));
+    let store = base.join("store/project");
+    for dir in [&home, &root.join("src"), &root.join("aws"), &store] {
+        std::fs::create_dir_all(dir)?;
+    }
+    for file in ["src/lib.rs", "aws/keys", "secret"] {
+        std::fs::write(root.join(file), "x")?;
+    }
+    let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+    link(root.join("aws"), home.join(".aws"))?;
+    link(base.join("store"), home.join(".ssh"))?;
+    link(root.join("secret"), base.join("wall"))?;
+    let reads = |root: &Path, walls: &[PathBuf], path: &Path| {
+        let sandbox = Sandbox::for_languages(&base.join("cache"), &home, root, walls);
+        covers(&sandbox.read_grants(None), path)
+    };
+    assert!(reads(&root, &[], &root.join("src/lib.rs")));
+    assert!(reads(&root, &[], &root.join("secret")));
+    assert!(!reads(&root, &[], &root.join("aws/keys")), "the store");
+    let wall = [base.join("wall")];
+    assert!(reads(&root, &wall, &root.join("src/lib.rs")));
+    assert!(!reads(&root, &wall, &root.join("secret")), "the wall");
+    assert!(!reads(&store, &[], &store), "a project in the store");
+    Ok(())
+}
+
 #[test]
 fn a_branch_keeps_its_directory_only_under_yi_and_other_absent_leaves_get_nothing() -> TestResult {
     let root = Scratch::new("yi-contain-leaves")?;
@@ -1096,6 +1177,21 @@ mod kernel {
         let inside = sh(&sandbox, &format!("echo x > '{}'/sub/f", tree.display()))?;
         assert!(inside.status.success(), "{inside:?}");
         assert!(tree.join("sub/f").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn a_contained_process_reads_its_own_spill_through_a_link_and_no_other() -> TestResult {
+        if !contained()? {
+            return Ok(());
+        }
+        let base = Scratch::new("yi-landlock-spare")?;
+        let sandbox = a_linked_store(&base)?;
+        for (name, read) in [("own", true), ("other", false)] {
+            let spill = base.join("yi/sessions").join(name).join("spill");
+            let ran = sh(&sandbox, &format!("cat '{}'", spill.display()))?;
+            assert_eq!(ran.status.success(), read, "{name}: {ran:?}");
+        }
         Ok(())
     }
 

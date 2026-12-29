@@ -5,7 +5,6 @@ use yd_core::address::uri::Address;
 use yd_core::command::by_kind::ASK;
 use yd_core::command::table::{Command, Route};
 use yd_core::command::tools::lsp::{APPLY_FIX, FIXES, RESTART};
-use yd_core::feed::LSP;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
 use yd_core::list::{Col, Detail, ListDesc, Main, RowHeight, Text, Width};
@@ -35,18 +34,8 @@ const fn command(id: CommandId, title: &'static str, kind: Kind, route: Route) -
 /// The buttons of an opened server or problem that are this pane's own; restart and the log
 /// are core's rows, since the right-click menu lists them. The first two reach the server.
 pub const COMMANDS: &[Command] = &[
-    command(
-        APPLY_FIX,
-        "Apply Quick Fix",
-        Kind::Problem,
-        Route::Source(LSP),
-    ),
-    command(
-        FIXES,
-        "Look for Quick Fixes",
-        Kind::Problem,
-        Route::Source(LSP),
-    ),
+    command(APPLY_FIX, "Apply Quick Fix", Kind::Problem, Route::Wire),
+    command(FIXES, "Look for Quick Fixes", Kind::Problem, Route::Wire),
     command(
         SETTINGS,
         "Language Server Settings",

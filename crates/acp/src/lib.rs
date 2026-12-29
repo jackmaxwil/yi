@@ -140,6 +140,8 @@ struct SessionHandle {
     forwarder: JoinHandle<()>,
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
+    /// Held by each draft ask until it is answered.
+    drafting: Arc<()>,
     running: Arc<AtomicBool>,
     checks: crate::check::Checks,
     /// Each request id's first answer: the log's records at open, then this worker's own.
@@ -253,6 +255,7 @@ impl AcpState {
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
+                drafting: Arc::default(),
                 answered,
             },
         );
@@ -655,6 +658,10 @@ impl AcpState {
                 let failed = |why| (INVALID_PARAMS, why);
                 let back =
                     yi_runtime::environment::revert_hunk(home, &root, &asked.path, &asked.hunk);
+                // One that failed may have changed the file by then.
+                if let Some(lsp) = session.lsp_tool() {
+                    lsp.service().changed(&root);
+                }
                 if let Some((store, back)) = session.store().zip(back.map_err(failed)?) {
                     back.record(home, &store).map_err(failed)?;
                 }
@@ -885,6 +892,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         continue;
                     }
                     let _span = yi_types::trace::span(format!("acp {method}"));
+                    state.used(&method, &params);
                     if state.reads_settled(&method, &params) {
                         state.writes_settled().await;
                     }

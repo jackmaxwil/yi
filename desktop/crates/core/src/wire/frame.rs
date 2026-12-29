@@ -198,6 +198,8 @@ pub enum Update {
     Debugged(Box<yi_types::debug::AcpDebugChanged>),
     /// How the commit or push in the session's folder stands.
     Commit(Box<yi_types::commit::CommitRun>),
+    /// A language server has something new to say, about one file or any.
+    Lang(Box<yi_types::acp_method::AcpLspChanged>),
     /// The thread's worker was swapped: its stream starts over.
     Replaced,
     /// The standard projection of what the agent events already carry; never folded.
@@ -401,6 +403,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         }
         yi_types::commit::COMMIT_CHANGED => {
             Update::Commit(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
+        yi_types::acp_method::LSP_CHANGED => {
+            Update::Lang(Box::new(Deserialize::deserialize(&*fields).ok()?))
         }
         "_yi/notice" => Update::Notice(text(fields, "text")?),
         "agent_message_chunk"

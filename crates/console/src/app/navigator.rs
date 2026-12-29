@@ -29,6 +29,10 @@ impl App {
                 *selected = 0;
                 self.dirty = true;
             }
+            Mode::Code(asked) => {
+                asked.words.extend(text.chars().filter(|c| !c.is_control()));
+                self.code_words();
+            }
             Mode::Normal if self.state.zone == Zone::Panes => {
                 let taken = self.settings_paste(&text)
                     || self.commit_paste(&text)

@@ -96,6 +96,7 @@ pub struct Editor {
     /// 20,000 rows; checkpoints make a seek replay at most one stride.
     pub primes: Primes,
     pub last_cursor: (usize, usize),
+    pub(crate) code: crate::code::Code,
     pub workdir: String,
 }
 
@@ -127,6 +128,7 @@ impl Editor {
             drawn: None,
             primes: Primes::default(),
             last_cursor: (0, 0),
+            code: crate::code::Code::default(),
             workdir,
         }
     }
@@ -220,8 +222,8 @@ impl Editor {
         shown.collect()
     }
 
-    /// The columns before the text: a test's sign in a file with tests, its number, the debugger's
-    /// mark in a file that has one, and the bar of a line that is not saved.
+    /// The columns before the text: a test's sign in a file with tests, a problem's mark in one a
+    /// language server helps with, its number, the debugger's mark, and the bar of a line not saved.
     pub fn gutter(&self) -> usize {
         let signs = if self.signs.any() { 2 } else { 0 };
         self.numbers().saturating_add(signs)
@@ -236,6 +238,7 @@ impl Editor {
             .len()
             .saturating_add(1)
             .saturating_add(usize::from(!self.debug.is_empty()))
+            .saturating_add(usize::from(self.code.offers()))
     }
 }
 

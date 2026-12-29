@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 
@@ -45,6 +47,14 @@ impl App {
         }
         if let RequestKind::WhoWrote(id, line) = kind {
             self.told_who_wrote(*id, *line, reply);
+            return true;
+        }
+        if let RequestKind::Code(id, ticket) = kind {
+            self.code_answered(*id, ticket, reply, Instant::now());
+            return true;
+        }
+        if let RequestKind::CodeChange(id) = kind {
+            self.code_made(*id, Some(reply));
             return true;
         }
         if self.search_answered(kind, Some(reply)) {
@@ -120,6 +130,12 @@ impl App {
         }
         if let RequestKind::History(id) = kind {
             return self.lose_past(*id);
+        }
+        if let RequestKind::Code(id, ticket) = kind {
+            return self.code_lost(*id, ticket, Instant::now());
+        }
+        if let RequestKind::CodeChange(id) = kind {
+            return self.code_made(*id, None);
         }
         if self.search_answered(kind, None) {
             return;

@@ -1,11 +1,14 @@
+pub mod lsp;
+
 use serde_json::{Map, Value};
 use yi_types::acp_app::{AcpQuota, AcpQuotaResult, AcpSecretResult, AcpSkill, AcpSkillsResult};
 use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
-    AcpListedYi, AcpOpenResult, AcpPinResult, AcpPlanResult, AcpRewindResult, AcpRewriteResult,
-    AcpSessionList, AcpSettingsResult, AcpSuggestResult, AcpTextResult, AcpTodoResult,
-    AcpTrackedResult, AcpUnpairResult, AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
+    AcpListedYi, AcpLspPermitResult, AcpLspResult, AcpOpenResult, AcpPinResult, AcpPlanResult,
+    AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult, AcpSuggestResult,
+    AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpUnpairResult, AcpWhyAnswer, AcpWhyResult,
+    AcpWorkerReplaceResult,
 };
 use yi_types::plan::doc::Plan;
 use yi_types::recap::{AcpRecapResult, RecapRecord};
@@ -91,6 +94,14 @@ pub fn kernel_execute(call_id: String) -> Value {
         call_id,
         extra: Map::new(),
     })
+}
+
+pub fn lsp(result: AcpLspResult) -> Value {
+    reply!(&result)
+}
+
+pub fn lsp_permit(result: AcpLspPermitResult) -> Value {
+    reply!(&result)
 }
 
 pub fn rewrite(answer: Result<String, String>) -> Value {

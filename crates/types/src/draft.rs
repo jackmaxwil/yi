@@ -358,6 +358,8 @@ fn unpinned<T: AsRef<str> + PartialEq>(old: &[T], new: &[T]) -> Vec<usize> {
     kept.map(|(at, _)| at).collect()
 }
 
+/// What [`Buffer::settles_first`] keeps a timeline from.
+pub const BACK: &str = "go back to a version";
 /// Why a file that is not there is only shown.
 pub const GONE: &str = "this file is gone";
 
@@ -463,18 +465,17 @@ impl Buffer {
         self.merging.as_deref()
     }
 
-    /// Why no older version goes in the place of this text yet: it would answer every open clash
-    /// at once, and a merge's text is part of what that merge writes.
+    /// Why the text is not changed all over at once yet, for an older version of it, say: that would
+    /// answer every open clash, and a merge's text is part of what it writes. `then` ends the words.
     #[must_use]
-    pub fn settles_first(&self) -> Option<String> {
+    pub fn settles_first(&self, then: &str) -> Option<String> {
         match (&self.merging, self.clash()) {
             (Some(from), _) => Some(format!(
-                "{from} is being brought into this file. Finish that or abandon it, then go back to a version."
+                "{from} is being brought into this file. Finish that or abandon it, then {then}."
             )),
-            (None, Some(_)) => Some(
-                "This file changed under your text. Settle that first, then go back to a version."
-                    .to_owned(),
-            ),
+            (None, Some(_)) => Some(format!(
+                "This file changed under your text. Settle that first, then {then}."
+            )),
             (None, None) => None,
         }
     }

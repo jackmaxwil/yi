@@ -14,7 +14,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows, Tone, rows_from_json};
 use yd_ui::code::doc::{Cols, LineNo};
-use yd_ui::code::marks::{Glyph, GutterMark, Marks, Tint};
+use yd_ui::code::marks::{GutterMark, Marks, Tint};
 use yd_ui::code::rows::line_of;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
@@ -79,12 +79,22 @@ pub(super) const SCENES: &[Scene] = &[
     super::super::edit::scenes::SCENES[11],
     super::super::edit::scenes::SCENES[12],
     super::super::edit::scenes::SCENES[13],
+    super::super::edit::scenes::SCENES[14],
     super::super::past::scenes::SCENES[0],
     super::super::past::scenes::SCENES[1],
     super::super::past::scenes::SCENES[2],
     super::super::past::scenes::SCENES[3],
     super::super::past::scenes::SCENES[4],
     super::super::past::scenes::SCENES[5],
+    super::super::past::scenes::SCENES[6],
+    super::super::past::scenes::SCENES[7],
+    super::super::help::scenes::SCENES[0],
+    super::super::help::scenes::SCENES[1],
+    super::super::help::scenes::SCENES[2],
+    super::super::help::scenes::SCENES[3],
+    super::super::help::scenes::SCENES[4],
+    super::super::help::scenes::SCENES[5],
+    super::super::help::scenes::SCENES[6],
 ];
 
 /// Folds a sample's rows into `feed` as its source would.
@@ -156,8 +166,7 @@ fn marks(hub: &mut Hub) {
         .tint(line(10), Tint::Removed)
         .hint(line(19), 21, ": u32")
         .squiggle(line(20), Cols::new(24, 44), Tone::Need)
-        .squiggle(line(4), Cols::new(35, 44), Tone::Bad)
-        .glyph(line(20), Glyph::Fix);
+        .squiggle(line(4), Cols::new(35, 44), Tone::Bad);
     if let Some(viewer) = hub.panes.get_mut::<Viewer>(Some(SCENE_PANE)) {
         viewer.marks = Some((FILE.to_owned(), Rc::new(names(marked, false))));
     }

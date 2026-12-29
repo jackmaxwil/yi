@@ -200,7 +200,7 @@ impl Maps {
         }
         let held = self.0.entry(path.to_owned()).or_default();
         if !held.iter().any(|m| same(&m.was, was) && same(&m.now, now)) {
-            let (lines, _) = yi_tools::diff::line_map(was, now);
+            let lines = line_map(was, now);
             let (was, now) = (Arc::clone(was), Arc::clone(now));
             held.push_front(Map { was, now, lines });
             held.truncate(MAPS);
@@ -208,6 +208,38 @@ impl Maps {
         let map = held.iter().find(|m| same(&m.was, was) && same(&m.now, now));
         map.and_then(|map| map.moved(line)).unwrap_or((line, true))
     }
+}
+
+/// Where each line of `was` is in `now`, blanks at its end aside. One in no place is looked for
+/// between the lines around it by its words alone: a format indents a file anew and adds lines.
+fn line_map(was: &str, now: &str) -> Vec<Option<u64>> {
+    let trimmed = |text: &str, trim: fn(&str) -> &str| {
+        let lines: Vec<&str> = text.lines().map(trim).collect();
+        lines.join("\n")
+    };
+    let map = |trim| yi_tools::diff::line_map(&trimmed(was, trim), &trimmed(now, trim)).0;
+    let mut lines = map(str::trim_end);
+    if lines.iter().all(Option::is_some) {
+        return lines;
+    }
+    // Incident: the blank lines, all that a format had left as they were, stood between a line and
+    // its place, and a breakpoint went to the wrong one as if certain.
+    for (to, line) in lines.iter_mut().zip(was.lines()) {
+        to.take_if(|_| line.trim().is_empty());
+    }
+    let words = map(str::trim);
+    let mut next = u64::MAX;
+    let under = lines.iter().rev().map(|to| {
+        next = to.unwrap_or(next);
+        next
+    });
+    let under: Vec<u64> = under.collect();
+    let mut over = 0;
+    for ((to, word), under) in lines.iter_mut().zip(words).zip(under.into_iter().rev()) {
+        *to = to.or(word.filter(|word| over < *word && *word < under));
+        over = to.unwrap_or(over);
+    }
+    lines
 }
 
 impl Map {
@@ -254,11 +286,42 @@ mod tests {
             ("a\né\none\ntwo\nc", 4, (4, true)),
             ("a\né\none\ntwo\nthree\nc", 4, (4, false)),
             ("", 4, (1, false)),
+            ("new\na\n{\n  é\n  b\n  b\nc", 3, (5, true)),
+            ("new\na\n{\n  é\n  b\n  b\nc", 2, (4, true)),
             (was, 9, (9, true)),
         ] {
             let mut maps = Maps::default();
             let moved = maps.moved("f", &Arc::from(was), &Arc::from(now), from);
             assert_eq!(moved, to, "{now:?} from {from}");
+        }
+    }
+
+    /// Dies with a breakpoint in one of two methods that read the same gone to a wrong line, as if
+    /// certain, once `ruff format` turned tabs to spaces and set the blank lines right.
+    #[test]
+    fn a_formatted_file_keeps_every_line_of_words() {
+        let was = include_str!("../../tests/fixtures/format/tabs.py");
+        let now = include_str!("../../tests/fixtures/format/ruff.py");
+        let worded = |text: &str| -> Vec<u64> {
+            let lines = (1_u64..).zip(text.lines());
+            let worded = lines.filter(|(_, line)| !line.trim().is_empty());
+            worded.map(|(nth, _)| nth).collect()
+        };
+        let mut maps = Maps::default();
+        let (from, to) = (worded(was), worded(now));
+        assert_eq!(from.len(), to.len());
+        for (from, to) in from.into_iter().zip(to) {
+            let moved = maps.moved("f", &Arc::from(was), &Arc::from(now), from);
+            assert_eq!(moved, (to, true), "line {from}");
+        }
+        // Blanks at the end of one line only, which its twin never had.
+        for (from, to) in [(1, 1), (2, 3), (3, 4)] {
+            let (was, now) = (
+                Arc::from("é()  \né()\né()  "),
+                Arc::from("é()\nnew\né()\né()"),
+            );
+            let moved = maps.moved("g", &was, &now, from);
+            assert_eq!(moved, (to, true), "line {from}");
         }
     }
 

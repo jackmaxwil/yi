@@ -14,8 +14,8 @@ use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::{Thing, lines};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE, SELECTION,
-    TOP, items, question, turn_of,
+    self, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, HELP, Hint, Icon as Named, Item, PASTE,
+    SELECTION, TOP, items, question, turn_of,
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
@@ -328,15 +328,17 @@ fn groups(hub: &Hub, open: &Open) -> Vec<Vec<&'static Item>> {
     let kind = open.thing.kind();
     let offered = |item: &&Item| aimed::offered(hub, item.command, address);
     let own = items(kind).iter().filter(offered).collect();
+    let help = kind == Kind::Lines && hub.model.wire.langs.helps(address.id());
+    let help = HELP.iter().filter(|_| help).filter(offered).collect();
     let ends = ENDS.iter().map(|group| group.iter().collect());
-    let first = [edits(hub, open), TOP.iter().collect(), own];
+    let first = [edits(hub, open), TOP.iter().collect(), own, help];
     let groups = first.into_iter().chain(ends);
     groups.filter(|group: &Vec<_>| !group.is_empty()).collect()
 }
 
 /// The words of the item that runs `command`, on any kind's menu.
 fn items_titled(command: CommandId) -> Option<&'static str> {
-    let all = TOP.iter().chain(ENDS.iter().copied().flatten());
+    let all = TOP.iter().chain(HELP).chain(ENDS.iter().copied().flatten());
     let kinds = Kind::ALL.iter().flat_map(|kind| items(*kind).iter());
     let item = all.chain(kinds).find(|item| item.command == command)?;
     Some(item.label)
@@ -544,7 +546,9 @@ impl Drawn<'_> {
         .child(self.head())
         .child(self.asks());
         for (at, group) in groups.iter().enumerate() {
-            card = card.children((at > 0).then(|| self.rule()));
+            let first = group.first().map_or("", |item| item.command.0);
+            let rule = (at > 0).then(|| self.rule().key(format!("{KEY}.rule.{first}")));
+            card = card.children(rule);
             card = card.children(group.iter().map(|item| self.item(item)));
         }
         let said = self.open.said.as_ref().map(|said| {

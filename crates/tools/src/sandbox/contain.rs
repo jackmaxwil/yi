@@ -108,7 +108,7 @@ fn with_links(paths: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 impl Sandbox {
-    fn denied_reads(&self) -> Vec<PathBuf> {
+    pub(super) fn denied_reads(&self) -> Vec<PathBuf> {
         with_links(&self.deny_read)
     }
 
@@ -133,7 +133,16 @@ impl Sandbox {
                 cut.get_or_insert(root);
             }
         }
-        out.extend(self.spared.iter().cloned());
+        // Invariant: a spare opens what it lies in, never what is denied inside it.
+        for spare in &self.spared {
+            let ways = [spare.clone(), yi_permission::resolve_links(spare)];
+            let lies_in = |store: &PathBuf| ways.iter().any(|at| at.starts_with(store));
+            let inside = |store: &&PathBuf| ways.contains(store) || !lies_in(store);
+            let inside: Vec<PathBuf> = denied.iter().filter(inside).cloned().collect();
+            if grants(spare, &inside, &mut out) {
+                cut.get_or_insert_with(|| spare.clone());
+            }
+        }
         out.extend(own.map(Path::to_path_buf));
         out.sort();
         out.dedup();

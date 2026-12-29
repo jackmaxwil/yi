@@ -275,13 +275,14 @@ fn code(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     });
     let surface = loaded.map(|loaded| {
         let marks = Rc::new(marks::of(&hub.model, PATH, &loaded.doc));
+        let margin = marks.gutters();
         let view = CodeView::new(
             key.as_str(),
             tokens,
             loaded.doc.clone(),
             loaded.colours.clone(),
         );
-        let view = view.marks(marks);
+        let view = view.gutter(margin).marks(marks);
         let bar_key = key.clone();
         match bar_line(hub, PATH) {
             Some(line) => view.slot(line, "fix", move |hub| bar(hub, &bar_key, PATH, line)),
@@ -292,7 +293,7 @@ fn code(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let head = header(
         tokens,
         vec![glyph(&FILE, 11.0, tokens.faint), crumb(hub)],
-        marks::server(hub, &key, PATH),
+        marks::server(hub, &key, PATH, false),
     )
     .key(format!("{key}.pane-header"));
     let warnings = text("1 warning").font(LABEL).color(colour(tokens.faint));

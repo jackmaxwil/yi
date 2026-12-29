@@ -332,7 +332,7 @@ fn a_line_stands_for_its_file_and_number_and_a_selected_line_for_the_selection()
 fn marks_and_a_panel_others_put_on_the_file_draw_on_its_lines() -> Check {
     let (rt, _) = scene("code/marks")?;
     assert!(element(&rt, "code-0.L14.breakpoint").is_ok());
-    assert!(element(&rt, "code-0.L20.fix").is_ok());
+    assert!(element(&rt, "code-0.L20.problem").is_ok());
     assert_eq!(
         words(&rt, "code-0.L13.value")?,
         ["now = 1731.42s"],
@@ -378,81 +378,5 @@ fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check {
     assert_eq!(crumb.last().map(String::as_str), Some(why), "{crumb:?}");
     let dot = element(&rt, "code-0.breadcrumb.server")?;
     assert_eq!(dot.help.as_deref(), Some(why), "the dot's tooltip");
-    Ok(())
-}
-
-/// The `lsp.open` asks the pane sent, by the path they name.
-fn told(effects: &Sent) -> Vec<String> {
-    let asks = effects.borrow();
-    let opens = asks.iter().filter_map(|effect| match effect {
-        Effect::Source(yd_core::feed::LSP, SourceCmd::Run(run))
-            if run.command == yd_core::command::tools::lsp::OPEN =>
-        {
-            match &run.target {
-                Target::Thing(address) => Some(address.id().to_owned()),
-                Target::App | Target::Pane(_) => None,
-            }
-        }
-        _ => None,
-    });
-    opens.collect()
-}
-
-#[test]
-fn a_file_changed_on_disk_shows_its_new_error_with_a_count_in_the_bar() -> Check {
-    let (mut rt, effects) = scene("code/mockup")?;
-    let file = "src/middleware/rate_limit.rs";
-    assert_eq!(
-        told(&effects),
-        [file],
-        "the server hears of the open file once"
-    );
-    let text = {
-        let hub = rt.state.hub.try_borrow()?;
-        let files = hub.model.tables.get(FILES).ok_or("no files")?;
-        let row = files
-            .find(&RowId::new(format!("file:{file}")))
-            .ok_or("unread")?;
-        row.words("text").ok_or("no text")?.to_owned()
-    };
-    let changed = Row::new(format!("file:{file}"))
-        .text("path", file)
-        .text(
-            "text",
-            format!("{text}pub fn broken() -> u32 {{ \"x\" }}\n"),
-        )
-        .text("lines", "24");
-    let error = Row::new(format!("problem:{file}:24:0"))
-        .cell(
-            "severity",
-            Value::Badge("Error".into(), yd_core::row::Tone::Bad),
-        )
-        .text("message", "mismatched types: expected `u32`, found `&str`")
-        .text("col", "26")
-        .text("end_col", "29");
-    rt.update(move |win, _| {
-        if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(changed)));
-        }
-    });
-    run(&mut rt, 0.2);
-    assert_eq!(
-        told(&effects),
-        [file, file],
-        "the changed text is told again"
-    );
-    rt.update(move |win, _| {
-        if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            let feed = Msg::Feed(yd_core::feed::LSP, FeedEvent::Upsert(error));
-            step(&mut hub.model, feed);
-        }
-    });
-    run(&mut rt, 0.2);
-    assert_eq!(
-        words(&rt, "code-0.pane-tab-bar")?
-            .last()
-            .map(String::as_str),
-        Some("Rust · 24 lines · new · 1 error")
-    );
     Ok(())
 }

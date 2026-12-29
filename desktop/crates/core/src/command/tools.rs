@@ -1,16 +1,23 @@
 //! The command ids the code-tool sources answer to, named once for the source and its panes.
 
-/// The `lsp` source's commands.
+/// The language servers' commands.
 pub mod lsp {
     use crate::ids::CommandId;
 
-    pub const OPEN: CommandId = CommandId("lsp.open");
     pub const HOVER: CommandId = CommandId("lsp.hover");
     pub const DEFINITION: CommandId = CommandId("lsp.definition");
     pub const REFERENCES: CommandId = CommandId("lsp.references");
-    pub const HINTS: CommandId = CommandId("lsp.hints");
     pub const FIXES: CommandId = CommandId("lsp.fixes");
     pub const APPLY_FIX: CommandId = CommandId("lsp.apply-fix");
+    /// What a person asks of the file they are in; the code pane carries these out itself.
+    pub const COMPLETE: CommandId = CommandId("lsp.complete");
+    pub const EXPLAIN: CommandId = CommandId("lsp.explain");
+    pub const RENAME: CommandId = CommandId("lsp.rename");
+    pub const QUICK_FIX: CommandId = CommandId("lsp.quick-fix");
+    pub const OUTLINE: CommandId = CommandId("lsp.outline");
+    pub const SYMBOLS: CommandId = CommandId("lsp.symbols");
+    pub const PROBLEMS: CommandId = CommandId("lsp.problems");
+    pub const FORMAT: CommandId = CommandId("lsp.format");
     pub const RESTART: CommandId = CommandId("lsp.restart");
 }
 

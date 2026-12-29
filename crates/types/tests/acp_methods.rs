@@ -5,9 +5,10 @@ use std::error::Error;
 use serde_json::Value;
 use yi_types::acp_app::{AcpQuotaResult, AcpSecretResult, AcpSkillsResult};
 use yi_types::acp_method::{
-    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpReadParams,
-    AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
-    AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
+    AcpDaemonSessionList, AcpEmptyResult, AcpLspParams, AcpLspResult, AcpPinResult, AcpPlanResult,
+    AcpReadParams, AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList,
+    AcpSettingsResult, AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult,
+    AcpWorkerReplaceResult,
 };
 use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugParams};
 use yi_types::draft::{DraftParams, DraftResult};
@@ -37,13 +38,17 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 20] = [
+    let typed: [(&str, Through); 24] = [
         ("debug-v1.jsonl", through::<AcpDebugChanged>),
         ("draft-v1.jsonl", through::<DraftResult>),
         ("settle-v1.jsonl", through::<SettleResult>),
         ("bring-v1.jsonl", through::<BringResult>),
+        ("lsp-v1.jsonl", through::<AcpLspResult>),
+        ("lsp-v2.jsonl", through::<AcpLspResult>),
+        ("lsp-v3.jsonl", through::<AcpLspResult>),
         ("search-v1.jsonl", through::<SearchResult>),
         ("edits-v1.jsonl", through::<EditsResult>),
+        ("edits-v2.jsonl", through::<EditsResult>),
         ("../tests/tests-v1.jsonl", through::<AcpTestsChanged>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
@@ -60,7 +65,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("../apps/skills-v1.jsonl", through::<AcpSkillsResult>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 83);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 103);
     Ok(())
 }
 
@@ -249,20 +254,46 @@ fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// Dies with a `_yi/lsp` question renamed: an app of one version asks a host of another. Recorded
+/// from `yi acp` and rust-analyzer.
+#[test]
+fn a_recorded_lsp_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    let read = |name: &str| std::fs::read_to_string(dir.join(name));
+    for line in [read("lsp-v1.jsonl")?, read("lsp-v3.jsonl")?]
+        .concat()
+        .lines()
+    {
+        let frame: Value = serde_json::from_str(line)?;
+        let Some(params) = frame.get("params") else {
+            continue;
+        };
+        let typed: AcpLspParams = serde_json::from_value(params.clone())?;
+        assert!(typed.extra.is_empty(), "a key no field names: {params}");
+        assert_eq!(&serde_json::to_value(typed)?, params);
+        asks = asks.saturating_add(1);
+    }
+    assert_eq!(asks, 17);
+    Ok(())
+}
+
 /// Dies with a search field or an edit's key renamed: the apps write these requests.
 #[test]
 fn a_recorded_search_or_edits_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>>
 {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 2] = [
+    let edits: Through = |params| {
+        let typed: EditsParams = serde_json::from_value(params.clone())?;
+        Ok(serde_json::to_value(typed)?)
+    };
+    let typed: [(&str, Through); 3] = [
         ("search-v1.jsonl", |params| {
             let typed: SearchParams = serde_json::from_value(params.clone())?;
             Ok(serde_json::to_value(typed)?)
         }),
-        ("edits-v1.jsonl", |params| {
-            let typed: EditsParams = serde_json::from_value(params.clone())?;
-            Ok(serde_json::to_value(typed)?)
-        }),
+        ("edits-v1.jsonl", edits),
+        ("edits-v2.jsonl", edits),
     ];
     let mut asks = 0_usize;
     for (name, through) in typed {
@@ -274,7 +305,7 @@ fn a_recorded_search_or_edits_request_is_what_its_params_type_writes() -> Result
             }
         }
     }
-    assert_eq!(asks, 7);
+    assert_eq!(asks, 9);
     Ok(())
 }
 

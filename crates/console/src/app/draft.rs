@@ -138,7 +138,10 @@ impl App {
     pub(super) fn look_drafts(&mut self) {
         self.rehome(|editor| editor.draft.stopped.is_some());
         let now = Instant::now();
-        self.editors().for_each(|editor| editor.draft.look(now));
+        self.editors().for_each(|editor| {
+            editor.draft.look(now);
+            editor.code.look();
+        });
     }
 
     pub(super) fn look_session(&mut self, session: &SessionId) {
@@ -148,7 +151,10 @@ impl App {
         let now = Instant::now();
         self.editors()
             .filter(|editor| editor.draft.session.as_ref() == Some(session))
-            .for_each(|editor| editor.draft.look(now));
+            .for_each(|editor| {
+                editor.draft.look(now);
+                editor.code.look();
+            });
     }
 
     pub(super) fn lose_drafts(&mut self) {
@@ -157,6 +163,9 @@ impl App {
         let now = Instant::now();
         for editor in self.editors() {
             editor.draft.lost(now);
+            if let Some(help) = &mut editor.code.help {
+                help.dropped();
+            }
             if let Some(pane) = &mut editor.past {
                 pane.past.lost();
             }
@@ -272,7 +281,7 @@ impl App {
         self.leave_once_kept(outbound, now);
     }
 
-    fn send_drafts(&mut self, outbound: &Outbound, now: Instant) {
+    pub(super) fn send_drafts(&mut self, outbound: &Outbound, now: Instant) {
         if !self.connected() {
             return;
         }

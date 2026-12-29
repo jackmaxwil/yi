@@ -246,6 +246,13 @@ fn two_apps_on_one_session_see_one_run_and_either_stops_it() -> TestResult {
         assert_eq!(app.state("TestAdd"), Some(TestState::Passed));
     }
     begun(&pids)?;
+    // A newer Yi that would take over is told once that tests run, not of their shell too.
+    let binary = crate::yi_bin::yi_command(&dir.home()?);
+    let swap = json!({"cwd": play.root, "binary": Path::new(binary.get_program())});
+    let kept = mac.client.request("w", "_yi/worker_replace", swap)?;
+    let why = kept["error"]["message"].as_str().unwrap_or_default();
+    let told = format!("session {} is running tests", mac.session);
+    assert!(why.contains(&told) && !why.contains("a job is"), "{kept}");
     // Both apps press at once in the field: the one that comes second is told, whatever it holds.
     let second = json!({"sessionId": phone.session, "do": "run", "what": "all"});
     let refused = phone.client.request("second", "_yi/tests", second)?;

@@ -1439,7 +1439,7 @@ fn a_line_past_the_look_back_is_not_known_and_says_which_bound() -> TestResult {
             path: FILE.to_owned(),
             was: Some(kept[n % 2].clone()),
             now: kept[(n + 1) % 2].clone(),
-            at: None,
+            ..FileSaved::default()
         })?;
     }
     desk.put(texts[1])?;

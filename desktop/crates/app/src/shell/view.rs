@@ -12,7 +12,7 @@ use yd_core::command::table::{
     ACTUAL_SIZE, CYCLE_WINDOWS, OPEN_FOLDER, Run, TOGGLE_NOTIFICATIONS, TOGGLE_SIDEBAR, Target,
     ZOOM_IN, ZOOM_OUT,
 };
-use yd_core::command::tools::{container, plugin, service};
+use yd_core::command::tools::{container, lsp, plugin, service};
 use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
@@ -68,6 +68,16 @@ pub const WINDOWED: &[CommandId] = &[
     yd_panes::code_view::edit::SAVE,
     yd_panes::code_view::edit::FIND,
     yd_panes::code_view::past::WHO,
+    yd_panes::code_view::edit::CARET,
+    lsp::COMPLETE,
+    lsp::EXPLAIN,
+    lsp::DEFINITION,
+    lsp::RENAME,
+    lsp::QUICK_FIX,
+    lsp::OUTLINE,
+    lsp::SYMBOLS,
+    lsp::FORMAT,
+    lsp::PROBLEMS,
 ];
 
 /// The saved layout that is the conversation alone: no sidebar, no status bar.

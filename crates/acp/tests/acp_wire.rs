@@ -62,6 +62,7 @@ fn rebuilt(update: U<'_>) -> Result<Value, Box<dyn Error>> {
         U::DraftChanged(body) => build::draft_changed(body),
         U::TestsChanged(body) => build::tests_changed(*body),
         U::CommitChanged(body) => build::commit_changed(body),
+        U::LspChanged(body) => build::lsp_changed(body),
         U::Workdir(body) => build::workdir_update(body.cwd, body.lane),
         U::Landing(landing) => return one(&AgentEvent::LandingState { landing }),
         U::SubagentUpdate(body) => {

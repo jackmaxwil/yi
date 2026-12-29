@@ -1,7 +1,7 @@
 //! The file being typed into: unsaved, changed on disk under the words, and both texts shown.
 //! A stand-in for the server answers what the app really asks, so the state is the reducer's.
 
-use yd_core::feed::{FILES, FeedEvent};
+use yd_core::feed::{FILES, FeedEvent, LSP};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -9,18 +9,20 @@ use yd_core::reduce::benches::{self, AcpTestsChanged, Test, TestFile, TestState,
 use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
+use yd_core::reduce::langs::LangMsg;
 use yd_core::reduce::past::{PastAct, stand_in as past};
-use yd_core::row::Row;
+use yd_core::row::{Dot, Row, Value};
 use yd_core::wire::replay::play;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::theme::scale::phone;
 use yd_ui::win::Hub;
 
+use super::super::help::scenes::wrong;
 use super::super::pane::scenes::{FILE, file};
 use super::Editor;
 use crate::debugger::pane::scenes::{marked, marks};
 
-pub(in crate::code_view) const SCENES: &[Scene; 14] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 15] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
@@ -66,6 +68,7 @@ pub(in crate::code_view) const SCENES: &[Scene; 14] = &[
         margin(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
+    scene("code/margin-narrow", margin),
 ];
 
 const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
@@ -105,6 +108,8 @@ pub(crate) fn opened(hub: &mut Hub, text: &str) -> Host {
         step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
     }
     listed(hub);
+    let root = LangMsg::Root(ThreadId::new(THREAD), "/work/atlas-api".to_owned());
+    step(&mut hub.model, Msg::Lang(root));
     let text = super::read(hub, FILE).and_then(|row| row.words("text"));
     let mut host = Host::on(&shown_file(), FILE, text.unwrap_or_default());
     told(hub, &mut host, DraftAct::Open);
@@ -139,17 +144,26 @@ fn unsaved(hub: &mut Hub) -> Host {
 }
 
 /// And the agent changed one of them in the file.
-fn changed_under(hub: &mut Hub) {
+fn changed_under(hub: &mut Hub) -> Host {
     let mut host = unsaved(hub);
     let theirs = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 25");
     host.yi_writes(&mut hub.model, &theirs);
+    host
 }
 
-/// Everything a file's margin and its bars show at once: breakpoints, lines not saved, who wrote
-/// one, and a change made under them.
+/// Everything a file's margin and its bars show at once: problems, breakpoints, lines not saved,
+/// who wrote one, and a change made under them.
 fn margin(hub: &mut Hub) {
-    changed_under(hub);
+    let mut host = changed_under(hub);
+    let rows = [(14, (12, 15), "warning"), (20, (25, 45), "error")];
+    wrong(hub, &mut host, rows);
     marks(hub);
+    let server = Row::new("server:rust-analyzer")
+        .cell("state", Value::Dot(Dot::Run))
+        .text("server", "rust-analyzer")
+        .text("language", "Rust")
+        .text("status", "running");
+    step(&mut hub.model, Msg::Feed(LSP, FeedEvent::Upsert(server)));
     let asks = step(&mut hub.model, Msg::Past(shown_file(), PastAct::Who(1)));
     past::answers(&mut hub.model, asks);
 }
@@ -200,7 +214,7 @@ mod tests {
 }
 ";
 
-/// Its tests' signs beside breakpoints and a line that is not saved.
+/// Its tests' signs beside breakpoints, problems and a line that is not saved.
 fn beside(hub: &mut Hub) {
     let (mut host, _) = signed(hub);
     marks(hub);
@@ -208,6 +222,8 @@ fn beside(hub: &mut Hub) {
         .disk
         .replace("refuses_past_it() {", "refuses_past_it() { // é");
     told(hub, &mut host, DraftAct::Type(typed));
+    let rows = [(13, (20, 27), "warning"), (17, (8, 23), "error")];
+    wrong(hub, &mut host, rows);
 }
 
 /// That file open, its tests' signs as the last run left them.

@@ -122,13 +122,16 @@ fn finished(wire: &mut Wire) -> Vec<Effect> {
 pub fn request(model: &mut Model, run: &Command) -> Vec<Effect> {
     let mut out = Vec::new();
     // Invariant: offline nothing is asked, so nothing waits to be sent late. A view still
-    // opens and closes a thread: that asks only once the link is up.
+    // opens and closes a thread: that asks only once the link is up. Language help says so itself.
     let view = matches!(run.command, commands::OPEN | commands::CLOSE);
-    if model.wire.offline() && !view {
+    if model.wire.offline() && !view && !run.command.0.starts_with("lsp.") {
         return Vec::new();
     }
     let at = model.wire.clock(model.now);
-    model.wire.run(run, &model.attached.things, at, &mut out);
+    match run.command.0.starts_with("lsp.") {
+        true => model.wire.lang_run(run, at, &mut out),
+        false => model.wire.run(run, &model.attached.things, at, &mut out),
+    }
     out.into_iter().map(Effect::Wire).collect()
 }
 
@@ -238,12 +241,14 @@ impl Wire {
             Update::Tested(notice) => self.tests_told(&id, *notice, at, out),
             Update::Debugged(changed) => self.debug_told(&id, *changed),
             Update::Commit(run) => self.commit_told(&id, *run, at, out),
+            Update::Lang(notice) => self.lang_told(&id, &notice, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.lose_merges(&id, at, out);
                     self.look_drafts(Some(&id), at, out);
                     self.look_tests(Some(&id), at, out);
                     self.look_debug(Some(&id), out);
+                    self.look_langs(Some(&id), at, out);
                 }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
@@ -326,11 +331,13 @@ impl Wire {
         self.look_tests(None, at, out);
         self.look_debug(None, out);
         self.commits.again();
+        self.look_langs(None, at, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
     fn down(&mut self, why: Down, at: Millis) {
         self.link = Link::Down { why, since: at };
+        self.drop_langs();
         for thread in self.threads.values_mut() {
             thread.sync = Sync::Apart;
         }
@@ -366,6 +373,7 @@ impl Wire {
         self.suggest_due(at, out);
         self.recap_due(at, out);
         self.send_drafts(at, out);
+        self.send_langs(at, out);
         self.send_searches(at, out);
         self.send_tests(at, out);
         self.poll_debug(out);
@@ -600,6 +608,8 @@ impl Wire {
             Asked::Merge(thread, ask) => self.merged(&thread, ask, Ok(result), at, out),
             Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
             Asked::Wrote(file) => self.who_told(&file, Ok(result)),
+            Asked::Lang(ticket) => self.lang_said(&ticket, Ok(result), at, out),
+            Asked::Change(file) => self.lang_made(&file, Ok(result), at, out),
             Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
             Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Tests { thread, ask } => self.tested(&thread, ask, Ok(result), at, out),
@@ -699,6 +709,8 @@ impl Wire {
             }
             (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
             (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
+            (Asked::Lang(ticket), _) => return self.lang_said(ticket, Err(&why), at, out),
+            (Asked::Change(file), _) => return self.lang_made(file, Err(&why), at, out),
             (Asked::Search { thread, ask }, _) => {
                 return self.searched(thread, *ask, Err(&why), at, out);
             }
@@ -935,6 +947,7 @@ impl Thread {
             | Update::Tested(_)
             | Update::Debugged(_)
             | Update::Commit(_)
+            | Update::Lang(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

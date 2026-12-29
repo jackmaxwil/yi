@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::mem;
 
-use rune::{El, Key, KeyEvent, TextEdit, Tx, el, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, el};
 use yd_core::command::run::shown_path;
 use yd_core::grid::windows::Pane;
 use yd_core::ids::{PaneId, ThreadId, WindowId};
@@ -12,6 +12,7 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{DebugAsk, DebugField, DebugHeld, quoted};
 use yd_core::reduce::threads::Thread;
 use yd_ui::a11y;
+use yd_ui::code::edit::code_input;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
 use yd_ui::theme::look::{CODE_LINE, colour};
@@ -223,9 +224,8 @@ pub fn input(pane: &PaneCx<'_>, name: &'static str, label: &str, hint: &str) -> 
     let edit = edits.and_then(|edits| edits.get(&field_of(pane.pane, name)));
     let tokens = pane.tokens();
     let id = pane.pane;
-    text_input(edit.unwrap_or(&blank), CODE_LINE)
+    code_input(edit.unwrap_or(&blank))
         .key(key(id, name))
-        .single_line()
         .label(label)
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)

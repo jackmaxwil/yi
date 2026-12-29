@@ -2,18 +2,23 @@
 
 use std::error::Error;
 
+use rune::render::{KIND_GLYPH, Kind};
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, col};
 use yd_core::ids::{PaneId, WindowId};
+use yd_core::row::Tone;
 
 use super::{Hears, Over, editor, unit};
 use crate::code::doc::Lang;
-use crate::win::{Field, Hub, Win};
+use crate::code::marks::GutterMark;
+use crate::win::{Field, Hub, Shared, Win};
+
+mod margin;
 
 type Check = Result<(), Box<dyn Error>>;
 
 const FIELD: Field = (None, "code");
 
-fn root(win: &Win, _: &mut Cx<Win>) -> El {
+fn root(win: &Win, over: Over) -> El {
     let (Ok(hub), Some(edit)) = (win.hub.try_borrow(), win.edits.get(&FIELD)) else {
         return col();
     };
@@ -24,14 +29,26 @@ fn root(win: &Win, _: &mut Cx<Win>) -> El {
         keys: |_, _, _, _| false,
         test: |_, _, _| {},
         gutter: |_, _, _| {},
+        point: |_, _, _, _| {},
+        follow: |_, _, _, _| false,
+        menu: |_, _| Vec::new(),
+        pick: |_, _, _, _, _| {},
     };
-    editor(tokens, "e", FIELD, edit, Lang::RUST, Over::default(), hears)
+    editor(tokens, "e", FIELD, edit, Lang::RUST, over, hears)
 }
 
 fn open(text: &str) -> Runtime<Win> {
-    let mut win = Win::new(Hub::new(&[], Vec::new()), WindowId(0));
+    opened(text, 600.0, |win, _| root(win, Over::default()))
+}
+
+fn opened(text: &str, wide: f32, view: fn(&Win, &mut Cx<Win>) -> El) -> Runtime<Win> {
+    shown(Hub::new(&[], Vec::new()), text, wide, view)
+}
+
+fn shown(hub: Shared, text: &str, wide: f32, view: fn(&Win, &mut Cx<Win>) -> El) -> Runtime<Win> {
+    let mut win = Win::new(hub, WindowId(0));
     win.edits.insert(FIELD, TextEdit::new(text));
-    let mut rt = Runtime::new(win, root, (600.0, 420.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(win, view, (wide, 420.0), Env::new(true, 1.0));
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -95,4 +112,48 @@ fn one_step_in_is_the_files_own() {
     assert_eq!(unit("fn a() {\n    b();\n        c();\n}\n"), "    ");
     assert_eq!(unit("/*\n * é\n */\nif (a) {\n  b();\n}\n"), "  ");
     assert_eq!(unit(""), "    ");
+}
+
+/// Dies with a line's problem drawn over its number or over its breakpoint, for a number of two
+/// digits up to four, as wide as a phone and as narrow as a pane beside another.
+#[test]
+fn a_problem_a_breakpoint_and_the_number_each_have_their_own_place() -> Check {
+    for (lines, wide) in [(99, 402.0), (999, 320.0), (1_200, 320.0)] {
+        let rt = opened(&"let a = 1;\n".repeat(lines), wide, |win, _| {
+            let over = Over {
+                // The second line's words: an error and a warning on them make one mark.
+                waves: vec![(11..14, Tone::Need), (15..16, Tone::Bad)],
+                problems: true,
+                breakpoints: Some(vec![(1, GutterMark::Breakpoint)]),
+                changed: vec![1..2, 4..5],
+                ..Over::default()
+            };
+            root(win, over)
+        });
+        let all = rt.elements();
+        let marks = |label: &str| {
+            let live = all.iter().filter(|e| !e.exiting);
+            let found = live.filter(|e| e.label.as_deref() == Some(label));
+            found.map(|e| e.rect).collect::<Vec<_>>()
+        };
+        let (problems, stops) = (marks("Problem"), marks("Breakpoint"));
+        let ([problem], [stop]) = (&problems[..], &stops[..]) else {
+            return Err(format!("{lines} lines: {problems:?} {stops:?}").into());
+        };
+        assert!(
+            problem[0] >= 2.0 && problem[0] + problem[2] <= stop[0],
+            "{lines} lines: the bar, the problem, then the breakpoint: {problem:?} {stop:?}"
+        );
+        let (top, low) = (stop[1], stop[1] + stop[3]);
+        let glyphs = rt.instances.iter();
+        let glyphs = glyphs.filter(|i| i.kind().map(Kind::as_f32) == Some(KIND_GLYPH));
+        let on = |r: &[f32; 4]| r[1] + r[3] / 2.0 > top && r[1] + r[3] / 2.0 < low;
+        let left = glyphs.map(|i| i.rect).filter(on).map(|r| r[0]);
+        let left = left.filter(|x| *x < stop[0] + stop[2]).count();
+        assert_eq!(
+            left, 2,
+            "{lines} lines: two marks, and no number under them"
+        );
+    }
+    Ok(())
 }

@@ -8,13 +8,14 @@ use std::path::PathBuf;
 
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::feed::{CHANGES, FILES, FeedEvent, LSP, OPEN_FILES, SourceCmd};
+use yd_core::feed::{CHANGES, FILES, FeedEvent, OPEN_FILES, SourceCmd};
 use yd_core::grid::step::{GridMsg, step};
 use yd_core::grid::windows::Windows;
 use yd_core::ids::{PaneId, RowId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::langs::LangMsg;
 use yd_core::reduce::pointed::handoff;
 use yd_core::reduce::state::{Link, Wire};
 use yd_core::reduce::step::commands::{CLOSE, OPEN};
@@ -500,6 +501,24 @@ pub fn restart_shells(win: &mut Win, folder: Option<&str>) {
     }
 }
 
+/// Points language help at the files of `thread` under `folder`, as this app.
+pub fn help_in(win: &mut Win, thread: ThreadId, folder: &str) {
+    // Another app on the same thread asks under a name of its own.
+    static APP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let since = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default();
+        format!("{}-{}", std::process::id(), since.as_nanos())
+    });
+    if folder.is_empty() {
+        return;
+    }
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        hub.model.wire.langs.app.clone_from(&APP);
+    }
+    dispatch(win, Msg::Lang(LangMsg::Root(thread, folder.to_owned())));
+}
+
 /// Closes the thread this window showed, opens the one it shows now and points the `fs` and
 /// `git` sources at its folder; true when anything was sent. The window's poll calls it.
 pub fn sync(win: &mut Win) -> bool {
@@ -565,13 +584,16 @@ pub fn sync(win: &mut Win) -> bool {
             dispatch(win, Msg::Feed(OPEN_FILES, FeedEvent::Reset(Vec::new())));
         }
     }
+    if let Some(thread) = &now.thread {
+        help_in(win, thread.clone(), &now.folder);
+    }
     if was.folder != now.folder && !now.folder.is_empty() {
         // Another folder's files and changes are not this one's: they go before its own come.
         let others = [FILES, CHANGES].iter().filter(|_| !was.folder.is_empty());
         for feed in others.copied() {
             dispatch(win, Msg::Feed(feed, FeedEvent::Reset(Vec::new())));
         }
-        for feed in [FILES, CHANGES, LSP] {
+        for feed in [FILES, CHANGES] {
             let root = SourceCmd::Root(PathBuf::from(&now.folder));
             dispatch(win, Msg::Source(feed, root));
         }
@@ -716,12 +738,21 @@ mod tests {
         assert_eq!(views(&win, &first)?, 1);
         assert_eq!(
             roots_sent(&asked),
-            [
-                (FILES, folder.clone()),
-                (CHANGES, folder.clone()),
-                (LSP, folder)
-            ]
+            [(FILES, folder.clone()), (CHANGES, folder.clone()),]
         );
+        let hub = win.hub.try_borrow()?;
+        let helped = hub
+            .model
+            .wire
+            .langs
+            .root()
+            .map(|(id, at)| (id.clone(), PathBuf::from(at)));
+        assert_eq!(
+            helped,
+            Some((first.clone(), folder)),
+            "its files have language help"
+        );
+        drop(hub);
         assert!(!sync(&mut win), "a second look sends nothing");
         assert_eq!(views(&win, &first)?, 1, "and opens nothing twice");
         Ok(())
@@ -760,7 +791,7 @@ mod tests {
         let (mut win, asked) = checkout(true)?;
         assert!(sync(&mut win));
         let lane = PathBuf::from(LANE);
-        let roots = [(FILES, lane.clone()), (CHANGES, lane.clone()), (LSP, lane)];
+        let roots = [(FILES, lane.clone()), (CHANGES, lane)];
         assert_eq!(roots_sent(&asked), roots);
         // The git source reads the checkout afresh and its rows go a moment: the thread stays.
         let reset = Msg::Feed(CHANGES, FeedEvent::Reset(Vec::new()));
@@ -797,11 +828,7 @@ mod tests {
         choose(&mut win, "/Users/someone/tally".to_owned());
         assert!(sync(&mut win));
         let chosen = PathBuf::from("/Users/someone/tally");
-        let roots = [
-            (FILES, chosen.clone()),
-            (CHANGES, chosen.clone()),
-            (LSP, chosen),
-        ];
+        let roots = [(FILES, chosen.clone()), (CHANGES, chosen)];
         assert_eq!(
             roots_sent(&asked),
             roots,

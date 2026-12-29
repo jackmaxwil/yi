@@ -65,6 +65,12 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `bash.autoBackgroundMs` | a command running longer moves to the background; unset, never. | next session |
 | `edit.freeformGrammar` | send the patch language as a provider grammar. | next session |
 | `mcp.enabled` | turn MCP servers on. | next session |
+| `lsp.enabled` | give the model the lsp tool, with lsp.provider at lsp. | next session |
+| `lsp.provider` | ripwire keeps legacy behavior; lsp enables the shared language-server engine. One of `ripwire`, `lsp`. | next session |
+| `lsp.maxServers` | maximum concurrent language-server processes admitted by the daemon or local process. | next session |
+| `lsp.multiServer` | query every applicable server and attribute each result by provider. | next session |
+| `lsp.apps` | completion, problems, rename and definitions in the editor, from the language servers installed here. | next session |
+| `lsp.servers` | your own server definitions; edit in config.json. | next session |
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists. | next session |

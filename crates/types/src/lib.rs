@@ -122,6 +122,7 @@ pub mod job;
 pub mod json_salvage;
 pub mod kernel;
 pub mod lane;
+pub mod lang;
 pub mod lease;
 pub mod mail;
 pub mod manage;

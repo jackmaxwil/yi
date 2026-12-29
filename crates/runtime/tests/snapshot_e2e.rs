@@ -35,6 +35,7 @@ fn process(
     attach_runtime(
         &mut session,
         RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider,
             system_prompt: String::new(),

@@ -18,6 +18,7 @@ use crate::reduce::commits::{CommitAsk, Commits};
 use crate::reduce::debug::Debugs;
 use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
+use crate::reduce::langs::Langs;
 use crate::reduce::past::{Pasts, WHY};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
@@ -111,6 +112,8 @@ pub struct Wire {
     pub(crate) changed: bool,
     /// Files' timelines that show.
     pub pasts: Pasts,
+    /// Language help in the files on screen.
+    pub langs: Langs,
     pub searches: Searches,
     /// Each thread's uncommitted work, what of it is ticked and how its last commit went.
     pub commits: Commits,
@@ -292,6 +295,10 @@ pub enum Asked {
     Past(DraftId),
     /// Who wrote a line of it: `_yi/why`.
     Wrote(DraftId),
+    /// A question to a file's language server, by its ticket: `_yi/lsp`.
+    Lang(String),
+    /// A change to several files that language help on this one asked for: `_yi/edits`.
+    Change(DraftId),
     /// A page of a session's search: `_yi/search`, by the number its answer is read by.
     Search {
         thread: ThreadId,
@@ -476,6 +483,7 @@ impl Asked {
             | Self::Debug { .. }
             | Self::Tests { .. }
             | Self::Edits(_)
+            | Self::Change(_)
             | Self::Merge(_, MergeAsk::Go)
             | Self::Bring(_, BringAsk::Finish) => true,
             Self::Commit(_, ask) => *ask != CommitAsk::Changes,
@@ -519,6 +527,9 @@ impl Asked {
             (request::MERGE, Some(thread)) => Self::Merge(thread, MergeAsk::of(params)),
             (yi_types::history::HISTORY_METHOD, Some(thread)) => Self::Past(file(thread)),
             (WHY, Some(thread)) => Self::Wrote(file(thread)),
+            (yi_types::acp_method::LSP_METHOD, _) => {
+                Self::Lang(text("/ticket").unwrap_or_default().to_owned())
+            }
             (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
             (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
             (yi_types::debug::DEBUG_METHOD, Some(thread)) => Self::Debug {
@@ -649,6 +660,8 @@ impl Wire {
             | Asked::Merge(..)
             | Asked::Past(_)
             | Asked::Wrote(_)
+            | Asked::Lang(_)
+            | Asked::Change(_)
             | Asked::Search { .. }
             | Asked::Edits(_)
             | Asked::Tests { .. }

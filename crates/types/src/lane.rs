@@ -31,6 +31,9 @@ pub struct SlotState {
     /// The session id holding the slot; `None` once released.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The session id that held the slot before it was released: it gets the slot back if it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }

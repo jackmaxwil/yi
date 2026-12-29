@@ -1,0 +1,52 @@
+{
+ "initialize": [
+  {
+   "result": {
+    "capabilities": {
+     "textDocumentSync": 1,
+     "renameProvider": true,
+     "codeActionProvider": {"codeActionKinds": ["quickfix"]}
+    },
+    "serverInfo": {"name": "rename-fake", "version": "1"}
+   }
+  }
+ ],
+ "textDocument/rename": [
+  {
+   "result": {
+    "documentChanges": [
+     {
+      "textDocument": {"uri": "$ROOT/src/lib.rs", "version": 1},
+      "edits": [
+       {
+        "range": {
+         "start": {"line": 1, "character": 25},
+         "end": {"line": 1, "character": 26}
+        },
+        "newText": "_x"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "result": {
+    "documentChanges": [
+     {
+      "textDocument": {"uri": "$ROOT/src/lib.rs", "version": 99},
+      "edits": [
+       {
+        "range": {
+         "start": {"line": 1, "character": 25},
+         "end": {"line": 1, "character": 26}
+        },
+        "newText": "stale"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

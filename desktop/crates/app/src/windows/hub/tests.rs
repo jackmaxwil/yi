@@ -553,7 +553,7 @@ fn the_window_in_front_points_the_file_git_and_language_sources_at_its_thread()
         "a window going behind points nothing"
     );
     main.update(|win, tx| front(win, true, tx));
-    let roots: Vec<Effect> = [FILES, CHANGES, LSP]
+    let roots: Vec<Effect> = [FILES, CHANGES]
         .into_iter()
         .map(|feed| Effect::Source(feed, SourceCmd::Root(folder.clone())))
         .collect();

@@ -85,9 +85,11 @@ impl AcpState {
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, Refused>> {
-        let found = (self.folder(params))
-            .and_then(|root| Ok((root, self.session(params)?.0.session.store())));
-        let (root, store) = match found {
+        let found = (self.folder(params)).and_then(|root| {
+            let session = &self.session(params)?.0.session;
+            Ok((root, session.store(), session.lsp_tool()))
+        });
+        let (root, store, lsp) = match found {
             Ok(found) => found,
             Err(refused) => return Some(Err(refused)),
         };
@@ -99,13 +101,18 @@ impl AcpState {
         let (at, from) = (home.clone(), root.clone());
         let work = move || {
             let (files, ask) = (&asked.files, &asked.ask);
-            let (result, saves) = answer_saving(&at, &from, files, ask, &mut |_| ())?;
-            Ok((json(serde_json::to_value(result)), saves))
+            let (result, saves) =
+                answer_saving(&at, &from, files, ask, asked.what.as_ref(), &mut |_| ())?;
+            Ok((json(serde_json::to_value(result)), (saves, asked.what)))
         };
         // The answer carries the undo, so it waits for no record.
-        self.away(request, Some(&self.changing), work, move |saves| {
-            if let (Some(store), Some(saves)) = (&store, saves) {
-                record_saves(&home, &root, store, &saves);
+        self.away(request, Some(&self.changing), work, move |done| {
+            let Some((saves, what)) = done else { return };
+            if let Some(store) = &store {
+                record_saves(&home, &root, store, &saves, what.as_ref());
+            }
+            if let Some(lsp) = lsp {
+                lsp.service().changed(&root);
             }
         });
         None

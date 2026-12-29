@@ -25,6 +25,7 @@ use yd_core::reduce::benches::{Bench, RunState};
 use yd_core::reduce::commits::Uncommitted;
 use yd_core::reduce::debug::{DebugState, DebugStatus};
 use yd_core::reduce::drafts::{Draft, DraftId};
+use yd_core::reduce::langs::Help;
 use yd_core::reduce::past::Past;
 use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
@@ -142,6 +143,16 @@ impl Drop for Scratch {
 
 impl Host {
     fn start() -> Result<Self, Box<dyn Error>> {
+        Self::with("{}")
+    }
+
+    /// A host whose settings also hold `lsp`, its language servers.
+    fn with(lsp: &str) -> Result<Self, Box<dyn Error>> {
+        Self::dropping(lsp, None)
+    }
+
+    /// One that also drops a chat from memory once nobody has used it for `idle` milliseconds.
+    fn dropping(lsp: &str, idle: Option<&str>) -> Result<Self, Box<dyn Error>> {
         // Short: the daemon's socket path has 104 bytes.
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(format!("/tmp/yp{}-{n}", std::process::id()));
@@ -152,7 +163,7 @@ impl Host {
         std::fs::create_dir_all(dir.join("project"))?;
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let relay = format!("127.0.0.1:{port}");
-        let config = format!(r#"{{"relay": {{"url": "{relay}"}}}}"#);
+        let config = format!(r#"{{"relay": {{"url": "{relay}"}}, "lsp": {lsp}}}"#);
         std::fs::write(home.join(".yi/config.json"), config)?;
         let quiet = |command: &mut Command| {
             command
@@ -165,6 +176,7 @@ impl Host {
         let (socket, sessions) = (dir.join("yi.sock"), dir.join("sessions"));
         let socket = socket.display().to_string();
         let mut serve = command(&home);
+        serve.envs(idle.map(|idle| (yi_types::IDLE_UNLOAD_VAR, idle)));
         serve.args(["serve", "--socket", &socket, "--session-dir"]);
         serve.arg(&sessions);
         serve.args(["--model", "faux/faux-1", "--confirm", "--relay"]);
@@ -322,6 +334,10 @@ impl Hop {
 
 /// The file of the project a journey types into.
 const FILE: &str = "limit.rs";
+
+fn help(model: &Model) -> Option<&Help> {
+    model.wire.langs.get(&id(model)?)
+}
 
 fn id(model: &Model) -> Option<DraftId> {
     let thread = model.wire.threads.values().next()?;
@@ -509,6 +525,18 @@ impl Phone {
             }
         }
         Err(format!("no finger brings …{end} into sight").into())
+    }
+
+    /// Scrolls to a language help key of the row over the keyboard, and presses it.
+    fn help_key(&mut self, part: &str) -> Check {
+        let shown = self.runtime.elements();
+        let mut rows = shown.iter().filter_map(|e| e.key.as_deref());
+        let row = rows.find(|key| key.ends_with(".keys")).ok_or("no keys")?;
+        let (row, key) = (row.to_owned(), format!("{row}.{part}"));
+        self.runtime
+            .update(move |_, tx| tx.scroll_center_in(row, key));
+        self.rests();
+        self.press(&format!(".keys.{part}"))
     }
 
     fn typed(&mut self, field: &str, words: &str) -> Check {
@@ -1096,6 +1124,98 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     Ok(())
 }
 
+/// The folders of the project's copies that a session holds.
+fn copies(home: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut held = Vec::new();
+    for pool in std::fs::read_dir(home.join(".yi/lanes"))?.flatten() {
+        for file in std::fs::read_dir(pool.path())?.flatten() {
+            let path = file.path();
+            let state = std::fs::read_to_string(&path).unwrap_or_default();
+            let state: serde_json::Value = serde_json::from_str(&state).unwrap_or_default();
+            if state["session"].is_string() {
+                held.push(path.with_extension(""));
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// Incident: a chat dropped as idle while a person read came back in another copy of the project,
+/// so the press on Edit was lost and what was typed next went nowhere.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_chat_dropped_while_a_person_reads_takes_the_next_press_and_every_letter() -> Check {
+    let host = Host::dropping("{}", Some("4000"))?;
+    let root = PathBuf::from(host.project());
+    std::fs::write(root.join(FILE), "// 日本\nlet limit = 20;\n")?;
+    git(&root, &["init", "-q"])?;
+    git(&root, &["add", FILE])?;
+    git(&root, &["commit", "-q", "-m", "é"])?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    // The second has the second copy, so it is not the lowest free one once both are dropped.
+    let mut threads = phone
+        .runtime
+        .state
+        .hub
+        .try_borrow()?
+        .model
+        .wire
+        .threads
+        .clone();
+    let first = threads.pop_first().ok_or("no chat")?.0;
+    let place = thread_list::thing(Kind::Place, &host.project()).ok_or("no place")?;
+    let new = Msg::Command(Route::Wire, Ran::new(NEW).on(place));
+    dispatch(&mut phone.runtime.state, new);
+    let second = move |model: &Model| {
+        let mut threads = model.wire.threads.values();
+        threads.find(|thread| thread.id != first).cloned()
+    };
+    phone.until("the second is listed", |_, model| second(model).is_some())?;
+    let own = second(&phone.runtime.state.hub.try_borrow()?.model).ok_or("no second")?;
+    let row = format!("{}.sidebar-row", own.id.as_str());
+    phone.back_to(&row)?;
+    phone.press(&row)?;
+    phone.sent()?;
+    phone.until("the second has answered", |_, model| {
+        second(model).is_some_and(|thread| matches!(thread.state, Run::Idle { stop: Some(_) }))
+    })?;
+    let lane = second(&phone.runtime.state.hub.try_borrow()?.model).and_then(|own| own.workdir);
+    let lane = lane.ok_or("it has no copy")?.cwd;
+    assert!(
+        lane.ends_with("/1") && copies(&host.home)?.len() == 2,
+        "{lane}"
+    );
+    let read = DraftId {
+        thread: own.id,
+        path: format!("{lane}/{FILE}"),
+    };
+    let file = format!("yi://file/{FILE}").parse()?;
+    phone
+        .runtime
+        .update(move |win, tx| open_file(win, tx, file));
+    let typed = |model: &Model| model.wire.drafts.get(&read).cloned();
+    phone.until("the file may be typed into", |_, model| {
+        typed(model).is_some_and(|draft| draft.writable())
+    })?;
+    phone.until("both chats are dropped", |_, _| {
+        copies(&host.home).is_ok_and(|held| held.is_empty())
+    })?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    for letter in ["m", "i", "ñ", "e", " "] {
+        phone.runtime.key(KeyEvent::from(Key::Text(letter.into())));
+        phone.frame();
+    }
+    phone.until("the host keeps the words", |_, model| {
+        typed(model).is_some_and(|draft| draft.safe() && draft.text.contains("miñe "))
+    })
+}
+
 /// Dies with a phone that runs the host's tests before a press, cannot show why one failed, put it
 /// on a message, stop a run with every process it began, or hand a test to the debugger.
 #[test]
@@ -1468,6 +1588,93 @@ fn a_file_renamed_on_the_computer_keeps_its_past_on_the_phone() -> Check {
     let shown = phone.runtime.elements();
     let mut said = shown.iter().filter_map(|e| e.text.as_deref());
     assert!(said.any(|said| said.ends_with(&back)), "on its screen");
+    Ok(())
+}
+
+/// Dies with a phone that puts a completion in the wrong place after a letter of two bytes, or whose
+/// keys for the outline, a rename and a definition do nothing.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn language_help_is_in_reach_above_the_phones_keyboard() -> Check {
+    let fake = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../crates/lsp/tests/fixtures/fake/"
+    );
+    let script = std::env::temp_dir().join(format!("yp-lsp-{}.json", std::process::id()));
+    let says = r#"{"initialize": [{"result": {"capabilities": {"textDocumentSync": 1,
+        "completionProvider": {"triggerCharacters": ["."]}, "documentSymbolProvider": true,
+        "renameProvider": true, "definitionProvider": true}}}],
+        "textDocument/completion": [{"result": [{"label": "último"}, {"label": "take"}]}],
+        "textDocument/documentSymbol": [{"result": [{"name": "日本", "kind": 12,
+            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}},
+            "selectionRange": {"start": {"line": 1, "character": 3},
+                "end": {"line": 1, "character": 5}}}]}],
+        "textDocument/rename": [{"result": {"changes": {"$ROOT/limit.rs": [{"newText": "né",
+            "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 5}}}]}}}],
+        "textDocument/definition": [{"result": [{"uri": "$ROOT/limit.rs",
+            "range": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 8}}}]}]}"#;
+    std::fs::write(&script, says)?;
+    let servers = format!(
+        r#"{{"servers": [{{"name": "fake", "language": "Rust", "id": "rust", "extensions": ["rs"],
+            "program": "python3", "args": ["{fake}server.py", "{}"]}}]}}"#,
+        script.display()
+    );
+    let host = Host::with(&servers)?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    std::fs::write(&file, "\n// 日本\n")?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.until("the server is found", |_, model| {
+        help(model).is_some_and(|help| !help.state().is_empty())
+    })?;
+    for key in ["é", "."] {
+        phone.runtime.key(KeyEvent::from(Key::Text(key.into())));
+        phone.frame();
+    }
+    phone.until("the completions come", |_, model| {
+        help(model).is_some_and(|help| help.offer().is_some())
+    })?;
+    phone.press(".keys.offer-1")?;
+    phone.until("the word is put in", |_, model| {
+        draft(model).is_some_and(|draft| draft.text.starts_with("é.último"))
+    })?;
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, "é.último\n// 日本\n");
+
+    let caret = |win: &Win| {
+        let edit = win.edits.values().find(|edit| edit.text.contains("último"));
+        edit.map(|edit| edit.focus)
+    };
+    phone.help_key("outline")?;
+    phone.until("the outline comes", |_, model| {
+        help(model).is_some_and(|help| help.finding().is_some())
+    })?;
+    phone.rests();
+    phone.press(".found.0")?;
+    let symbol = "é.último\n// ".len();
+    phone.until("the symbol is gone to", |win, _| caret(win) == Some(symbol))?;
+    phone.help_key("rename")?;
+    phone.rests();
+    phone.typed(".help.field", "né")?;
+    phone.press(".help.rename")?;
+    phone.until("the name is changed", |_, model| {
+        draft(model).is_some_and(|draft| draft.text == "é.último\n// né\n")
+    })?;
+    phone.help_key("define")?;
+    phone.until("the definition is gone to", |win, _| {
+        caret(win) == Some("é.".len())
+    })?;
+    std::fs::remove_file(&script)?;
     Ok(())
 }
 

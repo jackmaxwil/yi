@@ -365,6 +365,7 @@ impl App {
         }
         if key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL {
             self.editor_action(Action::Save);
+        } else if self.code_key(&key, Instant::now()) {
         } else if let Some(editor) = self.editor_mut() {
             if editor.draft.text_hidden() {
                 let asked = editor.settling_key(key);

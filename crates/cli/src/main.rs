@@ -15,6 +15,7 @@ mod host;
 mod kill;
 mod lanes;
 mod local;
+mod lsp;
 mod memory;
 mod models;
 mod plan;
@@ -258,7 +259,10 @@ fn build_session(
         Err(message) => {
             return Err(Refused {
                 code: 1,
-                reason: format!("lane: {message}"),
+                reason: match message == lanes::FIRST_COMMIT {
+                    true => message,
+                    false => format!("lane: {message}"),
+                },
                 class: yi_types::telemetry::ErrorClass::RefusalLane,
             });
         }
@@ -368,6 +372,7 @@ fn build_session(
                     Some(tools_home.join(".yi/tools")),
                 )
             }),
+            lsp: config().lsp.clone(),
             depth: 0,
             max_depth: config()
                 .rlm
@@ -805,6 +810,7 @@ fn main() {
     });
     let code = dispatch(args);
     yi_runtime::kill_running_jobs();
+    yi_runtime::lsp_service::finish();
     std::process::exit(code);
 }
 

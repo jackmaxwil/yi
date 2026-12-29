@@ -3,13 +3,14 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
 use yi_runtime::draft::{Saved, Stamps, answer, answer_telling, changed, stamps};
 use yi_runtime::timeline::record_save;
-use yi_types::draft::{AcpDraftChanged, DraftAsk, DraftParams};
+use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams};
 
 use crate::update::{draft_changed, update_notification};
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS, LineSink};
@@ -31,6 +32,14 @@ static OPEN: Mutex<VecDeque<Watch>> = Mutex::new(VecDeque::new());
 
 fn open() -> MutexGuard<'static, VecDeque<Watch>> {
     OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `session` has the file open already, by its path here or in the session's folder.
+pub(crate) fn watched(session: &str, path: &str) -> bool {
+    let named = |held: &Watch| Path::new(path).ends_with(&held.path);
+    open()
+        .iter()
+        .any(|held| held.session == session && named(held))
 }
 
 /// Puts `watch` last; true when nothing was watched before it.
@@ -91,13 +100,20 @@ impl AcpState {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
-        let store = match self.session(params) {
-            Ok((handle, _)) => handle.session.store(),
+        let by_hand = crate::resident::by_hand(DRAFT_METHOD, params);
+        let (store, lsp, used, asking) = match self.session(params) {
+            Ok((handle, _)) => (
+                handle.session.store(),
+                handle.session.lsp_tool(),
+                by_hand.then(|| Arc::clone(&handle.last_active)),
+                Arc::clone(&handle.drafting),
+            ),
             Err(error) => return Some(Err(error)),
         };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         tokio::spawn(async move {
             let peeks = asked.ask == DraftAsk::Peek;
+            let lsp = lsp.filter(|_| matches!(asked.ask, DraftAsk::Save { .. }));
             let reads = asked.ask == DraftAsk::Open;
             let (at, from) = (home.clone(), root.clone());
             let done = tokio::task::spawn_blocking(move || {
@@ -132,9 +148,17 @@ impl AcpState {
                     return crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
                 }
             };
+            if let Some(used) = used {
+                used.store(crate::daemon::now_ms(), Ordering::Relaxed);
+            }
+            // Not at the end: the first file's task goes on to watch for the worker's life.
+            drop(asking);
             if peeks {
                 let answer = serde_json::to_value(result).unwrap_or(Value::Null);
                 return crate::respond(&sink, request, Ok(answer));
+            }
+            if let Some(lsp) = lsp.filter(|_| !result.stale) {
+                lsp.service().saved(&file);
             }
             let first = watch(Watch {
                 session: asked.session_id,

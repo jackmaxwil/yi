@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::edits::{Edit, EditState, EditsAsk, EditsParams, EditsResult, FileEdits};
+use crate::edits::{Edit, EditState, EditsAsk, EditsKind, EditsParams, EditsResult, FileEdits};
 
 pub const SEARCH_METHOD: &str = "_yi/search";
 /// Matches one page holds; a page ends between lines, so a line's own matches may pass it.
@@ -251,6 +251,8 @@ pub struct Finder {
     old: bool,
     undo: Vec<FileEdits>,
     said: Option<Said>,
+    /// What it changes the lines for, when that is no replace.
+    what: Option<EditsKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +267,22 @@ impl Finder {
     pub fn new(app: String) -> Self {
         Self {
             app,
+            ..Self::default()
+        }
+    }
+
+    /// Lines a person did not search for, to be changed all the same: a rename's, say.
+    #[must_use]
+    pub fn proposing(what: EditsKind, files: Vec<SearchFile>) -> Self {
+        let wanted = Query {
+            replace: Some(String::new()),
+            ..Query::default()
+        };
+        Self {
+            shown: Some(wanted.clone()),
+            wanted,
+            files: Arc::new(files),
+            what: Some(what),
             ..Self::default()
         }
     }
@@ -567,6 +585,7 @@ impl Finder {
             session_id: session_id.to_owned(),
             files,
             ask: EditsAsk::Apply { keep: Some(keep) },
+            what: self.what.clone(),
         })
     }
 
@@ -584,6 +603,7 @@ impl Finder {
             session_id: session_id.to_owned(),
             files: self.undo.clone(),
             ask: EditsAsk::Apply { keep: None },
+            what: self.what.as_ref().map(|_| EditsKind::Undo),
         })
     }
 
@@ -632,9 +652,11 @@ impl Finder {
                 _ => format!("{} was not changed", file.path),
             })
             .collect();
-        let (did, none) = match change {
-            Change::Replace => ("Replaced", "Nothing was replaced"),
-            Change::Undo => ("Put back", "Nothing was put back"),
+        let (did, none) = match (change, &self.what) {
+            (Change::Undo, _) => ("Put back", "Nothing was put back"),
+            (_, None) => ("Replaced", "Nothing was replaced"),
+            (_, Some(EditsKind::Rename)) => ("Renamed", "Nothing was renamed"),
+            (_, Some(_)) => ("Changed", "Nothing was changed"),
         };
         let files = if made.1 == 1 { "file" } else { "files" };
         let mut text = match made.1 {
@@ -659,6 +681,12 @@ impl Finder {
                 ),
                 Change::Replace => format!(", and {} more", all.saturating_sub(named)),
             });
+        }
+        let failed = (result.files.iter()).any(|file| file.state == EditState::Failed);
+        if change == Change::Replace && made.1 > 0 && failed {
+            text.push_str(
+                ". The files after it are as they were. Undo puts back what was changed.",
+            );
         }
         match change {
             Change::Undo => {

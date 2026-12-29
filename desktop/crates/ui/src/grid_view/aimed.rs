@@ -7,7 +7,7 @@ use yd_core::command::by_kind::{
     TAB_PULL_OUT, TAB_SPLIT_DOWN, TAB_SPLIT_RIGHT, pane_named,
 };
 use yd_core::command::table::Target;
-use yd_core::command::tools::{self, lsp};
+use yd_core::command::tools;
 use yd_core::grid::layout::Edge;
 use yd_core::grid::step::{GridMsg, takes};
 use yd_core::ids::{CommandId, PaneId, TabId};
@@ -44,24 +44,12 @@ fn own_others(hub: &Hub, pane: PaneId, address: &Address) -> Vec<TabId> {
     closing.map(|tab| tab.id).collect()
 }
 
-/// What a language server does, a program on a Mac: a client whose host fills its panels reads
-/// what it says and can ask nothing of it.
-const FROM_THE_MAC: [CommandId; 4] = [
-    by_kind::REFERENCES,
-    by_kind::PROBLEM_FIX,
-    lsp::RESTART,
-    lsp::FIXES,
-];
-
 /// Whether the menu offers `command` for what `address` names. A row that is not a bar's,
 /// or a thing that is no pane, is always offered.
 pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
     // Containers and services are the host's: a client whose host fills its panes has none.
     let wire = &hub.model.wire;
     let away = wire.far.is_some() || wire.served.is_some();
-    if wire.served.is_some() && FROM_THE_MAC.contains(&command) {
-        return false;
-    }
     let grid = &hub.model.grid;
     let named = pane_named(address);
     let window = named.and_then(|pane| grid.window_of(pane).or_else(|| grid.home_of(pane)));

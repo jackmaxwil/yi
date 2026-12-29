@@ -82,6 +82,24 @@ pub fn live(owner: JobOwner) -> bool {
     held(owner).is_some_and(|bench| locked(&bench.book).stop.is_some())
 }
 
+/// Whether `command` is a job of a run that is going.
+pub(crate) fn runs(command: &str) -> bool {
+    let benches: Vec<_> = (locked(&BENCHES).iter())
+        .flat_map(|benches| benches.values().cloned())
+        .collect();
+    benches.iter().any(|bench| {
+        let book = locked(&bench.book);
+        let dir = book.kept.as_ref();
+        dir.is_some_and(|dir| command.starts_with(&opening(&dir.0)))
+    })
+}
+
+/// How the job of a run in `dir` begins: it says which process it is.
+fn opening(dir: &Path) -> String {
+    let pid = yi_tools::quoted(&dir.join(JOB).to_string_lossy());
+    format!("p=$$\n{{ echo $p; {}; }} > {pid}\n", yi_tools::BEGAN)
+}
+
 /// The session is over: its run ends with it.
 pub(crate) fn retire(owner: JobOwner) {
     let gone = locked(&BENCHES)
@@ -651,11 +669,9 @@ impl Bench {
         // Into a file and not the job's own pipe, which keeps the last 30,000 bytes: a result
         // printed faster than it is read must not be lost.
         let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
-        let pid = dir.join(JOB);
         let command = format!(
-            "p=$$\n{{ echo $p; {}; }} > {}\n{}export NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
-            yi_tools::BEGAN,
-            quoted(&pid),
+            "{}{}export NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
+            opening(dir),
             if unit.kind == Kind::Pytest {
                 capped(FILE)
             } else {
@@ -728,7 +744,7 @@ impl Bench {
             }
         };
         // Its number may be another program's from here on.
-        let _never_begun = std::fs::remove_file(&pid);
+        let _never_begun = std::fs::remove_file(dir.join(JOB));
         let gone_with_the_session = registry().release(job).ok();
         let capture = gone_with_the_session.and_then(|job| job.capture);
         if let Some(why) = capture.and_then(|capture| capture.kill_error) {

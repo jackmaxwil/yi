@@ -1,93 +1,100 @@
 {
- "about": "A fake rust-analyzer (the scripted server the sources ship) is put first on PATH: opening src/lib.rs in the Code layout starts it, its warning is a squiggle under x with a Fix button when the pointer rests there, the hover card holds the server's answer with Go to definition and Find references, an inlay hint shows, and Language servers lists the server and the problem.",
+ "about": "A fake rust-analyzer (the scripted server of crates/lsp) is put first on the PATH of `yi serve`: opening src/lib.rs in the Code layout starts it, its warning is a squiggle under x with a Fix button when the pointer rests there, the hover card holds the server's answer with Go to definition and Find references, an inlay hint shows, and Language servers lists the server and the problem.",
  "seed": [
   "hello"
  ],
  "project": {
   "src/lib.rs": "// the library\npub fn add(first: i32,   x: i32) -> i32 {\n    first + x\n}\n"
  },
+ "shims": {
+  "rust-analyzer": "exec python3 {ROOT}/crates/lsp/tests/fixtures/fake/server.py {ROOT}/crates/lsp/tests/fixtures/fake/basic.json"
+ },
  "runs": [
   {
    "size": "1800x1100",
    "nudge": [
-    398,
-    91
+    424,
+    127
    ],
-   "shims": {
-    "rust-analyzer": "exec python3 {ROOT}/crates/sources/src/lsp/fake/server.py {ROOT}/crates/sources/src/lsp/fake/basic.json"
-   },
    "steps": [
     {
-     "t": 4.5,
+     "t": 5,
      "type": "key",
      "name": "4",
      "cmd": true,
      "alt": true
     },
     {
-     "t": 6,
+     "t": 8,
      "type": "tap",
      "key": "files-1.row.src"
     },
     {
-     "t": 7.5,
+     "t": 9.5,
      "type": "tap",
      "key": "files-1.row.src/lib.rs"
     },
     {
      "t": 11,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 13,
      "type": "tap",
      "key": "shell.command-box"
     },
     {
-     "t": 11.3,
+     "t": 13.3,
      "type": "type",
      "text": "Show Language servers"
     },
     {
-     "t": 12,
+     "t": 14,
      "type": "key",
      "name": "Enter"
     },
     {
-     "t": 14,
+     "t": 16,
      "type": "move",
-     "x": 378,
+     "x": 404,
      "y": 160
     },
     {
-     "t": 14.5,
+     "t": 16.5,
      "type": "move",
-     "x": 397,
-     "y": 91
+     "x": 423,
+     "y": 127
     },
     {
-     "t": 15.3,
+     "t": 17.3,
      "type": "move",
-     "x": 398,
-     "y": 91
+     "x": 424,
+     "y": 127
     },
     {
-     "t": 16.1,
+     "t": 18.1,
      "type": "move",
-     "x": 397,
-     "y": 91
-    },
-    {
-     "t": 17,
-     "type": "move",
-     "x": 398,
-     "y": 91
+     "x": 423,
+     "y": 127
     },
     {
      "t": 19,
+     "type": "move",
+     "x": 424,
+     "y": 127
+    },
+    {
+     "t": 21,
      "type": "mark",
      "name": "end"
     }
    ],
    "expect": {
     "keys": [
-     "code-7.L2.fix",
+     "code-7.L2.problem",
      "code-7.fix-bar.apply",
      "lsp-9.pane-frame",
      "code-7.hover.link-definition",

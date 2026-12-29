@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, Tx, col, el, row, text};
+use rune::{Cx, El, Tx, col, row, spacer, text};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, OPEN_FILE, Route, Run, Target};
-use yd_core::command::tools::lsp::REFERENCES;
-use yd_core::feed::{FILES, FeedEvent, FeedStatus, LSP, OPEN_FILES, SourceCmd, Table};
+use yd_core::command::tools::lsp::{REFERENCES, RESTART};
+use yd_core::feed::{FILES, FeedEvent, FeedStatus, OPEN_FILES, SourceCmd, Table};
 use yd_core::ids::{PaneId, RowId, TabId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
@@ -34,7 +34,7 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, past, refs, settle};
+use super::{bars, edit, help, past, refs, settle};
 use crate::debugger::{fields, pane as debugger, source};
 use crate::lsp::marks;
 use crate::testing::signs;
@@ -55,6 +55,24 @@ pub const DEF: PaneDef = PaneDef {
         edit::SAVE_COMMAND,
         edit::FIND_COMMAND,
         past::WHO_COMMAND,
+        edit::CARET_COMMAND,
+        help::COMMANDS[0],
+        help::COMMANDS[1],
+        help::COMMANDS[2],
+        help::COMMANDS[3],
+        help::COMMANDS[4],
+        help::COMMANDS[5],
+        help::COMMANDS[6],
+        help::COMMANDS[7],
+        help::COMMANDS[8],
+        Command {
+            id: RESTART,
+            title: "Restart Language Servers",
+            key: None,
+            menu: None,
+            kinds: &[],
+            route: Route::Wire,
+        },
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",
@@ -69,7 +87,7 @@ pub const DEF: PaneDef = PaneDef {
             key: None,
             menu: None,
             kinds: &[Kind::Lines],
-            route: Route::Source(LSP),
+            route: Route::Wire,
         },
     ],
     settings: &[],
@@ -372,7 +390,11 @@ fn breadcrumb(
         .flat_map(|folder| [folder, " / "])
         .collect();
     // A phone has no room for them beside how safe the words are.
-    let folders = || text(folders).font(CODE_LINE).color(colour(tokens.faint));
+    let folders = || {
+        let folders = text(folders).font(CODE_LINE).color(colour(tokens.faint));
+        // They give way before the words on the right do.
+        folders.truncate().min_w(0.0).shrink_by(100.0)
+    };
     row()
         .key(format!("{key}.breadcrumb"))
         .w_full()
@@ -385,22 +407,14 @@ fn breadcrumb(
         .clip_rounded(0.0)
         .children((!typed || !touch(tokens)).then(folders))
         .child(text(name).font(CODE_LINE).color(colour(tokens.fg)))
+        .child(spacer())
         .child(right_part(right))
 }
 
 /// The right of the path's row; words in it fill the room before the rest.
 fn right_part(right: Vec<El>) -> El {
-    let part = row().grow(1.0).min_w(0.0).pl(12.0).gap(6.0).center_y();
-    part.justify_end().children(right)
-}
-
-/// Tells the language server of the open file: asked when the file first shows and when its
-/// text changes on disk, since a server reads an open file from what it was told.
-fn told(key: &str, path: &str, rev: u64) -> El {
-    let file = path.to_owned();
-    el().key(format!("{key}.opened.{path}.{rev}.ask"))
-        .size(0.0, 0.0)
-        .on_layout_tx(move |win: &mut Win, _, _: &mut Tx| marks::open(win, &file, rev))
+    let part = row().shrink().pl(12.0).gap(6.0).center_y();
+    part.children(right)
 }
 
 /// The open file on the code surface, with what the pane's state and the language server
@@ -434,6 +448,7 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
     let fix = marks::bar_line(pane.hub, &open.path);
     let (shown_path, shown_doc) = (open.path.clone(), open.doc.clone());
     let (bar_key, file) = (open.key.clone(), open.path.clone());
+    let needs = marked.gutters();
     let view = CodeView::new(
         key,
         pane.tokens(),
@@ -442,9 +457,10 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
     )
     .marks(marked)
     .gutter(Gutter {
-        marks: edit::marked(pane.hub, id, shown.path, wide).is_some(),
+        problems: needs.problems || help::view::served(pane.hub, id),
+        marks: needs.marks || edit::marked(pane.hub, id, shown.path, wide).is_some(),
         tests: !tests.is_empty(),
-        signs: true,
+        ..needs
     })
     .on_event(move |win, event, tx| heard(win, &open, event, tx))
     .on_place(move |win, line, col, tx| edit::place(win, id, line, col, tx))
@@ -502,8 +518,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let mut right = bars::standing_part(pane, &key);
         let typed = !right.is_empty();
         right.extend(past::opens(pane, &key));
-        right.extend(marks::server(pane.hub, &key, file));
         let draft = edit::draft_of(pane.hub, pane.pane);
+        // Beside words that are not saved, how safe they are is worth more than the name.
+        let short = touch(tokens) && draft.is_some_and(Draft::dirty);
+        right.extend(marks::server(pane.hub, &key, file, short));
+        right.extend(help::view::note(pane, &key));
         let editable = draft.is_some_and(Draft::writable);
         breadcrumb(tokens, &key, file, right, (editable, typed))
     });
@@ -526,13 +545,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let cut = read
         .filter(|row| row.get("truncated") == Some(&Value::Flag(true)))
         .map(|row| cut_row(tokens, &key, row));
-    let typed = || {
-        let loaded = shown.as_ref()?.loaded.as_ref();
-        edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc), wide)
-    };
     let body = past::body(pane, &key, whole)
         .or_else(|| settle::view(pane, &key, whole))
-        .or_else(typed)
+        .or_else(|| edit::surface(pane, &key, wide))
         .or_else(|| surface(pane, &key, shown.as_ref()?, wide))
         .unwrap_or_else(|| {
             // No file open is empty; an open file whose text has not come is the files source's.
@@ -561,17 +576,15 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
         .children(past::wrote(pane, &key))
         .children(found)
+        .children(help::view::bars(pane, cx, &key))
         .children(cut)
         .child(body)
         .children(bars::keys(pane, &key))
         .children(edit::opened(pane.hub, pane.pane, &key))
         .children(signs::asked(pane, &key))
         .children(debugger::look(pane.hub, pane.pane, &key))
-        .children(shown.as_ref().and_then(|shown| {
-            let rev = shown.loaded.as_ref()?.doc.rev();
-            Some(told(&key, shown.path, rev))
-        }))
         .children(asked)
-        .children(marks::card(pane.hub, cx, &key));
+        .children(marks::card(pane.hub, cx, &key))
+        .children(help::view::hanging(pane, cx, &key));
     crate::files::pane::copy::under(pane, &key, pane_col)
 }

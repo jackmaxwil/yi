@@ -181,6 +181,11 @@ fn down(rt: &Window, end: &str) -> Result<f32, Box<dyn std::error::Error>> {
 /// Types into the field `name` of the pane, and Return.
 fn typed(rt: &mut Window, name: &str, text: &str) -> Check {
     tap(rt, &format!("{PANE}.{name}.input"))?;
+    assert_eq!(
+        rt.core().focused_editable_autocorrect(),
+        Some(false),
+        "it is code"
+    );
     press(rt, Key::Text(text.into()));
     press(rt, Key::Enter);
     settle(rt, 12, 1.0 / 60.0);

@@ -15,6 +15,7 @@ use crate::reduce::benches::TestsAct;
 use crate::reduce::commits::CommitAct;
 use crate::reduce::debug::DebugAsk;
 use crate::reduce::drafts::{DraftId, DraftMsg};
+use crate::reduce::langs::{self, LangMsg};
 use crate::reduce::past::PastAct;
 use crate::reduce::searches::SearchMsg;
 use crate::settings::store::{self, SettingsMsg};
@@ -44,6 +45,8 @@ pub enum Msg {
     Debug(ThreadId, Box<DebugAsk>),
     /// What a person does to a file's timeline.
     Past(DraftId, PastAct),
+    /// A file's language help: what to complete, look up, or change.
+    Lang(LangMsg),
     Search(SearchMsg),
     /// A thread's uncommitted work looked at, ticked, committed or put back.
     Commit(ThreadId, CommitAct),
@@ -130,6 +133,11 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.wire.past(file, act, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
+        Msg::Lang(change) => {
+            let mut out = Vec::new();
+            model.wire.lang(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
         Msg::Search(change) => {
             let mut out = Vec::new();
             model.acted |= matches!(change, SearchMsg::Act(..));
@@ -152,6 +160,7 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             reduce::jobs::watch::pump(model)
         }
     };
+    langs::project(model);
     effects.extend(reduce::pointed::handoff::settle(model));
     effects
 }

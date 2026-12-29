@@ -53,7 +53,8 @@ impl Summary {
 }
 
 impl fmt::Display for Summary {
-    /// `1 error · 2 warnings · 1 hint`: the severities there are, in that order.
+    /// `1 error · 2 warnings · 1 hint`: the severities there are, in that order; empty for none,
+    /// which the list itself words.
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kinds = [
             (self.errors, "error"),
@@ -71,11 +72,7 @@ impl fmt::Display for Summary {
                 )
             })
             .collect();
-        if said.is_empty() {
-            out.write_str("No problems")
-        } else {
-            out.write_str(&said.join(" · "))
-        }
+        out.write_str(&said.join(" · "))
     }
 }
 
@@ -116,10 +113,12 @@ pub(super) fn servers_head(tokens: &Tokens, key: &str, servers: &Table) -> El {
 
 /// `Problems` and how many of each severity.
 pub(super) fn problems_head(tokens: &Tokens, key: &str, problems: &Table) -> El {
-    let summary = text(Summary::of(problems).to_string())
-        .font(LABEL)
-        .color(colour(tokens.dim));
-    header(tokens, vec![lead(tokens, "Problems"), summary], Vec::new()).key(key)
+    let summary = (!problems.is_empty()).then(|| {
+        let said = text(Summary::of(problems).to_string());
+        said.font(LABEL).color(colour(tokens.dim))
+    });
+    let said = [lead(tokens, "Problems")].into_iter().chain(summary);
+    header(tokens, said.collect(), Vec::new()).key(key)
 }
 
 /// The rule at the foot: an accent dot, then the sentence.

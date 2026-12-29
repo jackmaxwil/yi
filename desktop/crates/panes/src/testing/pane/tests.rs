@@ -17,6 +17,7 @@ use yd_core::reduce::benches::{
     AcpTestsChanged, RunState, Test, TestFile, TestPlace, TestProblem, TestRun, TestState,
     TestsAct, TestsAsk, TestsOf,
 };
+use yd_core::reduce::langs::{Ask, LangAct, LangMsg};
 use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::grid_view::view::alone;
@@ -493,6 +494,22 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
     desk.told(|_, hub| _ = step(&mut hub.model, gone))?;
     desk.tap(&signs[1])?;
     assert!(desk.says("Not connected, so nothing was run."));
+    // What the language help says stands in the file's own line, so neither hides the other.
+    desk.told(|_, hub| {
+        let file = code_view::edit::id_of(hub, SCENE_PANE);
+        let ask = LangAct::Ask(Ask::Problems, 0);
+        let asked = file.map(|file| Msg::Lang(LangMsg::Act(file, ask)));
+        _ = asked.map(|asked| step(&mut hub.model, asked));
+    })?;
+    for said in [
+        "Not connected, so nothing was run.",
+        "Not connected, so nothing was asked.",
+    ] {
+        assert!(desk.says(said), "{said}");
+    }
+    let [run, help] = ["code-0.unrun", "code-0.help.note"].map(|key| desk.rect(key));
+    let (run, help) = (run.ok_or("no bar")?, help.ok_or("no note")?);
+    assert!(help[1] + help[3] <= run[1], "{help:?} over {run:?}");
     Ok(())
 }
 

@@ -1,0 +1,161 @@
+{
+ "initialize": [
+  {
+   "result": {
+    "capabilities": {
+     "textDocumentSync": 1,
+     "hoverProvider": true
+    },
+    "serverInfo": {
+     "name": "dynamic-fake",
+     "version": "1"
+    }
+   }
+  }
+ ],
+ "initialized": [
+  {
+   "notify": [
+    {
+     "jsonrpc": "2.0",
+     "id": "register-1",
+     "method": "client/registerCapability",
+     "params": {
+      "registrations": [
+       {
+        "id": "definition-dynamic",
+        "method": "textDocument/definition",
+        "registerOptions": {
+         "documentSelector": [
+          {
+           "language": "rust",
+           "scheme": "file"
+          }
+         ]
+        }
+       },
+       {
+        "id": "diagnostic-dynamic",
+        "method": "textDocument/diagnostic",
+        "registerOptions": {
+         "documentSelector": null,
+         "identifier": "ty",
+         "interFileDependencies": true,
+         "workDoneProgress": false,
+         "workspaceDiagnostics": false
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "textDocument/didOpen": [
+  {
+   "notify": [
+    {
+     "jsonrpc": "2.0",
+     "method": "textDocument/publishDiagnostics",
+     "params": {
+      "uri": "$ROOT/src/lib.rs",
+      "version": 1,
+      "diagnostics": [
+       {
+        "range": {
+         "start": {"line": 0, "character": 0},
+         "end": {"line": 0, "character": 1}
+        },
+        "message": "push issue"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "textDocument/hover": [
+  {
+   "echo": true
+  }
+ ],
+ "textDocument/definition": [
+  {
+   "result": [
+    {
+     "targetUri": "$ROOT/src/lib.rs",
+     "targetRange": {
+      "start": {"line": 0, "character": 0},
+      "end": {"line": 0, "character": 1}
+     },
+     "targetSelectionRange": {
+      "start": {"line": 0, "character": 0},
+      "end": {"line": 0, "character": 1}
+     }
+    }
+   ],
+   "notify": [
+    {
+     "jsonrpc": "2.0",
+     "id": "unregister-1",
+     "method": "client/unregisterCapability",
+     "params": {
+      "unregisterations": [
+       {
+        "id": "definition-dynamic",
+        "method": "textDocument/definition"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "textDocument/diagnostic": [
+  {
+   "record": true,
+   "result": {
+    "kind": "full",
+    "resultId": "r1",
+    "items": [
+     {
+      "range": {
+       "start": {"line": 0, "character": 0},
+       "end": {"line": 0, "character": 1}
+      },
+      "message": "pull issue"
+     }
+    ],
+    "relatedDocuments": {
+     "$ROOT/src/other.rs": {
+      "kind": "full",
+      "resultId": "other-r1",
+      "items": [
+       {
+        "range": {
+         "start": {"line": 0, "character": 0},
+         "end": {"line": 0, "character": 1}
+        },
+        "message": "related issue"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "record": true,
+   "result": {
+    "kind": "unchanged",
+    "resultId": "r1"
+   }
+  },
+  {
+   "record": true,
+   "result": {
+    "kind": "unchanged",
+    "resultId": "other-r1"
+   }
+  }
+ ]
+}

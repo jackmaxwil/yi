@@ -24,7 +24,8 @@ impl Back {
     /// Lists it in the file's timeline, from the repository's top: a chat in a part of it puts back
     /// files outside that part too. A failure says where the old text is.
     pub fn record(&self, home: &Path, store: &yi_session::SharedSession) -> Result<(), String> {
-        let listed = crate::timeline::record_at(home, &self.top, store, &self.path, &self.saved);
+        let listed =
+            crate::timeline::record_at(home, &self.top, store, (&self.path, &self.saved), None);
         listed.map_err(|why| {
             let kept = &self.kept;
             format!("It was put back, but the timeline does not list it: {why}.{kept}")

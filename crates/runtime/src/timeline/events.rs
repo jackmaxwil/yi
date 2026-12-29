@@ -11,6 +11,7 @@ use yi_types::checkpoint::{
     CHECKPOINT_ENTRY_TYPE, CheckpointAt, CheckpointData, FILE_SAVED_ENTRY_TYPE, FileSaved,
     MERGED_IN_ENTRY_TYPE, MergedIn, TREE_SNAPSHOT_ENTRY_TYPE, TreeSnapshot,
 };
+use yi_types::edits::EditsKind;
 use yi_types::entry::Entry;
 use yi_types::history::{HistoryKind, HistoryRow};
 use yi_types::message::{AgentMessage, Content};
@@ -39,8 +40,18 @@ pub fn record_save(
     path: &str,
     saved: &Saved,
 ) -> Result<(), String> {
+    record(home, root, store, (path, saved), None)
+}
+
+fn record(
+    home: &Path,
+    root: &Path,
+    store: &yi_session::SharedSession,
+    (path, saved): (&str, &Saved),
+    what: Option<&EditsKind>,
+) -> Result<(), String> {
     let (_, path) = crate::draft::placed(root, path)?;
-    record_at(home, root, store, &path, saved)
+    record_at(home, root, store, (&path, saved), what)
 }
 
 /// [`record_save`] of the file `path` names under `root`, itself where it is a link.
@@ -48,8 +59,8 @@ pub(crate) fn record_at(
     home: &Path,
     root: &Path,
     store: &yi_session::SharedSession,
-    path: &str,
-    saved: &Saved,
+    (path, saved): (&str, &Saved),
+    what: Option<&EditsKind>,
 ) -> Result<(), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let kept = Checkpoints::open(&crate::checkpoint::checkpoint_root(home), &root)
@@ -65,6 +76,7 @@ pub(crate) fn record_at(
         now: keep(&saved.now)?,
         path,
         at: Some(saved.at),
+        what: what.cloned(),
     };
     yi_session::lock_session(store)
         .append_custom_record(&record)
@@ -76,19 +88,20 @@ pub(crate) fn record_at(
 // ponytail: 20 to 40 ms a file, which the next timeline waits for; one `git fast-import` if felt.
 const RECORDERS: usize = 8;
 
-/// [`record_save`] for every file one replace wrote.
+/// [`record_save`] for every file one replace, or one change that is `what`, wrote.
 pub fn record_saves(
     home: &Path,
     root: &Path,
     store: &yi_session::SharedSession,
     saves: &[(String, Saved)],
+    what: Option<&EditsKind>,
 ) {
     std::thread::scope(|scope| {
         for share in saves.chunks(saves.len().div_ceil(RECORDERS).max(1)) {
             scope.spawn(move || {
                 for (path, saved) in share {
                     // The file is written by now, so a record that fails is only not listed.
-                    let _unlisted = record_save(home, root, store, path, saved);
+                    let _unlisted = record(home, root, store, (path, saved), what);
                 }
             });
         }
@@ -774,9 +787,17 @@ impl Timeline {
                 NOBODY.to_owned(),
                 Some(SHARED.to_owned()),
             ),
-            Mark::Saved(_) | Mark::Merged(_) => {
-                (HistoryKind::Save, "Saved in an editor".to_owned(), None)
+            Mark::Saved(FileSaved { what, .. }) => {
+                let did = match what {
+                    Some(EditsKind::Rename) => "Renamed in an editor",
+                    Some(EditsKind::Fix) => "Fixed in an editor",
+                    Some(EditsKind::Format) => "Formatted in an editor",
+                    Some(EditsKind::Undo) => "Put back in an editor",
+                    None | Some(EditsKind::Other(_)) => "Saved in an editor",
+                };
+                (HistoryKind::Save, did.to_owned(), None)
             }
+            Mark::Merged(_) => (HistoryKind::Save, "Saved in an editor".to_owned(), None),
             Mark::Turn(data) if data.at == CheckpointAt::Undo => {
                 (HistoryKind::Undo, "Put back by undo".to_owned(), None)
             }

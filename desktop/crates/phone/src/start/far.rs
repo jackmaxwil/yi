@@ -5,7 +5,6 @@ mod diff;
 mod host;
 mod page;
 pub mod plugins;
-pub(super) mod shared;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -22,8 +21,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
-    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, LSP, REPORT, SourceCmd,
-    WEB,
+    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, REPORT, SourceCmd, WEB,
 };
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
@@ -62,7 +60,6 @@ pub fn source(feed: FeedId) -> Option<Source> {
         DAEMONS => Some(host::daemons),
         LOGS => Some(host::logs),
         FOLDERS => Some(folders),
-        LSP => Some(shared::shared),
         feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
@@ -81,8 +78,6 @@ pub const SERVED: [(PaneKind, FeedId); 9] = [
     (PaneKind::Report, REPORT),
     (PaneKind::Design, WEB),
 ];
-
-pub use yd_core::feed::SHARED;
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
 pub const WATCHED: [(FeedId, PaneKind); 3] = [

@@ -14,6 +14,23 @@ pub struct EditsParams {
     pub files: Vec<FileEdits>,
     #[serde(flatten)]
     pub ask: EditsAsk,
+    /// What the change is, for the files' timelines; absent for a replace. One that is named is
+    /// made whole or not at all, where a replace leaves out what it cannot reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<EditsKind>,
+}
+
+/// What a change that is no replace was asked for as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditsKind {
+    Rename,
+    Fix,
+    Format,
+    /// Puts back what one of the others made.
+    Undo,
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

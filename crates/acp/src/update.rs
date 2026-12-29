@@ -187,6 +187,10 @@ pub fn commit_changed(run: yi_types::commit::CommitRun) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::CommitChanged(run))
 }
 
+pub fn lsp_changed(notice: yi_types::acp_method::AcpLspChanged) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::LspChanged(notice))
+}
+
 pub fn workdir_update(cwd: String, lane: Option<String>) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::Workdir(AcpWorkdirUpdate {
         cwd,

@@ -1,15 +1,17 @@
 //! What stands over a file that is typed into: how safe its words are, the file having changed
 //! under them, both texts side by side, the find bar and a phone's row of keys.
 
-use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use yd_core::command::table::Target;
-use yd_core::ids::Millis;
+use yd_core::command::tools::lsp;
+use yd_core::ids::{CommandId, Millis};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
+use yd_core::reduce::langs::Help;
 use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::code::edit;
+use yd_ui::code::edit::{self, code_input};
 use yd_ui::kit::button::{Button, WORDS, button, finger, hides_keyboard};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
@@ -20,6 +22,7 @@ use yd_ui::win::{Field, Win};
 
 use super::edit::{Editor, act, begin, covering, draft_of, editing, insert, typing, undo, with};
 use super::find::{self, Find, MOST, query_of, swap_of};
+use super::help::{self, help_of};
 use super::settle;
 use yd_ui::chrome::tabs::X;
 
@@ -42,6 +45,22 @@ const KEYS: [(&str, &str); 8] = [
     ("quote", "\""),
 ];
 
+/// What a finger asks of language help there, by the words on its key.
+const HELPS: [(&str, &str, &str, CommandId); 7] = [
+    ("complete", "Show completions", "Complete", lsp::COMPLETE),
+    ("define", "Go to definition", "Definition", lsp::DEFINITION),
+    ("rename", "Rename", "Rename", lsp::RENAME),
+    ("fix", "Quick fix", "Fix", lsp::QUICK_FIX),
+    ("outline", "Outline of the file", "Outline", lsp::OUTLINE),
+    ("symbols", "Go to symbol", "Symbols", lsp::SYMBOLS),
+    (
+        "problems",
+        "Problems in the file",
+        "Problems",
+        lsp::PROBLEMS,
+    ),
+];
+
 /// `2 s ago`, and by the minute once it is that old.
 fn ago(then: Millis, now: Millis) -> String {
     match now.0.saturating_sub(then.0) / 1000 {
@@ -53,16 +72,16 @@ fn ago(then: Millis, now: Millis) -> String {
 
 /// How the person's words stand, for the row over the file; nothing for a file at rest. `up` is
 /// whether the server is there to keep them.
-fn standing(now: Millis, draft: &Draft, up: bool) -> Option<String> {
+fn standing(now: Millis, draft: &Draft, up: bool, small: bool) -> Option<String> {
     if !draft.dirty() {
         return None;
     }
     if let Some(why) = &draft.refused {
         return Some(format!("Not saved: {why}"));
     }
-    Some(match draft.kept.filter(|_| draft.safe()) {
+    Some(match draft.kept.filter(|_| draft.safe() && !small) {
         Some(at) => format!("Unsaved · kept safe {}", ago(at, now)),
-        // Kept before this app looked: how long ago is not known.
+        // A phone has no room for how long ago, and what was kept before this app looked has none.
         None if draft.safe() => "Unsaved · kept safe".to_owned(),
         None if up => "Unsaved".to_owned(),
         None => "Unsaved · not kept, no connection".to_owned(),
@@ -88,7 +107,7 @@ pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
         None => tokens.faint,
     };
     let up = matches!(pane.model().wire.link, Link::Up { .. });
-    part.extend(standing(now, draft, up).map(|said| {
+    part.extend(standing(now, draft, up, touch(tokens)).map(|said| {
         text(said)
             .key(format!("{key}.standing"))
             .font(META)
@@ -296,16 +315,15 @@ fn press(tokens: &Tokens, key: String, name: &'static str, on: bool, shown: El) 
     finger(shown, tokens)
 }
 
-fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'static str) -> El {
+pub(super) fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'static str) -> El {
     let tokens = pane.tokens();
     let blank = TextEdit::new("");
     let edit = pane
         .edits
         .and_then(|edits| edits.get(&field))
         .unwrap_or(&blank);
-    text_input(edit, CODE_LINE)
+    code_input(edit)
         .key(key)
-        .single_line()
         .label(hint)
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)
@@ -460,7 +478,8 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
 /// The row of keys over a touch screen's keyboard while the file has it.
 pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let (tokens, id) = (pane.tokens(), pane.pane);
-    if !touch(tokens) || !typing(pane) || settle::shows(pane) {
+    let over = settle::shows(pane) || super::past::shows(pane);
+    if !touch(tokens) || !typing(pane) || over {
         return None;
     }
     let cap = |part: &str, name: &'static str, shown: &str| {
@@ -469,6 +488,40 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
             .color(colour(tokens.fg));
         press(tokens, format!("{key}.keys.{part}"), name, false, shown).fill(colour(tokens.raised))
     };
+    // What fits the word being typed takes the place of the keys: a touch takes it.
+    let about = help_of(pane.hub, id).filter(|help| help.ready());
+    let offer = about.and_then(Help::offer);
+    let asks = HELPS.iter().filter(|_| about.is_some());
+    let asks = asks.map(|(part, name, shown, command)| {
+        cap(part, name, shown).on_press(move |win: &mut Win, tx: &mut Tx| {
+            _ = help::carry(win, tx, *command, &Target::App);
+        })
+    });
+    let shut = offer.map(|_| {
+        cap("shut", "Close the completions", "✕").on_press(move |win: &mut Win, tx: &mut Tx| {
+            _ = help::close(win, id, tx);
+        })
+    });
+    let fits = offer.map(|offer| {
+        let rows = offer.rows().take(help::view::CHIPS).enumerate();
+        let caps = rows.map(|(row, item)| {
+            let key = format!("{key}.keys.offer-{row}");
+            let word = item.text.clone();
+            let shown = text(word.clone()).font(CODE_LINE);
+            press(
+                tokens,
+                key,
+                "Put this in",
+                false,
+                shown.color(colour(tokens.fg)),
+            )
+            .fill(colour(tokens.accent.alpha(0.18)))
+            .on_press(move |win: &mut Win, tx: &mut Tx| help::take_row(win, id, (row, &word), tx))
+        });
+        let left = offer.cut(help::view::CHIPS);
+        let left = left.map(|left| text(left).font(META).color(colour(tokens.faint)));
+        caps.chain(left).collect::<Vec<El>>()
+    });
     let typed = KEYS.iter().map(|(part, words)| {
         let shown = if *words == "\t" { "Tab" } else { words };
         cap(part, shown, shown)
@@ -484,14 +537,21 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .gap(6.0)
         .preserve_focus_on_press(true)
         .scroll_x()
-        .children(typed)
-        .child(step("undo", "Undo", "↶", false))
-        .child(step("redo", "Redo", "↷", true))
-        .child(cap("who", "Who wrote this line", "Who?").on_press(
-            move |win: &mut Win, tx: &mut Tx| {
-                super::past::carry(win, tx, super::past::WHO, &Target::Pane(id));
-            },
-        ));
+        .children(match fits {
+            Some(fits) => fits,
+            None => typed
+                .chain([
+                    step("undo", "Undo", "↶", false),
+                    step("redo", "Redo", "↷", true),
+                    cap("who", "Who wrote this line", "Who?").on_press(
+                        move |win: &mut Win, tx: &mut Tx| {
+                            super::past::carry(win, tx, super::past::WHO, &Target::Pane(id));
+                        },
+                    ),
+                ])
+                .chain(asks)
+                .collect(),
+        });
     // Outside the row that scrolls, so it is always in reach.
     let hide = hides_keyboard(cap("hide", "Hide the keyboard", "⌄"));
     Some(
@@ -501,6 +561,7 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
             .px(8.0)
             .py(6.0)
             .child(scrolls)
+            .children(shut)
             .child(hide),
     )
 }

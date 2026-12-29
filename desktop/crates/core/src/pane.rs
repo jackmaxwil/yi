@@ -150,8 +150,8 @@ panes! {
 
 impl PaneKind {
     /// The panels any client fills by itself, whatever its host serves: its session's wire, its
-    /// own settings and themes, and a shell, which starts on the host from any session.
-    pub const WIRED: [PaneKind; 11] = [
+    /// files' language help, its own settings and themes, and a shell, which starts on the host from any session.
+    pub const WIRED: [PaneKind; 12] = [
         PaneKind::Chat,
         PaneKind::Debugger,
         PaneKind::Agents,
@@ -161,6 +161,7 @@ impl PaneKind {
         PaneKind::Settings,
         PaneKind::Themes,
         PaneKind::Terminal,
+        PaneKind::LanguageServers,
         PaneKind::Search,
         PaneKind::Tests,
     ];

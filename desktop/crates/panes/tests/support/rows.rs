@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use rune::{Cx, El, ElementInfo, Env, Runtime, Tx, col, el};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::items;
+use yd_core::command::by_kind::{HELP, items};
 use yd_core::command::table::{Run, Target};
 use yd_core::feed::SourceCmd;
 use yd_core::ids::{CommandId, FeedId};
@@ -288,6 +288,17 @@ pub fn menus(root: &Root) -> Result<Vec<Pressed>, Fault> {
             pressed.insert((kind.slug(), String::new()), row);
         }
     }
+    for item in HELP {
+        let command = item.command.0.to_owned();
+        pressed
+            .entry((Kind::Lines.slug(), command.clone()))
+            .or_insert_with(|| Pressed {
+                place: format!("menu {}", Kind::Lines.slug()),
+                command,
+                refused: Some("no scene offers it".to_owned()),
+                ..Pressed::default()
+            });
+    }
     Ok(pressed.into_values().collect())
 }
 
@@ -498,7 +509,7 @@ pub fn promises(root: &Root) -> Result<Vec<String>, Fault> {
 
 /// The rows no scene can run, each with the test that runs it: one needs a second window, a file
 /// on disk or a session under way. A row that is off in every scene and not named here fails.
-const LIVE: [(&str, &str); 21] = [
+const LIVE: [(&str, &str); 31] = [
     ("window.cycle", "windows::hub::tests::apart"),
     ("design.hand", "design::pane::tests"),
     (
@@ -541,6 +552,34 @@ const LIVE: [(&str, &str); 21] = [
         "debug.break",
         "a_file_typed_into_keeps_them_and_f9_works_on_the_carets_line",
     ),
+    ("code.caret-below", "a_second_caret_is_a_command_with_a_key"),
+    ("lsp.complete", "completions_come_back_when_asked_for"),
+    (
+        "lsp.explain",
+        "a_card_opened_from_the_menu_goes_with_a_touch_outside_it",
+    ),
+    ("lsp.definition", "shell::view::tests::tools"),
+    (
+        "lsp.rename",
+        "what_the_menu_opens_over_a_read_file_closes_again",
+    ),
+    (
+        "lsp.quick-fix",
+        "what_the_menu_opens_over_a_read_file_closes_again",
+    ),
+    (
+        "lsp.outline",
+        "what_the_menu_opens_over_a_read_file_closes_again",
+    ),
+    (
+        "lsp.symbols",
+        "what_the_menu_opens_over_a_read_file_closes_again",
+    ),
+    (
+        "lsp.problems",
+        "what_the_menu_opens_over_a_read_file_closes_again",
+    ),
+    ("lsp.format", "code_view::help::tests::meanwhile"),
     ("findings.accept-all", "findings::pane::tests"),
     ("finding.fix-now", "findings::pane::tests"),
     ("finding.allow-test", "findings::pane::tests"),

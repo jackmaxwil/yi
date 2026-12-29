@@ -1,0 +1,26 @@
+{
+  "initialize": [
+    {
+      "result": {
+        "capabilities": {
+          "textDocumentSync": {"openClose": true, "change": 2},
+          "hoverProvider": true
+        },
+        "serverInfo": {
+          "name": "incremental-fake",
+          "version": "1"
+        }
+      }
+    }
+  ],
+  "textDocument/didOpen": [{}],
+  "textDocument/didChange": [{}],
+  "textDocument/hover": [
+    {
+      "result": {"contents": {"kind": "markdown", "value": "first"}}
+    },
+    {
+      "result": {"contents": {"kind": "markdown", "value": "second"}}
+    }
+  ]
+}

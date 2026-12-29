@@ -6,6 +6,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use yi_types::edits::EditsKind;
 use yi_types::text::plural;
 
 use super::{LaneError, PLUMBING_CAP, git};
@@ -63,18 +64,38 @@ pub(crate) enum By {
     Push,
     Replace,
     PutBack,
+    Rename,
+    Fix,
+    Format,
+    /// What puts one of these back, or a kind this Yi does not know.
+    Change,
     /// A Yi that writes no word there, or one this one does not know.
     Other,
 }
 
 impl By {
-    const NAMED: [Self; 5] = [
+    const NAMED: [Self; 9] = [
         Self::Merge,
         Self::Commit,
         Self::Push,
         Self::Replace,
         Self::PutBack,
+        Self::Rename,
+        Self::Fix,
+        Self::Format,
+        Self::Change,
     ];
+
+    /// What a set of edits asked for as `what` holds the folder for; a replace names nothing.
+    pub(crate) fn of(what: Option<&EditsKind>) -> Self {
+        match what {
+            None => Self::Replace,
+            Some(EditsKind::Rename) => Self::Rename,
+            Some(EditsKind::Fix) => Self::Fix,
+            Some(EditsKind::Format) => Self::Format,
+            Some(EditsKind::Undo | EditsKind::Other(_)) => Self::Change,
+        }
+    }
 
     fn word(self) -> &'static str {
         match self {
@@ -83,6 +104,10 @@ impl By {
             Self::Push => "push",
             Self::Replace => "replace",
             Self::PutBack => "put back",
+            Self::Rename => "rename",
+            Self::Fix => "fix",
+            Self::Format => "format",
+            Self::Change => "change",
             Self::Other => "",
         }
     }

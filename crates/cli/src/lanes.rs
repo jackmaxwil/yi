@@ -31,6 +31,9 @@ pub(crate) type Claimed = (
     Option<yi_runtime::lane::Pool>,
 );
 
+/// Said to an app's chat, which has no flag to work without a lane.
+pub(crate) const FIRST_COMMIT: &str = "This project needs a first commit before its chats get their own copy: commit once, then start a new chat";
+
 /// D119: a root session claims a lane unless `--here`, `lanes.enabled: false` (which
 /// `--isolation worktree` outranks) or no repository; a full pool interactively asks (D144).
 pub(crate) fn claim_lane(
@@ -76,6 +79,7 @@ pub(crate) fn claim_lane(
             offer_left_slot(&pool)?;
             claim_root(&pool, &session, &scope).map_err(|error| error.to_string())?
         }
+        Err(LaneError::NoCommit(_)) if args.command == "acp" => return Err(FIRST_COMMIT.to_owned()),
         Err(error) => return Err(error.to_string()),
     };
     let (lane, unsynced) = claimed;

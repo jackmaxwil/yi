@@ -14,6 +14,7 @@ mod daemon;
 mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
 mod loopback;
+mod lsp_wire;
 #[path = "../../runtime/tests/support/play.rs"]
 mod play;
 #[path = "support/prompt_slots.rs"]
@@ -44,6 +45,7 @@ mod yi_bin;
 mod acp_check;
 mod acp_client_tools;
 mod acp_host;
+mod acp_lsp;
 mod acp_protocol;
 mod app_gaps;
 mod ask_check;
@@ -56,6 +58,7 @@ mod cli_surfaces;
 mod commit_console;
 mod commit_wire;
 mod config_shadow;
+mod console_code;
 mod console_debug;
 mod console_drive;
 mod console_editor;

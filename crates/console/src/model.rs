@@ -440,6 +440,7 @@ pub enum Mode {
     Prefix,
     Navigator { query: String, selected: usize },
     Menu(crate::menu::Menu),
+    Code(crate::code::Asked),
 }
 
 pub struct ConsoleState {

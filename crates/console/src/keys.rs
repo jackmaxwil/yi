@@ -61,8 +61,27 @@ pub enum Action {
     Comment,
     /// Move the focused panel to a zone of the screen.
     Snap(crate::layout::Snap),
+    /// Language help on the file in the editor.
+    Code(Code),
     /// ⌥⇧ with an arrow: the editor panel's other file, or the project's other place in the sidebar.
     Shift(Shift),
+}
+
+/// What is asked of the file's language server at the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    Complete,
+    Explain,
+    Definition,
+    References,
+    Rename,
+    Fixes,
+    Outline,
+    Symbols,
+    Problems,
+    Format,
+    /// Ends the folder's servers; the next question starts them again.
+    Restart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +158,13 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('c') => Some(Action::Menu),
         KeyCode::Char(',') => Some(Action::Settings),
         KeyCode::Char('p') => Some(Action::Pin),
+        KeyCode::Char('i') => Some(Action::Code(Code::Explain)),
+        KeyCode::Char('o') => Some(Action::Code(Code::Definition)),
+        KeyCode::Char('u') => Some(Action::Code(Code::References)),
+        KeyCode::Char('r') => Some(Action::Code(Code::Rename)),
+        KeyCode::Char('.') => Some(Action::Code(Code::Fixes)),
+        KeyCode::Char('a') => Some(Action::Code(Code::Outline)),
+        KeyCode::Char('m') => Some(Action::Code(Code::Symbols)),
         KeyCode::Char(digit @ '1'..='9') => {
             let n = u8::try_from(u32::from(digit).saturating_sub(u32::from('0'))).ok()?;
             Some(Action::SelectSlot(n))
@@ -263,7 +289,11 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 40] = [
+const fn code(what: &'static str, key: &'static str, ask: Code) -> Chord {
+    chord(what, key, key, "", Some(Action::Code(ask)))
+}
+
+pub const CHORDS: [Chord; 51] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord(
@@ -442,16 +472,28 @@ pub const CHORDS: [Chord; 40] = [
         "",
         None,
     ),
+    code("code: show what it is", "⌥i", Code::Explain),
+    code("code: go to definition", "⌥o", Code::Definition),
+    code("code: find references", "⌥u", Code::References),
+    code("code: rename", "⌥r", Code::Rename),
+    code("code: quick fix", "⌥.", Code::Fixes),
+    code("code: outline of the file", "⌥a", Code::Outline),
+    code("code: go to a symbol by name", "⌥m", Code::Symbols),
+    code("code: problems of the file", "", Code::Problems),
+    code("code: restart language servers", "", Code::Restart),
+    code("code: completions", "ctrl+space", Code::Complete),
+    code("code: format the file or selection", "", Code::Format),
 ];
 
 /// The editor's own keys, with ⌘ and in a terminal that keeps ⌘ for itself.
-pub(crate) const EDITOR: [(&str, &str, &str); 6] = [
+pub(crate) const EDITOR: [(&str, &str, &str); 7] = [
     ("⌘S", "ctrl+s", "save"),
     ("⌘⇧L", "⌥/ /", "find"),
     ("⌘U", "ctrl+z", "undo"),
     ("⌘⇧U", "ctrl+r", "redo"),
     ("⌥h", "⌥h", "timeline"),
     ("⌥l", "⌥l", "who wrote it"),
+    ("⌥c", "⌥c", "code help"),
 ];
 
 /// One hint-row key and its drop rank: the row sheds the lowest rank first, whole,

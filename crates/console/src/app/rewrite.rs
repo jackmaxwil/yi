@@ -34,6 +34,7 @@ pub(super) fn trace_answered(pending: &super::Pending) {
 pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
     Some(match kind {
         RequestKind::Edits(_)
+        | RequestKind::CodeChange(_)
         | RequestKind::Debug(..)
         | RequestKind::Tests(..)
         | RequestKind::Commit(_, Ask::Commit(_) | Ask::Push)
@@ -284,6 +285,8 @@ mod tests {
     #[test]
     fn a_replace_is_waited_for_and_a_search_is_given_up() {
         assert_eq!(super::deadline_of(&crate::app::RequestKind::Edits(1)), None);
+        let rename = crate::app::RequestKind::CodeChange(1);
+        assert_eq!(super::deadline_of(&rename), None);
         assert!(super::deadline_of(&crate::app::RequestKind::Search(1, 1)).is_some());
     }
 }

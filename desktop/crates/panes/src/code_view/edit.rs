@@ -15,12 +15,11 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::Mark;
 use yd_core::reduce::debug::{UNDER_CLASHES, UNDER_TIMELINE};
-use yd_core::reduce::drafts::clashes::Screen;
 use yd_core::reduce::drafts::{
     Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines, row_after,
 };
 use yd_core::row::{Row, Rows};
-use yd_ui::code::doc::{Doc, Lang, LineNo};
+use yd_ui::code::doc::{Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
 use yd_ui::code::marks::GutterMark;
 use yd_ui::grid_view::view::focused;
@@ -32,6 +31,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use super::help;
 use super::past;
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
@@ -40,10 +40,15 @@ use crate::testing::signs::{self, Signs, Text};
 pub(crate) mod scenes;
 mod steps;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+mod why;
+
+pub(super) use why::{NO_CARET, types_in};
+pub(crate) use why::{no_caret, why};
 
 pub const SAVE: CommandId = CommandId("code.save");
 pub const FIND: CommandId = CommandId("code.find");
+pub const CARET: CommandId = CommandId("code.caret-below");
 
 const fn command(
     id: CommandId,
@@ -63,6 +68,13 @@ const fn command(
 
 pub const SAVE_COMMAND: Command = command(SAVE, "Save", "cmd+s", "File");
 pub const FIND_COMMAND: Command = command(FIND, "Find in File…", "cmd+f", "Edit");
+/// Its title is where a person learns of the click.
+pub const CARET_COMMAND: Command = command(
+    CARET,
+    "Add a Caret Below, or ⌥-Click",
+    "alt+cmd+down",
+    "Edit",
+);
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
@@ -77,11 +89,11 @@ pub(super) const fn text_of(pane: PaneId) -> Field {
 
 /// The file the editor holds, and the last change of its draft the editor made or took in.
 #[derive(Debug, Clone, PartialEq)]
-struct On {
+pub(super) struct On {
     /// The window whose editor it is: a pane that moves to another leaves its editor behind.
     window: WindowId,
     path: String,
-    draft: Option<DraftId>,
+    pub(super) draft: Option<DraftId>,
     stamp: u64,
 }
 
@@ -92,6 +104,8 @@ type Changed = ((u64, Option<String>), Rc<Vec<Range<usize>>>);
 #[derive(Default)]
 pub struct Editor {
     on: Option<On>,
+    /// The file whose fields are open in the pane.
+    pub(super) of: Option<DraftId>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
     /// What this pane shows of the file's clashes.
@@ -143,7 +157,7 @@ pub fn draft_of(hub: &Hub, pane: PaneId) -> Option<&Draft> {
 }
 
 /// The files source's row for the file at `path`.
-fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
+pub(super) fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
     let id = RowId::new(format!("file:{path}"));
     hub.model.tables.get(FILES)?.find(&id)
 }
@@ -241,6 +255,10 @@ pub fn start(
         draft: id_of(&hub, pane).filter(|_| writable),
         stamp,
     };
+    // A fix made while the file was only read: the editor begins before it, so undo finds it.
+    let helped = on.draft.as_ref().filter(|id| hub.model.wire.lang_puts(id));
+    let before = helped.and_then(|id| hub.model.wire.drafts.get(id));
+    let before = before.map(|draft| draft.was().to_owned());
     let Some(state) = hub.panes.get_mut::<Editor>(Some(pane)) else {
         return false;
     };
@@ -274,7 +292,7 @@ pub fn start(
                 left.remove(0);
             }
         }
-        let mut edit = kept.unwrap_or_else(|| fresh(&text));
+        let mut edit = kept.unwrap_or_else(|| fresh(before.as_deref().unwrap_or(&text)));
         edit.focused = false;
         win.edits.insert(text_of(pane), edit);
         // With the caret in it a preview is no passing look: what Yi writes to it must be heard.
@@ -339,6 +357,7 @@ pub(super) fn typed(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     let text = win.edits.get(&text_of(pane)).map(|edit| edit.text.clone());
     if let Some(text) = text.filter(|_| own == Some(true)) {
         act(win, pane, DraftAct::Type(text), tx);
+        help::look(win, pane, tx);
         keep_tab(win, pane);
         // Any other pane on the file is behind now, and the next poll brings it up.
         let hub = win.hub.try_borrow().ok();
@@ -390,9 +409,13 @@ pub(super) fn insert(win: &mut Win, pane: PaneId, words: &str, tx: &mut Tx) {
 
 /// The keys the editor gives up before it takes the rest: Esc leaves the find bar, then the file.
 fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
+    help::hand(win, pane, tx);
     // A key goes over the words the draft has now, never over ones another window or app changed.
     if behind(win, pane) {
         start(win, pane, None, true, tx);
+    }
+    if help::keys(win, pane, event, tx) {
+        return true;
     }
     if event.key != Key::Escape {
         return false;
@@ -424,9 +447,9 @@ pub(crate) fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     panes
 }
 
-/// Save and Find, for the file shown where the person is.
+/// Save, Find and a second caret, for the file shown where the person is.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
-    if command != SAVE && command != FIND {
+    if ![SAVE, FIND, CARET].contains(&command) {
         return false;
     }
     let pane = match target {
@@ -435,6 +458,13 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     };
     match pane {
         Some(pane) if command == SAVE => act(win, pane, DraftAct::Save, tx),
+        Some(pane) if command == CARET => {
+            let Some(edit) = win.edits.get_mut(&text_of(pane)) else {
+                return false;
+            };
+            edit.add_caret_below(None);
+            help::look(win, pane, tx);
+        }
         Some(pane) => find::open(win, pane, tx),
         None => return false,
     }
@@ -447,31 +477,6 @@ pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
     let edit = win.edits.get(&text_of(pane))?;
     let before = edit.text.get(..edit.focus)?;
     Some((pane, before.matches('\n').count()))
-}
-
-const NO_CARET: &str = "Put the caret in a line first";
-
-/// Why Save, Find or the asking who wrote the caret's line has nothing to act on in `window`.
-pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
-    let pane = panes_in(hub, window).first().copied();
-    let file = pane.filter(|pane| shown_path(&hub.model, *pane).is_some());
-    let Some(pane) = file else {
-        return Some("No file is open");
-    };
-    if command == super::past::WHO {
-        let typed = held(hub, pane).is_some_and(|on| on.window == window);
-        return (!typed).then_some(NO_CARET);
-    }
-    if command != SAVE {
-        return None;
-    }
-    let draft = draft_of(hub, pane);
-    let clashes = draft.and_then(|draft| draft.settling()?.screen.as_ref());
-    match clashes.map(Screen::left) {
-        Some(0) => None,
-        Some(_) => Some("Settle every clash first"),
-        None => (!draft.is_some_and(Draft::dirty)).then_some("Nothing here is unsaved"),
-    }
 }
 
 /// Whether the pane's draft has words its editor does not show.
@@ -493,7 +498,7 @@ fn behind(win: &Win, pane: PaneId) -> bool {
 
 /// What the pane's editor holds, when it is the file the pane shows. Invariant: one path under
 /// two folders is two files, so a thread or a checkout that changed is told from the one typed in.
-fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
+pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     let on = hub.panes.get::<Editor>(Some(pane))?.on.as_ref()?;
     let same = on.draft.is_none() || on.draft == id_of(hub, pane);
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
@@ -506,7 +511,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
-        with(win, pane, |_| ());
+        changed |= find::leave(win, pane);
         let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
         if open.is_ok_and(|over| over.is_none()) {
             let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
@@ -539,6 +544,10 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             changed |= start(win, pane, None, true, tx);
         }
     }
+    for pane in panes(win) {
+        changed |= help::follow(win, pane, tx);
+    }
+    changed |= help::send(win, tx, now);
     let due = win.hub.try_borrow().ok();
     let due = due.and_then(|hub| hub.model.wire.drafts_due(now));
     match due {
@@ -599,13 +608,8 @@ pub(super) fn editing(pane: &PaneCx<'_>) -> bool {
 }
 
 /// The file as an editor, when the person types into it, looks something up in it, or has words
-/// in it that are not saved. `disk` is the file the language server read.
-pub(super) fn surface(
-    pane: &PaneCx<'_>,
-    key: &str,
-    disk: Option<&Doc>,
-    wide: Option<f32>,
-) -> Option<El> {
+/// in it that are not saved.
+pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option<El> {
     let id = pane.pane;
     let path = shown_path(pane.model(), id)?;
     let draft = draft_of(pane.hub, id);
@@ -626,9 +630,9 @@ pub(super) fn surface(
             .unwrap_or_default(),
         at: editor_state.find.as_ref().map_or(0, |find| find.at),
         found: found.to_vec(),
-        waves: disk
-            .map(|disk| waves(pane, path, disk, edit))
-            .unwrap_or_default(),
+        waves: help::view::waves(pane, edit),
+        problems: help::view::served(pane.hub, id),
+        mark: help::view::mark(pane, edit),
         tests: draft
             .map(|draft| tests(pane, editor_state, draft))
             .unwrap_or_default(),
@@ -642,6 +646,10 @@ pub(super) fn surface(
         keys,
         test: signs::press,
         gutter,
+        point: help::point,
+        follow: help::press,
+        menu: help::menu,
+        pick: help::pick,
     };
     let top = Rc::clone(&editor_state.top);
     let lang = Lang::for_path(path);
@@ -727,42 +735,6 @@ pub fn caret(win: &Win) -> Option<(String, u64)> {
     });
     let line = typed.or_else(|| super::pane::selected(&hub, pane))?;
     Some((path, u64::from(line.get())))
-}
-
-/// Why [`caret`] finds no line in `window`. Where the text is covered a press says it in the pane.
-pub(crate) fn no_caret(hub: &Hub, window: WindowId) -> Option<&'static str> {
-    let pane = panes_in(hub, window).first().copied();
-    let Some(pane) = pane.filter(|pane| shown_path(&hub.model, *pane).is_some()) else {
-        return Some("No file is open");
-    };
-    if fields::beside(hub, pane).is_none() {
-        return Some(crate::debugger::pane::ANOTHER_COPY);
-    }
-    let on = held(hub, pane).is_some() || super::pane::selected(hub, pane).is_some();
-    (!on && covering(hub, pane).is_none()).then_some(NO_CARET)
-}
-
-/// The language server's problems, which are about the file on disk, where their bytes are in
-/// the text now; one inside what was typed is dropped until the file is saved.
-fn waves(
-    pane: &PaneCx<'_>,
-    path: &str,
-    disk: &Doc,
-    edit: &TextEdit,
-) -> Vec<(Range<usize>, yd_core::row::Tone)> {
-    let found = crate::lsp::marks::waves(pane.model(), path, disk);
-    if found.is_empty() {
-        return found;
-    }
-    let Splice { at, cut, put } = Splice::between(disk.text(), &edit.text);
-    let end = at.saturating_add(cut);
-    let moved = |byte: usize| byte.saturating_sub(cut).saturating_add(put.len());
-    let kept = found.into_iter().filter_map(|(bytes, tone)| match bytes {
-        bytes if bytes.end <= at => Some((bytes, tone)),
-        bytes if bytes.start >= end => Some((moved(bytes.start)..moved(bytes.end), tone)),
-        _ => None,
-    });
-    kept.collect()
 }
 
 /// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so

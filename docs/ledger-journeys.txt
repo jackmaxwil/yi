@@ -1,3 +1,31 @@
+language intelligence | `lsp_service::hover_definition_references_and_diagnostics_use_the_shared_protocol`
+language intelligence | `lsp_tool::tests::a_cut_page_names_its_cap_and_the_exact_continuation`
+language intelligence | `lsp_service::a_changed_file_sends_one_incremental_utf16_edit`
+language intelligence | `lsp_service::a_valid_first_answer_skips_replay`
+language intelligence | `lsp_service::an_empty_first_answer_is_asked_again_once_the_project_is_read`
+language intelligence | `orient::lsp_only_context_does_not_fall_back_to_ripwire`
+language intelligence | `lsp_life::a_question_the_server_never_answers_holds_up_no_other`
+language intelligence | `acp_lsp::a_client_gets_typed_lsp_capabilities_and_a_plain_word_where_help_is_off`
+language intelligence | `lsp_service::dynamic_registration_and_pull_diagnostics_keep_their_own_state`
+language intelligence | `lsp_service::diagnostics_that_arrive_before_the_wait_use_the_current_version`
+language intelligence | `lsp_service::a_second_server_waits_for_the_first_permit_to_be_released`
+language intelligence | `lsp_service::a_daemon_permit_is_acquired_and_released_over_the_socket`
+language intelligence | `daemon::page::tests::lsp_permits_are_bounded_released_and_freed_with_the_worker`
+language intelligence | `lsp_service::a_custom_server_definition_starts_the_owned_language_ref`
+language intelligence | `lsp_service::multi_server_returns_one_attributed_result_per_provider`
+language intelligence | `lsp_service::code_actions_and_renames_are_checked_unapplied_proposals`
+language intelligence | `lsp_life::an_idle_server_ends_and_leaves_no_helper_behind`
+language intelligence | `lsp_service::a_folder_past_the_limit_ends_the_server_idle_longest`
+language intelligence | `lsp_distribution::tests::a_verified_typescript_package_installs_with_scripts_disabled`
+language intelligence | `lsp_life::an_app_is_answered_about_its_draft_and_the_model_about_the_file`
+language intelligence | `lsp_life::a_cancelled_question_ends_at_once_and_the_server_answers_the_next`
+language intelligence | `lsp_life::a_file_changed_outside_the_editor_is_announced_before_a_whole_project_question`
+language intelligence | `lsp_life::a_place_outside_the_folder_is_shown_as_outside_and_a_walled_one_is_not_shown`
+language intelligence | `lsp_life::a_server_that_died_says_why_gives_its_place_back_and_is_started_again`
+language intelligence | `lsp_life::problems_of_an_older_text_are_never_given_as_todays`
+language intelligence | `lsp_wire::a_server_runs_its_projects_own_code_from_the_first_question_in_every_mode`
+language intelligence | `lsp_distribution::tests::a_custom_typescript_id_does_not_claim_the_managed_binary`
+language intelligence | `lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`
 pure loop + event enum | `loop_events::tool_turn_executes_and_continues`
 pure loop + event enum | `loop_events::a_bare_length_stop_is_re_driven_twice_then_ends_on_the_third`
 pure loop + event enum | `interrupt::an_abort_during_the_cut_drain_returns_at_once`
@@ -809,6 +837,9 @@ TUI | `composer_box::a_pasted_image_rides_the_submission_that_names_it` (T0)
 channels: buffer, subscriptions, adapters | `channel_e2e::a_message_on_an_open_threads_todo_joins_it_and_a_new_thread_opens_its_own`
 channels: buffer, subscriptions, adapters | `channel_e2e::a_filter_with_alternatives_admits_each_listed_actor_and_no_other`
 console editor and viewers | `app::menu::tests::a_new_pane_or_tab_opens_chat`
+console editor and viewers | `console_code::enter_is_the_texts_until_a_completion_is_chosen`
+console editor and viewers | `console_code::a_rename_is_one_step_to_undo_and_a_card_says_what_a_name_is`
+console editor and viewers | `console_code::a_rename_over_two_files_is_seen_before_it_is_made`
 desktop app | `desktop/tests/journeys/daily/fixtures/prompt.json` (T2: `just journey` inside `desktop/` starts a private `yi serve` on the offline model and drives the real app through a prompt)
 TUI | `rewrite_drive::enter_shows_the_rewrite_over_the_typed_words_and_a_second_enter_sends_both`
 model show tool | `acp_protocol::a_client_that_can_show_is_asked_and_the_model_reads_what_happened`
@@ -1079,6 +1110,8 @@ spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_ar
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
 TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+desktop app | `code_view::help::tests::typing::enter_is_a_new_line_until_a_completion_is_chosen`
+desktop app | `code_view::help::tests::typing::a_phone_offers_the_words_over_its_keyboard`
 project tests | `tests_wire::two_apps_on_one_session_see_one_run_and_either_stops_it` (T2)
 project tests | `tests_wire::a_run_ends_with_the_server_that_started_it` (T2)
 project tests | `tests_wire::a_worker_that_is_killed_leaves_no_run_behind` (T2)

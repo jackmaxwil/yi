@@ -205,6 +205,7 @@ pub struct AgentSession {
     pub(crate) desk: Mutex<Option<crate::advise::Desk>>,
     pub(crate) front: crate::show::FrontEnd,
     kernel: Arc<Mutex<Option<Arc<crate::kernel::KernelService>>>>,
+    lsp: Mutex<Option<Arc<crate::lsp_tool::LspTool>>>,
     secret_broker: Mutex<Option<Arc<crate::secret::SecretBroker>>>,
     on_attach: Mutex<Vec<Box<hooks::LedgerFold>>>,
 }
@@ -302,6 +303,7 @@ impl AgentSession {
             desk: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
             kernel: Arc::new(Mutex::new(None)),
+            lsp: Mutex::new(None),
             secret_broker: Mutex::new(
                 yi_tools::plugin::home()
                     .and_then(|home| crate::secret::SecretBroker::spawn(&home).ok().map(Arc::new)),

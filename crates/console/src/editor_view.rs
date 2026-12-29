@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use yi_tui::colors::Theme;
 use yi_tui::markdown::{cell_width, expand_tabs_at as expand};
+use yi_types::lang::Help;
 
 use crate::model::Editor;
 
@@ -320,15 +321,19 @@ pub(crate) fn widest(editor: &mut Editor) -> usize {
 }
 
 pub(crate) fn cursor_cell(tabs: &Tabs, area: Rect) -> Option<(u16, u16)> {
-    let editor = &tabs.shown;
-    if editor.draft.text_hidden() || editor.past.is_some() {
+    cell(&tabs.shown, area, tabs.shown.text.cursor())
+}
+
+/// Where the character at a row and column is drawn; none where it is scrolled away.
+pub(crate) fn cell(editor: &Editor, area: Rect, at: (usize, usize)) -> Option<(u16, u16)> {
+    if editor.covered() {
         return None;
     }
     let inner = Rect {
         x: area.x,
         ..editor.room
     };
-    let (row, col) = editor.text.cursor();
+    let (row, col) = at;
     let line = editor.text.lines().get(row)?;
     // Incident: an emoji with VS16 draws two cells where its chars sum to one; take the drawn
     // prefix's width, as the buffer does.
@@ -548,6 +553,7 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
         ]);
         rows.extend(yi_tui::wrap::wrap_line(&said, width, "  "));
     }
+    rows.extend(editor.code.line(editor.text.cursor().0, width, theme));
     if let Some((pattern, at)) = &editor.found {
         rows.push(Line::from(vec![
             Span::styled("find ", theme.muted_style()),
@@ -556,9 +562,14 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
         ]));
     }
     let edits = editor.draft.why_not().is_none();
+    let helped = editor.code.help.as_ref().is_some_and(Help::ready);
     let keys: Vec<(&str, &str)> = crate::keys::EDITOR
         .iter()
-        .filter(|(_, _, what)| edits || !matches!(*what, "save" | "undo" | "redo"))
+        .filter(|(_, _, what)| match *what {
+            "code help" => helped,
+            "save" | "undo" | "redo" => edits,
+            _ => true,
+        })
         .map(|(with, without, what)| (if cmd { *with } else { *without }, *what))
         .collect();
     rows.extend(hints(&keys, width, theme));
@@ -593,12 +604,14 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
             }
             None => None,
         };
-        let marked = usize::from(!editor.debug.is_empty());
-        let width = gutter.saturating_sub(marked.saturating_add(1));
+        let (marked, helped) = (!editor.debug.is_empty(), editor.code.offers());
+        let beside = usize::from(marked).saturating_add(usize::from(helped));
+        let width = gutter.saturating_sub(beside.saturating_add(1));
         let (glyph, style) = mark.unwrap_or((" ", theme.dim_style()));
+        let problem = editor.code.mark(index, theme);
         let mut spans = vec![
             Span::styled(format!("{at:>width$}"), style),
-            Span::styled(if marked == 0 { "" } else { glyph }, style),
+            Span::styled(if marked { glyph } else { "" }, style),
             match changed {
                 true => Span::styled("▎", Style::default().fg(theme.accent)),
                 false => Span::raw(" "),
@@ -637,6 +650,7 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
         }
         let content = spans.split_off(3);
         spans.extend(crop(content, editor.scroll_left));
+        spans.splice(..0, helped.then_some(problem));
         if editor.signs.any() {
             let mark = editor.signs.on(index.saturating_add(1));
             let (sign, ink) = mark.map_or((" ", theme.muted), |mark| {

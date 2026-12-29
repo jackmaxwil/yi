@@ -1,7 +1,8 @@
 //! A replace over a file whose clashes are being settled, and a replace while a merge writes the
 //! folder: the apps' own [`Finder`] against the host over real files.
-use yi_runtime::draft::edits::answer;
+use yi_runtime::draft::edits::{answer, answer_saving};
 use yi_types::draft::hash;
+use yi_types::edits::EditsKind;
 use yi_types::search::{Finder, Query};
 use yi_types::settle::{
     BringAsk, SettleAsk, SettleResult, Side, WHOLE, id_of, left, spots, text_of,
@@ -333,5 +334,77 @@ fn a_replace_waits_for_a_merge_that_writes_the_folder() -> TestResult {
     let again = finder.replace("s").ok_or("nothing to replace again")?;
     finder.changed(answer(&repo.home, &repo.lane, &again.files, &again.ask));
     assert_eq!(said(&finder), "Replaced 1 in 1 file");
+    Ok(())
+}
+
+/// Dies with a merge refused for "a replace" while a rename, a fix or a format writes the folder.
+#[test]
+fn a_folder_a_rename_holds_is_said_to_be_held_by_it() -> TestResult {
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
+    let at = repo.lane.canonicalize()?;
+    let kinds = [
+        (Some(EditsKind::Rename), "rename"),
+        (Some(EditsKind::Fix), "fix"),
+        (Some(EditsKind::Format), "format"),
+        (Some(EditsKind::Undo), "change"),
+        (None, "replace"),
+    ];
+    for (what, word) in kinds {
+        std::fs::write(repo.lane.join("notes.txt"), "LIMIT\n")?;
+        let asked = searched(&repo.home, &repo.lane)?.replace("s");
+        let asked = asked.ok_or("nothing to replace")?;
+        let (home, lane) = (&repo.home, &repo.lane);
+        answer_saving(
+            home,
+            lane,
+            &asked.files,
+            &asked.ask,
+            what.as_ref(),
+            &mut |_| (),
+        )?;
+        let _held = held(&repo.home, &repo.lane)?;
+        let runs = format!("A {word} is running in {}.", at.display());
+        let later = "Nothing was changed; try again once it is done.";
+        let finish = repo.bring(BringAsk::Finish).err();
+        assert_eq!(finish, Some(format!("{runs} {later}")));
+    }
+    Ok(())
+}
+
+/// Dies with half a rename: a file where one of its lines is in an open clash stops it in every
+/// file, in words a person can act on, and what a replace leaves out is still left out there.
+#[test]
+fn a_rename_that_meets_an_open_clash_changes_no_file() -> TestResult {
+    let desk = Desk::clash(
+        WAS,
+        &WAS.replace("= LIMIT", "= LIMIT + 1"),
+        &WAS.replace("= LIMIT", "= LIMIT + 3"),
+    )?;
+    let was = text_of(&desk.start()?.pieces);
+    let other = desk.root.join("src/other.rs");
+    std::fs::write(&other, WAS)?;
+    let mut finder = searched(&desk.home, &desk.root)?;
+    let asked = finder.replace("s").ok_or("nothing to replace")?;
+    assert_eq!(asked.files.len(), 2);
+    let make = |what: Option<&EditsKind>| {
+        let (home, root) = (&desk.home, &desk.root);
+        answer_saving(home, root, &asked.files, &asked.ask, what, &mut |_| ())
+    };
+    let (result, saved) = make(Some(&EditsKind::Rename))?;
+    let why = result.files.iter().filter_map(|file| file.why.as_deref());
+    assert_eq!(
+        why.collect::<Vec<_>>(),
+        ["it has changes still to settle where this one goes; settle those first"]
+    );
+    assert!(saved.is_empty() && result.undo.is_empty(), "{result:?}");
+    assert_eq!(std::fs::read_to_string(&other)?, WAS);
+    assert_eq!(text_of(&desk.start()?.pieces), was);
+    make(None)?;
+    assert_eq!(
+        std::fs::read_to_string(&other)?,
+        WAS.replace("LIMIT", "UPLOAD_LIMIT")
+    );
     Ok(())
 }

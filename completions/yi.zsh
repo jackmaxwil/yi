@@ -7,6 +7,7 @@ _yi() {
         'rpc:speak the Pi JSON-RPC protocol on stdio'
         'acp:speak ACP v2 on stdio'
         'undo:restore the files the last turn changed'
+        'lsp:read language-server status, navigation and diagnostics'
         'lanes:list the lane slots, or reap one'
         'trust:trust this repository, or list or revoke'
         'gate:say whether a command would run, and why'

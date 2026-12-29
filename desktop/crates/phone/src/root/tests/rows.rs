@@ -29,13 +29,13 @@ use yd_ui::menu::command_box::{self, Found};
 use yd_ui::menu::context;
 
 use super::{Check, HELD_FRAMES, MAIN, SIZE, Win, frames, long, place};
-use crate::start::far::{self, SHARED};
+use crate::start::far;
 
 /// The phone's window once a host is joined, with every panel a host can fill.
 fn joined() -> super::Win {
     let win = super::init();
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        let served = far::SERVED.iter().chain(&SHARED).map(|(kind, _)| *kind);
+        let served = far::SERVED.iter().map(|(kind, _)| *kind);
         hub.model.wire.served = Some(served.collect());
     }
     win
@@ -44,10 +44,7 @@ fn joined() -> super::Win {
 const ROOT: Root = Root {
     init: joined,
     touch: true,
-    does: |feed| {
-        let shared = SHARED.iter().any(|(_, shared)| *shared == feed);
-        far::source(feed).is_some() && !shared
-    },
+    does: |feed| far::source(feed).is_some(),
 };
 
 #[test]

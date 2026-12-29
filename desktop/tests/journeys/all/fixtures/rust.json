@@ -7,64 +7,71 @@
   "Cargo.toml": "[package]\nname = \"journey\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n# Its own workspace: the journey's folder sits under this repository's.\n[workspace]\n",
   "src/lib.rs": "// the library\npub fn add(first: i32,   x: i32) -> i32 {\n    first + x\n}\n"
  },
+ "toolchain": true,
  "runs": [
   {
    "size": "1800x1100",
    "nudge": [
-    398,
-    91
+    424,
+    127
    ],
-   "toolchain": true,
    "steps": [
     {
-     "t": 4.5,
+     "t": 5,
      "type": "key",
      "name": "4",
      "cmd": true,
      "alt": true
     },
     {
-     "t": 6,
+     "t": 8,
      "type": "tap",
      "key": "files-1.row.src"
     },
     {
-     "t": 7.5,
+     "t": 9.5,
      "type": "tap",
      "key": "files-1.row.src/lib.rs"
     },
     {
-     "t": 20,
+     "t": 11,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 42,
      "type": "move",
-     "x": 378,
+     "x": 404,
      "y": 160
     },
     {
-     "t": 20.5,
+     "t": 42.5,
      "type": "move",
-     "x": 397,
-     "y": 91
+     "x": 423,
+     "y": 127
     },
     {
-     "t": 21.3,
+     "t": 43.3,
      "type": "move",
-     "x": 398,
-     "y": 91
+     "x": 424,
+     "y": 127
     },
     {
-     "t": 22.1,
+     "t": 44.1,
      "type": "move",
-     "x": 397,
-     "y": 91
+     "x": 423,
+     "y": 127
     },
     {
-     "t": 23,
+     "t": 45,
      "type": "move",
-     "x": 398,
-     "y": 91
+     "x": 424,
+     "y": 127
     },
     {
-     "t": 25,
+     "t": 47,
      "type": "mark",
      "name": "end"
     }

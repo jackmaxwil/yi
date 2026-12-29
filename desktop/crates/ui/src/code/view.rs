@@ -19,13 +19,13 @@ use super::colour::Pending;
 use super::doc::{Cols, Doc, LineNo};
 use super::line::ink::{dots, wave};
 use super::line::{Advance, Put, Shown, word_at};
-use super::marks::{Glyph, LineMarks, Marks, Tint};
+use super::marks::{Beside, LineMarks, Marks, PROBLEM, Tint, grave, rank};
 use super::pointer::{CodeEvent, Token};
 use super::rows::{Lines, Row, line_key, line_of, row_at, row_count};
 use super::state::{self, Hear, Pointer};
 use crate::pane::Scene;
 use crate::theme::look::{CODE, colour};
-use crate::theme::scale::{BREAKPOINT, CODE_INLAY, CODE_VALUE, code_line};
+use crate::theme::scale::{BREAKPOINT, CODE_INLAY, CODE_VALUE, code_line, touch};
 use crate::win::{Hub, Win};
 
 #[cfg(test)]
@@ -35,8 +35,9 @@ mod tests;
 
 pub const SCENES: &[Scene] = &[];
 
-/// The gutter's columns (record 4.3, 6.2): marks, line number, change sign. A number keeps
-/// eight points clear of the sign column until it has four digits.
+/// The gutter's columns (record 4.3, 6.2): problems, breakpoints, tests, line number, change
+/// sign. A number keeps eight points clear of the sign column until it has four digits.
+const PROBLEM_W: f32 = 10.0;
 const MARK_W: f32 = 13.0;
 const MARK: f32 = 12.0;
 const NUMBER_W: f32 = 28.0;
@@ -44,6 +45,12 @@ const NUMBER_PAD: f32 = 8.0;
 const SIGN_W: f32 = 11.0;
 /// How large a test's sign is drawn.
 const SIGN: f32 = 11.0;
+/// Where a finger's one column of marks begins, and where the numbers do after it and without it.
+const LANE_X: f32 = 4.0;
+const LANE_END: f32 = 22.0;
+const EDGE: f32 = 10.0;
+/// What the editor leaves between its margin and the words.
+pub(super) const INSET: f32 = 4.0;
 /// An inline hint's face: a size under the code's (record 6.4.2).
 const HINT_SIZE: f32 = 9.5;
 const HINT: TextStyle = TextStyle::new(HINT_SIZE, 400.0).family(CODE);
@@ -51,6 +58,8 @@ const HINT: TextStyle = TextStyle::new(HINT_SIZE, 400.0).family(CODE);
 /// Which columns stand left of the line numbers and right of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gutter {
+    /// A column for the lines a language server finds something wrong with.
+    pub problems: bool,
     /// A column for breakpoints, as a debugger's source has.
     pub marks: bool,
     /// One for the signs of tests, as wide as the editor's.
@@ -62,6 +71,7 @@ pub struct Gutter {
 impl Default for Gutter {
     fn default() -> Gutter {
         Gutter {
+            problems: false,
             marks: false,
             tests: false,
             signs: true,
@@ -148,42 +158,85 @@ impl Look {
     }
 }
 
+/// How wide the margin of a finger's screen is, `lane` for a file with a breakpoint or a test. A
+/// problem alone has only its wave: they come and go with each letter, and the text would jump.
+pub(super) fn narrow(lines: usize, lane: bool, face: TextStyle) -> f32 {
+    let left = if lane { LANE_END } else { EDGE };
+    (left + digits(lines).max(2.0) * cell(face) + EDGE).ceil()
+}
+
+fn digits(lines: usize) -> f32 {
+    let digits = lines.checked_ilog10().unwrap_or(0).saturating_add(1);
+    f32::from(u8::try_from(digits).unwrap_or(u8::MAX))
+}
+
+fn cell(style: TextStyle) -> f32 {
+    rune::text::advance("0000000000000000", style) / 16.0
+}
+
 /// Where things sit across a line, measured once for each run of the view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Geometry {
     adv: Advance,
+    problem_x: f32,
+    stop_x: f32,
+    /// The columns left of the numbers.
     marks_w: f32,
     test_x: f32,
+    test_w: f32,
     /// The width of the widest line number.
     digits_w: f32,
     /// Where a line's text starts across its row.
     code_x: f32,
     line_h: f32,
     face: TextStyle,
+    /// On a finger's screen all marks share one column, and whether this file has it.
+    shares: Option<bool>,
 }
 
 impl Geometry {
-    fn of(doc: &Doc, gutter: Gutter, face: TextStyle) -> Geometry {
-        let cell = |style: TextStyle| rune::text::advance("0000000000000000", style) / 16.0;
+    fn of(doc: &Doc, gutter: Gutter, face: TextStyle, small: bool) -> Geometry {
         let adv = Advance {
             code: cell(face),
             hint: cell(HINT),
         };
-        let digits = doc.lines().checked_ilog10().unwrap_or(0).saturating_add(1);
-        let digits = f32::from(u8::try_from(digits).unwrap_or(u8::MAX));
-        let digits_w = (NUMBER_W - NUMBER_PAD).max((digits * adv.code).ceil());
-        let test_x = if gutter.marks { MARK_W } else { 0.0 };
+        if small {
+            let lane = gutter.marks || gutter.tests;
+            let margin = narrow(doc.lines(), lane, face);
+            let marks_w = if lane { LANE_END } else { EDGE };
+            return Geometry {
+                adv,
+                problem_x: LANE_X + (MARKER_LANE_WIDTH - MARK) / 2.0,
+                stop_x: LANE_X + (MARKER_LANE_WIDTH - MARK) / 2.0,
+                marks_w,
+                test_x: LANE_X,
+                test_w: MARKER_LANE_WIDTH,
+                digits_w: margin - marks_w - EDGE,
+                // The editor's words begin there too, so Edit does not move them.
+                code_x: margin + INSET,
+                line_h: face.line_px(),
+                face,
+                shares: Some(lane),
+            };
+        }
+        let digits_w = (NUMBER_W - NUMBER_PAD).max((digits(doc.lines()) * adv.code).ceil());
+        let problems_w = if gutter.problems { PROBLEM_W } else { 0.0 };
+        let test_x = problems_w + if gutter.marks { MARK_W } else { 0.0 };
         let tests_w = if gutter.tests { MARKER_LANE_WIDTH } else { 0.0 };
         let marks_w = test_x + tests_w;
         let sign_w = if gutter.signs { SIGN_W } else { 0.0 };
         Geometry {
             adv,
+            problem_x: (PROBLEM_W - MARK) / 2.0 + 1.0,
+            stop_x: problems_w + (MARK_W - MARK) / 2.0,
             marks_w,
             test_x,
+            test_w: tests_w.max(SIGN),
             digits_w,
             code_x: marks_w + NUMBER_W.max(digits_w + 2.0) + sign_w,
             line_h: face.line_px(),
             face,
+            shares: None,
         }
     }
 
@@ -229,6 +282,7 @@ pub struct CodeView {
     place: Option<Place>,
     look: Look,
     gutter: Gutter,
+    small: bool,
     geo: Geometry,
     /// Moves when the look or the measures do, so kept rows are drawn again.
     stamp: u64,
@@ -240,7 +294,8 @@ impl CodeView {
         let gutter = Gutter::default();
         CodeView {
             key: key.into(),
-            geo: Geometry::of(&doc, gutter, code_line(tokens)),
+            geo: Geometry::of(&doc, gutter, code_line(tokens), touch(tokens)),
+            small: touch(tokens),
             doc,
             colours,
             marks: Rc::default(),
@@ -262,7 +317,7 @@ impl CodeView {
     }
 
     pub fn gutter(mut self, gutter: Gutter) -> CodeView {
-        self.geo = Geometry::of(&self.doc, gutter, self.geo.face);
+        self.geo = Geometry::of(&self.doc, gutter, self.geo.face, self.small);
         self.gutter = gutter;
         self
     }
@@ -486,24 +541,34 @@ impl CodeView {
             });
             line = line.children(sign);
         }
-        line = match marks.gutter {
+        let tones = marks.squiggles.iter().map(|(_, tone)| *tone);
+        let worst = tones.max_by_key(|tone| grave(*tone));
+        let worst = worst.filter(|_| self.gutter.problems && g.shares != Some(false));
+        let all = [
+            worst.map(Beside::Problem),
+            marks.gutter.map(|_| Beside::Stop),
+            marks.test.map(Beside::Test),
+        ];
+        let first = all.into_iter().flatten().max_by_key(|mark| rank(*mark));
+        let stands = |mark: Beside| g.shares.is_none() || first == Some(mark);
+        line = match marks.gutter.filter(|_| stands(Beside::Stop)) {
             Some(mark) => line.child(
                 icon(mark.icon(), MARK)
                     .key(format!("{key}.breakpoint"))
                     .label(mark.label())
-                    .absolute((MARK_W - MARK) / 2.0, (g.line_h - MARK) / 2.0)
+                    .absolute(g.stop_x, (g.line_h - MARK) / 2.0)
                     .color(l.breakpoint),
             ),
             None => line,
         };
-        if let Some(sign) = marks.test {
+        if let Some(sign) = marks.test.filter(|sign| stands(Beside::Test(*sign))) {
             let hear = self.hear.clone();
             let press = row()
                 .key(format!("{key}.test"))
                 .role("button")
                 .label(sign.label())
                 .absolute(g.test_x, 0.0)
-                .size((g.marks_w - g.test_x).max(SIGN), g.line_h)
+                .size(g.test_w, g.line_h)
                 .center()
                 .cursor(Cursor::Pointer)
                 .child(icon(sign.icon(), SIGN).color(l.tone(sign.tone())))
@@ -512,13 +577,13 @@ impl CodeView {
                 });
             line = line.child(press);
         }
-        line = match marks.glyph {
-            Some(Glyph::Fix) => line.child(
-                el().key(format!("{key}.fix"))
-                    .absolute(2.0, 3.0)
-                    .size(8.0, 8.0)
-                    .radius(4.0)
-                    .fill(l.need),
+        line = match worst.filter(|tone| stands(Beside::Problem(*tone))) {
+            Some(tone) => line.child(
+                rune::icon(&PROBLEM, MARK)
+                    .key(format!("{key}.problem"))
+                    .label("Problem")
+                    .absolute(g.problem_x, (g.line_h - MARK) / 2.0)
+                    .color(l.tone(tone)),
             ),
             None => line,
         };
@@ -636,9 +701,8 @@ impl CodeView {
         });
         Pointer {
             line,
-            col: on
-                .and_then(|at| shown.to_source(at))
-                .unwrap_or(source.len()),
+            // On a hint it is where the hint stands, which the file does not hold.
+            col: on.map_or(source.len(), |at| shown.source_before(at)),
             token: (!gutter)
                 .then(|| self.token_at(line, x - self.geo.code_x))
                 .flatten(),

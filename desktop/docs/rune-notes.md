@@ -5,7 +5,7 @@ Read this instead of exploring Rune. Rune is the owner's fork, `https://github.c
 ## Build and pin
 
 - Toolchain 1.99.1. Rune vendors nothing and names no `[patch.crates-io]`: its Apple bindings are `rune_objc`, its JSON `rune_json` (`yd_ui::disk::get` and `set` carry this app's serde shapes across it). `WindowOptions` is non-exhaustive: take `default()` and set fields. `Instance::kind()` reads what an instance is; `params[1]` packs more than the kind.
-- Features: `rune` without `ogg-audio` and `dbus`; `rune-kit` with `markdown`. Every build of `yi-desktop`, debug too, needs `--features tooling` for the headless flags; without it the flags are ignored and a real window opens.
+- Features: `rune` without `ogg-audio` and `dbus`; `rune-kit` with `markdown`. Every build of `yi-desktop`, debug too, needs `--features tooling` for the headless flags; without it the flags are ignored and a real window opens. A test build turns it on for the binary it leaves in `target/debug`.
 - Use `cargo fmt`, never `cargo fmt --all` (it formats Rune's vendored crates). Building prints Rune's own warnings; `clippy -D warnings` does not reach path dependencies. There is no `rustfmt.toml`: lines wrap at 100.
 - `/usr/bin/python3` has no `tomllib`; the gate needs the python3 that bash finds.
 

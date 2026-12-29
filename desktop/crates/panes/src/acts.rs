@@ -50,6 +50,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || logs::pane::carry(win, tx, command, target)
         || settings::pane::carry(win, tx, command, target)
         || findings::pane::carry(win, tx, command, target)
+        || helped(win, tx, command, target, show)
         || search::pane::carry(win, tx, command, show)
         || code_view::refs::carry(win, tx, command, target)
         || debugger::pane::carry(win, tx, command, target, show)
@@ -112,6 +113,20 @@ fn asked(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show: 
     let key = format!("{}-{}", PaneKind::Chat.slug(), pane.0);
     chat::composer::add(win, tx, pane, &key, words);
     true
+}
+
+/// Asks language help. A row of another panel's menu brings the file forward, where the answer is.
+fn helped(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show: Show) -> bool {
+    let done = code_view::help::carry(win, tx, command, target);
+    let hub = win.hub.try_borrow().ok();
+    let away = hub.is_some_and(|hub| {
+        let front = focused(&hub, win.window).and_then(|pane| hub.model.grid.kind(pane));
+        front.is_some_and(|kind| kind != PaneKind::Code)
+    });
+    if done && away && matches!(target, Target::Thing(_)) {
+        show(win, tx, PaneKind::Code);
+    }
+    done
 }
 
 /// The rows that go from one pane to another, or act on a thread as a whole.
@@ -190,8 +205,12 @@ pub fn why(
 fn whole(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
     match command {
         HAND => design::pane::why(hub),
-        code_view::edit::SAVE | code_view::edit::FIND | code_view::past::WHO => {
-            code_view::edit::why(hub, window, command)
+        code_view::edit::SAVE
+        | code_view::edit::FIND
+        | code_view::edit::CARET
+        | code_view::past::WHO => code_view::edit::why(hub, window, command),
+        _ if code_view::help::asks(command) => {
+            code_view::help::why(hub, window, command, &Target::App)
         }
         findings::desc::ACCEPT_ALL => findings::pane::why_all(hub, window),
         _ => debugger::pane::why(hub, window, command, &Target::App),
@@ -235,6 +254,10 @@ fn thing(
             debugger::pane::why(hub, window, command, &on)
         }
         (PUT_BACK, Kind::Lines) => changes::pane::hunk_at(hub, window, address).err(),
+        (_, Kind::Lines) if code_view::help::asks(command) => {
+            let on = Target::Thing(address.clone());
+            code_view::help::why(hub, window, command, &on)
+        }
         (REFERENCES, Kind::Lines) => code_view::refs::why(hub, window, address),
         (_, Kind::Place) => thread_list::order::why(hub, window, command, address),
         (_, Kind::Finding) => findings::pane::why(hub, window, command, address),

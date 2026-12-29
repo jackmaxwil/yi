@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+mod lsp;
+pub use lsp::{LspConfig, LspProvider, LspServerConfig};
+
 /// Design §5 model roles. Each role names a `provider/id`. An unset summarizer falls back to the
 /// primary, and so does the advisor; the auto reviewer and classifier do nothing until named.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,9 +42,10 @@ pub struct ModelRoles {
 
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
 /// unknown-data rule does not apply: an unknown key is a typo to name, not a field to preserve.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UserConfig {
+    pub lsp: Option<LspConfig>,
     pub model: Option<String>,
     pub thinking: Option<crate::model::Effort>,
     pub prompt_cache_ttl: Option<String>,

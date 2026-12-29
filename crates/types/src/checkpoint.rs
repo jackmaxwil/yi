@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::edits::EditsKind;
+
 /// The `custom{checkpoint}` entry payload (design §7.7): one shadow-gitdir
 /// tree id and the moment it was taken.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +74,9 @@ pub struct FileSaved {
     /// The milliseconds at which the file was written, which the record itself is made after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// The change to several files it was a part of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<EditsKind>,
 }
 
 pub const FILE_SAVED_ENTRY_TYPE: &str = "file_saved";

@@ -199,6 +199,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, thread: &Thread, view: &DebugView) -> 
     let code = CodeView::new(&key, tokens, file.doc, file.colours)
         .marks(std::rc::Rc::new(marks))
         .gutter(Gutter {
+            problems: false,
             marks: true,
             tests: false,
             signs: false,

@@ -457,6 +457,7 @@ pub(crate) fn attach_like_yi_ask(
     yi_runtime::attach_runtime(
         session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             deadline,
             ..crate::wiring::root_wiring(provider, root)
@@ -680,6 +681,7 @@ async fn journaled(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             broker: Some(broker),
             ..crate::wiring::root_wiring(provider, root)
@@ -847,6 +849,7 @@ fn brokered_session(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             home: home.clone(),
             broker: Some(Arc::clone(&broker)),

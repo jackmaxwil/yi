@@ -11,6 +11,7 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `yi-types` | `../crates/types` | yd-core, yd-sources, yi-phone | Yi's wire and session types; in yd-sources, the browser's mouse and key input (`cdp::MouseInput`, `KeyInput`) that `yi-browser` takes; in yi-phone, the pairing channel's constants and shapes (`pairing`, `pairing_wire`), read and never copied. |
 | `yi-browser` | `../crates/browser` | yd-sources, yd-panes, yi-desktop | Yi's client-local browser crate: Chrome frames and input for the web pane in yd-sources; in yd-panes the page file a fence or a picture is written as; in yi-desktop the trace sink. Adds no crate to the lock beyond itself. yi-phone links it through both and starts nothing with it: a page opens through the web feed, which the phone refuses. |
 | `yi-orb` | `../crates/orb` | yd-core, yd-panes | The thought-orb the TUI draws: its states, their loops and the morphs between them. yd-core reads a thread's state with `OrbState::of_turn`, the order and the wait, tool and plan tables the TUI reads; yd-panes steps the `Orb` and draws its frames as discs. Its kitty painter is compiled and never called. Adds no crate to the lock beyond itself: `miniz_oxide` 0.9.1 is already there. |
+| `yi-lsp` | `../crates/lsp` | yd-sources | Reads the path a `file:` address names. The host runs the language servers. |
 | `serde` | 1.0.230 (`derive`, `std`) | yd-core, yd-sources | Wire shapes, rows, theme files. |
 | `serde_json` | 1.0.157 (`std`) | yd-core, yd-sources, yi-phone | The wire, fixtures, theme files, and the language-server protocol, which is hand-written here instead of taken from a protocol crate. Yi turns on `preserve_order` through yi-types. In yi-phone: the hello each side of a pairing sends, and the host list file. |
 | `thiserror` | 2.0.21 (`std`) | yd-core, yd-sources, yd-mac | Typed errors at crate boundaries. |
@@ -51,7 +52,7 @@ Rune's behaviours are cargo features, and with `default-features = false` a miss
 | Need | Answer |
 |---|---|
 | Docker, launchd, git | The `docker`, `launchctl` and `git` commands, started in `yd-sources`, their JSON or text read with `serde_json` and `str`. |
-| Language servers | Hand-written message types over `serde_json` on the child's stdio. |
+| Language servers and debug adapters, in the host | Hand-written message types over `serde_json` on the child's stdio. |
 | Watching theme and settings files | A worker thread that compares modification times. |
 | PNG frames from the browser | `base64` in the source, then `png` in `yd_ui::screen::surface::Screen::push_png`, into `Pixels`. A far host page's frame is a PNG or a JPEG: `Screen::push_picture` reads which from its first bytes and decodes a JPEG with `zune-jpeg`. |
 | An async runtime | None: threads and bounded channels. |

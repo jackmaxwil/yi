@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{SEATBELT, Sandbox, temp_roots};
 
@@ -16,6 +16,21 @@ const WEB_POLICY: &str = "; the internet\n(allow network-outbound (remote ip \"*
     (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n";
 
 impl Sandbox {
+    /// A language server's box: it reads what a contained command reads and the project at `root`,
+    /// none of `walls`, writes `cache` alone and reaches the network as an unboxed one does.
+    pub fn for_languages(cache: &Path, home: &Path, root: &Path, walls: &[PathBuf]) -> Self {
+        let mut own = Self::for_browser(home);
+        own.writable = vec![cache.to_path_buf()];
+        own.network = yi_permission::NetworkPolicy::Open;
+        own.deny_read.extend_from_slice(walls);
+        // Incident: `~/.aws` linked into the project, and sparing the project opened it.
+        own.deny_read = own.denied_reads();
+        // Linux reads a folder outside home as absent unless it is named.
+        let walled = own.deny_read.iter().any(|store| root.starts_with(store));
+        own.spared.extend((!walled).then(|| root.to_path_buf()));
+        own
+    }
+
     /// Chrome's box: it reads what a contained command reads and writes only temp, and no tree.
     pub fn for_browser(home: &Path) -> Self {
         Self {

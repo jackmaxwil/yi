@@ -123,6 +123,25 @@ pub(super) fn point(win: &mut Win, surface: &str, to: Option<Pointer>, hear: &He
     tell(win, Some(hear), events, tx);
 }
 
+/// The pointer is on the card of the hovered token, or left it: the card stays while it is.
+pub fn hold(win: &mut Win, surface: &str, on: bool, tx: &mut Tx) {
+    let stepped = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
+        let code = hub.panes.get_mut::<Code>(None)?;
+        let own = code.surface == surface;
+        let token = code.hover.shown().copied().filter(|_| own)?;
+        // No line's own leave may end what the card now holds.
+        code.pointer = None;
+        Some((
+            code.step(Input::Over(on.then_some(token)), tx),
+            code.hear.clone(),
+        ))
+    });
+    if let Some((events, hear)) = stepped {
+        tell(win, hear.as_ref(), events, tx);
+    }
+    tx.live_only();
+}
+
 /// The pointer left `line` of `surface`: nothing more unless it is still held to be there.
 pub(super) fn leave(win: &mut Win, surface: &str, line: LineNo, hear: &Hear, tx: &mut Tx) {
     let there = win

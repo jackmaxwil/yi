@@ -159,8 +159,15 @@ impl AcpState {
                         return Some(Err((INVALID_PARAMS, format!("{COMMIT_METHOD}: {error}"))));
                     }
                 };
-                let work =
-                    move |root: &Path, held: &work::Guard| work::commit(root, &asked, &held.run);
+                let lsp = session.lsp_tool();
+                let work = move |root: &Path, held: &work::Guard| {
+                    let done = work::commit(root, &asked, &held.run);
+                    // A hook may have written files anew.
+                    if let Some(lsp) = lsp {
+                        lsp.service().changed(root);
+                    }
+                    done
+                };
                 tokio::spawn(async move {
                     respond(told(sink, sessions, (home, root), Doing::Commit, work).await);
                 });
@@ -183,12 +190,16 @@ impl AcpState {
             }
             REVERT_HUNK_METHOD => {
                 let asked: RevertHunkParams = crate::method::parse(params);
-                let store = session.store();
+                let (store, lsp) = (session.store(), session.lsp_tool());
                 let work = move || {
                     let id = asked.id.as_deref().unwrap_or_default();
                     let failed = |why| (INVALID_PARAMS, why);
-                    let back = work::put_back(&home, &root, &asked.path, id).map_err(failed)?;
-                    if let Some((store, back)) = store.zip(back) {
+                    let back = work::put_back(&home, &root, &asked.path, id);
+                    // One that failed may have changed the file by then.
+                    if let Some(lsp) = lsp {
+                        lsp.service().changed(&root);
+                    }
+                    if let Some((store, back)) = store.zip(back.map_err(failed)?) {
                         back.record(&home, &store).map_err(failed)?;
                     }
                     Ok(crate::method::empty())

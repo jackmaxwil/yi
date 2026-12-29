@@ -6,18 +6,20 @@ use rune::{Cx, El, Tx, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::ASK;
 use yd_core::command::table::{Run, Target};
+use yd_core::command::tools::lsp::RESTART;
 use yd_core::feed::LSP;
 use yd_core::ids::RowId;
 use yd_core::kind::Kind;
 use yd_core::row::{Dot, Value};
 use yd_ui::code::doc::{Lang, LineNo};
 use yd_ui::code::hover::{self, Card, Link, Press};
+use yd_ui::code::state;
 use yd_ui::grid_view::view::open_here;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::status::{badge, dot};
 use yd_ui::menu::command_box;
 use yd_ui::theme::look::{LABEL, colour};
-use yd_ui::theme::scale::{CARD, RADIUS_CARD};
+use yd_ui::theme::scale::{CARD, RADIUS_CARD, touch};
 use yd_ui::win::{Hub, Win};
 
 use super::{
@@ -28,7 +30,7 @@ use super::{
 /// Where the bar starts along its row, clear of the gutter.
 const BAR_AT: f32 = 40.0;
 
-/// Asks for the fixes of the problem on `line` the first time it is looked at.
+/// Asks for the fixes of the problem on `line`, while none are known.
 pub(super) fn fixes(win: &mut Win, file: &File<'_>, line: usize) {
     let found = win.hub.try_borrow().ok().and_then(|hub| {
         let table = hub.model.tables.get(LSP)?;
@@ -38,13 +40,10 @@ pub(super) fn fixes(win: &mut Win, file: &File<'_>, line: usize) {
         let problem = problems(table, file.path).find(|problem| problem.line == line)?;
         (!has).then_some(problem.col)
     });
-    let id = format!("fixes:{}:{line}", file.path);
     let Some(at) = found.and_then(|col| lines_at(file.path, line, col)) else {
         return;
     };
-    if kept(win, |kept, epoch| kept.asked.once(&id, epoch)) == Some(true) {
-        ask(win, FIXES, at);
-    }
+    ask(win, FIXES, at);
 }
 
 /// Asks where the name at `line` and `col` is defined, and waits for the answer's row.
@@ -53,7 +52,7 @@ pub(super) fn go_to(win: &mut Win, path: &str, line: usize, col: usize) {
         return;
     };
     let id = RowId::new(format!("def:{path}:{line}:{col}"));
-    kept(win, |kept, _| kept.pending = Some(id));
+    kept(win, |kept| kept.pending = Some(id));
     ask(win, DEFINITION, at);
 }
 
@@ -75,7 +74,7 @@ pub(super) fn arrived(win: &mut Win, tx: &mut Tx) -> bool {
     let Some(place) = place else {
         return false;
     };
-    kept(win, |kept, _| kept.pending = None);
+    kept(win, |kept| kept.pending = None);
     open_here(win, tx, place);
     true
 }
@@ -102,9 +101,9 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
     }
     let said = told.and_then(|row| row.words("text")).unwrap_or_default();
     let (origin, markdown) = origin_of(said);
-    let known = format!("ref:{id}:");
-    let known = rows(table)
-        .filter(|row| row.id.as_str().starts_with(&known))
+    let referred = format!("ref:{id}:");
+    let referred = rows(table)
+        .filter(|row| row.id.as_str().starts_with(&referred))
         .count();
     let places = |label: String, id: &'static str, command| {
         let (owned, at) = (path.to_owned(), lines_at(path, line, col)?);
@@ -118,22 +117,31 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
             press: Some(press),
         })
     };
-    let references = match known {
+    let references = match referred {
         0 => "Find references".to_owned(),
         n => format!("{n} references"),
     };
-    let links: Vec<Link> = told
+    // The card lies over the bar with the fix, so it has the fix too.
+    let fix = format!("fix:{path}:{line}:");
+    let fix = problem.as_ref().and_then(|_| {
+        let row = rows(table).find(|row| row.id.as_str().starts_with(&fix))?;
+        let at = Address::new(Kind::Problem, row.id.as_str()).ok()?;
+        let press: Press = Rc::new(move |win: &mut Win, _: &mut Tx| {
+            ask(win, APPLY_FIX, at.clone());
+        });
+        Some(Link {
+            id: "fix",
+            label: "Quick fix".to_owned(),
+            press: Some(press),
+        })
+    });
+    let known: Vec<Link> = told
         .map(|_| {
-            let rename = Link {
-                id: "rename",
-                label: "Rename".to_owned(),
-                press: None,
-            };
             let found = [
                 places("Go to definition".to_owned(), "definition", DEFINITION),
                 places(references, "references", REFERENCES),
             ];
-            found.into_iter().flatten().chain([rename]).collect()
+            found.into_iter().flatten().collect()
         })
         .unwrap_or_default();
     let problem = problem.map(|problem| {
@@ -141,23 +149,28 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
         (problem.words(), problem.tone(), message)
     });
     let key = format!("{surface}.hover");
+    let fixed = fix.is_some();
     let shown = Card {
         problem,
         markdown: &markdown,
-        links,
-        origin: origin.as_deref(),
+        links: fix.into_iter().chain(known).collect(),
+        // The fix link takes the room the origin had.
+        origin: origin.as_deref().filter(|_| !fixed),
     };
     let anchor = format!("{surface}.row.L{}", resting.line.get());
     let room = cx
         .layout_size(&format!("{surface}.code"))
         .map(|[width, _]| width);
-    let card = hover::card(&hub.model.tokens, &key, &shown);
+    let own = surface.to_owned();
+    let card = hover::card(&hub.model.tokens, &key, &shown).on_hover_change(
+        move |win: &mut Win, over: bool, tx: &mut Tx| state::hold(win, &own, over, tx),
+    );
     Some(hover::under(card, &anchor, resting.shift, room))
 }
 
 /// A server names where an item comes from in a first block of its own (`core::time`): that
 /// block becomes the card's origin, its first part, and the rest is the Markdown.
-fn origin_of(said: &str) -> (Option<String>, String) {
+pub fn origin_of(said: &str) -> (Option<String>, String) {
     let mut parts = said.splitn(2, "```\n");
     let first = parts.next().unwrap_or_default();
     let path = first.split_once('\n').map(|(_, path)| path.trim());
@@ -171,8 +184,8 @@ fn origin_of(said: &str) -> (Option<String>, String) {
 }
 
 /// The server that reads the file at `path`, as its row's dot and name (record 6.4.2); none
-/// while no server of the file's language has a row.
-pub fn server(hub: &Hub, key: &str, path: &str) -> Vec<El> {
+/// while no server of the file's language has a row. A row that is `short` of room has the dot.
+pub fn server(hub: &Hub, key: &str, path: &str, short: bool) -> Vec<El> {
     let tokens = &hub.model.tokens;
     let language = Lang::for_path(path).title();
     let all = hub.model.tables.get(LSP).into_iter().flat_map(rows);
@@ -186,12 +199,25 @@ pub fn server(hub: &Hub, key: &str, path: &str) -> Vec<El> {
         _ => (None, false),
     };
     let state = state.map(|dot| dot.key(format!("{key}.breadcrumb.server")).help(status));
+    if short {
+        return state.into_iter().collect();
+    }
     let name = server.words("server").unwrap_or_default();
     let name = text(name).font(LABEL).color(colour(tokens.dim));
+    let name = name.truncate().min_w(0.0).shrink();
     // A server that is not running says why on the line, not only in its tooltip.
     let why = text(status).font(LABEL).color(colour(tokens.faint));
     let why = (!running).then(|| why.truncate().grow(1.0).min_w(0.0));
-    state.into_iter().chain([name]).chain(why).collect()
+    // A finger has no menu for it here; elsewhere the menus have it.
+    let again = Address::new(Kind::LanguageServer, server.id.as_str()).ok();
+    let again = again.filter(|_| touch(tokens)).map(|at| {
+        button(tokens, Button::Ghost, "Restart", None)
+            .key(format!("{key}.breadcrumb.restart"))
+            .label("Restart the language server")
+            .on_press(move |win: &mut Win, _: &mut Tx| ask(win, RESTART, at.clone()))
+    });
+    let shown = state.into_iter().chain([name]).chain(why);
+    shown.chain(again).collect()
 }
 
 /// The first line of `path` with a problem that has a fix: where the bar goes.

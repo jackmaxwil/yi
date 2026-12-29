@@ -301,6 +301,9 @@ impl Pool {
     pub(crate) fn check_out(&self, tree: &Path, branch: &str) -> Result<(), LaneError> {
         let far = format!("origin/{branch}");
         let _it_is_there = git(self.repo(), &["branch", "--no-track", branch, &far]);
+        // Incident: a stop after a chat's branch went and before its slot's record was cleared left
+        // it locked out. The branch went because `main` had it, so it begins again where it stood.
+        let _it_is_there = git(tree, &["branch", "--no-track", branch]);
         git(tree, &["checkout", "-q", branch]).map(drop)
     }
 

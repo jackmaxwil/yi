@@ -1,7 +1,11 @@
 //! All on a phone: every panel the host serves is a tile to open, and the panels read only while
 //! they are looked at are read while All is, so their tiles carry the host's own numbers.
 
+use yd_core::address::uri::Address;
+use yd_core::command::table::{OPEN_FILE, Target};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::langs::{LangAct, LangMsg};
+use yd_panes::code_view::edit::{id_of, panes};
 use yi_types::settle::{BringFile, BringResult};
 
 use super::*;
@@ -64,10 +68,10 @@ fn every_panel_the_host_serves_is_a_tile_on_all() -> Check {
     Ok(())
 }
 
-/// Dies with a Remote desktop tile saying "Open Yi on your Mac", which no Mac app fills: over a
-/// host with no Mac app, only the one panel a Mac app does put says it.
+/// Dies with a tile saying "Open Yi on your Mac": the host, or the phone itself, fills every
+/// panel a phone lists, language servers among them.
 #[test]
-fn all_asks_for_the_mac_app_only_where_it_would_help() -> Check {
+fn all_asks_for_the_mac_app_nowhere() -> Check {
     let mut phone = opened(FAR_HOST, FAR_THREAD)?;
     phone.press("narrow.bar.all")?;
     let (slugs, _) = tiles(&phone);
@@ -78,16 +82,44 @@ fn all_asks_for_the_mac_app_only_where_it_would_help() -> Check {
         .filter(|e| !e.exiting)
         .filter_map(|e| e.label.as_deref());
     let asks = labels.filter_map(|l| l.strip_suffix(yd_panes::compact::MAC_APP));
-    let mut asks: Vec<&str> = asks.collect();
-    asks.sort_unstable();
-    assert_eq!(asks, ["Language servers, "]);
+    let asks: Vec<&str> = asks.collect();
+    assert_eq!(asks, Vec::<&str>::new());
     // Incident: Language servers opened on advice about opening files.
     phone.press("narrow.bar.all")?;
     phone.press("narrow.all.lsp")?;
     let shown = phone.runtime.elements();
     let shown = shown.iter().filter(|e| !e.exiting);
     let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
-    assert!(texts.contains(&yd_panes::compact::MAC_APP), "{texts:?}");
+    assert!(!texts.contains(&yd_panes::compact::MAC_APP), "{texts:?}");
+    Ok(())
+}
+
+/// Dies with a phone's panel sure that a file in front, which no server has checked, has no
+/// problems. The file is behind the panel: a phone shows one of the two.
+#[test]
+fn the_language_panel_speaks_of_the_file_that_is_open() -> Check {
+    let mut phone = opened(FAR_HOST, FAR_THREAD)?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.code")?;
+    let file = Address::new(Kind::File, "/work/a.rs")?;
+    let open = Ran::new(OPEN_FILE).on(Target::Thing(file));
+    let win = &mut phone.runtime.state;
+    dispatch(win, Msg::Command(Route::Model, open));
+    phone.frame();
+    let pane = panes(&phone.runtime.state).first().copied();
+    let id = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        pane.and_then(|pane| id_of(&hub, pane)).ok_or("no file")?
+    };
+    let look = LangAct::Look("é\n".to_owned());
+    dispatch(&mut phone.runtime.state, Msg::Lang(LangMsg::Act(id, look)));
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.lsp")?;
+    let shown = phone.runtime.elements();
+    let shown = shown.iter().filter(|e| !e.exiting);
+    let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
+    assert!(texts.contains(&"Still checking this file."), "{texts:?}");
+    assert!(!texts.iter().any(|word| word.contains("No problems")));
     Ok(())
 }
 

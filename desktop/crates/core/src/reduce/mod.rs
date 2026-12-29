@@ -10,6 +10,7 @@ pub mod commits;
 pub mod debug;
 pub mod drafts;
 pub mod jobs;
+pub mod langs;
 pub mod orb;
 pub mod past;
 pub mod pointed;

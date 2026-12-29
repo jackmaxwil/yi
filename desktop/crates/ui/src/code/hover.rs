@@ -1,22 +1,25 @@
 //! The hover card under a token: the problem's message, the server's Markdown, then links.
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 
-use rune::{Align, Color, Cursor, El, Shadow, Side, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{
+    Align, Color, Cursor, El, ScrollSpec, Shadow, Side, TextStyle, Tx, col, el, row, spacer, text,
+};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 
 use crate::kit::status::badge;
 use crate::theme::look::{CODE, LABEL, META, colour};
-use crate::theme::scale::{CARD, LINE_SOFT, RADIUS_CARD, RING_CARD, SHADOW_MENU};
+use crate::theme::scale::{LINE_SOFT, POPOVER, RADIUS_CARD, RING_CARD, SHADOW_MENU};
 use crate::win::Win;
 
 /// The card is 266 wide (record 6.4.2).
 pub const WIDTH: f32 = 266.0;
-/// Hovers remembered as asked; the oldest is forgotten past it.
-const ASKED: usize = 64;
+/// The words of a card higher than this scroll, over links that stay.
+const HIGH: f32 = 200.0;
+/// How far words that go on past an edge fade out at it.
+pub const FADE: f32 = 18.0;
 const PROSE: TextStyle = LABEL.lh(14.7);
 const SIGNATURE: TextStyle = LABEL.lh(15.0).family(CODE);
 
@@ -42,29 +45,6 @@ pub struct Card<'a> {
     pub origin: Option<&'a str>,
 }
 
-/// The hovers already asked, each with the state of the servers then: one asked while a server
-/// started is asked again when that state moves, and never otherwise.
-#[derive(Debug, Default)]
-pub struct Asked(VecDeque<(String, u64)>);
-
-impl Asked {
-    /// Whether `spot` is to be asked now: it was not asked in this `epoch`. Records it.
-    pub fn once(&mut self, spot: &str, epoch: u64) -> bool {
-        match self.0.iter().position(|(asked, _)| asked == spot) {
-            Some(at) if self.0.get(at).is_some_and(|(_, then)| *then == epoch) => return false,
-            Some(at) => {
-                self.0.remove(at);
-            }
-            None => {}
-        }
-        if self.0.len() >= ASKED {
-            self.0.pop_front();
-        }
-        self.0.push_back((spot.to_owned(), epoch));
-        true
-    }
-}
-
 fn prose(tokens: &Tokens) -> MarkdownStyle {
     let none = Color::TRANSPARENT;
     MarkdownStyle::neutral(true)
@@ -79,6 +59,8 @@ fn prose(tokens: &Tokens) -> MarkdownStyle {
         .plain_code_text(colour(tokens.fg))
         .syntax_highlight(false)
         .code_margin(0.0, 0.0)
+        // A server draws a line under the signature; its usual room makes two blank gaps here.
+        .rule_margin(6.0, 6.0)
 }
 
 fn link(tokens: &Tokens, key: &str, link: &Link) -> El {
@@ -130,14 +112,30 @@ pub fn card(tokens: &Tokens, key: &str, card: &Card<'_>) -> El {
                     .map(|origin| text(origin).font(META).color(colour(tokens.faint))),
             )
     });
-    col()
+    let words = col().w_full().gap(4.0).children(problem).children(said);
+    let words = col()
+        .w_full()
+        .max_h(HIGH)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(FADE)
+        .child(words);
+    sheet(tokens)
         .key(key)
         .w(WIDTH)
         .px(8.0)
         .py(6.0)
         .gap(4.0)
+        .child(words)
+        .children(links)
+}
+
+/// What a card over the code stands on. The code under it must not show through.
+pub fn sheet(tokens: &Tokens) -> El {
+    col()
         .radius(RADIUS_CARD.of(tokens))
-        .fill(colour(CARD.of(tokens)))
+        .fill(colour(POPOVER.of(tokens)))
         .box_shadow(Shadow {
             spread: 1.0,
             color: colour(RING_CARD.of(tokens)),
@@ -150,9 +148,6 @@ pub fn card(tokens: &Tokens, key: &str, card: &Card<'_>) -> El {
             color: colour(SHADOW_MENU.of(tokens)),
             ..Shadow::default()
         })
-        .children(problem)
-        .children(said)
-        .children(links)
 }
 
 /// The room a card needs left of a line's text: the gutter and a margin.
@@ -185,29 +180,9 @@ mod tests {
     use yd_core::row::Tone;
     use yd_core::tokens::Tokens;
 
-    use super::{ASKED, Asked, Card, Link, card, under};
+    use super::{Card, Link, card, under};
 
     type Check = Result<(), Box<dyn Error>>;
-
-    #[test]
-    fn a_hover_is_asked_once_until_the_servers_change() {
-        let mut asked = Asked::default();
-        assert!(asked.once("a.rs:4:7", 1));
-        assert!(!asked.once("a.rs:4:7", 1));
-        assert!(asked.once("a.rs:4:9", 1));
-        assert!(asked.once("a.rs:4:7", 2));
-        assert!(!asked.once("a.rs:4:7", 2));
-    }
-
-    #[test]
-    fn the_cache_forgets_the_oldest_spot_past_its_bound() {
-        let mut asked = Asked::default();
-        for at in 0..=ASKED {
-            assert!(asked.once(&format!("a.rs:{at}:1"), 1));
-        }
-        assert!(asked.once("a.rs:0:1", 1));
-        assert!(!asked.once(&format!("a.rs:{ASKED}:1"), 1));
-    }
 
     fn view(_: &(), _: &mut Cx<()>) -> El {
         let tokens = Tokens::default();

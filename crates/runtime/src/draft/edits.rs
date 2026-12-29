@@ -7,7 +7,7 @@ use std::path::Path;
 
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{MAX_DRAFT, Splice, StoredDraft, draft_file, hash};
-use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsResult, FileEdits};
+use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsKind, EditsResult, FileEdits};
 use yi_types::search::SEARCH_TOTAL;
 use yi_types::settle::Settling;
 
@@ -21,6 +21,8 @@ pub const EDITS_FILES: usize = SEARCH_TOTAL;
 
 const MERGING: &str =
     "A merge is writing this folder just now, so nothing was changed. Try again in a moment.";
+
+const UNSETTLED: &str = "it has changes still to settle where this one goes; settle those first";
 
 /// One file of the proposal, checked and worked out before anything is written.
 struct Planned {
@@ -123,6 +125,7 @@ fn plan(
     gate: &ReadGate,
     asked: &FileEdits,
     keep: Option<&BTreeSet<&str>>,
+    whole: bool,
 ) -> Plan {
     let refused = |why: String| Plan::Stopped(EditState::Refused, String::new(), Some(why));
     let (file, path) = match placed(root, &asked.path) {
@@ -167,13 +170,17 @@ fn plan(
     }
     let kept = |edit: &&Edit| keep.is_none_or(|keep| keep.contains(edit.id.as_str()));
     let mut edits: Vec<&Edit> = asked.edits.iter().filter(kept).collect();
-    let mut whole = edited(&draft.text, &edits, draft.crlf);
+    let mut made = edited(&draft.text, &edits, draft.crlf);
     let mut why = None;
-    if let (Ok(_), Some(settling)) = (&whole, &mut draft.settling) {
+    if let (Ok(_), Some(settling)) = (&made, &mut draft.settling) {
+        let all = edits.len();
         (edits, why) = settled(settling, edits, draft.crlf);
-        whole = edited(&draft.text, &edits, draft.crlf);
+        if whole && edits.len() < all {
+            return refused(UNSETTLED.to_owned());
+        }
+        made = edited(&draft.text, &edits, draft.crlf);
     }
-    let (text, undo) = match whole {
+    let (text, undo) = match made {
         Ok(edited) => edited,
         Err(why) => return refused(why),
     };
@@ -259,16 +266,17 @@ pub fn answer_after(
     ask: &EditsAsk,
     held: &mut dyn FnMut(&Path),
 ) -> Result<EditsResult, String> {
-    answer_saving(home, root, files, ask, held).map(|(result, _)| result)
+    answer_saving(home, root, files, ask, None, held).map(|(result, _)| result)
 }
 
-/// [`answer_after`] with each file it wrote, by its path. Invariant: they are handed back once the
-/// lock is let go, so what is done with them holds up no one's typing.
+/// [`answer_after`] with each file it wrote, handed back once the lock is let go. A change asked
+/// for as `what` is made whole: a file it cannot change in full stops them all.
 pub fn answer_saving(
     home: &Path,
     root: &Path,
     files: &[FileEdits],
     ask: &EditsAsk,
+    what: Option<&EditsKind>,
     held: &mut dyn FnMut(&Path),
 ) -> Result<(EditsResult, Vec<(String, Saved)>), String> {
     if files.len() > EDITS_FILES {
@@ -302,7 +310,7 @@ pub fn answer_saving(
     let folder = yi_tools::git_root(root).unwrap_or_else(|| root.to_path_buf());
     // Invariant: a merge writes this folder's files with git, which asks for no draft's lock.
     let _folder = match applies
-        .then(|| hold(home, &folder, By::Replace))
+        .then(|| hold(home, &folder, By::of(what)))
         .transpose()?
     {
         Some(Err(By::Merge)) => return Err(MERGING.to_owned()),
@@ -323,7 +331,7 @@ pub fn answer_saving(
                 String::new(),
                 Some("this file is named twice".to_owned()),
             ),
-            false => plan(home, root, &gate, asked, keep.as_ref()),
+            false => plan(home, root, &gate, asked, keep.as_ref(), what.is_some()),
         });
     }
     let sound = plans.iter().all(|plan| matches!(plan, Plan::Ready(_)));

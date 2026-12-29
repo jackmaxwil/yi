@@ -4,10 +4,13 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
+use yi_types::draft::{
+    AcpDraftChanged, BACK, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult,
+};
 pub use yi_types::draft::{Clash, GONE, Splice, changed_lines};
 use yi_types::edits::FileEdits;
 use yi_types::event::AgentEvent;
+use yi_types::lang::SETTLE_FIRST;
 use yi_types::search::BUSY;
 use yi_types::settle::BringAsk;
 use yi_types::settle_screen::Clashes;
@@ -142,6 +145,12 @@ impl Draft {
         self.buffer.base()
     }
 
+    /// Why nothing changes the text all over at once: it clashes, or its clashes cover it.
+    pub(crate) fn shut(&self) -> Option<String> {
+        let first = self.buffer.settles_first("ask again");
+        first.or_else(|| self.settling.is_some().then(|| SETTLE_FIRST.to_owned()))
+    }
+
     /// Whether leaving now would lose words, or a save the person asked for.
     fn owes(&self) -> bool {
         self.writable() && !self.safe()
@@ -211,7 +220,7 @@ impl Drafts {
     /// file that is gone is typed back; why not, for one that only shows.
     pub(crate) fn put_back(&mut self, id: &DraftId, text: String) -> Result<(), String> {
         let draft = self.files.get_mut(id).ok_or("The file is not open")?;
-        if let Some(why) = draft.buffer.settles_first() {
+        if let Some(why) = draft.buffer.settles_first(BACK) {
             return Err(why);
         }
         if draft.buffer.bring_back() {
@@ -234,6 +243,13 @@ impl Drafts {
             draft.peeks = false;
             draft.buffer.look();
             draft.when = When::Now;
+        }
+    }
+
+    /// The words just put into `id` are the person's own, though no key typed them.
+    pub(crate) fn owned(&mut self, id: &DraftId) {
+        if let Some(draft) = self.files.get_mut(id) {
+            draft.own = true;
         }
     }
 
@@ -331,6 +347,16 @@ impl Wire {
             && let Some(thread) = self.threads.get_mut(&id.thread)
         {
             thread.prefill = Some(asked);
+        }
+    }
+
+    /// Sends the words typed in `id` with the next ask, whatever is left of their pause.
+    pub(crate) fn hurry(&mut self, id: &DraftId) {
+        if let Some(draft) = self.drafts.files.get_mut(id)
+            && matches!(draft.when, When::Typed | When::At(_))
+            && draft.refused.is_none()
+        {
+            draft.when = When::Now;
         }
     }
 

@@ -35,7 +35,7 @@ pub enum Ask {
 /// Said of an answer typed ahead of its question, which stays asked.
 pub(crate) const UNSEEN: &str = "the question was not on screen yet, so nothing was done";
 /// Why a question is not on screen, in its place.
-const TOO_SHORT: &str = "too short to ask here: make it taller";
+pub(crate) const TOO_SHORT: &str = "too short to ask here: make it taller";
 
 /// What is asked about before it is done. The next key answers: `y`, which no key held down since
 /// the question can be.

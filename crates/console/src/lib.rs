@@ -9,6 +9,7 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+mod code;
 pub mod commit;
 pub mod debugger;
 #[cfg(test)]

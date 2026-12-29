@@ -76,6 +76,8 @@ pub enum AcpYiUpdate<'a> {
     DebugChanged(crate::debug::AcpDebugChanged),
     #[serde(rename = "_yi/commit_changed")]
     CommitChanged(crate::commit::CommitRun),
+    #[serde(rename = "_yi/lsp_changed")]
+    LspChanged(crate::acp_method::AcpLspChanged),
     #[serde(untagged)]
     Other(Unknown<AcpYiUpdateTag>),
 }
@@ -109,6 +111,7 @@ impl UnknownTag for AcpYiUpdateTag {
         "_yi/tests_changed",
         "_yi/debug_changed",
         "_yi/commit_changed",
+        "_yi/lsp_changed",
     ];
 }
 
@@ -140,6 +143,7 @@ impl AcpYiUpdate<'_> {
             Self::TestsChanged(body) => (crate::testing::TESTS_CHANGED, encode(body)),
             Self::DebugChanged(body) => (crate::debug::DEBUG_CHANGED, encode(body)),
             Self::CommitChanged(body) => (crate::commit::COMMIT_CHANGED, encode(body)),
+            Self::LspChanged(body) => (crate::acp_method::LSP_CHANGED, encode(body)),
             Self::Other(raw) => {
                 let kind = raw
                     .fields()

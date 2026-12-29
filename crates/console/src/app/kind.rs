@@ -13,7 +13,7 @@ pub enum RequestKind {
     NewSession(PaneId, String),
     Pin(SessionId),
     Resume(SessionId),
-    Prompt(super::chat::Resend),
+    Prompt(super::prompt::Resend),
     Cancel,
     Seen,
     Tracked(SessionId, Vec<String>, bool),
@@ -49,6 +49,10 @@ pub enum RequestKind {
     History(u64),
     /// The editor, and the line on its screen.
     WhoWrote(u64, usize),
+    /// Language help for an editor by its draft's id, and the question's ticket.
+    Code(u64, String),
+    /// A change to several files that the file with this draft asked for.
+    CodeChange(u64),
     /// A search pane by its id, and the number its answer is read by.
     Search(u64, u64),
     Edits(u64),

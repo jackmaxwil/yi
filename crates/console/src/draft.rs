@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use yi_types::draft::{Buffer, Clash, DraftAsk, DraftResult, Splice, changed_cached_lines};
+use yi_types::draft::{BACK, Buffer, Clash, DraftAsk, DraftResult, Splice, changed_cached_lines};
+use yi_types::lang::{SETTLE_FIRST, UNDER_TIMELINE};
 use yi_types::steps::{follow, row_after};
 
 use crate::model::{Editor, SessionId};
@@ -98,6 +99,11 @@ impl Draft {
 
     pub(crate) fn why_not(&self) -> Option<&str> {
         self.stopped.as_deref().or_else(|| self.buffer.read_only())
+    }
+
+    /// The host predates edits kept there, and language help with them.
+    pub(crate) fn older(&self) -> bool {
+        self.stopped.as_deref() == Some(OLDER)
     }
 
     pub(crate) fn typable(&self) -> bool {
@@ -203,6 +209,12 @@ impl Editor {
         }
         draft.view_seen = Some(self.rev);
         draft.turn = draft.turn.wrapping_add(1);
+    }
+
+    /// The typed text whole, as the host is told it.
+    pub(crate) fn words(&mut self) -> &str {
+        self.sync();
+        &self.draft.now
     }
 
     /// Reads the typed text once per change, as nothing else here may join it.
@@ -394,7 +406,7 @@ impl Editor {
                 "that version is {lines} lines; one past {cap} lines is not edited here"
             );
         }
-        if let Some(why) = self.draft.buffer.settles_first() {
+        if let Some(why) = self.draft.buffer.settles_first(BACK) {
             return why;
         }
         let back = self.draft.buffer.bring_back();
@@ -413,9 +425,24 @@ impl Editor {
         "that version is in the editor, not saved yet · undo takes it back out".to_owned()
     }
 
+    /// Whether a timeline or the clashes stand where the text does.
+    pub(crate) fn covered(&self) -> bool {
+        self.past.is_some() || self.draft.text_hidden()
+    }
+
+    /// Why nothing changes the text all over at once just now: it is covered, or clashes.
+    pub(crate) fn shut(&self) -> Option<String> {
+        let first = self.draft.buffer.settles_first("ask again");
+        match self.past {
+            Some(_) => Some(UNDER_TIMELINE.to_owned()),
+            None if self.draft.text_hidden() => first.or(Some(SETTLE_FIRST.to_owned())),
+            None => first,
+        }
+    }
+
     /// Puts `text` in place of what is shown: as one more edit when it is the person's `own`, else
     /// as none, saying how many of theirs undo can no longer take back.
-    fn show(&mut self, text: &str, own: bool) -> usize {
+    pub(crate) fn show(&mut self, text: &str, own: bool) -> usize {
         let now = self.text.lines().join("\n");
         let all = Splice::all_between(&now, text);
         let lines = self.text.lines();

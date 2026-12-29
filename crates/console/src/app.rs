@@ -9,7 +9,6 @@ use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifier
 use ratatui::layout::Direction;
 use serde_json::{Value, json};
 use yi_tui::colors::Theme;
-use yi_tui::input::handle_terminal_event;
 use yi_tui::{Reply, UiEvent};
 use yi_types::entry::Entry;
 
@@ -72,13 +71,15 @@ pub struct App {
     drafts: draft::Drafts,
     pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     pub(crate) tests: testing::Tests,
+    /// When language help counts its milliseconds from.
+    code_from: Instant,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
     news: notices::News,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
-    pub chime: chat::Chime,
+    pub chime: prompt::Chime,
     pub hits: Option<crate::render::Hits>,
     /// The live drag over the frame, and the text the last draw read under it.
     pub selection: Option<crate::select::Drag>,
@@ -147,6 +148,7 @@ impl App {
             drafts: draft::Drafts::default(),
             tests: testing::Tests::default(),
             debugs: Default::default(),
+            code_from: Instant::now(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -154,7 +156,7 @@ impl App {
             news: notices::News::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
-            chime: chat::Chime::default(),
+            chime: prompt::Chime::default(),
             selection: None,
             selected: String::new(),
             flash: None,
@@ -275,6 +277,7 @@ impl App {
         self.tick_places(outbound);
         self.tick_records(outbound, now);
         self.pump_drafts(outbound, now);
+        self.pump_code(outbound, now);
         self.pump_searches(outbound, now);
         self.pump_tests(outbound, now);
         self.pump_debug(outbound, now.saturating_duration_since(self.born));
@@ -475,6 +478,8 @@ impl App {
             | RequestKind::Debug(..)
             | RequestKind::History(_)
             | RequestKind::WhoWrote(..)
+            | RequestKind::Code(..)
+            | RequestKind::CodeChange(_)
             | RequestKind::Search(..)
             | RequestKind::Edits(_)
             | RequestKind::SearchFile(..)
@@ -725,6 +730,7 @@ impl App {
             Action::Find => self.open_navigator("/"),
             Action::Timeline => self.toggle_timeline(),
             Action::WhoWrote => self.ask_who_wrote(outbound),
+            Action::Code(ask) => self.code_ask(ask, Instant::now()),
             Action::NewElsewhere => self.open_navigator(elsewhere::IN),
             Action::Records => self.toggle_records(outbound),
             Action::AttachChat => self.open_navigator(attach::ATTACH),
@@ -787,6 +793,7 @@ impl App {
 
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
+        let front = self.front_file();
         match event {
             CtEvent::FocusGained => self.news.away = false,
             CtEvent::FocusLost => self.news.away = true,
@@ -801,25 +808,12 @@ impl App {
                 }
                 self.handle_key(outbound, key);
             }
-            CtEvent::Resize(cols, rows) => {
-                for pane in self.state.panes.values_mut() {
-                    if let PaneContent::Session {
-                        chat: Some(chat), ..
-                    } = &mut pane.content
-                    {
-                        handle_terminal_event(
-                            &mut chat.app,
-                            &chat.commands.0,
-                            CtEvent::Resize(cols, rows),
-                        );
-                    }
-                }
-                self.avatars.forget();
-                self.pending_clear = true;
-                self.dirty = true;
-            }
+            CtEvent::Resize(cols, rows) => self.resized(cols, rows),
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
             CtEvent::Paste(text) => self.paste(text),
+        }
+        if let Some(left) = front.filter(|_| self.front_file() != front) {
+            self.code_left(left);
         }
     }
 
@@ -830,6 +824,7 @@ impl App {
         match self.state.mode {
             Mode::Navigator { .. } => return self.handle_navigator_key(outbound, key),
             Mode::Menu(_) => return self.menu_key(outbound, key),
+            Mode::Code(_) => return self.code_box_key(outbound, &key),
             Mode::Normal if self.keys_held() => return self.held_key(outbound, key),
             Mode::Normal | Mode::Prefix => {}
         }
@@ -945,6 +940,7 @@ mod attach;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+mod code;
 pub(crate) mod comment;
 mod commit;
 mod debug;
@@ -963,6 +959,7 @@ mod notebook;
 mod notices;
 mod past;
 pub mod port;
+mod prompt;
 mod recap;
 mod records;
 mod remote;

@@ -62,6 +62,10 @@ impl App {
                 .is_some_and(|row| row.pinned.is_some()),
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
+        let code = match &target {
+            Target::Pane(pane) => self.tabs_of(*pane).is_some_and(|tabs| tabs.code.offers()),
+            _ => false,
+        };
         let review = matches!(&target, Target::Pane(id) if self.state.panes.get(id)
             .is_some_and(|pane| matches!(pane.content, PaneContent::SessionDiff { .. })));
         let tab = self.state.tab();
@@ -75,6 +79,7 @@ impl App {
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
+            code,
             review,
         };
         self.state.mode = Mode::Menu(Menu::new(target, at, &facts));
@@ -112,6 +117,9 @@ impl App {
 
     pub(super) fn right_click(&mut self, x: u16, y: u16) {
         if let Some(target) = self.target_at(x, y) {
+            if let Target::Pane(pane) = &target {
+                self.code_point(*pane, x, y);
+            }
             self.open_menu(target, (x, y));
         }
     }
@@ -173,6 +181,9 @@ impl App {
             return;
         };
         self.dirty = true;
+        if let Some(hits) = &self.hits {
+            menu.keep(&hits.overlays);
+        }
         match key.code {
             KeyCode::Up => menu.step(false),
             KeyCode::Down => menu.step(true),
@@ -574,6 +585,7 @@ mod tests {
             file: false,
             zoomed: false,
             pinned: false,
+            code: false,
             review: false,
         };
         app.state.mode = Mode::Menu(Menu::new(Target::Pane(gone), (0, 0), &facts));

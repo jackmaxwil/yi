@@ -88,6 +88,7 @@ async fn custody_after(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             provider,
             system_prompt: "sys".to_owned(),
             tool_execution: ExecutionMode::Sequential,
