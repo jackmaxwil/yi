@@ -264,6 +264,31 @@ fn the_redactor_leaves_code_alone_and_catches_every_key_block() -> Fallible {
     Ok(())
 }
 
+/// Review of #3317: a key set in under a YAML name came back whole, since its rows open on spaces.
+#[test]
+fn an_indented_key_is_redacted_whole() -> Fallible {
+    let fence = |end: &str| format!("-----{end} RSA PRIVATE KEY-----");
+    let (row, tail) = (
+        "MIIEpAIBAAKCAQEA0123456789abcdefghijklmnopqrstuvwxyz",
+        "x0Ab=",
+    );
+    let (begin, end) = (fence("BEGIN"), fence("END"));
+    for pad in ["    ", "\t"] {
+        let source = format!(
+            "tls:\n  key: |\n{pad}{begin}\n{pad}Proc-Type: 4,ENCRYPTED\n{pad}\n{pad}{row}\n{pad}{tail}\n{pad}{end}\n  port: 8443\n"
+        );
+        let mut out = Vec::new();
+        let mut redactor = redact::Redactor::new().ok_or("no redactor")?;
+        redactor.push(source.as_bytes(), &mut out);
+        redactor.finish(&mut out);
+        let kept = String::from_utf8(out)?;
+        assert!(!kept.contains("MIIEpAIB") && !kept.contains(tail), "{kept}");
+        assert!(kept.ends_with("  port: 8443\n"), "{kept}");
+        assert_eq!(kept.lines().count(), source.lines().count(), "{kept}");
+    }
+    Ok(())
+}
+
 /// Review of #1148: both streams ending mid-line had their open lines joined into one at keep.
 #[test]
 fn each_streams_open_last_line_stays_its_own_line() -> Fallible {

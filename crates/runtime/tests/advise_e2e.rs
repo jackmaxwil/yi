@@ -249,6 +249,63 @@ async fn no_key_reaches_the_advisor_and_a_held_file_is_named() -> TestResult {
     Ok(())
 }
 
+/// Dies with a key in the question sent as it was typed.
+#[tokio::test]
+async fn a_key_in_the_question_is_marked_out() -> TestResult {
+    let asking = asking("yi-advise-asked-key", None)?;
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let question = format!("Why does {token} get a 401?");
+    asking.provider.queue_faux(vec![
+        calls("advise", json!({"question": question})),
+        says("go ahead."),
+        says("Done."),
+    ]);
+    asking.session.prompt("Fix the login")?;
+    asking.session.wait_idle().await;
+    let shown = shown(&asking)?;
+    assert!(!shown.contains(&token), "{shown}");
+    let marked = "Why does [redacted: github-token, 40 chars] get a 401?";
+    assert!(shown.contains(marked), "{shown}");
+    Ok(())
+}
+
+/// Dies with half a key sent: a plan cut at its cap, or a line that git itself cuts to put it in a
+/// hunk's header.
+#[tokio::test]
+async fn no_cut_leaves_half_a_key() -> TestResult {
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    // The goal's length puts the plan's cap 20 characters into a key.
+    let long = |n| format!("- [ ] {n} ghp_{}", "a1B2".repeat(18));
+    let list: Vec<String> = (0..180).map(long).collect();
+    let named = "deployment_client_for_continuous_integration";
+    let code = |last: &str| {
+        let body = "    step()\n".repeat(8);
+        format!("{named} = Client(\"{token}\")\n{body}    {last}()\n")
+    };
+    let plan = json!({"op": "set", "goal": "Ship".repeat(12), "list": list.join("\n")});
+    let edit = json!({"path": "deploy.py", "content": code("after")});
+    for (tool, input, part) in [
+        ("plan", plan, "source budget 16384"),
+        ("write", edit, "+    after()"),
+    ] {
+        let asking = asking("yi-advise-half", None)?;
+        std::fs::write(asking.root.join("deploy.py"), code("before"))?;
+        asking.provider.queue_faux(vec![
+            calls(tool, input),
+            calls("advise", json!({"question": "Right?"})),
+            says("go ahead."),
+            says("Done."),
+        ]);
+        asking.session.prompt("Ship it")?;
+        asking.session.wait_idle().await;
+        let shown = shown(&asking)?;
+        assert!(shown.contains(part), "missing {part:?} in {shown}");
+        let half = shown.split_once("ghp_").map(|(_, rest)| rest.get(..40));
+        assert!(half.is_none(), "{tool}: {half:?}");
+    }
+    Ok(())
+}
+
 /// Dies with the plan left out because opening it wrote its own file, or older edits passed off as
 /// the latest work.
 #[tokio::test]

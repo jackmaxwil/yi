@@ -99,7 +99,7 @@ impl Redactor {
 /// A key block's body: base64 rows and `Name: value` headers. Any other line ends the block, so
 /// a grep hit on a BEGIN line does not redact the rest of the output.
 fn armored(line: &[u8]) -> bool {
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line).trim_ascii_start();
     let base64 = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/=".contains(byte);
     let header = line
         .iter()

@@ -77,6 +77,13 @@ pub(crate) fn redacted(patch: &[u8]) -> Option<String> {
     let mut redactor = yi_tools::Redactor::new()?;
     let mut out = Vec::new();
     for line in patch.split_inclusive(|byte| *byte == b'\n') {
+        // Git cuts the line it names a hunk by, which can leave half a key, so that line goes.
+        let named = line.windows(4).position(|at| at == b" @@ ");
+        if let Some(at) = named.filter(|_| line.starts_with(b"@@ -")) {
+            redactor.push(line.get(..at).unwrap_or_default(), &mut out);
+            redactor.push(b" @@\n", &mut out);
+            continue;
+        }
         let signed = line.first().is_some_and(|sign| b" +-".contains(sign));
         let (sign, line) = line.split_at(usize::from(signed));
         out.extend_from_slice(sign);

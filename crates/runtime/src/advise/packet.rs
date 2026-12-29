@@ -82,20 +82,20 @@ pub(super) fn packet(
         });
     }
     clean(&parts.join("\n\n"))
-        .ok_or_else(|| "what hides keys from another model could not build".to_owned())
 }
 
-fn clean(text: &str) -> Option<String> {
-    let mut redactor = yi_tools::Redactor::new()?;
+pub(super) fn clean(text: &str) -> Result<String, String> {
+    let mut redactor =
+        yi_tools::Redactor::new().ok_or("what hides keys from another model could not build")?;
     let mut out = Vec::new();
     redactor.push(text.as_bytes(), &mut out);
     redactor.finish(&mut out);
-    Some(String::from_utf8_lossy(&out).into_owned())
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The same before a cut, which can leave half a key that no shape matches. Empty when Yi cannot
 /// tell them: [`packet`] then sends nothing.
-fn bare(text: &str) -> String {
+pub(super) fn bare(text: &str) -> String {
     clean(text).unwrap_or_default()
 }
 
@@ -344,7 +344,7 @@ fn open_plan(host: &SubagentHost) -> Option<String> {
     let url = format!("plan://{}", plan.id);
     let text = host.resolver()?.fetch(&url.parse().ok()?).ok()?.text;
     let next = format!("read(\"{url}\")");
-    Some(yi_context::fit(&text, yi_context::Bytes(CHANGES_CAP), &next).text)
+    Some(yi_context::fit(&bare(&text), yi_context::Bytes(CHANGES_CAP), &next).text)
 }
 
 fn code(task: &str, edited: &BTreeSet<String>, context: &ToolContext) -> Result<String, String> {
