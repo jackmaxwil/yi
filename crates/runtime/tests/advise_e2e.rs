@@ -188,6 +188,67 @@ async fn a_flood_in_one_part_starves_no_other() -> TestResult {
     Ok(())
 }
 
+/// Dies with a key sent to the second model from any part of what it is shown, half a key left by a
+/// cut, or a file whose text is held back left out as if it had not changed.
+#[tokio::test]
+async fn no_key_reaches_the_advisor_and_a_held_file_is_named() -> TestResult {
+    let token = |fill: &str| format!("ghp_{}", fill.repeat(36));
+    let (typed, ran, coded, planned) = (token("a"), token("b"), token("c"), token("d"));
+    let rows: String = (0..130).map(|n| format!("MIIEvQIBADA{n:021}\n")).collect();
+    let armor = |end: &str| format!("-----{end} PRIVATE KEY-----\n");
+    let pem = [armor("BEGIN"), rows, armor("END")].concat();
+    let moved = |more: &str| format!("PIN=hunter2\n{}{more}", "# é a setting\n".repeat(20));
+    let write = |path: &str, text: &str| calls("write", json!({"path": path, "content": text}));
+    let ask = || calls("advise", json!({"question": "Right?"}));
+
+    let asking_files = asking("yi-advise-keys", None)?;
+    std::fs::write(asking_files.root.join("old.txt"), &pem)?;
+    std::fs::write(asking_files.root.join("old.env"), moved(""))?;
+    asking_files.provider.queue_faux(vec![
+        write("config.py", &format!("port = 8080\nhub = '{coded}'\n")),
+        calls("bash", json!({"command": "cat old.txt; exit 3"})),
+        write("old.txt", "no key here\n"),
+        write("deploy/.env", "PIN=hunter2\n"),
+        calls("bash", json!({"command": "mv old.env plain.txt"})),
+        write("plain.txt", &moved("more\n")),
+        calls("bash", json!({"command": format!("echo {ran} >/dev/null")})),
+        ask(),
+        says("go ahead."),
+        says("Done."),
+    ]);
+    (asking_files.session).prompt(&format!("Deploy with {typed}\n{pem}"))?;
+    asking_files.session.wait_idle().await;
+    let files = shown(&asking_files)?;
+
+    let asking_plan = asking("yi-advise-keys-plan", None)?;
+    let list = format!("- [ ] Send {planned}\n- [ ] Check it");
+    asking_plan.provider.queue_faux(vec![
+        calls("plan", json!({"op": "set", "goal": "Ship", "list": list})),
+        ask(),
+        says("go ahead."),
+        says("Done."),
+    ]);
+    asking_plan.session.prompt("Ship it")?;
+    asking_plan.session.wait_idle().await;
+    let plan = shown(&asking_plan)?;
+
+    for key in [&typed, &ran, &coded, &planned, "hunter2", "MIIEvQIBADA"] {
+        assert!(!files.contains(key), "{key} is in {files}");
+        assert!(!plan.contains(key), "{key} is in {plan}");
+    }
+    for part in [
+        "+port = 8080",
+        "+hub = '[redacted: github-token, 40 chars]'",
+        "since that work began",
+        "[… deploy/.env changed; its text is not shown, since keys are kept in it]",
+        "[… plain.txt changed; its text is not shown, since keys are kept in it]",
+    ] {
+        assert!(files.contains(part), "missing {part:?} in {files}");
+    }
+    assert!(plan.contains("Send [redacted: github-token"), "{plan}");
+    Ok(())
+}
+
 /// Dies with the plan left out because opening it wrote its own file, or older edits passed off as
 /// the latest work.
 #[tokio::test]

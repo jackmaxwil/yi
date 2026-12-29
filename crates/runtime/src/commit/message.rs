@@ -41,7 +41,7 @@ fn clean(text: &str) -> Option<String> {
 
 /// Whether `path` is named as one of the key stores Yi keeps every tool out of, or as a file that
 /// people keep keys in: a short password in one has no shape to know it by.
-fn holds_keys(path: &str) -> bool {
+pub(crate) fn holds_keys(path: &str) -> bool {
     const ENDS: [&str; 8] = [
         ".env",
         ".pem",
@@ -73,7 +73,7 @@ fn holds_keys(path: &str) -> bool {
 
 /// `patch` with its secrets marked out, or none when Yi cannot tell them. Each line's sign is put
 /// aside: a key's lines are known by their shape, which a sign in front would break.
-fn redacted(patch: &[u8]) -> Option<String> {
+pub(crate) fn redacted(patch: &[u8]) -> Option<String> {
     let mut redactor = yi_tools::Redactor::new()?;
     let mut out = Vec::new();
     for line in patch.split_inclusive(|byte| *byte == b'\n') {

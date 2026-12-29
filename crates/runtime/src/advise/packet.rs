@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use yi_tools::{Checkpoints, Tool, ToolContext, TreeId, cut_row};
 use yi_types::message::{AgentMessage, Content, join_text};
 
+use crate::commit::{holds_keys, redacted};
 use crate::recap::{excerpt, exchanges};
 use crate::rewrite::fenced_data;
 use crate::subagent::SubagentHost;
@@ -80,7 +81,22 @@ pub(super) fn packet(
             ),
         });
     }
-    Ok(parts.join("\n\n"))
+    clean(&parts.join("\n\n"))
+        .ok_or_else(|| "what hides keys from another model could not build".to_owned())
+}
+
+fn clean(text: &str) -> Option<String> {
+    let mut redactor = yi_tools::Redactor::new()?;
+    let mut out = Vec::new();
+    redactor.push(text.as_bytes(), &mut out);
+    redactor.finish(&mut out);
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The same before a cut, which can leave half a key that no shape matches. Empty when Yi cannot
+/// tell them: [`packet`] then sends nothing.
+fn bare(text: &str) -> String {
+    clean(text).unwrap_or_default()
 }
 
 fn part(head: &str, label: &str, text: &str) -> String {
@@ -93,7 +109,7 @@ fn is_typed(message: &AgentMessage) -> bool {
 
 fn note(who: &str, text: &str, cap: usize) -> String {
     let why = format!("the advisor's per-message cap is {cap}; {WHOLE}");
-    format!("{who}: {}", excerpt(text.trim(), cap, &why))
+    format!("{who}: {}", excerpt(bare(text).trim(), cap, &why))
 }
 
 /// The newest parts that fit, oldest first, opening on a row that names what was left out.
@@ -162,7 +178,7 @@ fn step(message: &AgentMessage, lines: &mut Vec<String>) {
             let code = (details.as_ref())
                 .and_then(|details| details.get("exitCode")?.as_i64())
                 .filter(|code| *code != 0);
-            let said = || excerpt(join_text(content, "\n").trim(), STEP_EACH, STEP_CUT);
+            let said = || excerpt(bare(&join_text(content, "\n")).trim(), STEP_EACH, STEP_CUT);
             match code {
                 Some(code) => lines.push(format!("  exit {code}: {}", said())),
                 None if *is_error => lines.push(format!("  {tool_name} failed: {}", said())),
@@ -192,9 +208,10 @@ fn did(name: &str, arguments: &Map<String, Value>) -> String {
 }
 
 fn clip(text: &str, cap: usize) -> String {
+    let text = bare(text);
     let total = text.chars().count();
     if total <= cap {
-        return text.to_owned();
+        return text;
     }
     let kept: String = text.chars().take(cap).collect();
     format!("{kept} [… {cap} of {total} characters; {WHOLE}]")
@@ -244,7 +261,8 @@ fn changes(
         let diff = shadow.diff(&TreeId::new(&turn.start.tree), &now);
         let diff = diff.map_err(|error| said(&error))?;
         let plans = &host.options.plans_dir;
-        Ok(shown_diff(diff.as_str(), edited, plans, context))
+        let diff = redacted(diff.as_str().as_bytes()).unwrap_or_default();
+        Ok(shown_diff(&diff, edited, plans, context))
     };
     if let Some((text, true)) = shown.map(since).transpose()?.flatten() {
         let (head, edits) = ("What changed in the files since that work began.", true);
@@ -288,6 +306,12 @@ fn shown_diff(
     // Each file gets an even share, so a long first file never hides the rest.
     let share = CHANGES_CAP / own.len().max(1);
     for (name, file) in &own {
+        if holds_keys(name) || from(file).is_some_and(|from| holds_keys(&from)) {
+            out.push(format!(
+                "[… {name} changed; its text is not shown, since keys are kept in it]"
+            ));
+            continue;
+        }
         let next = format!("read(\"{name}\")");
         out.push(yi_context::fit(file, yi_context::Bytes(share), &next).text);
     }

@@ -25,6 +25,7 @@ pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
 pub(crate) use make::{changed_since, let_write, put_right};
 use make::{inode, kept, real, repo_of, running_in, sweep};
 pub use message::draft_message;
+pub(crate) use message::{holds_keys, redacted};
 pub use push::push;
 use push::{branch, where_to};
 
