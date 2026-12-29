@@ -330,9 +330,13 @@ pub fn start(
             let byte = byte_at(&edit.text, line, col);
             edit.set_caret(byte);
         }
-        if lost > 0 {
-            with(win, pane, |editor| editor.skips = SKIPS);
-        }
+        with(win, pane, |editor| {
+            // A text taken in leaves the revision the last search is known by as it was.
+            editor.found.take();
+            if lost > 0 {
+                editor.skips = SKIPS;
+            }
+        });
     }
     true
 }

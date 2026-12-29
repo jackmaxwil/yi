@@ -223,7 +223,7 @@ pub(super) fn everywhere(win: &mut Win, pane: PaneId, tx: &mut Tx) {
         return;
     };
     command_box::run(win, tx, Run::new(search));
-    crate::search::pane::seek(win, words.unwrap_or_default(), find.case, find.word);
+    crate::search::pane::seek(win, &words.unwrap_or_default(), find.case, find.word);
 }
 
 /// Keeps the match shown in view when the text's room changes: a keyboard comes up over it.
@@ -338,7 +338,7 @@ pub(super) fn swap(win: &mut Win, pane: PaneId, every: bool, tx: &mut Tx) {
         put(edit, &out);
     } else {
         let all = search(&edit.text, &query, find.case, find.word);
-        let Some(bytes) = all.get(find.at) else {
+        let Some(bytes) = all.get(find.at).or(all.last()) else {
             return;
         };
         edit.undo_group(|edit| {
