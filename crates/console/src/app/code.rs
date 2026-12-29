@@ -217,7 +217,9 @@ impl App {
     }
 
     pub(super) fn front_file(&mut self) -> Option<u64> {
-        self.editor_mut().map(|editor| editor.draft.id)
+        let keys = matches!(self.state.mode, Mode::Normal) && !self.keys_held();
+        let editor = self.editor_mut().filter(|_| keys);
+        editor.map(|editor| editor.draft.id)
     }
 
     /// Ends what was asked in a file that the keys left: its answer would take them back there.
@@ -853,8 +855,24 @@ mod tests {
     /// came back before it, as `key alt-o` and `key alt-u` with a slow server did.
     #[test]
     fn an_answer_to_one_who_left_and_came_back_does_nothing() -> TestResult {
-        for (key, operation) in [('o', "definition"), ('u', "references")] {
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+        let (tree, all) = (
+            KeyCode::Char('e'),
+            ratatui::layout::Rect::new(0, 0, 200, 50),
+        );
+        for (key, operation, away, back) in [
+            ('o', "definition", KeyCode::Right, alt(KeyCode::Left)),
+            ('u', "references", KeyCode::Right, alt(KeyCode::Left)),
+            ('o', "definition", KeyCode::Char('/'), KeyCode::Esc.into()),
+            ('u', "references", KeyCode::Char('/'), KeyCode::Esc.into()),
+            ('o', "definition", tree, alt(tree)),
+        ] {
             let mut app = open("one\nö = one")?;
+            app.hits = Some(crate::render::Hits {
+                area: all,
+                files: Some(all),
+                ..crate::render::Hits::default()
+            });
             let (outbound, _sent) = Outbound::capture();
             let keys = |app: &mut App, codes: &[KeyCode]| {
                 for code in codes {
@@ -867,9 +885,8 @@ mod tests {
             keys(&mut app, &[KeyCode::Char(key)]);
             let file = editor(&mut app)?;
             let (id, asked) = (file.draft.id, file.code_due(60_000).ok_or("nothing asked")?);
-            keys(&mut app, &[KeyCode::Right]);
-            assert_ne!(app.front_file(), Some(id), "still in the file");
-            keys(&mut app, &[KeyCode::Left]);
+            keys(&mut app, &[away]);
+            app.handle_event(&outbound, Event::Key(back));
             let place = json!([{"path": "a.rs", "at": span(1, 1, 4), "text": "one"}]);
             let mut answered = false;
             for (_, one) in asked.1 {
