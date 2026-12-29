@@ -11,6 +11,7 @@ use yi_types::message::AgentMessage;
 use yi_types::model::{Effort, LlmContext, Reuse, Ttl};
 
 use super::reading::Rule;
+use crate::health::masked;
 
 /// Asks a model one prompt with nothing of the session in it.
 pub type JudgeFn = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
@@ -74,18 +75,6 @@ const PIECES: usize = 8;
 
 fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `text` with every secret a scanner knows replaced by its kind.
-fn masked(text: &str) -> String {
-    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
-    for hit in yi_tools::find_secrets(text) {
-        out.push_str(text.get(at..hit.start).unwrap_or_default());
-        out.push_str(&format!("[{} hidden]", hit.kind));
-        at = hit.end;
-    }
-    out.push_str(text.get(at..).unwrap_or_default());
-    out
 }
 
 /// The repository's own files `command` names, since a script's name says nothing of what it does.
