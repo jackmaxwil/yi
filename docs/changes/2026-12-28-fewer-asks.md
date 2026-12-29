@@ -1,4 +1,6 @@
 ---
+version: 0.1645.0
+decisions: D966, D967, D968, D969, D970
 issue: Closes #3306
 decision: a push goes on the press, to the main branch as to any other, and is still never forced; the rest of D962 stands | the owner, 2026-12-28, of the five guardrails listed to him: "Remove those five" | put the question back in `runtime/src/commit/push.rs`, the console's `commit.rs` and `desktop/crates/core/src/reduce/commits.rs` from this change's parent
 decision: a key answers the approval or question that stands there, long or short, scrolled or not; one not drawn yet is shown first, and a key's own repeat answers nothing; it replaces D958 | the owner, 2026-12-28: "Remove those five"; an ask longer than its card could not be answered from the keyboard at all | put `Read` and the reading guard back in `desktop/crates/panes/src/chat/read.rs` from this change's parent
