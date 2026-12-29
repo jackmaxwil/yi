@@ -154,7 +154,7 @@ fn a_pipe_asked_about_or_named_as_a_place_holds_up_no_app() -> Done {
     asked.path = "src/ö.rs".to_owned();
     let about = in_time(move || service.ask(&asked).err().map(|why| why.to_string()));
     let about = about.ok_or("no word of the pipe")?.unwrap_or_default();
-    assert!(about.contains("is a pipe, not a file"), "{about}");
+    assert!(about.contains("is not a regular file"), "{about}");
     Ok(())
 }
 

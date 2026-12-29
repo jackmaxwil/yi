@@ -915,7 +915,7 @@ fn read_text(
 }
 
 /// Incident: opening a named pipe waits for a writer, so one `read` of it held its thread for good.
-fn regular(path: &Path) -> std::io::Result<()> {
+pub(crate) fn regular(path: &Path) -> std::io::Result<()> {
     match std::fs::metadata(path) {
         Ok(meta) if !meta.is_file() => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
