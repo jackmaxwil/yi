@@ -134,10 +134,6 @@ impl State {
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
-    menu::named(pane, listed(pane, cx))
-}
-
-fn listed(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Files);
     let (tokens, model) = (pane.tokens(), pane.model());
     let fresh = State::default();

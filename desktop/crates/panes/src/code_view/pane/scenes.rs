@@ -80,8 +80,6 @@ pub(super) const SCENES: &[Scene] = &[
     super::super::edit::scenes::SCENES[12],
     super::super::edit::scenes::SCENES[13],
     super::super::edit::scenes::SCENES[14],
-    super::super::edit::scenes::SCENES[15],
-    super::super::edit::scenes::SCENES[16],
     super::super::past::scenes::SCENES[0],
     super::super::past::scenes::SCENES[1],
     super::super::past::scenes::SCENES[2],

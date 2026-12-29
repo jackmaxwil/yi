@@ -83,17 +83,6 @@ pub(crate) fn marks(hub: &Hub, pane: PaneId, signs: &Signs, at: Text, text: &str
     read().unwrap_or_default()
 }
 
-/// Why the tests of the shown file have no result: the last press here was refused, or their run
-/// came to nothing.
-pub(crate) fn unmade(pane: &PaneCx<'_>) -> Option<String> {
-    let path = path_of(pane.hub, pane.pane)?;
-    let thread = shown::of_pane(pane.hub, pane.pane)?;
-    let bench = pane.hub.model.wire.benches.get(&thread.id)?;
-    let pressed = pane.state::<Editor>()?.pressed.as_ref() == Some(&path);
-    let refused = bench.said().filter(|_| pressed).map(str::to_owned);
-    refused.or_else(|| bench.unmade(&path))
-}
-
 /// Asks how the tests of the shown file stand, the first time a file that may have some shows.
 pub(crate) fn asked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     path_of(pane.hub, pane.pane)?;
@@ -113,4 +102,13 @@ pub(crate) fn press(win: &mut Win, pane: PaneId, name: &str) {
         let run = TestsAsk::Run(TestsOf::One { path, name });
         dispatch(win, Msg::Tests(thread, TestsAct::Press(run)));
     }
+}
+
+/// Why the last press of a sign in the file `pane` shows ran nothing.
+pub(crate) fn refused<'a>(pane: &PaneCx<'a>) -> Option<&'a str> {
+    let path = path_of(pane.hub, pane.pane)?;
+    pane.state::<Editor>()
+        .filter(|editor| editor.pressed.as_ref() == Some(&path))?;
+    let thread = shown::of_pane(pane.hub, pane.pane)?;
+    pane.hub.model.wire.benches.get(&thread.id)?.said()
 }

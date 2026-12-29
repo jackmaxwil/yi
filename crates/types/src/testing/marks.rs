@@ -31,14 +31,6 @@ impl Bench {
         self.run.as_ref().filter(ended).is_some_and(of_it)
     }
 
-    /// Why the last run gave the tests of `path` no result, for the file itself to say.
-    #[must_use]
-    pub fn unmade(&self, path: &str) -> Option<String> {
-        let file = self.files.iter().find(|file| file.path == path)?;
-        let missed = file.tests.iter().any(|test| self.missed(path, test));
-        missed.then(|| self.headline())
-    }
-
     /// Each test `found` in the text of `path` on screen with the state the list has for it, that
     /// of an earlier text where this one is `unsaved`. One the last run did not build failed.
     #[must_use]

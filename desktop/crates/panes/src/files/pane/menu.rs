@@ -1,6 +1,6 @@
 //! What the rows of a file's menu do, wherever the file was pressed.
 
-use rune::{El, Tx, col, row, text};
+use rune::Tx;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{COPY_PATH, FILE_CHANGES, FIND, PROJECT_FOLDER, REVEAL};
 use yd_core::command::run::{opened, shown_path};
@@ -14,34 +14,11 @@ use yd_core::pane::PaneKind;
 use yd_core::row::Rows;
 use yd_ui::grid_view::view::open_file;
 use yd_ui::menu::file::server;
-use yd_ui::pane::PaneCx;
 use yd_ui::shown;
-use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Win, dispatch};
 
 use crate::code_view::{edit, help};
 use crate::{changes, lsp as servers};
-
-/// The one word that stays while a thread's panes read its project folder and not its own copy.
-pub fn project(pane: &PaneCx<'_>) -> Option<El> {
-    let thread = pane.thread()?;
-    let shows = shown::in_project(pane.hub, &thread.id);
-    let ink = colour(pane.tokens().faint);
-    shows.then(|| text("project folder").font(META).color(ink))
-}
-
-/// `body` under that word, for a pane with no path to put it by.
-pub fn named(pane: &PaneCx<'_>, body: El) -> El {
-    let Some(word) = project(pane) else {
-        return body;
-    };
-    let line = row().w_full().px(pane.tokens().gutter).pt(4.0).child(word);
-    col()
-        .w_full()
-        .h_full()
-        .child(line)
-        .child(col().w_full().grow(1.0).min_h(0.0).child(body))
-}
 
 /// Shows the other folder, and asks for the open file's text again from there: moving the
 /// files source drops what it read.

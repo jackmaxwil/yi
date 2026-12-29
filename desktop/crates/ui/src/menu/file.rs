@@ -36,17 +36,9 @@ pub fn server<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
         .find(|row| row.words("language") == Some(language))
 }
 
-/// Why the server that reads the file at `path` failed; none while it has not.
-pub fn failed<'a>(hub: &'a Hub, path: &str) -> Option<&'a str> {
-    let server = server(hub, path)?;
-    let failed = server.get("state") == Some(&Value::Dot(Dot::Fail));
-    failed.then(|| server.words("status").unwrap_or_default())
-}
-
-/// The line under the name of `command` in the menu on `file`: what is wrong that it mends.
-pub(super) fn mends<'a>(hub: &'a Hub, command: CommandId, file: &Address) -> Option<&'a str> {
-    let said = failed(hub, file.id()).filter(|_| command == lsp::RESTART)?;
-    said.lines().next()
+/// Whether the server that reads the file at `path` failed.
+pub fn failed(hub: &Hub, path: &str) -> bool {
+    server(hub, path).is_some_and(|row| row.get("state") == Some(&Value::Dot(Dot::Fail)))
 }
 
 /// Whether the thread `window` shows works in a copy of its own, so there is another to show.

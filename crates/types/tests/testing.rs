@@ -474,8 +474,6 @@ fn a_run_that_comes_to_nothing_is_told_at_the_tests_it_was_of() {
             });
             bench.changed(ended.clone());
             assert_eq!(marked(&bench), [Idle, wanted], "{was:?}, {why:?}");
-            assert_eq!(bench.unmade(ONE), why.map(str::to_owned), "{was:?}");
-            assert_eq!(bench.unmade("tests/whole.rs"), None);
             // The next runs are of others, and come to nothing too.
             for (rev, what) in [(6, "tests/whole.rs"), (7, "failed tests")] {
                 let mut other = ended.clone();

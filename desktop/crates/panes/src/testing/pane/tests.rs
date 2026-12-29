@@ -523,9 +523,9 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
 }
 
 /// Dies with a sign beside a line that stands still when it is pressed, or that goes back to what
-/// it was, with no word, when the tests did not build: read or typed into, on each device.
+/// it was when the tests did not build: read or typed into, on each device.
 #[test]
-fn a_press_whose_tests_do_not_build_is_told_beside_the_line_and_over_the_file() -> Check {
+fn a_press_whose_tests_do_not_build_is_told_beside_the_line_alone() -> Check {
     type Fit = fn(&mut Hub);
     let devices: [((f32, f32), Fit); 3] = [
         ((700.0, 620.0), |_| ()),
@@ -593,13 +593,12 @@ fn a_press_whose_tests_do_not_build_is_told_beside_the_line_and_over_the_file() 
             },
             false => Test { run: 2, ..was },
         };
-        for (test, run, sign, said) in [
-            (goes, run(RunState::Running, None), "queued", false),
+        for (test, run, sign) in [
+            (goes, run(RunState::Running, None), "queued"),
             (
                 ended,
                 run(RunState::Done, Some("The tests did not build")),
                 "failed",
-                true,
             ),
         ] {
             let news = AcpTestsChanged {
@@ -608,7 +607,7 @@ fn a_press_whose_tests_do_not_build_is_told_beside_the_line_and_over_the_file() 
             };
             desk.told(|host, hub| host.tell(&mut hub.model, news))?;
             assert_eq!(reads(&desk), format!("Run this test, {sign}"), "{at}");
-            assert_eq!(desk.says("The tests did not build"), said, "{at}");
+            assert!(!desk.says("The tests did not build"), "{at}");
         }
     }
     Ok(())

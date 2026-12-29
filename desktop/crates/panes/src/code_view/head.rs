@@ -25,9 +25,8 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, PRESS, touch};
 use yd_ui::win::Win;
 
-use super::edit::{Editor, act, draft_of, text_of, undo, with};
+use super::edit::{act, draft_of, text_of, undo};
 use super::{find, help, past, settle};
-use crate::files::pane::menu::project;
 
 static MORE: Icon = line_icon!(
     "more",
@@ -38,9 +37,6 @@ static TREE: Icon = line_icon!(
     "tree",
     r#"<path d="M4 4h6v5H4zM14 10h6v4h-6zM14 17h6v4h-6z"/><path d="M7 9v10h7M7 12h7"/>"#
 );
-
-/// Seconds the row says that its path was copied.
-const COPIED: u8 = 2;
 
 /// `parts` as lines that `fits` passes, a part whole on one line where any line holds it.
 fn wrapped(parts: &[&str], fits: &impl Fn(&str) -> bool) -> Vec<String> {
@@ -105,7 +101,7 @@ fn lines(path: &str, most: usize, fits: impl Fn(&str) -> bool) -> Vec<String> {
 /// The path of the open file from the root of the folder shown, its name in bright. A long press
 /// copies it.
 fn path(pane: &PaneCx<'_>, key: &str, path: &str, wide: Option<f32>) -> El {
-    let (tokens, id) = (pane.tokens(), pane.pane);
+    let tokens = pane.tokens();
     let key = format!("{key}.path");
     let held = rune::col()
         .key(key)
@@ -114,20 +110,11 @@ fn path(pane: &PaneCx<'_>, key: &str, path: &str, wide: Option<f32>) -> El {
         .min_w(0.0)
         .on_long_press({
             let path = path.to_owned();
-            move |win: &mut Win, _: PointerEvent, tx: &mut Tx| {
+            move |_: &mut Win, _: PointerEvent, tx: &mut Tx| {
                 tx.copy(path.clone());
                 tx.announce("Path copied", LiveRegion::Polite);
-                with(win, id, |editor| editor.copied = COPIED);
-                tx.wake_after(std::time::Duration::from_secs(1));
             }
         });
-    if pane
-        .state::<Editor>()
-        .is_some_and(|editor| editor.copied > 0)
-    {
-        let said = text("Path copied").font(CODE_LINE);
-        return held.child(said.color(colour(tokens.dim)));
-    }
     let most = if touch(tokens) { 2 } else { 1 };
     let fits = |words: &str| wide.is_none_or(|wide| rune::text::advance(words, CODE_LINE) <= wide);
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -215,8 +202,8 @@ fn more(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, path: &str) -> El {
     let thing = Address::new(Kind::File, path).ok();
     let thing = thing.map(|address| Thing::at(pane.model(), address));
     let (tokens, finger) = (pane.tokens(), touch(pane.tokens()));
-    // Why it failed is under Restart in the menu: words here would push the text down.
-    let failed = menu::failed(pane.hub, path).is_some();
+    // A mark and no words, which would push the text down.
+    let failed = menu::failed(pane.hub, path);
     let name = match failed {
         true => "File menu, language server failed",
         false => "File menu",
@@ -339,7 +326,6 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
         .children(finger.then(|| tree(tokens, key, file)).flatten())
         .child(path(pane, key, file, wide))
-        .children(project(pane))
         .children(beside)
         .child(
             row()

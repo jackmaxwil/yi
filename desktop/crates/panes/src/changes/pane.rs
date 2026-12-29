@@ -367,11 +367,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let words = faint(pane.tokens(), words).wrap().min_w(0.0);
         row().w_full().px(8.0).py(4.0).child(words.shrink())
     });
-    let body = match older {
+    match older {
         Some(older) => col().w_full().h_full().child(older).child(body),
         None => body,
-    };
-    crate::files::pane::menu::named(pane, body)
+    }
 }
 
 /// The pane once the host tells what is uncommitted: the three scopes, and the one picked.

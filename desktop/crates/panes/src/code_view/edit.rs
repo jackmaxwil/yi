@@ -131,8 +131,6 @@ pub struct Editor {
     pub(super) shown_in: f32,
     /// How many seconds more the pane says that undo skips some of the person's edits.
     pub(super) skips: u8,
-    /// How many seconds more the row says that the path was copied.
-    pub(super) copied: u8,
     /// The time as the last poll that counted those seconds had it.
     now: Millis,
     changed: RefCell<Option<Changed>>,
@@ -559,7 +557,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             return changed;
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
-        shows |= editor.is_some_and(|editor| editor.skips > 0 || editor.copied > 0);
+        shows |= editor.is_some_and(|editor| editor.skips > 0);
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
@@ -605,7 +603,6 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
                 let moved = editor.now.0 / 1000 != now.0 / 1000;
                 editor.now = now;
                 editor.skips = editor.skips.saturating_sub(u8::from(moved));
-                editor.copied = editor.copied.saturating_sub(u8::from(moved));
                 moved
             });
             changed |= moved == Some(true);

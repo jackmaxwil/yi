@@ -464,17 +464,15 @@ impl Drawn<'_> {
             false => (11.0, LABEL),
         };
         let why = self.why(&item);
-        let mends = self.mends(&item).map(|said| (said, tokens.bad));
-        let said = why.map(|why| (why, tokens.dim)).or(mends);
-        let tall = HIT.of(tokens).max(ITEM) + if said.is_some() { WHY } else { 0.0 };
-        let heard = said.map(|(said, _)| format!("{label}: {said}"));
+        let tall = HIT.of(tokens).max(ITEM) + if why.is_some() { WHY } else { 0.0 };
+        let heard = why.map(|why| format!("{label}: {why}"));
         let ink = if why.is_some() {
             tokens.faint
         } else {
             tokens.fg
         };
         let name = text(label).font(words).color(colour(ink));
-        let said = said.map(|(said, ink)| text(said).font(META).color(colour(ink)));
+        let said = why.map(|why| text(why).font(META).color(colour(tokens.dim)));
         let lines = [name].into_iter().chain(said);
         let lines = lines.map(|line| line.truncate().min_w(0.0).max_w_full());
         let face = row()
@@ -504,13 +502,6 @@ impl Drawn<'_> {
     fn why(&self, item: &Item) -> Option<&'static str> {
         let on = Target::Thing(self.open.thing.address.clone());
         command_box::why(self.hub, self.win.window, item.command, &on)
-    }
-
-    /// What is wrong that the row mends, said under its name.
-    fn mends(&self, item: &Item) -> Option<&str> {
-        let address = &self.open.thing.address;
-        let file = (self.open.thing.kind() == Kind::File).then_some(address)?;
-        file::mends(self.hub, item.command, file)
     }
 
     fn rule(&self) -> El {

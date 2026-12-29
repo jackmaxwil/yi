@@ -845,7 +845,7 @@ fn a_build_that_fails_is_the_result_with_its_lines() -> TestResult {
     ];
     assert_eq!(at, wanted, "{:#?}", run.problems);
 
-    // One test pressed beside its line: the sign there moves, and says what came of it.
+    // One test pressed beside its line: the sign there says what came of it.
     let (_daemon, socket) = serve(&dir, &play)?;
     let mut app = App::new(&socket, &play.root)?;
     app.until(Bench::synced)?;
@@ -865,8 +865,6 @@ fn a_build_that_fails_is_the_result_with_its_lines() -> TestResult {
     }))?;
     app.until(|bench| bench.run().is_some() && !bench.going())?;
     assert_eq!(sign(&app.bench), Some(TestState::Failed));
-    let said = app.bench.unmade(path);
-    assert_eq!(said.as_deref(), Some("The tests did not build"));
     Ok(())
 }
 

@@ -304,7 +304,7 @@ fn called(tokens: &Tokens, key: &str, item: &Item) -> El {
 pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let help = help_of(pane.hub, pane.pane)?;
     // What was asked, or has no answer, says so here. A server that starts says it only to one who
-    // asked about this file; one that failed says why in the menu.
+    // asked about this file; one that failed is a mark on the menu.
     let file = id_of(pane.hub, pane.pane);
     let asked = pane
         .state::<Shows>()

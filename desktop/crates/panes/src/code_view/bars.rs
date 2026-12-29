@@ -8,11 +8,9 @@ use yd_core::ids::CommandId;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
 use yd_core::reduce::langs::Help;
-use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::code::edit::{self, code_input};
-use yd_ui::grid_view::view::show_pane;
 use yd_ui::kit::button::{Button, WORDS, button, finger, hides_keyboard};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
@@ -25,7 +23,6 @@ use super::edit::{Editor, act, covering, draft_of, editing, insert, typing, undo
 use super::find::{self, Find, MOST, query_of, swap_of};
 use super::help::{self, help_of};
 use super::settle;
-use crate::testing::signs;
 use yd_ui::chrome::tabs::X;
 
 pub(super) static BACK: Icon = line_icon!("back", r#"<path d="m15 6-6 6 6 6"/>"#);
@@ -76,16 +73,13 @@ pub(super) fn bar(tokens: &Tokens, key: String) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
 }
 
-/// Why the file only shows, or is not open yet, once a press asked to type into it; or, for a
-/// while, that undo skips an edit.
+/// Why the file only shows, once a press asked to type into it; or, for a while, that undo skips
+/// an edit.
 pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let editor = pane.state::<Editor>()?;
-    let up = matches!(pane.model().wire.link, Link::Up { .. });
     let said = if editor.skips > 0 {
         "Undo skips some of your edits.".to_owned()
-    } else if let Some(why) = editor.owed.unopened(up) {
-        why.to_owned()
     } else {
         let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
         let why = draft.read_only().or(draft.refused.as_deref())?;
@@ -107,22 +101,16 @@ pub(super) fn unmarked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     Some(saying(pane.tokens(), format!("{key}.unmarked"), said))
 }
 
+/// Why the test whose sign was pressed did not run.
+pub(super) fn unrun(pane: &PaneCx<'_>, key: &str) -> Option<El> {
+    let said = crate::testing::signs::refused(pane)?;
+    Some(saying(pane.tokens(), format!("{key}.unrun"), said))
+}
+
 fn saying(tokens: &Tokens, key: String, said: &str) -> El {
     let said = text(said.to_owned()).font(LABEL);
     let said = said.color(colour(tokens.fg)).wrap();
     bar(tokens, key).child(said.min_w(0.0).shrink())
-}
-
-/// Why a sign pressed beside a test came to no result, and the way to all that was said of it.
-pub(super) fn unrun(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let tokens = pane.tokens();
-    let said = text(signs::unmade(pane)?).font(LABEL);
-    let said = said.color(colour(tokens.bad)).wrap().grow(1.0).min_w(0.0);
-    let shows = button(tokens, Button::Ghost, "Show tests", None)
-        .key(format!("{key}.unrun.show"))
-        .on_press(|win: &mut Win, tx: &mut Tx| _ = show_pane(win, tx, PaneKind::Tests));
-    let line = bar(tokens, format!("{key}.unrun")).role("status");
-    Some(line.child(said).child(shows))
 }
 
 /// What stands over the text or its clashes: a file that moved, what an ask came to, or why the

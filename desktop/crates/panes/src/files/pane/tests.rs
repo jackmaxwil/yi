@@ -384,9 +384,9 @@ fn menu(rt: &mut Runtime<Win>, path: &str) -> Result<Vec<String>, Box<dyn Error>
 }
 
 /// Dies with the line under every list and file that named the agent's copy, or with the other
-/// folder out of the menu's reach or shown with no word that it is.
+/// folder out of the menu's reach or shown with its row not ticked.
 #[test]
-fn a_files_menu_shows_the_project_folder_and_one_word_says_it_does() -> Result<(), Box<dyn Error>> {
+fn a_files_menu_shows_the_project_folder_and_ticks_it() -> Result<(), Box<dyn Error>> {
     for def in [&super::DEF, &crate::code_view::DEF, &crate::changes::DEF] {
         let (rt, _) = checkout(def)?;
         let said = texts(&rt).join(" ").to_lowercase();
@@ -418,7 +418,7 @@ fn a_files_menu_shows_the_project_folder_and_one_word_says_it_does() -> Result<(
         );
         let said = texts(&rt);
         assert_eq!(said.iter().any(|t| t == "✓"), now, "its row is ticked");
-        assert_eq!(said.iter().any(|t| t == "project folder"), now);
+        assert!(said.iter().all(|t| t != "project folder"), "no word by it");
         press(&mut rt, "window.context-menu.row.file.project-folder")?;
     }
     assert_eq!(

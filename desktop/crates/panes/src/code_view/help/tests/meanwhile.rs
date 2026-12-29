@@ -546,6 +546,9 @@ fn a_server_that_fails_marks_the_menu_and_moves_no_line() -> Check {
         assert!(!desk.says("it ended") && desk.rect("code-0.menu.failed").is_some());
         let said = named(&desk);
         assert_eq!(said.as_deref(), Some("File menu, language server failed"));
+        desk.tap("code-0.menu")?;
+        desk.pass(500)?;
+        assert!(desk.says("Restart") && !desk.says("it ended"));
     }
     Ok(())
 }

@@ -1,12 +1,14 @@
 ---
 issue: Closes #3220
-growth: +277 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +4, crate console +218, crate types +59
-raise: tests +328
+growth: +269 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and the sign of a test whose run did not build; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
+raise: comments +4, crate console +218, crate types +51
+raise: tests +324
+shares: #3308 it takes six questions and blocks out in places apart; two small clashes, in the list of names the menu brings in and in one paragraph of the design, settled in whichever lands second
+shares: #3292 its draft adds one line of its own to the list of what the apps carry out
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
-cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `a_files_menu_shows_the_project_folder_and_one_word_says_it_does` holds the row that took its place
+cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `a_files_menu_shows_the_project_folder_and_ticks_it` holds the row that took its place
 cut: desktop/crates/panes/src/compact.rs | /// The session's state in a word, for the right of the top row. Idle says nothing. | the word moved the name off the middle; `compact/top.rs` draws the row, and the dot carries the state
 cut: desktop/crates/panes/tests/support/rows.rs | pub const DEBUGGER: [&str; 8] = [ | the debugger on the host carries out the buttons this list excused, so it is gone from the rows gate
 cut: desktop/crates/app/src/shell/view/tests/rows.rs |     debugger: &[&walk::DEBUGGER], | that list is gone
@@ -23,8 +25,8 @@ cut: desktop/crates/panes/src/changes/pane.rs |     crate::files::pane::copy::un
 cut: desktop/crates/panes/src/code_view/edit.rs | /// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so | a tap begins typing now, which `begin.rs` holds, and `place.rs` keeps the lines a file was read at
 cut: desktop/crates/panes/src/code_view/help/tests/meanwhile.rs | fn a_finger_restarts_the_server_beside_its_state() -> Check { | Restart is a row of the file's menu; `a_server_that_fails_marks_the_menu_and_moves_no_line` holds it
 cut: desktop/crates/panes/src/code_view/help/tests/reading.rs | fn a_phone_says_unsaved_in_full_beside_a_server() -> Check { | neither stands over a file now; `a_phones_row_has_only_the_path_and_save` holds the row
-cut: desktop/crates/panes/src/code_view/help/view.rs |     // What is slow to start or has no answer says so here; a server that is not there says why | a server that failed says why in the menu, and Rename is a button that waits for a name
-cut: desktop/crates/panes/src/code_view/pane/tests.rs | fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check { | it says why under Restart in the menu, which `a_server_that_fails_marks_the_menu_and_moves_no_line` holds
+cut: desktop/crates/panes/src/code_view/help/view.rs |     // What is slow to start or has no answer says so here; a server that is not there says why | a server that failed is a mark on the menu, and Rename is a button that waits for a name
+cut: desktop/crates/panes/src/code_view/pane/tests.rs | fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check { | it is a mark on the menu, which `a_server_that_fails_marks_the_menu_and_moves_no_line` holds
 cut: desktop/crates/panes/src/code_view/settle.rs | /// The right of the row over the clashes: how many are settled, Ask Yi and Save. | the words and the buttons come apart now, for the row `head.rs` draws, whose Save this is too
 cut: desktop/crates/panes/src/lsp/marks/surface.rs | /// The server that reads the file at `path`, as its row's dot and name (record 6.4.2); none | the server's name, dot and Restart left the row over a file for its menu
 cut: desktop/crates/panes/src/testing/pane.rs |                 true => compact::show(win, tx, PaneKind::Debugger), | the debugger opens as every page over another does, with this one as its back
@@ -64,10 +66,10 @@ chat leaves the steps behind. The answer a file or a trace was opened from is su
 from it is the chat at the lines that were read. A pane shows each of the last 32 files at the lines it was read at, on
 the Mac too, one whose text has to be read again included.
 
-A language server that failed is a mark on the three dots, and why is a line under Restart in the
-menu, so nothing stands over the text or moves it. The whole reason is on the Language servers page,
-to copy. Every row and button over a file does something or stands dim and says why: Undo with
-nothing typed since the file opened, Rename with no name yet, Save with a clash left to settle.
+A language server that failed is a mark on the three dots, so nothing stands over the text or moves
+it. Why is on the Language servers page, to copy. Every row and button over a file does something or
+stands dim: Undo with nothing typed since the file opened, Rename with no name yet, Save with a
+clash left to settle. While the project folder is shown its row in the menu is ticked.
 
 Find opens from the row, in a file that is only read too. It says which match of how many, keeps
 the match over the keyboard, and "All files" takes the same words and switches to the search panel.
@@ -106,7 +108,4 @@ menu is never wider than the window, so large text on a phone does not cut it. C
 file that only the chat's own edits list, as once it is committed.
 
 The arrow beside a test is queued as soon as it is pressed. When the tests did not build, the test
-pressed has the sign of one that failed, and a line over the file says "The tests did not build" with
-a way to the page of tests. After a run that built and ran no test the line says that, and the sign
-stays as it was. Both stay until the next run, on the Mac and the iPad too, and the
-terminal has the same sign and says why under the file as it did.
+pressed has the sign of one that failed until the next run, in every app. The page of tests says why.
