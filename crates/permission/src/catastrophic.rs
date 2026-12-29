@@ -1,6 +1,7 @@
-use rustix::fs::{AtFlags, unlinkat};
+use rustix::fs::{AtFlags, OFlags, unlinkat};
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 mod alias;
@@ -638,7 +639,12 @@ impl ReadGate {
         if !opened_at(&file, real) {
             return Err(refused(real));
         }
-        match self.aliases.names(&self.stores, Some(&file.metadata()?)) {
+        let meta = file.metadata()?;
+        if meta.file_type().is_fifo() {
+            let why = format!("{} is a pipe, not a file", real.display());
+            return Err(io::Error::other(why));
+        }
+        match self.aliases.names(&self.stores, Some(&meta)) {
             Some(why) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("{} is {why}; no call opens it", real.display()),
@@ -686,14 +692,13 @@ fn refused(real: &Path) -> io::Error {
 }
 
 /// `O_NOFOLLOW_ANY` from `<sys/fcntl.h>`: the open fails if any component of the path is a
-/// link, so a resolved path opens as judged or not at all.
+/// link, so a resolved path opens as judged or not at all. A pipe opens at once, to be refused.
 #[cfg(target_os = "macos")]
 fn no_link(options: &OpenOptions) -> io::Result<OpenOptions> {
-    use std::os::unix::fs::OpenOptionsExt;
     static HONOURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let flagged = |options: &OpenOptions| {
         let mut options = options.clone();
-        options.custom_flags(0x2000_0000);
+        options.custom_flags(0x2000_0000 | OFlags::NONBLOCK.bits().cast_signed());
         options
     };
     // A kernel before macOS 11 ignores the bit, so `/etc`, a link to `/private/etc`, opens
@@ -713,7 +718,9 @@ fn no_link(options: &OpenOptions) -> io::Result<OpenOptions> {
 
 #[cfg(not(target_os = "macos"))]
 fn no_link(options: &OpenOptions) -> io::Result<OpenOptions> {
-    Ok(options.clone())
+    let mut options = options.clone();
+    options.custom_flags(OFlags::NONBLOCK.bits().cast_signed());
+    Ok(options)
 }
 
 /// Linux has no such flag on `open`, so the kernel's own name for the descriptor must be the
