@@ -553,7 +553,7 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
         ]);
         rows.extend(yi_tui::wrap::wrap_line(&said, width, "  "));
     }
-    rows.extend(editor.code.lines(editor.text.cursor().0, width, theme));
+    rows.extend(editor.code.line(editor.text.cursor().0, width, theme));
     if let Some((pattern, at)) = &editor.found {
         rows.push(Line::from(vec![
             Span::styled("find ", theme.muted_style()),
@@ -604,7 +604,7 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
             }
             None => None,
         };
-        let (marked, helped) = (!editor.debug.is_empty(), editor.code.offers().is_some());
+        let (marked, helped) = (!editor.debug.is_empty(), editor.code.offers());
         let beside = usize::from(marked).saturating_add(usize::from(helped));
         let width = gutter.saturating_sub(beside.saturating_add(1));
         let (glyph, style) = mark.unwrap_or((" ", theme.dim_style()));

@@ -67,13 +67,6 @@ fn require_not(keys: impl Iterator<Item = String>) -> String {
         .collect()
 }
 
-/// What under `~/.yi` no contained process writes, though it may read it.
-fn host_owned(home: &Path) -> Vec<PathBuf> {
-    (std::iter::once(home.join(".yi/sessions")))
-        .chain(yi_permission::host_kept(home))
-        .collect()
-}
-
 impl Sandbox {
     /// The worktree, what its git writes, and build scratch.
     pub fn for_workspace(cwd: &Path, home: &Path, session_dir: Option<&Path>) -> Self {
@@ -109,7 +102,7 @@ impl Sandbox {
             deny_read: yi_permission::credential_stores(home),
             deny_write,
             sealed,
-            host_owned: host_owned(home),
+            host_owned: vec![home.join(".yi/sessions")],
             spared: Vec::new(),
             walled: Vec::new(),
             scope: None,

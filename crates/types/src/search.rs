@@ -682,6 +682,12 @@ impl Finder {
                 Change::Replace => format!(", and {} more", all.saturating_sub(named)),
             });
         }
+        let failed = (result.files.iter()).any(|file| file.state == EditState::Failed);
+        if change == Change::Replace && made.1 > 0 && failed {
+            text.push_str(
+                ". The files after it are as they were. Undo puts back what was changed.",
+            );
+        }
         match change {
             Change::Undo => {
                 // One that changed since, or takes no edit, must not hold up the others.

@@ -1,15 +1,15 @@
-//! A rename, a fix or a format that reaches other files than the open one: it is seen line by
-//! line, then made in every file or, where one moved on, in none.
+//! A change that reaches other files than the open one: seen line by line, then made in all or,
+//! where one moved on, in none. A write that fails ends it, and what was made is said.
 
 use serde_json::Value;
 
 use super::ask::UNCHANGED;
-use super::text::shifted;
 use super::{Ask, Found, Help, MOVED, word};
 use crate::acp_method::LspItem;
 use crate::draft::Splice;
 use crate::edits::{EditsKind, EditsParams, EditsResult, FileEdits};
 use crate::search::{BUSY, Finder, RESTARTING, SearchFile, SearchHit, refusal};
+use crate::steps::follow;
 
 const LOST: &str = "No answer came. Look at the files to see what was changed.";
 
@@ -97,18 +97,50 @@ impl Help {
         }
     }
 
-    /// Forgets a refusal once the person types or moves on; another app's words leave it.
+    /// Once the person types or moves on, forgets a refusal and what they still waited for: its
+    /// answer would take the caret or the keys from what they do now.
     pub(super) fn acted(&mut self, text: &str, caret: usize) {
-        if self.refusal.is_none() || (caret == self.caret && *text == *self.text) {
-            return;
-        }
-        let splice = Splice::between(&self.text, text);
-        let end = splice.at.saturating_add(splice.cut);
-        let here = *text != *self.text && (splice.at..=end).contains(&self.caret);
-        let stays = shifted(&(self.caret..self.caret), &splice);
-        if here || stays.is_none_or(|at| at.start != caret) {
+        if (self.refusal.is_some() || self.waiting()) && self.acts(text, caret) {
             self.refusal = None;
+            self.let_go();
         }
+    }
+
+    /// Whether an answer is still to come that would come between the person and the text.
+    pub fn awaited(&self) -> bool {
+        let out = self.out.iter().any(|out| out.ask.interrupts());
+        !self.apart && (out || self.wants.iter().any(|(_, ask, _)| ask.interrupts()))
+    }
+
+    /// Ends those questions. What a starting server said to one is asked again for the file, or
+    /// "still checking" would stay with nobody waiting.
+    pub(super) fn let_go(&mut self) {
+        if self.awaited() {
+            self.drop_asks(Ask::interrupts);
+            if self.state == "starting" {
+                self.want(Ask::Problems, 0, 0);
+            }
+        }
+    }
+
+    /// Invariant: an app moves its caret through others' words by [`follow`], so one that stands
+    /// elsewhere was moved by the person, as were words taken away beside it.
+    fn acts(&self, text: &str, caret: usize) -> bool {
+        if *text == *self.text {
+            return caret != self.caret;
+        }
+        let all = Splice::all_between(&self.text, text);
+        let beside = |one: &Splice| {
+            let end = one.at.saturating_add(one.cut);
+            one.cut > 0 && (end == self.caret || (one.at == self.caret && one.put.is_empty()))
+        };
+        follow(&all, self.caret, self.caret).1 != caret || all.iter().any(beside)
+    }
+
+    /// Whether what is asked from now on is shown `apart` from the text, in a list of its own:
+    /// then typing goes on and ends nothing.
+    pub fn apart(&mut self, apart: bool) {
+        self.apart = apart;
     }
 
     /// The change waiting for a person's word, or what came of it.

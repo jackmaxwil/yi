@@ -1,6 +1,7 @@
 //! A ref store a contained process writes, built and emptied by descriptor: a host that used these
 //! paths would follow a planted link and write or unlink where that process chose.
 
+use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
@@ -27,6 +28,17 @@ pub struct Taken {
 
 fn flags() -> OFlags {
     OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC
+}
+
+/// The first `most` bytes of a file that a contained process may have put there. Invariant: a pipe
+/// would hold an open that waits until something writes to it.
+pub(crate) fn start_of(path: &Path, most: u64) -> Option<String> {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(openat(CWD, path, flags, Mode::empty()).ok()?);
+    file.metadata().ok().filter(Metadata::is_file)?;
+    let mut text = String::new();
+    file.take(most).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// The store's parent is the host's own path, its one component checked `NOFOLLOW`: the admin dir

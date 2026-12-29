@@ -162,6 +162,7 @@ impl Help {
                 .filter_map(|edit| Some((offer.now(lines.bytes(edit.at))?, edit.put.clone()))),
         );
         let put = put(&self.text, &edits, caret, true)?;
+        self.let_go();
         let made = self.made(put, now);
         let mut asks =
             (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|(_, ask, _)| ask));

@@ -393,7 +393,7 @@ impl AcpState {
                 .capabilities(acp::AgentCapabilities::new().session(session))
         );
         if let Some(result) = result.as_object_mut() {
-            result.extend(method::lsp::capabilities());
+            result.insert("authMethods".to_owned(), json!([]));
         }
         Ok(result)
     }

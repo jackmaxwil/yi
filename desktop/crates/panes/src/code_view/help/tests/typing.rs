@@ -56,7 +56,7 @@ impl Desk {
     }
 
     /// Scrolls the row over a phone's keyboard as far as `key`.
-    fn key_in_reach(&mut self, key: &'static str) -> Check {
+    pub(super) fn key_in_reach(&mut self, key: &'static str) -> Check {
         self.rt
             .update(move |_, tx| tx.scroll_center_in("code-0.keys", key));
         self.pass(500)
@@ -80,6 +80,11 @@ impl Desk {
                 .and_then(|rest| rest.find(WORD))
                 .ok_or("no word")?
             + 1;
+        self.over(at)
+    }
+
+    /// Where the letter at the byte `at` is drawn while the file is typed into.
+    pub(super) fn over(&self, at: usize) -> Result<(f32, f32), Box<dyn std::error::Error>> {
         let [x, y, w, h] = self.rect("code-0.edit").ok_or("no text")?;
         let (mut down, mut across) = (y + 2.0, x + 2.0);
         while down < y + h {
@@ -445,22 +450,6 @@ fn a_symbol_is_looked_for_as_its_name_is_typed() -> Check {
     Ok(())
 }
 
-/// Dies with a question that comes back once it was answered, here or in another app.
-#[test]
-fn the_folder_is_asked_about_until_someone_answers() -> Check {
-    let unasked = r#"{"items":[],"trust":"unasked"}"#;
-    let mut desk = Desk::open(|_, host| host.find("diagnostics", unasked))?;
-    assert!(desk.says(yd_core::reduce::langs::MAY_IT_RUN));
-    desk.host
-        .find("trust", r#"{"items":[],"trust":"restricted"}"#);
-    desk.host.find("diagnostics", "[]");
-    desk.tap("code-0.trust.no")?;
-    desk.pass(300)?;
-    assert_eq!(desk.asked("trust"), 1);
-    assert!(desk.rect("code-0.trust").is_none());
-    Ok(())
-}
-
 /// Dies with a card that goes away as the pointer reaches for its links while typing.
 #[test]
 fn the_card_waits_for_the_pointer_while_typing() -> Check {
@@ -719,22 +708,5 @@ fn a_file_no_server_has_answered_about_is_still_being_checked() -> Check {
     desk.runs(lsp::PROBLEMS)?;
     assert!(desk.says("Still checking this file."));
     assert!(!desk.says("No problems in this file."));
-    Ok(())
-}
-
-/// Dies with a trust question that does not say what this machine cannot hold back, or gives a
-/// word on something else as such a limit.
-#[test]
-fn the_question_about_a_folder_says_what_the_machine_cannot_hold() -> Check {
-    let says = r#"{"items":[],"trust":"unasked","lacks":"no sandbox","note":"still checking"}"#;
-    let desk = Desk::open(|_, host| host.find("diagnostics", says))?;
-    let all = desk.rt.elements();
-    let [_, y, _, h] = desk.rect("code-0.trust").ok_or("no question")?;
-    let under = |e: &&rune::ElementInfo| e.rect[1] >= y && e.rect[1] < y + h;
-    let said: Vec<&str> = (all.iter().filter(under))
-        .filter_map(|e| e.text.as_deref())
-        .collect();
-    assert!(said.contains(&"no sandbox"), "{said:?}");
-    assert!(!said.contains(&"still checking"), "{said:?}");
     Ok(())
 }

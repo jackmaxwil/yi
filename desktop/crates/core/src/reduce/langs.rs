@@ -10,7 +10,7 @@ use yi_types::acp_method::{
 };
 use yi_types::edits::EDITS_METHOD;
 use yi_types::lang::UNDER_TIMELINE;
-pub use yi_types::lang::{Ask, Found, Help, LEAVES_OUT, MAY_IT_RUN, OLDER, Offer, rows, word};
+pub use yi_types::lang::{Ask, Found, Help, LEAVES_OUT, OLDER, Offer, rows, word};
 
 use crate::address::thing::lines;
 use crate::command::table::{Run, Target};
@@ -233,6 +233,7 @@ impl Wire {
             LangAct::Typed(text, caret) => help.typed(&text, caret, now),
             LangAct::Ask(ask, at) => {
                 file.row = None;
+                help.apart(false);
                 help.ask(ask, at, now);
             }
             LangAct::Renames(at) => _ = help.renames(at),
@@ -310,7 +311,10 @@ impl Wire {
         match ask {
             Ask::Point => {}
             Ask::Fixes if file.help.waiting() => return,
-            _ => file.row = Some((run.command, line, col)),
+            _ => {
+                file.row = Some((run.command, line, col));
+                file.help.apart(true);
+            }
         }
         let byte = file.help.byte(line, col);
         file.help.ask(ask, byte, at.0);

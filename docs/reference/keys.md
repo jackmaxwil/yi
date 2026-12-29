@@ -48,9 +48,8 @@ digits, ⌘T, ⌘W and the rest belong to the terminal.
 
 An editor pane has language help from the host's language servers, the same in every app.
 Completions open as you type; `↑` `↓` choose one, `Tab` or Enter takes the one chosen, and
-with none chosen both keys do what they always do. Esc closes what is open. Most help runs
-none of the folder's own code; the help that would (build scripts, plugins) asks once per
-folder, and `⌥c` answers.
+with none chosen both keys do what they always do. Esc closes what is open. A server runs what
+the folder's own project files name, such as build scripts and macros, as in any other editor.
 
 A chat pane is solo's chat, the same code: composer with history and paste
 markers, `/` verbs, `@` files, `esc esc` for the entry tree, `/plantree`, the

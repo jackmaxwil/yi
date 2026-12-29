@@ -115,8 +115,8 @@ pub struct Facts {
     pub owned: bool,
     pub zoomed: bool,
     pub pinned: bool,
-    /// A language server helps with the file in the pane, and whether the folder is asked about.
-    pub code: Option<bool>,
+    /// A language server helps with the file in the pane.
+    pub code: bool,
     /// The pane shows a review.
     pub review: bool,
 }
@@ -167,16 +167,6 @@ fn file_items(facts: &Facts) -> Vec<Item> {
     let act = |(label, action): &(&str, Action)| {
         item(label, Verb::Act(*action), chord_for(*action, facts.cmd))
     };
-    let trust = [
-        (
-            "Run this folder's code for more help",
-            Action::Code(Code::Trust(true)),
-        ),
-        (
-            "Keep this folder's code off",
-            Action::Code(Code::Trust(false)),
-        ),
-    ];
     let file = [
         ("Find", Action::Find),
         ("History", Action::Timeline),
@@ -197,12 +187,11 @@ fn file_items(facts: &Facts) -> Vec<Item> {
         ("Quick fix…", Action::Code(Code::Fixes)),
         ("Format", Action::Code(Code::Format)),
     ];
-    let helped = |_: &&(&str, Action)| facts.code.is_some();
+    let helped = |_: &&(&str, Action)| facts.code;
     let owned = |row: &&(&str, Action)| facts.owned || row.1 != Action::ToggleDiff;
-    // A folder's question comes first: its line says ⌥c answers it.
-    let trust = trust.iter().filter(|_| facts.code == Some(true));
-    let own = trust
-        .chain(file.iter().filter(owned))
+    let own = file
+        .iter()
+        .filter(owned)
         .chain(help.iter().filter(helped))
         .map(act);
     let copy = item("Copy path", Verb::CopyPath, "");
@@ -467,7 +456,7 @@ mod tests {
             owned: true,
             zoomed: false,
             pinned: false,
-            code: None,
+            code: false,
             review: false,
         }
     }
@@ -488,7 +477,7 @@ mod tests {
         };
         let none = ["Find", "History", "Changes", "Copy path"];
         assert_eq!(
-            rows(true, None).get(..4),
+            rows(true, false).get(..4),
             Some(&none.map(str::to_owned)[..])
         );
         let helped = [
@@ -502,11 +491,11 @@ mod tests {
             "Copy path",
         ];
         assert_eq!(
-            rows(true, Some(false)).get(..8),
+            rows(true, true).get(..8),
             Some(&helped.map(str::to_owned)[..])
         );
         assert_eq!(
-            rows(false, None).first().map(String::as_str),
+            rows(false, false).first().map(String::as_str),
             Some("Close pane")
         );
         let lone = Facts {
@@ -526,7 +515,7 @@ mod tests {
         let pane = crate::layout::PaneIds::default().allocate();
         let facts = Facts {
             file: true,
-            code: Some(true),
+            code: true,
             ..facts()
         };
         let mut menu = Menu::new(Target::Pane(pane), (4, 2), &facts);

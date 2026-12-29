@@ -58,7 +58,7 @@ pub(super) enum What {
 
 pub(super) struct Job {
     pub(super) what: What,
-    pub(super) subject: Option<Subject>,
+    pub(super) subject: Subject,
     pub(super) view: View,
     pub(super) cancelled: Arc<AtomicBool>,
     pub(super) asked: Instant,
@@ -72,10 +72,9 @@ impl Job {
     /// Incident: a letter typed and taken back left a C file "still checking", for the question
     /// about the letter waited on and put its text back into the server at every turn.
     fn outdated(&self) -> bool {
-        self.subject.as_ref().is_some_and(|asked| {
-            self.view.stamps(&asked.abs) != asked.stamps
-                && (self.view.text(&asked.abs)).is_ok_and(|now| *now != *asked.text)
-        })
+        let asked = &self.subject;
+        self.view.stamps(&asked.abs) != asked.stamps
+            && (self.view.text(&asked.abs)).is_ok_and(|now| *now != *asked.text)
     }
 }
 
@@ -188,7 +187,7 @@ impl Actor {
                 Ok(Event::Cmd(Cmd::Changed(files))) => self.changed(&files),
                 Ok(Event::Cmd(Cmd::Saved(file))) => self.saved(&file),
                 Ok(Event::Cmd(Cmd::Look)) => {}
-                Ok(Event::Cmd(Cmd::Stop) | Event::Done) | Err(RecvTimeoutError::Disconnected) => {
+                Ok(Event::Cmd(Cmd::Stop)) | Err(RecvTimeoutError::Disconnected) => {
                     break None;
                 }
                 Ok(Event::Message(serial, message)) if serial == self.server.generation => {
@@ -283,8 +282,7 @@ impl Actor {
         if !both || new.drafts.is_some() == old.drafts.is_some() {
             return false;
         }
-        let asked = [job, first].map(|job| job.subject.as_ref());
-        let asked = asked.into_iter().flatten().map(|asked| asked.abs.clone());
+        let asked = [job, first].map(|job| job.subject.abs.clone()).into_iter();
         let mut read = asked.chain(self.open.keys().map(|path| self.root.join(path)));
         read.any(|abs| new.stamps(&abs) != old.stamps(&abs))
     }
@@ -315,30 +313,18 @@ impl Actor {
         waiting.held = docs
             .map(|(path, doc)| (path.clone(), (doc.version.0, Arc::clone(&doc.text))))
             .collect();
-        let language = waiting.job.subject.as_ref().map_or_else(
-            || self.server.lang.id().to_owned(),
-            |subject| self.server.lang.id_for(&subject.path).to_owned(),
-        );
+        let subject = &waiting.job.subject;
+        let language = self.server.lang.id_for(&subject.path).to_owned();
         let settled = self.ready_at.is_none_or(|at| at.elapsed() >= REGISTRATION);
         let (method, params) = match &waiting.job.what {
             What::Method(method, params) => (*method, params.clone()),
             What::Fixes(params) => {
-                let path = waiting
-                    .job
-                    .subject
-                    .as_ref()
-                    .map(|subject| subject.path.as_str());
                 let mut params = params.clone();
-                let near = self
-                    .problems
-                    .near(path.unwrap_or_default(), params.get("range"));
+                let near = self.problems.near(&subject.path, params.get("range"));
                 params["context"] = json!({"diagnostics": near});
                 ("textDocument/codeAction", params)
             }
             What::Problems => {
-                let Some(subject) = &waiting.job.subject else {
-                    return Ok(Some(Ok(self.problems.all())));
-                };
                 if !self.server.can(yi_lsp::model::PULL, &language) {
                     let version = self.server.docs.get(&subject.path).map(|doc| doc.version);
                     let held = self.problems.published(&subject.path, version, RECHECK);
@@ -363,14 +349,14 @@ impl Actor {
     /// Incident: this server read a file with unsaved words that it had never opened from the disk,
     /// so a rename changed what stood at those places in the unsaved text.
     fn sync(&mut self, job: &Job) -> Result<(), String> {
-        let asked = job.subject.as_ref().map(|subject| subject.path.as_str());
+        let subject = &job.subject;
         let home = job.view.drafts.as_ref();
         let unsaved = home.map(|home| crate::draft::unsaved_under(home, &self.root));
         let unsaved = (unsaved.into_iter().flatten())
             .filter(|path| super::files::serves(&self.server.lang, Path::new(path)));
         let others: BTreeSet<String> = (self.open.keys().cloned())
             .chain(unsaved)
-            .filter(|path| Some(path.as_str()) != asked)
+            .filter(|path| *path != subject.path)
             .collect();
         for path in others {
             let abs = self.root.join(&path);
@@ -388,9 +374,6 @@ impl Actor {
                 None => self.shut(&path)?,
             }
         }
-        let Some(subject) = &job.subject else {
-            return Ok(());
-        };
         self.text(&subject.path, &subject.abs, &subject.text)?;
         let open = Open {
             stamps: subject.stamps,
@@ -443,7 +426,7 @@ impl Actor {
 
     /// A check that runs on a save reads the disk, so it is told only of a text that is there.
     fn on_disk(&mut self, path: &str, abs: &Path) -> Result<(), String> {
-        let disk = crate::draft::file_text(abs, std::fs::File::open(abs));
+        let disk = crate::draft::file_text(abs, yi_lsp::server::regular(abs));
         let stands = |doc: &Doc| disk.is_ok_and(|disk| *disk == *doc.text);
         if !self.server.docs.get(path).is_some_and(stands) {
             return Ok(());
@@ -560,7 +543,10 @@ impl Actor {
         code: Option<i64>,
     ) -> Result<(), String> {
         if !self.server.ready() {
-            return self.started(result);
+            return match id == yi_lsp::model::FIRST {
+                true => self.started(result),
+                false => Ok(()),
+            };
         }
         let Some(at) = (self.waiting.iter()).position(|waiting| waiting.sent == Some(id)) else {
             return Ok(());
@@ -592,11 +578,12 @@ impl Actor {
         let stats = &mut self.server.stats;
         stats.answered = stats.answered.saturating_add(1);
         stats.slowest = stats.slowest.max(waiting.job.asked.elapsed());
-        let answer = match (&waiting.job.what, &waiting.job.subject) {
-            (What::Problems, Some(subject)) => {
-                let pulled = result
-                    .and_then(|value| self.problems.pulled(&self.root, &subject.path, &value));
-                pulled.map(|()| Value::Array(self.problems.of(&subject.path)))
+        let path = &waiting.job.subject.path;
+        let answer = match &waiting.job.what {
+            What::Problems => {
+                let pulled =
+                    result.and_then(|value| self.problems.pulled(&self.root, path, &value));
+                pulled.map(|()| Value::Array(self.problems.of(path)))
             }
             _ => result,
         };
@@ -686,10 +673,12 @@ impl Actor {
 /// What a server that still runs has started: rust-analyzer gives each check a group of its own,
 /// which the end of the server's group leaves running.
 fn checks(server: &mut std::process::Child) -> Vec<yi_tools::Program> {
-    // One that is over has given its number back.
-    let below = match server.try_wait() {
-        Ok(None) => yi_tools::descendants(server.id()).unwrap_or_default(),
-        _ => Vec::new(),
+    // One that is over is reaped with its helpers here, and has given its number back.
+    let over = reap(server, Duration::ZERO).is_some() || !matches!(server.try_wait(), Ok(None));
+    let below = if over {
+        Vec::new()
+    } else {
+        yi_tools::descendants(server.id()).unwrap_or_default()
     };
     (below.into_iter())
         .filter_map(yi_tools::Program::of)

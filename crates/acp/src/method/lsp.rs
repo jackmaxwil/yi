@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use yi_lsp::model::Spot;
-use yi_runtime::lsp_service::{LspService, Moved, Operation, Query, Refusal, typed};
+use yi_runtime::lsp_service::{Moved, Operation, Query, Refusal, typed};
 use yi_runtime::lsp_tool::LspTool;
 use yi_types::acp_method::{AcpLspChanged, AcpLspParams, AcpLspResult};
 
@@ -41,23 +41,6 @@ pub fn handles(method: &str) -> bool {
         method,
         yi_types::acp_method::LSP_METHOD | yi_types::acp_method::LSP_CANCEL_METHOD
     )
-}
-
-pub fn capabilities() -> [(String, Value); 2] {
-    let mut meta = yi_types::acp::AcpMeta::default();
-    let names = Operation::ALL.iter().map(|one| one.as_str());
-    meta.yi.lsp = Some(yi_types::acp::AcpLspCapabilities {
-        version: 2,
-        operations: names
-            .chain(["trust", "restart"])
-            .map(str::to_owned)
-            .collect(),
-        cancellation: true,
-    });
-    [
-        ("authMethods".to_owned(), json!([])),
-        ("_meta".to_owned(), json!(meta)),
-    ]
 }
 
 fn tell(sink: &LineSink, moved: &Moved) {
@@ -166,34 +149,16 @@ fn answer(
     cancelled: Arc<AtomicBool>,
 ) -> Result<AcpLspResult, (i64, String)> {
     let service = tool.service();
-    let trust = |mut result: AcpLspResult, service: &LspService| {
-        result.trust = Some(service.trust_of(root).as_str().to_owned());
-        result.lacks = service.lacks(root).map(str::to_owned);
-        result
-    };
-    if asked.operation == "trust" {
-        if let Some(trusted) = asked.trusted {
-            let kept = service.answer_trust(root, trusted);
-            kept.map_err(|why| (INTERNAL_ERROR, why))?;
-        }
-        let result = AcpLspResult {
-            operation: asked.operation.clone(),
-            state: "ready".to_owned(),
-            ..AcpLspResult::default()
-        };
-        return Ok(trust(result, service));
-    }
     if asked.operation == "restart" {
         service.restart(root, asked.query.as_deref());
     }
     if matches!(asked.operation.as_str(), "servers" | "restart") {
-        let result = AcpLspResult {
+        return Ok(AcpLspResult {
             operation: "servers".to_owned(),
             state: "ready".to_owned(),
             items: service.listed(root),
             ..AcpLspResult::default()
-        };
-        return Ok(trust(result, service));
+        });
     }
     let operation = Operation::named(&asked.operation).ok_or_else(|| {
         (
@@ -232,9 +197,9 @@ fn answer(
     });
     let (answer, typed) = match told {
         Ok(told) => told,
-        Err(why) => return Ok(trust(refused(asked, &why), service)),
+        Err(why) => return Ok(refused(asked, &why)),
     };
-    let result = AcpLspResult {
+    Ok(AcpLspResult {
         operation: asked.operation.clone(),
         state: "ready".to_owned(),
         note: typed.note,
@@ -245,6 +210,5 @@ fn answer(
         hash: Some(yi_types::draft::hash(answer.text.as_bytes())),
         server: Some(answer.server.clone()),
         ..AcpLspResult::default()
-    };
-    Ok(trust(result, service))
+    })
 }

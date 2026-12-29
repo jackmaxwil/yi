@@ -800,7 +800,7 @@ fn in_word_list(list: &str, word: &str) -> bool {
 }
 
 fn identifiers(text: &str) -> Vec<&str> {
-    text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+    text.split(|character: char| !(character.is_alphanumeric() || character == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }

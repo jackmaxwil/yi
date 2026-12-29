@@ -104,7 +104,6 @@ fn leaves() -> Vec<String> {
             fields!(LspConfig {
                 enabled,
                 provider,
-                trust,
                 max_servers,
                 multi_server,
                 apps,

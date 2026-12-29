@@ -10,7 +10,7 @@ request with this result), "notify" (messages to send after), "progress" (so man
 them: in the text it was given where the file is open, else in the file), "ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own,
 in a group of its own for "apart", and writes its pid to .fake.helper; "say" is its last line of errors. It writes its pid to
 .fake.pid and at the end of .fake.pids, and the initializationOptions it was given to .fake.init;
-in the restricted box all of these are in its own temporary folder.
+in the box all of these are in its own temporary folder.
 "$ROOT" in what is sent is the root uri the client gave, and "$READ" what the file a step names
 in "read" holds, or "refused".
 """
@@ -95,7 +95,7 @@ def write(message):
 
 
 def leave(name, text, mode="w"):
-    """What a test reads back; a server in the restricted box cannot write to the folder."""
+    """What a test reads back; a server in the box cannot write to the folder."""
     try:
         with open(name, mode) as f:
             f.write(text)
@@ -112,7 +112,9 @@ def main():
     if script.get("say"):
         print(script["say"], file=sys.stderr, flush=True)
     if script.get("helper"):
-        helper = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        words = script["helper"] == "words"
+        run = ["sh", "-c", "sleep 0.5; echo usage: server; echo; exec sleep 600"] if words else ["sleep", "600"]
+        helper = subprocess.Popen(run, stdin=subprocess.DEVNULL, stdout=None if words else subprocess.DEVNULL,
                                   start_new_session=script["helper"] == "apart")
         leave(".fake.helper", str(helper.pid))
     taken, held = {}, []

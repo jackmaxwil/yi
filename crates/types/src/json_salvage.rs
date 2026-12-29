@@ -101,6 +101,7 @@ fn close_partial(json: &str) -> Option<String> {
     let mut in_string = false;
     let mut escaped = false;
     let mut dangling_key = false;
+    let mut scalar_start = None;
     for (offset, character) in json.char_indices() {
         if in_string {
             if escaped {
@@ -114,6 +115,11 @@ fn close_partial(json: &str) -> Option<String> {
                     .is_some_and(|open| open.closer == '}' && !open.colon);
             }
             continue;
+        }
+        if matches!(character, '"' | '{' | '[' | ',' | ':' | '}' | ']') {
+            scalar_start = None;
+        } else if !character.is_whitespace() {
+            scalar_start.get_or_insert(offset);
         }
         match character {
             '"' => {
@@ -164,6 +170,13 @@ fn close_partial(json: &str) -> Option<String> {
         }
     } else {
         end = json.trim_end().len();
+        // Incident: a call cut inside `true` or `-1.5` closed as invalid JSON, and every finished
+        // argument vanished until the value was whole.
+        if let Some(start) = scalar_start
+            && serde_json::from_str::<Value>(json.get(start..end)?).is_err()
+        {
+            end = json.get(..start)?.trim_end().len();
+        }
     }
     if dangling_key && let Some(open) = stack.last() {
         end = open.member_start.min(end);

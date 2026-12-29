@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use yi_lsp::model::LanguageRef;
 use yi_lsp::registry::reads;
@@ -31,6 +32,29 @@ impl FileStamp {
             changed: (meta.ctime(), meta.ctime_nsec()),
         })
     }
+}
+
+/// Whether `abs` may read otherwise than when a question was asked at `since`, whose server had
+/// been `told` of the files: a stamp in whole seconds can be the same after a second write.
+pub(super) fn written_since(abs: &Path, since: Duration, told: Option<&Seen>) -> bool {
+    let Some(stamp) = FileStamp::read(abs) else {
+        return true;
+    };
+    match told.and_then(|told| told.get(abs)) {
+        Some(told) if told != &stamp => true,
+        Some(_) if stamp.changed.1 != 0 => false,
+        _ => reaches(stamp.changed, since),
+    }
+}
+
+/// Invariant: a system stamps a file with its last tick, and some keep whole seconds alone, so a
+/// time that may be as late as `since` counts as later.
+fn reaches((seconds, nanos): (i64, i64), since: Duration) -> bool {
+    let seconds = Duration::from_secs(u64::try_from(seconds).unwrap_or_default());
+    let nanos = Duration::from_nanos(u64::try_from(nanos).unwrap_or_default());
+    let coarse = if nanos.is_zero() { 1_000 } else { 10 };
+    let latest = seconds.saturating_add(nanos);
+    latest.saturating_add(Duration::from_millis(coarse)) > since
 }
 
 /// The file's stamp, then its draft's.
@@ -216,6 +240,24 @@ pub(super) fn changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dies with old places laid on a file that was written in the tick, or on a disk that keeps
+    /// whole seconds in the second, in which the question was asked.
+    #[test]
+    fn a_file_written_about_when_the_question_was_asked_counts_as_written_after_it() {
+        let asked = Duration::new(100, 500_000_000);
+        for (stamp, later) in [
+            ((100, 500_000_000), true),
+            ((100, 490_000_001), true),
+            ((100, 490_000_000), false),
+            ((100, 0), true),
+            ((99, 0), false),
+            ((101, 0), true),
+            ((-1, 5), false),
+        ] {
+            assert_eq!(reaches(stamp, asked), later, "{stamp:?}");
+        }
+    }
 
     /// Dies with a folder that no walk enters taken for one whose every change is heard.
     #[test]

@@ -41,13 +41,6 @@ pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 21] = [
     ".password-store",
 ];
 
-/// What a contained program may read and only the host writes: the servers it runs, who it trusts.
-const HOST_KEPT_SUBPATHS: [&str; 2] = [".yi/lsp", ".yi/trust.json"];
-
-pub fn host_kept(home: &Path) -> impl Iterator<Item = PathBuf> {
-    HOST_KEPT_SUBPATHS.iter().map(|sub| home.join(sub))
-}
-
 /// Home directories whose wholesale destruction is unacceptable but whose
 /// individual files are legitimately edited; matched exactly.
 const PROTECTED_HOME_SUBPATHS: [&str; 7] = [
@@ -130,11 +123,7 @@ fn workspace_git(cwd: &Path) -> Vec<PathBuf> {
 const POINTER_MAX_BYTES: u64 = 4096;
 
 fn read_pointer(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(POINTER_MAX_BYTES).read_to_string(&mut text))
-        .ok()?;
+    let text = crate::outbox::start_of(path, POINTER_MAX_BYTES)?;
     Some(text.trim().to_owned())
 }
 
@@ -400,8 +389,8 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
     if path == home {
         return true;
     }
-    if (PROTECTED_CREDENTIAL_SUBPATHS.iter())
-        .chain(&HOST_KEPT_SUBPATHS)
+    if PROTECTED_CREDENTIAL_SUBPATHS
+        .iter()
         .any(|sub| path.starts_with(folded(&home.join(sub))))
     {
         return true;

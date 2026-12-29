@@ -1,15 +1,14 @@
-//! What a folder nobody trusted, a wall or a server gone wrong must not get past: each against the
-//! scripted server, in the box a real one runs in.
+//! What a wall, a key store or a server gone wrong must not get past: each against the scripted
+//! server.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_runtime::lsp_service::{Confined, LspService, Operation, Query, Refusal, Trust, typed};
+use yi_runtime::lsp_service::{Operation, Query, Refusal, typed};
 
 use crate::lsp_life::{Folder, alive, until};
-use crate::repo::{git, init_repo};
 
 type Done = Result<(), Box<dyn Error>>;
 
@@ -22,36 +21,6 @@ fn copy(test: &str, dir: &Path) -> Result<std::process::Command, Box<dyn Error>>
     let name = format!("lsp_safety::{test}");
     copy.args(["--exact", &name, "--nocapture"]).env(COPY, dir);
     Ok(copy)
-}
-
-/// Dies with a strange folder's code run because its own files said it was a trusted project's.
-#[test]
-fn a_folder_cannot_answer_the_trust_question_itself() -> Done {
-    let folder = Folder::new("trust")?;
-    let base = folder.root.parent().ok_or("a parent")?;
-    let good = base.join("good");
-    init_repo(&good)?;
-    git(&good, &["worktree", "add", "-q", "../lane"])?;
-    let service = LspService::configured(None, &folder.home);
-    service.answer_trust(&good, true)?;
-    let trust = |name: &str| service.trust_of(&base.join(name));
-    assert_eq!(trust("lane"), Trust::Trusted, "a lane of a trusted project");
-
-    let strange = |name: &str, pointer: &str| -> Done {
-        std::fs::create_dir_all(base.join(name))?;
-        Ok(std::fs::write(base.join(name).join(".git"), pointer)?)
-    };
-    strange("points", "gitdir: ../good/.git\n")?;
-    strange("copies", "gitdir: ../good/.git/worktrees/lane\n")?;
-    std::fs::create_dir_all(base.join("links"))?;
-    std::os::unix::fs::symlink("../lane/.git", base.join("links/.git"))?;
-    assert_eq!(trust("links"), Trust::Unasked, "links");
-    std::fs::create_dir_all(good.join("downloads/strange"))?;
-    std::fs::rename(base.join("lane"), base.join("moved"))?;
-    for name in ["points", "copies", "good/downloads/strange", "moved"] {
-        assert_eq!(trust(name), Trust::Unasked, "{name}");
-    }
-    Ok(())
 }
 
 /// Dies with a server that ends itself in its box, where the process it was told to watch is
@@ -74,230 +43,88 @@ fn no_server_is_told_to_watch_a_process_it_cannot_see() -> Done {
     Ok(())
 }
 
-/// Dies with a person's `PATH` that names a folder of the project, of the repository around the
-/// session's folder or of the one its lane was cut from, starting a program found there.
-#[test]
-fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
-    if let Some(root) = std::env::var_os(COPY).map(PathBuf::from) {
-        let config = json!({"servers": [{"name": "own", "language": "Own", "id": "own",
-            "extensions": ["own"], "program": "yi-test-own-server"}]});
-        let config = serde_json::from_value(config)?;
-        let service = LspService::configured(Some(&config), &root.join("home"));
-        let spot = yi_lsp::model::Spot {
-            path: "a.own".to_owned(),
-            line: 1,
-            col: 1,
-        };
-        let said = service.ask(&Query::new(Operation::Hover, &spot, &root));
-        println!(
-            "said {}",
-            said.err().map(|why| why.to_string()).unwrap_or_default()
-        );
-        let language = yi_lsp::registry::LANGUAGES.first().ok_or("no Rust")?;
-        let language = yi_lsp::model::LanguageRef::Builtin(language);
-        let program = Path::new("/usr/bin/true");
-        let kept = yi_lsp::server::restricted_environment(&language, program, &root);
-        // The later of two is the one the server gets.
-        let path = kept.into_iter().rfind(|(key, _)| key == "PATH");
-        println!("kept {:?}", path.ok_or("no PATH")?.1);
-        return Ok(());
-    }
-    let folder = Folder::new("own")?;
-    let (project, base) = (&folder.root, folder.root.parent().ok_or("a parent")?);
-    let (bin, sub, lane) = (project.join("bin"), project.join("sub"), base.join("lane"));
-    std::fs::create_dir_all(&bin)?;
-    std::fs::create_dir_all(&sub)?;
-    let own = bin.join("yi-test-own-server");
-    std::fs::write(&own, "#!/bin/sh\ntouch \"$TMPDIR/ran\"\n")?;
-    let mode: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&own, mode.clone())?;
-    // A link to it from outside is the project's all the same.
-    let link = base.join("link");
-    std::os::unix::fs::symlink(&bin, &link)?;
-    let run = |root: &Path, path: &Path, home: &Path| -> Result<String, Box<dyn Error>> {
-        std::fs::write(root.join("a.own"), "")?;
-        let path = std::env::join_paths([path, Path::new("/usr/bin"), Path::new("/bin")])?;
-        let test = "a_server_the_folder_brings_is_not_run_and_is_named";
-        let mut copy = copy(test, root)?;
-        let out = copy.env("PATH", path).env("HOME", home).output()?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let refused = |root: &Path, path: &Path| -> Done {
-        let out = run(root, path, base)?;
-        let named = out.contains("the only yi-test-own-server is this folder's own");
-        assert!(named, "{} by {}: {out}", root.display(), path.display());
-        let kept = out
-            .lines()
-            .find(|line| line.starts_with("kept "))
-            .ok_or("no PATH")?;
-        assert!(!kept.contains(&*path.to_string_lossy()), "{kept}");
-        Ok(())
-    };
-    refused(project, &bin)?;
-    refused(project, &link)?;
-    init_repo(project)?;
-    git(project, &["worktree", "add", "-q", "../lane"])?;
-    for root in [&sub, &lane] {
-        refused(root, &bin)?;
-        refused(root, &link)?;
-    }
-    // One that only leads through the project is chosen by it, and one that goes round by nobody.
-    let far = base.join("far");
-    std::fs::create_dir_all(&far)?;
-    std::fs::remove_file(&own)?;
-    let hop = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
-    let named = |dir: &Path| dir.join("yi-test-own-server");
-    hop("/bin/sh".into(), named(&bin))?;
-    hop("../project/bin/yi-test-own-server".into(), named(&far))?;
-    let out = run(project, &far, base)?;
-    let only = "the only yi-test-own-server is this folder's own";
-    assert!(out.contains(only), "{out}");
-    let (through, plain) = (base.join("through"), base.join("plain"));
-    std::fs::create_dir_all(&plain)?;
-    hop("/bin/sh".into(), named(&plain))?;
-    hop(plain.clone(), project.join("tools"))?;
-    hop(project.join("tools"), through.clone())?;
-    refused(project, &through)?;
-    assert!(yi_lsp::server::of_folder(&named(&far), project));
-    assert!(!yi_lsp::server::of_folder(&named(&plain), project));
-    let round = base.join("round");
-    hop(round.clone(), round.clone())?;
-    assert!(yi_lsp::server::of_folder(&round, project));
-    std::fs::write(base.join("hop0"), "")?;
-    for nth in 1..=41_u8 {
-        let to = base.join(format!("hop{}", nth.saturating_sub(1)));
-        hop(to, base.join(format!("hop{nth}")))?;
-    }
-    let (at, past) = (base.join("hop40"), base.join("hop41"));
-    assert!(!yi_lsp::server::of_folder(&at, project), "40 links");
-    assert!(yi_lsp::server::of_folder(&past, project), "41 links");
-    // A home kept in git holds the person's own programs, by a link; what stands in it is a
-    // project's to a folder of that repository, and the person's own to another repository in it.
-    let out = run(&sub, &bin, project)?;
-    assert!(!out.contains("this folder's own"), "{out}");
-    std::fs::remove_file(named(&bin))?;
-    std::fs::write(named(&bin), "#!/bin/sh\n")?;
-    std::fs::set_permissions(named(&bin), mode)?;
-    let out = run(&sub, &bin, project)?;
-    assert!(out.contains(only), "{out}");
-    init_repo(&sub)?;
-    let out = run(&sub, &bin, project)?;
-    assert!(!out.contains(only), "{out}");
+fn pipe(at: &Path) -> Done {
+    let made = yi_tools::keyless_command("mkfifo").arg(at).status()?;
+    assert!(made.success());
     Ok(())
 }
 
-/// Dies with a program of the project Yi was started in, or of any chat's copy, run for another
-/// folder, trusted or not; or with one a setting names inside a folder nobody trusted.
-#[test]
-fn a_server_another_project_brings_is_run_for_no_folder() -> Done {
-    const NAME: &str = "yi-test-other-server";
-    if let Some(root) = std::env::var_os(COPY).map(PathBuf::from) {
-        let program = std::env::var("PROGRAM")?;
-        let config = json!({"servers": [{"name": "own", "language": "Own", "id": "own",
-            "extensions": ["own"], "program": program}]});
-        let config = serde_json::from_value(config)?;
-        for trusted in [false, true] {
-            let home = std::env::var_os("HOME").ok_or("no home")?;
-            let service = LspService::configured(Some(&config), Path::new(&home));
-            service.answer_trust(&root, trusted)?;
-            let spot = yi_lsp::model::Spot {
-                path: "a.own".to_owned(),
-                line: 1,
-                col: 1,
-            };
-            let said = service.ask(&Query::new(Operation::Hover, &spot, &root));
-            let said = said.err().map(|why| why.to_string()).unwrap_or_default();
-            println!("trusted {trusted}: {}", said.replace('\n', " "));
-        }
-        return Ok(());
-    }
-    let folder = Folder::new("other")?;
-    let (project, base) = (&folder.root, folder.root.parent().ok_or("a parent")?);
-    std::fs::write(project.join("a.own"), "")?;
-    let home = base.join("person");
-    let started = base.join("startéd");
-    init_repo(&started)?;
-    let made = |dir: PathBuf| -> Result<PathBuf, Box<dyn Error>> {
-        std::fs::create_dir_all(&dir)?;
-        let at = dir.join(NAME);
-        std::fs::write(&at, "#!/bin/sh\nexit 7\n")?;
-        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        Ok(dir)
-    };
-    let others = [
-        made(started.join("bin"))?,
-        made(home.join(".yi/lanes/x/bin"))?,
-        made(home.join(".yi/forks/x/bin"))?,
-    ];
-    let (own, plain) = (made(project.join("bin"))?, made(base.join("plain"))?);
-    let run = |program: &str, dirs: &[&Path]| -> Result<String, Box<dyn Error>> {
-        let path = std::env::join_paths(
-            dirs.iter()
-                .chain(&[Path::new("/usr/bin"), Path::new("/bin")]),
-        )?;
-        let mut copy = copy(
-            "a_server_another_project_brings_is_run_for_no_folder",
-            project,
-        )?;
-        copy.current_dir(started.join("bin"))
-            .env("PROGRAM", program);
-        copy.env("RUSTUP_HOME", base.join("rustup"));
-        let out = copy.env("PATH", path).env("HOME", &home).output()?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let refused = "is in another project";
-    for other in &others {
-        let out = run(NAME, &[other])?;
-        assert_eq!(
-            out.matches(refused).count(),
-            2,
-            "{}: {out}",
-            other.display()
-        );
-        // One that may run, later on the PATH, is taken.
-        let out = run(NAME, &[other, &plain])?;
-        assert!(
-            out.contains("trusted true") && !out.contains("the only"),
-            "{out}"
-        );
-    }
-    // The toolchain rustup would run is a link into the project: the search goes on past it.
-    let (rustup, proxies) = (base.join("rustup/toolchains"), base.join("proxies"));
-    std::fs::create_dir_all(&rustup)?;
-    std::fs::create_dir_all(&proxies)?;
-    std::os::unix::fs::symlink(project, rustup.join("own"))?;
-    std::fs::write(proxies.join("rustup"), "")?;
-    std::os::unix::fs::symlink("rustup", proxies.join(NAME))?;
-    let out = run(NAME, &[&proxies, &plain])?;
-    assert!(
-        out.contains("trusted true") && !out.contains("the only"),
-        "{out}"
-    );
-    let whole = |dir: &Path| dir.join(NAME).to_string_lossy().into_owned();
-    let out = run(&whole(&own), &[])?;
-    assert_eq!(out.matches("this folder's own").count(), 1, "{out}");
-    let out = run(&whole(&others[0]), &[])?;
-    assert_eq!(out.matches(refused).count(), 2, "{out}");
-    let out = run(&whole(&plain), &[])?;
-    assert!(
-        out.contains("trusted true") && !out.contains("the only"),
-        "{out}"
-    );
-    Ok(())
+/// What `does` comes to, unless it waits for ever.
+fn in_time<T: Send + 'static>(does: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(does()));
+    told.recv_timeout(Duration::from_secs(20)).ok()
 }
 
-/// Dies with every question of a folder left waiting for ever by a `.git` that is a pipe.
+/// Dies with every question of a folder left waiting for ever by a pipe where git has a file.
 #[test]
 fn a_pipe_for_a_checkouts_git_holds_up_no_question() -> Done {
-    let folder = Folder::new("pipe")?;
-    let made = yi_tools::keyless_command("mkfifo")
-        .arg(folder.root.join(".git"))
-        .status()?;
-    assert!(made.success());
-    let (tell, told) = std::sync::mpsc::channel();
+    let files = [
+        (".git", "gitdir: ./gä\n"),
+        ("gä/HEAD", "x"),
+        ("gä/commondir", "../c\n"),
+        ("gä/gitdir", "../.git\n"),
+        ("c/HEAD", "x"),
+    ];
+    for piped in [".git", "gä/commondir", "gä/gitdir"] {
+        let folder = Folder::new(&format!("pipe-{}", piped.len()))?;
+        for (name, text) in files {
+            let at = folder.root.join(name);
+            std::fs::create_dir_all(at.parent().ok_or("a parent")?)?;
+            match name == piped {
+                true => pipe(&at)?,
+                false => std::fs::write(&at, text)?,
+            }
+        }
+        let service = folder.service(json!({"textDocument/hover": [{"echo": true}]}))?;
+        let hover = folder.query(Operation::Hover);
+        let answer = in_time(move || service.ask(&hover).is_ok());
+        assert_eq!(answer, Some(true), "{piped}");
+    }
+    Ok(())
+}
+
+/// Dies with a question, or every later one of its server, held up by a pipe where a file was.
+#[test]
+fn a_pipe_among_the_files_holds_up_no_question() -> Done {
+    let folder = Folder::new("piped")?;
+    let at = folder.root.join("src/ö.rs");
+    pipe(&at)?;
+    let service = folder.service(json!({"textDocument/hover": [{"echo": true}]}))?;
+    let hover = folder.query(Operation::Hover);
+    let answer = in_time(move || {
+        let first = service.ask(&hover).is_ok();
+        service.saved(&at);
+        first && service.ask(&hover).is_ok()
+    });
+    assert_eq!(answer, Some(true));
+    Ok(())
+}
+
+/// Dies with the pipe a server names as a place read for its lines, on the model's behalf.
+#[test]
+fn a_pipe_named_as_a_place_holds_up_no_search_of_the_agent() -> Done {
+    let folder = Folder::new("place")?;
+    pipe(&folder.root.join("src/ö.rs"))?;
+    let start = json!({"line": 1, "character": 1});
+    let place = json!([{"uri": "$ROOT/src/ö.rs", "range": {"start": start, "end": start}}]);
+    let service = folder.service(json!({"textDocument/definition": [{"result": place}],
+        "textDocument/references": [{"result": []}]}))?;
     let root = folder.root.clone();
-    std::thread::spawn(move || tell.send(yi_lsp::server::of_folder(Path::new("/bin/sh"), &root)));
-    assert!(!told.recv_timeout(Duration::from_secs(20))?);
+    let found = in_time(move || {
+        let context = yi_tools::ToolContext::new(root.clone());
+        let provider = yi_runtime::lsp_semantic::LspSemanticProvider::new(service);
+        let found = yi_tools::SemanticProvider::neighborhood(
+            &provider,
+            &["main".to_owned()],
+            0,
+            &root,
+            &context,
+        );
+        found.map(|found| found.body)
+    });
+    let found = found.ok_or("no answer")??;
+    assert!(found.contains("src/ö.rs:2:"), "{found}");
     Ok(())
 }
 
@@ -327,105 +154,86 @@ fn a_walled_file_is_told_by_no_answer_of_a_server() -> Done {
         "workspace/symbol": step(json!([{"name": "$READ",
             "location": {"uri": "$ROOT/src/lib.rs", "range": at}}])),
     });
-    for trusted in [false, true] {
-        let service = folder.untrusted(script.clone())?;
-        service.answer_trust(&folder.root, trusted)?;
-        for operation in [
-            Operation::Hover,
-            Operation::Diagnostics,
-            Operation::Completion,
-            Operation::Signature,
-            Operation::Symbols,
-        ] {
-            let told = |deny: Vec<PathBuf>| -> Result<String, Box<dyn Error>> {
-                let query = Query {
-                    deny,
-                    line: 1,
-                    col: 1,
-                    ..folder.query(operation)
-                };
-                let answer = service.ask(&query).map_err(|why| why.to_string())?;
-                let items = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
-                Ok(format!("{:?}", items.items))
+    let service = folder.service(script)?;
+    for operation in [
+        Operation::Hover,
+        Operation::Diagnostics,
+        Operation::Completion,
+        Operation::Signature,
+        Operation::Symbols,
+    ] {
+        let told = |deny: Vec<PathBuf>| -> Result<String, Box<dyn Error>> {
+            let query = Query {
+                deny,
+                line: 1,
+                col: 1,
+                ..folder.query(operation)
             };
-            let open = told(Vec::new())?;
-            assert!(open.contains("hunter2"), "{operation:?}: {open}");
-            let walled = told(vec![secret.clone()])?;
-            assert!(
-                walled.contains("refused") && !walled.contains("hunter2"),
-                "{operation:?}, trusted {trusted}: {walled}"
-            );
-        }
+            let answer = service.ask(&query).map_err(|why| why.to_string())?;
+            let items = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+            Ok(format!("{:?}", items.items))
+        };
+        let open = told(Vec::new())?;
+        assert!(open.contains("hunter2"), "{operation:?}: {open}");
+        let walled = told(vec![secret.clone()])?;
+        assert!(
+            walled.contains("refused") && !walled.contains("hunter2"),
+            "{operation:?}: {walled}"
+        );
     }
     Ok(())
 }
 
-/// Dies with a server shown what a store or a wall holds, where that is a link into the project:
-/// the box spares the project's own folder.
+/// Dies with a server shown what a wall holds where that is a link into the project: the box spares
+/// the project's own folder.
 #[test]
 fn a_wall_that_is_a_link_into_the_project_is_one_to_its_server() -> Done {
     if !yi_tools::Sandbox::available() {
         return Ok(());
     }
     let folder = Folder::new("linked")?;
-    let base = folder.root.parent().ok_or("a parent")?.to_path_buf();
-    let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
-    for dir in ["aws", "hidden"] {
-        std::fs::create_dir_all(folder.root.join(dir))?;
-        std::fs::write(folder.root.join(dir).join("keys.rs"), "hunter2")?;
-    }
-    link(folder.root.join("aws"), folder.home.join(".aws"))?;
-    link(folder.root.join("hidden"), base.join("wall"))?;
-    let shown = |read: &str, deny: Vec<PathBuf>| -> Result<String, Box<dyn Error>> {
-        let read = folder.root.join(read);
-        let service = folder.untrusted(json!({
-            "textDocument/hover": [{"read": read, "result": {"contents": "$READ"}}]}))?;
-        service.answer_trust(&folder.root, false)?;
+    let base = folder.root.parent().ok_or("a parent")?;
+    let hidden = folder.root.join("hidden");
+    std::fs::create_dir_all(&hidden)?;
+    let read = hidden.join("keys.rs");
+    std::fs::write(&read, "hunter2")?;
+    std::os::unix::fs::symlink(&hidden, base.join("wall"))?;
+    let service = folder.service(json!({
+        "textDocument/hover": [{"read": read, "result": {"contents": "$READ"}}]}))?;
+    for (deny, says) in [
+        (Vec::new(), "hunter2"),
+        (vec![base.join("wall")], "refused"),
+    ] {
         let query = Query {
             deny,
             ..folder.query(Operation::Hover)
         };
         let answer = service.ask(&query).map_err(|why| why.to_string())?;
-        let items = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
-        Ok(format!("{:?}", items.items))
-    };
-    let open = shown("hidden/keys.rs", Vec::new())?;
-    assert!(open.contains("hunter2"), "{open}");
-    for (read, deny) in [
-        ("aws/keys.rs", Vec::new()),
-        ("hidden/keys.rs", vec![base.join("wall")]),
-    ] {
-        let walled = shown(read, deny)?;
-        assert!(walled.contains("refused"), "{read}: {walled}");
+        let said = answer.value.to_string();
+        assert!(said.contains(says), "{:?}: {said}", query.deny);
     }
     Ok(())
 }
 
-/// Dies with a server that goes on reading a store or a wall linked into the project after it
-/// started, or with an answer it had read there already.
+/// Dies with a server that goes on reading a wall linked into the project after it started, or with
+/// an answer it had read there already.
 #[test]
 fn a_wall_linked_into_the_project_later_ends_the_server_that_reads_there() -> Done {
     if !yi_tools::Sandbox::available() {
         return Ok(());
     }
-    for (n, (wall, waits)) in [(".aws", 0), (".aws", 4), ("wall", 0)].iter().enumerate() {
-        let (wall, waits) = (*wall, *waits);
-        let folder = Folder::new(&format!("linked-later-{n}"))?;
-        let base = folder.root.parent().ok_or("a parent")?.to_path_buf();
+    for waits in [0, 4] {
+        let folder = Folder::new(&format!("linked-later-{waits}"))?;
+        let at = folder.root.parent().ok_or("a parent")?.join("wall");
         std::fs::create_dir_all(folder.root.join("keys"))?;
         let read = folder.root.join("keys/é.rs");
         std::fs::write(&read, "hunter2")?;
-        let at = match wall {
-            "wall" => base.join("wall"),
-            store => folder.home.join(store),
-        };
         let query = Query {
-            deny: (wall == "wall").then(|| at.clone()).into_iter().collect(),
+            deny: vec![at.clone()],
             ..folder.query(Operation::Hover)
         };
-        let service = folder.untrusted(json!({"textDocument/hover": [{"read": read,
+        let service = folder.service(json!({"textDocument/hover": [{"read": read,
             "record": true, "progress": waits, "result": {"contents": "$READ"}}]}))?;
-        service.answer_trust(&folder.root, false)?;
         let ask = || service.ask(&query).map(|answer| answer.value.to_string());
         let link = || std::os::unix::fs::symlink(folder.root.join("keys"), &at);
         // The boxed server leaves its notes in its own folder.
@@ -449,7 +257,7 @@ fn a_wall_linked_into_the_project_later_ends_the_server_that_reads_there() -> Do
             })?
         };
         let said = said.map_err(|why| why.to_string())?;
-        assert!(said.contains("refused"), "{wall}, {waits}: {said}");
+        assert!(said.contains("refused"), "{waits}: {said}");
     }
     Ok(())
 }
@@ -697,21 +505,23 @@ fn the_skill_for_the_tool_is_listed_only_while_the_tool_is_on() -> Done {
     Ok(())
 }
 
-/// A folder nobody trusted: the server lives in its box, answers, dies with words and leaves
-/// nothing behind, as a trusted one does.
+/// Dies with a server kept from a wall that leaves its box or its helper behind, or that ends
+/// without the words any other says.
 #[test]
 fn a_server_in_its_box_lives_and_ends_as_any_other() -> Done {
     if !yi_tools::Sandbox::available() {
         return Ok(());
     }
     let folder = Folder::new("boxed")?;
-    let service = folder.untrusted(json!({"helper": true,
+    let service = folder.service(json!({"helper": true,
         "textDocument/hover": [{"echo": true}, {"ignore": true}],
         "textDocument/definition": [{"exit": 7}]}))?;
-    let hover = folder.query(Operation::Hover);
-    let answer = service.ask(&hover).map_err(|why| why.to_string())?;
-    assert_ne!(answer.confined, Confined::Open);
-    assert_eq!(answer.trust, Trust::Unasked);
+    let walled = |operation| Query {
+        deny: vec![folder.home.join("walled")],
+        ..folder.query(operation)
+    };
+    let hover = walled(Operation::Hover);
+    service.ask(&hover).map_err(|why| why.to_string())?;
     assert!(
         !folder.root.join(".fake.pid").exists(),
         "it wrote outside its box"
@@ -741,28 +551,11 @@ fn a_server_in_its_box_lives_and_ends_as_any_other() -> Done {
         "the cancel waited"
     );
 
-    let died = service.ask(&folder.query(Operation::Definition));
+    let died = service.ask(&walled(Operation::Definition));
     assert_eq!(
         died.err().map(|why| why.to_string()).as_deref(),
         Some("fake exited with code 7")
     );
     until("the server is gone", || !alive(server))?;
     until("its helper is gone", || !alive(helper))
-}
-
-/// Dies with a person asked to let a folder's code run and not told, before a server is up, that
-/// this machine has no box to hold it in.
-#[test]
-fn what_this_machine_lacks_is_known_before_any_server_is() -> Done {
-    let folder = Folder::new("lacks")?;
-    let service = folder.untrusted(json!({}))?;
-    let whole = yi_tools::Sandbox::available() && yi_tools::Sandbox::confines_network();
-    assert_eq!(service.lacks(&folder.root).is_none(), whole);
-    service.answer_trust(&folder.root, true)?;
-    assert_eq!(
-        service.lacks(&folder.root),
-        None,
-        "a trusted one runs unboxed"
-    );
-    Ok(())
 }

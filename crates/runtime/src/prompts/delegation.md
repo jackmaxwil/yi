@@ -24,7 +24,7 @@ check; it is the rare case and the one that needs ownership.
    delegate the reasoning the answer turns on: a reader brings evidence,
    you conclude.
 2. A reader is walled and cheap: a bare `rlm.run`, or `rlm.ask(question,
-   partition)`, gets a short reader prompt, `read` and `grep`, three turns
+   partition)`, gets a short reader prompt, `read` and `grep`
    and no writes; it runs in your tree with no worktree, on a model whose
    `rlm.find_models` cost is one input, with one question, the lines it needs
    inlined as `partition` URLs, and findings shaped

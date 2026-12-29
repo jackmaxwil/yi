@@ -240,25 +240,14 @@ fn a_server_that_is_starting_is_asked_again() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Dies with a person asked about a folder before its server is up and not told what the machine
-/// lacks, or told why a chat could not start with the host's own tag behind the words.
+/// Dies with a person told why a chat could not start with the host's own tag behind the words.
 #[test]
-fn a_limit_is_told_before_the_server_is_up_and_a_refusal_in_plain_words()
--> Result<(), Box<dyn Error>> {
+fn a_refusal_is_told_in_plain_words() -> Result<(), Box<dyn Error>> {
     let mut help = Help::new("a.rs", "app");
     help.look("ab", 0);
     let one = asked(&help.next("s", 0), "diagnostics")?;
-    let starting = AcpLspResult {
-        state: "starting".to_owned(),
-        trust: Some("unasked".to_owned()),
-        lacks: Some("no sandbox".to_owned()),
-        ..AcpLspResult::default()
-    };
-    help.answered(ticket(&one), starting, 0);
-    assert_eq!(help.lacks(), Some("no sandbox"));
-    let two = asked(&help.next("s", 5_000), "diagnostics")?;
     let why = "this project needs a first commit [refusal:lane]".to_owned();
-    help.refused(ticket(&two), Some(why), false, 5_000);
+    help.refused(ticket(&one), Some(why), false, 0);
     assert_eq!(help.note(), Some("this project needs a first commit"));
     Ok(())
 }
@@ -658,14 +647,14 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     Ok(())
 }
 
-/// Dies with a format, a rename, an answer about the folder or a restart that was pressed without
+/// Dies with a format, a rename or a restart that was pressed without
 /// a connection carried out minutes later, when it is back, or let go without a word.
 #[test]
 fn what_is_asked_without_a_connection_is_never_sent_later() -> Result<(), Box<dyn Error>> {
     const LOST: &str = "The connection was lost. Ask again.";
     let format = || Ask::Format(None);
     let rename = || Ask::Rename("né".to_owned());
-    for ask in [format(), rename(), Ask::Trust(true), Ask::Restart] {
+    for ask in [format(), rename(), Ask::Restart] {
         for sent in [false, true] {
             let mut help = open("one\n")?;
             help.renames(0);
@@ -1196,6 +1185,131 @@ fn a_refusal_stays_until_the_person_does_something() -> Result<(), Box<dyn Error
     refused(&mut help, "né\n")?;
     help.ask(Ask::Hover, 0, 600);
     assert_eq!(help.note(), None, "another question");
+    Ok(())
+}
+
+const INTERRUPTS: [Ask; 5] = [
+    Ask::Definition,
+    Ask::References,
+    Ask::Outline,
+    Ask::Fixes,
+    Ask::Hover,
+];
+
+/// Dies with an answer that moves the caret, or takes the keys, of a person who typed, moved or
+/// pressed Escape since they asked: `fn ZZmain() {`.
+#[test]
+fn what_was_asked_before_a_key_ends_with_it() -> Result<(), Box<dyn Error>> {
+    const TEXT: &str = "fn main() {}\né(main)\n";
+    let typed = "fn main() {} // é\né(main)\n";
+    type Act = fn(&mut Help, &str);
+    let acts: [(&str, Act); 5] = [
+        ("typed", |help, typed| help.typed(typed, 18, 10)),
+        ("moved", |help, _| help.typed(TEXT, 13, 10)),
+        ("took a letter back", |help, _| {
+            help.typed(&TEXT.replacen("{}", "{", 1), 11, 10)
+        }),
+        ("took the next letter", |help, _| {
+            help.typed(&TEXT.replacen("{}\n", "{}", 1), 12, 10)
+        }),
+        ("closed", |help, _| _ = help.close()),
+    ];
+    for ask in INTERRUPTS {
+        for (what, act) in acts {
+            // Asked and on its way, or put off by a server that starts.
+            for starting in [false, true] {
+                let mut help = open(TEXT)?;
+                help.typed(TEXT, 12, 0);
+                help.ask(ask.clone(), 3, 0);
+                let operation = match ask {
+                    Ask::Definition => "definition",
+                    Ask::References => "references",
+                    Ask::Outline => "outline",
+                    Ask::Fixes => "codeActions",
+                    _ => "hover",
+                };
+                let one = asked(&help.next("s", 0), operation)?;
+                if starting {
+                    let mut said = ready(&one, Vec::new());
+                    "starting".clone_into(&mut said.state);
+                    said.note = Some("fake is still checking this file".to_owned());
+                    help.answered(ticket(&one), said, 0);
+                }
+                assert!(help.waiting());
+                act(&mut help, typed);
+                assert!(!help.waiting(), "{ask:?}, {what}: nobody waits");
+                let place = vec![item("main", span(1, 4, 8))];
+                help.answered(ticket(&one), ready(&one, place), 20);
+                assert_eq!(
+                    (help.finding(), help.card()),
+                    (None, None),
+                    "{ask:?}, {what}"
+                );
+                let later = help.next("s", 60_000);
+                assert!(asked(&later, operation).is_err(), "{ask:?}, {what}");
+                if let Ok(one) = asked(&later, "diagnostics") {
+                    help.answered(ticket(&one), ready(&one, Vec::new()), 60_000);
+                }
+                assert_eq!(help.note(), None, "{ask:?}, {what}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a question the person waits for ended by what another app types or the agent writes,
+/// or by a caret that only went along with it.
+#[test]
+fn what_others_write_ends_nobodys_question() -> Result<(), Box<dyn Error>> {
+    let text = "// ñ\nfn main() {}\né(main)\n";
+    let caret = text.find("() {}").ok_or("no call")?;
+    for (theirs, caret_then) in [
+        (format!("// 日本\n{text}"), caret + 10),
+        (format!("{text}// after\n"), caret),
+        (
+            format!("// 日本\n{}", text.replacen("é(main)", "é(main, 2)", 1)),
+            caret + 10,
+        ),
+        // Written where the caret is, which stays before it.
+        (text.replacen("()", "_two()", 1), caret),
+        (
+            text.replacen("// ñ", "// ñ\n// 2", 1)
+                .replacen("é(", "è(", 1),
+            caret + 5,
+        ),
+    ] {
+        let mut help = open(text)?;
+        help.typed(text, caret, 0);
+        help.ask(Ask::References, caret - 2, 0);
+        let one = asked(&help.next("s", 0), "references")?;
+        help.typed(&theirs, caret_then, 10);
+        assert!(help.waiting(), "{theirs}");
+        let place = vec![item("main", span(2, 4, 8))];
+        help.answered(ticket(&one), ready(&one, place), 20);
+        let found = help.finding().and_then(|found| found.items.first()?.at);
+        let at = found.map(|at| help.byte(at.line, at.col));
+        assert_eq!(
+            at,
+            theirs.find("main() {}").or(theirs.find("main_two")),
+            "{theirs}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with "Nothing is known about this." said of a name whose card came once its text had moved.
+#[test]
+fn a_card_for_a_text_that_moved_says_nothing() -> Result<(), Box<dyn Error>> {
+    let mut help = open("né one\n")?;
+    help.ask(Ask::Hover, 0, 0);
+    let one = asked(&help.next("s", 0), "hover")?;
+    help.look("né one\n// two\n", 10);
+    help.answered(
+        ticket(&one),
+        ready(&one, vec![item("né: u8", span(1, 1, 3))]),
+        20,
+    );
+    assert_eq!((help.card(), help.note()), (None, None));
     Ok(())
 }
 

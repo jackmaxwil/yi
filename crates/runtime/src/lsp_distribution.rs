@@ -6,6 +6,18 @@ use yi_lsp::model::LanguageRef;
 const PACKAGE: &str = "typescript-language-server";
 const VERSION: &str = "4.3.3";
 const CAP: usize = 64 * 1024;
+/// Each package and the sha512 the registry gave for it when its version was chosen, so nothing
+/// the registry says later can change what is installed.
+const PACKAGES: [(&str, &str); 2] = [
+    (
+        "typescript-language-server@4.3.3",
+        "3QLj57Ru9S6zv10sa4z1pA3TIR1Rdkd04Ke0EszbO4fx5PLdlYhlC/PMxwlyxls9wrZs7wPCME1Ru0s1Gabz4Q==",
+    ),
+    (
+        "typescript@5.9.3",
+        "jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
+    ),
+];
 
 pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
     if !matches!(language.id(), "typescript" | "javascript")
@@ -22,16 +34,14 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
 }
 
 pub fn install_typescript(home: &Path) -> Result<PathBuf, String> {
-    // The folder it is typed in is judged as any other, and the home folder is no project.
-    let npm = yi_lsp::server::which_outside("npm", Path::new("/"));
-    let npm = npm.ok_or("npm was not found on PATH, outside a project")?;
-    install_npm(&npm, home)
+    let npm = yi_lsp::server::which("npm").ok_or("npm was not found on PATH")?;
+    install_npm(&npm, home, PACKAGES)
 }
 
-fn install_npm(npm: &Path, home: &Path) -> Result<PathBuf, String> {
+fn install_npm(npm: &Path, home: &Path, packages: [(&str, &str); 2]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
-    let server = fetch_verified(npm, home, &format!("{PACKAGE}@{VERSION}"))?;
-    let typescript = fetch_verified(npm, home, "typescript@5.9.3")?;
+    let [server, typescript] = packages.map(|package| fetch_verified(npm, home, package));
+    let (server, typescript) = (server?, typescript?);
     let prefix = home.join(".yi/lsp").join(PACKAGE).join(VERSION);
     let parent = prefix
         .parent()
@@ -87,14 +97,11 @@ fn install_npm(npm: &Path, home: &Path) -> Result<PathBuf, String> {
     Ok(binary)
 }
 
-fn fetch_verified(npm: &Path, home: &Path, spec: &str) -> Result<PathBuf, String> {
-    let integrity = run(npm, &["view", spec, "dist.integrity"], home)?;
-    let encoded = integrity
-        .trim()
-        .strip_prefix("sha512-")
-        .ok_or("the registry returned no sha512 integrity")?;
-    let expected = yi_types::image::strict_base64(encoded)
-        .ok_or("the registry integrity is not strict base64")?;
+fn fetch_verified(
+    npm: &Path,
+    home: &Path,
+    (spec, sha512): (&str, &str),
+) -> Result<PathBuf, String> {
     let downloads = home.join(".yi/lsp/downloads");
     std::fs::create_dir_all(&downloads).map_err(|error| error.to_string())?;
     let archive = run(
@@ -107,26 +114,14 @@ fn fetch_verified(npm: &Path, home: &Path, spec: &str) -> Result<PathBuf, String
         ],
         &downloads,
     )?;
-    let archive = archive.trim();
-    let archive = if archive.is_empty() {
-        let mut entries = std::fs::read_dir(&downloads)
-            .map_err(|error| error.to_string())?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.extension().is_some_and(|ext| ext == "tgz"))
-            .collect::<Vec<_>>();
-        entries.sort();
-        entries.pop().ok_or("npm pack produced no archive")?
-    } else {
-        let archive = PathBuf::from(archive);
-        if archive.is_absolute() {
-            archive
-        } else {
-            downloads.join(archive)
-        }
-    };
+    // npm says the name of the archive last.
+    let named = archive
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty());
+    let archive = downloads.join(named.ok_or("npm pack produced no archive")?);
     let bytes = std::fs::read(&archive).map_err(|error| error.to_string())?;
-    let actual = Sha512::digest(&bytes);
-    if actual.as_slice() != expected.as_slice() {
+    if yi_types::encoding::base64(&Sha512::digest(&bytes)) != sha512 {
         return Err("the downloaded TypeScript package failed its sha512 integrity check".into());
     }
     Ok(archive)
@@ -173,12 +168,10 @@ mod tests {
         std::fs::write(&npm, "#!/bin/sh\n")?;
         let archive = home.join("typescript-language-server-4.3.3.tgz");
         std::fs::write(&archive, b"package")?;
-        let integrity = format!(
-            "sha512-{}",
-            yi_types::encoding::base64(&Sha512::digest(b"package"))
-        );
+        let sha512 = yi_types::encoding::base64(&Sha512::digest(b"package"));
+        let packages = PACKAGES.map(|(spec, _)| (spec, sha512.as_str()));
         let source = format!(
-            "#!/usr/bin/env python3\nimport base64,hashlib,os,sys\nlog=os.path.join(os.path.dirname(__file__),'install.json')\nif sys.argv[1]=='view': print('{integrity}')\nelif sys.argv[1]=='pack':\n import shutil\n shutil.copyfile({archive:?}, os.path.join(sys.argv[4], {archive_name:?}))\nelif sys.argv[1]=='install':\n import json\n os.makedirs(os.path.join(sys.argv[3], 'node_modules/.bin'), exist_ok=True)\n open(os.path.join(sys.argv[3], 'node_modules/.bin/typescript-language-server'), 'w').write('#!/bin/sh\\n')\n json.dump(sys.argv[1:], open(log,'w'))\n",
+            "#!/usr/bin/env python3\nimport base64,hashlib,os,sys\nlog=os.path.join(os.path.dirname(__file__),'install.json')\nif sys.argv[1]=='view':\n held=hashlib.sha512(open({archive:?},'rb').read()).digest()\n print('sha512-'+base64.b64encode(held).decode())\nelif sys.argv[1]=='pack':\n import shutil\n shutil.copyfile({archive:?}, os.path.join(sys.argv[4], {archive_name:?}))\n print({archive_name:?})\nelif sys.argv[1]=='install':\n import json\n os.makedirs(os.path.join(sys.argv[3], 'node_modules/.bin'), exist_ok=True)\n open(os.path.join(sys.argv[3], 'node_modules/.bin/typescript-language-server'), 'w').write('#!/bin/sh\\n')\n json.dump(sys.argv[1:], open(log,'w'))\n",
             archive = archive,
             archive_name = archive.file_name().unwrap_or_default().to_string_lossy()
         );
@@ -188,7 +181,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755))?;
         }
-        let binary = install_npm(&npm, &home)?;
+        let binary = install_npm(&npm, &home, packages)?;
         assert!(binary.is_file());
         let args: Value =
             serde_json::from_str(&std::fs::read_to_string(home.join("install.json"))?)?;
@@ -201,8 +194,9 @@ mod tests {
                 .as_str()
                 .is_some_and(|path| path.contains("-stage-"))
         );
+        // The registry gives other bytes, and their digest with them.
         std::fs::write(&archive, b"tampered")?;
-        let error = install_npm(&npm, &home)
+        let error = install_npm(&npm, &home, packages)
             .err()
             .ok_or("a package with the wrong bytes was accepted")?;
         assert!(
@@ -215,7 +209,7 @@ mod tests {
         );
         std::fs::write(&binary, "corrupt")?;
         std::fs::write(&archive, b"package")?;
-        let repaired = install_npm(&npm, &home)?;
+        let repaired = install_npm(&npm, &home, packages)?;
         assert_eq!(std::fs::read_to_string(repaired)?, "#!/bin/sh\n");
         Ok(())
     }
@@ -240,11 +234,7 @@ mod tests {
             extensions: vec!["ts".to_owned()],
             program: "not-typescript-language-server".to_owned(),
             args: Vec::new(),
-            inherit: Vec::new(),
-            offline: Vec::new(),
             options: None,
-            restricted_options: None,
-            convenient_options: None,
         }));
         assert_eq!(managed_program(&home, &custom), None);
         let builtin = yi_lsp::registry::LANGUAGES

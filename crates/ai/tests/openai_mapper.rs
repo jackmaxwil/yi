@@ -99,13 +99,11 @@ fn an_sse_field_name_ending_in_a_multibyte_char_is_dropped_and_its_values_kept()
     let mut decoder = SseDecoder::default();
     let mut events = decoder.feed("datä:skipped\nevent: café\ndata: {\"text\":\"é…\"}\n");
     events.extend(decoder.finish());
-    assert_eq!(
-        events,
-        vec![SseEvent {
-            event: Some("café".to_owned()),
-            data: "{\"text\":\"é…\"}".to_owned(),
-        }]
-    );
+    let expected = SseEvent {
+        event: Some("café".to_owned()),
+        data: "{\"text\":\"é…\"}".to_owned(),
+    };
+    assert_eq!(events, vec![expected]);
 }
 
 fn chunks() -> Vec<Value> {

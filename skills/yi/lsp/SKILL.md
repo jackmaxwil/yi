@@ -33,15 +33,9 @@ legacy behavior; `lsp` is explicit opt-in. Unset always resolves to `ripwire`, e
 plugin is absent. There is no semantic fallback: `get_context` uses the LSP engine in `lsp` mode
 and ripwire's existing task, test and document layers otherwise.
 An ambiguous symbol returns declaration candidates instead of selecting the first match. Startup
-is lazy. A folder is Restricted until a person says otherwise, once, in any app (`yi trust` lists
-and takes back the answer): the server runs in Yi's sandbox with no network, writes only its own
-cache folder, and runs no build script, macro, plugin, compiler or program the project names. On
-Linux the sandbox holds its writes and leaves the network open; on a machine with no sandbox only
-the server's settings hold it, and `confined` says so. Where a file of the project could still name
-a program, the question is refused in words until the folder is trusted: formatting beside a
-`rust-analyzer.toml`, and all Rust help under a `rust-project.json`. The answer belongs to the
-folder's own path; a git worktree shares its project's when the project lists it. A session that
-may not read some files is answered by a restricted server of its own that cannot read them either.
+is lazy. A server starts as an editor starts it, in every permission mode: build scripts, macros and
+whatever else the project's own files name run with it. A session that may not read some files is
+answered by a server of its own, in Yi's sandbox, that cannot read them either.
 A missing server is an installation fact, not a request to install one. `lsp.maxServers` bounds the running servers
 (default 8) across the daemon's workers; a permit waits at most 250 ms.
 
@@ -88,25 +82,23 @@ pull state, including related documents. Push diagnostics remain a separate prov
 
 TypeScript and JavaScript use the native `typescript-language-server --stdio` executable when it
 is installed. A missing executable is reported by `servers` and by the query; no package is
-installed implicitly. `yi lsp install typescript` is the explicit exception: it verifies the
-registry's sha512 integrity for both `typescript-language-server` and `typescript`, then installs
+installed implicitly. `yi lsp install typescript` is the explicit exception: it checks the sha512
+that Yi itself holds for its versions of `typescript-language-server` and `typescript`, then installs
 with package scripts disabled. Installation stages beside the final prefix and publishes only a
 complete executable; a failed install does not displace a valid one.
 
 ## Custom servers and multiple providers
 
 `lsp.servers` is a strict list of user-owned definitions with `name`, `language`, `id`, `extensions`,
-`program`, optional `args`, `inherit`, `quiescent`, `offline`, and trust-specific `options` (plus
-`restrictedOptions` and `convenientOptions`). Programs may be absolute paths or resolved on PATH
-(one inside a project runs only for that project, once its folder is trusted);
-a definition never comes from the repository. Custom/built-in name collisions, duplicate custom
+`program`, optional `args`, `quiescent` and `options`. Programs may be absolute paths or resolved on
+PATH; a definition never comes from the repository. Custom/built-in name collisions, duplicate custom
 names, empty required fields, and more than 32 definitions are refused. `lsp.multiServer=true`
 queries every applicable definition and
 returns `{server, result}` or `{server, error}` per provider instead of choosing one.
 
 Sessions with the same settings share one server a folder and language. An idle server ends after
 ten minutes, and past `lsp.maxServers` the one idle longest makes room. `servers` needs no file and
-lists the current folder's servers with their trust, status and idle time.
+lists every server this process runs, in other folders too: its folder and what it said last.
 
 ## Proposals, not mutations
 
@@ -119,15 +111,14 @@ the LSP tool never writes a file or runs a server command.
 
 ## ACP
 
-`initialize` advertises `_meta.yi.lsp` as `{version: 2, operations: [...], cancellation: true}`.
 Call `_yi/lsp` with `{sessionId, operation, path?, line?, col?, endLine?, endCol?, newName?, query?,
-over?, id?, ticket?, trusted?}`. Operations are `hover`, `definition`, `references`, `diagnostics`,
+over?, id?, ticket?}`. Operations are `hover`, `definition`, `references`, `diagnostics`,
 `codeActions`, `rename`, `completion`, `resolve`, `signature`, `format`, `outline`, `symbols`,
-`hints`, `servers`, `restart` and `trust`; positions count from one, in characters. The answer is about the
+`hints`, `servers` and `restart`; positions count from one, in characters. The answer is about the
 unsaved draft when there is one, and `over`, the hash of the text on the asker's screen, makes a
 late one `stale`. The result carries `items` for a screen, `state` (`ready`, `starting`, `stale`,
 `missing`, `full`, `off`, `failed`, `cancelled`, or `unanswered` when only this question has no
-answer) with a `note` in words, and `trust`. There is no raw-params passthrough.
+answer) with a `note` in words. There is no raw-params passthrough.
 
 `_yi/lsp_cancel` takes `{sessionId, ticket?}` and ends that question, or all of the session's.
 `_yi/lsp_changed` says a server has something new about a file, or about all of them.

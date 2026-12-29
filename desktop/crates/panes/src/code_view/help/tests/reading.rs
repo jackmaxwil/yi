@@ -281,29 +281,6 @@ fn a_narrow_pane_keeps_undo_clear_of_the_files_name() -> Check {
     Ok(())
 }
 
-/// Dies with the two answers to one question far apart where they do not fit beside it.
-#[test]
-fn the_answers_about_a_folder_stay_together() -> Check {
-    for (wide, under) in [(320.0, true), (402.0, true), (900.0, false)] {
-        let theme = yd_core::tokens::Tokens::default();
-        let k = zoom(&phone(theme, 1.0));
-        let desk = Desk::sized((wide / k, 700.0 / k), |hub, host| {
-            hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
-            host.find("diagnostics", r#"{"items":[],"trust":"unasked"}"#);
-        })?;
-        let rect = |name: &str| desk.rect(&format!("code-0.trust{name}")).ok_or("no answer");
-        let ([x, y, w, _], [next, level, _, _]) = (rect(".no")?, rect(".yes")?);
-        assert!((y - level).abs() < 0.5 && next - (x + w) < 20.0, "{wide}");
-        let [_, top, _, high] = rect("")?;
-        assert_eq!(
-            y > top + high / 3.0,
-            under,
-            "{wide}: {y} in {top} and {high}"
-        );
-    }
-    Ok(())
-}
-
 /// Dies with a phone's keyboard making "Limit" of LIMIT in a box that holds code.
 #[test]
 fn a_new_name_is_typed_as_it_is() -> Check {

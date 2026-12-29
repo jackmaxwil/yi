@@ -67,7 +67,7 @@ impl App {
             _ => None,
         };
         let file = tabs.is_some();
-        let (code, owned) = tabs.map_or((None, false), |tabs| {
+        let (code, owned) = tabs.map_or((false, false), |tabs| {
             (tabs.code.offers(), tabs.draft.session.is_some())
         });
         let review = matches!(&target, Target::Pane(id) if self.state.panes.get(id)
@@ -595,7 +595,7 @@ mod tests {
             owned: false,
             zoomed: false,
             pinned: false,
-            code: None,
+            code: false,
             review: false,
         };
         app.state.mode = Mode::Menu(Menu::new(Target::Pane(gone), (0, 0), &facts));

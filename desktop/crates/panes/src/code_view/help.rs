@@ -18,7 +18,7 @@ use yd_core::reduce::state::Link;
 use yd_core::row::Value;
 use yd_ui::code::edit::{focus, reveal_mark};
 use yd_ui::code::pointer::{Delays, Effect, Hover, Input};
-use yd_ui::grid_view::view::open_here;
+use yd_ui::grid_view::view::{focused, open_here};
 use yd_ui::win::{Field, Hub, Win, dispatch, field};
 
 use super::bars::key_of;
@@ -98,7 +98,15 @@ pub(super) struct Shows {
     many: bool,
     /// The file a person asked something about: a server that starts says so over it.
     pub(super) asked: Option<DraftId>,
+    /// Where else the person typed when they asked, if anywhere.
+    from: Option<Elsewhere>,
+    /// The file it was about at the last poll.
+    of: Option<DraftId>,
 }
+
+/// A field that is not the text and has the keyboard, or another pane that is in front; with how
+/// much is typed there.
+type Elsewhere = (Field, usize);
 
 impl Shows {
     /// The byte whose card shows, when it has one.
@@ -147,8 +155,30 @@ pub(super) fn hand(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     true
 }
 
+fn elsewhere(win: &Win, pane: PaneId) -> Option<Elsewhere> {
+    let hub = win.hub.try_borrow().ok()?;
+    let front = focused(&hub, win.window).filter(|front| *front != pane);
+    if let Some(front) = front {
+        let there = win.edits.iter().filter(|((of, _), _)| *of == Some(front));
+        return Some((
+            field(front, ""),
+            there.map(|(_, edit)| edit.text.len()).sum(),
+        ));
+    }
+    let ours = [text_of(pane), filled(pane)];
+    let mut others = win.edits.iter().filter(|(field, _)| !ours.contains(field));
+    let (field, edit) = others.find(|(_, edit)| edit.focused)?;
+    Some((*field, edit.text.len()))
+}
+
 /// Tells language help the text the pane shows, and the caret in it, where either moved.
 pub(super) fn look(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    look_at(win, pane, false, tx);
+}
+
+/// [`look`], where a person `asks` also of an editor whose menu has the keyboard: the caret its
+/// press put down would else be told after the question, as a move away from it.
+fn look_at(win: &mut Win, pane: PaneId, asks: bool, tx: &mut Tx) {
     let act = win.hub.try_borrow().ok().and_then(|hub| {
         if !matches!(hub.model.wire.link, Link::Up { .. }) {
             return None;
@@ -156,7 +186,8 @@ pub(super) fn look(win: &mut Win, pane: PaneId, tx: &mut Tx) {
         let help = help_of(&hub, pane);
         let told = help.map(|help| (help.text(), help.caret()));
         let edit = win.edits.get(&text_of(pane));
-        if let Some(edit) = edit.filter(|edit| edit.focused && held(&hub, pane).is_some()) {
+        let types = |edit: &&TextEdit| (edit.focused || asks) && held(&hub, pane).is_some();
+        if let Some(edit) = edit.filter(types) {
             let now = (edit.text.as_str(), edit.focus);
             return (told != Some(now)).then(|| LangAct::Typed(edit.text.clone(), edit.focus));
         }
@@ -200,22 +231,34 @@ pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
         return true;
     }
     look(win, pane, tx);
+    let now = elsewhere(win, pane);
+    let id = win.hub.try_borrow().ok().and_then(|hub| id_of(&hub, pane));
+    let away = with(win, pane, |shows| {
+        let came = std::mem::replace(&mut shows.of, id.clone()) != id;
+        came || (now.is_some() && now != shows.from)
+    });
+    let away = away == Some(true);
     let found = win.hub.try_borrow().ok().and_then(|hub| {
         let help = help_of(&hub, pane)?;
         if help.change().is_some() {
-            return Some((None, Ask::Fixes));
+            return Some((None, None));
         }
         let found = help.finding()?;
         let one = match (&found.ask, found.items.as_slice()) {
             (Ask::Definition, [one]) => Some(one.clone()),
             _ => None,
         };
-        Some((one, found.ask.clone()))
+        Some((one, Some(found.ask.clone())))
     });
     let listed = with(win, pane, |shows| {
         std::mem::replace(&mut shows.listed, found.is_some())
     });
     match found {
+        // They type somewhere else by now: nothing opens, and no caret moves.
+        Some((_, Some(ask))) if away && listed == Some(false) && opens(&ask) => {
+            tell(win, pane, LangAct::Close, tx);
+            true
+        }
         Some((Some(place), _)) => {
             tell(win, pane, LangAct::Close, tx);
             go(win, pane, &place, tx);
@@ -224,13 +267,21 @@ pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
         Some((None, ask)) if listed == Some(false) => {
             with(win, pane, |shows| shows.at = 0);
             // The field above it keeps the keyboard, and hands the list its arrows.
-            if !matches!(ask, Ask::Symbols(_)) {
+            if !away && !matches!(ask, Some(Ask::Symbols(_))) {
                 tx.focus_when_shown(view::list_key(&key_of(pane)), false);
             }
             true
         }
         _ => rested,
     }
+}
+
+/// Whether the answer to `ask` is of no use to one who went on: a change they asked for still is.
+const fn opens(ask: &Ask) -> bool {
+    matches!(
+        ask,
+        Ask::Definition | Ask::References | Ask::Outline | Ask::Fixes
+    )
 }
 
 /// Steps the pointer's rest on a word; true when a card starts or ends.
@@ -307,6 +358,7 @@ fn ask(
     on: std::ops::Range<usize>,
     tx: &mut Tx,
 ) -> bool {
+    look_at(win, pane, true, tx);
     let hub = win.hub.try_borrow().ok();
     let named = hub.as_ref().and_then(|hub| {
         let help = help_of(hub, pane)?;
@@ -360,8 +412,9 @@ fn ask(
         Ask::Complete(_) | Ask::Fixes | Ask::Format(_) => on.start,
         _ => at,
     };
+    let from = elsewhere(win, pane);
     with(win, pane, |shows| {
-        shows.fill = None;
+        (shows.fill, shows.from) = (None, from);
         shows.card = (does == Ask::Hover).then_some(at);
     });
     tell(win, pane, LangAct::Ask(does, at), tx);
@@ -488,6 +541,7 @@ pub(super) fn close(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
             || help.finding().is_some()
             || help.change().is_some()
             || help.signature().is_some()
+            || help.awaited()
     });
     drop(hub);
     // What was still asked for the field must not open once it is gone.

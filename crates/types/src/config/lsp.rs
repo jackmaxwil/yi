@@ -7,7 +7,6 @@ use serde::Deserialize;
 pub struct LspConfig {
     pub enabled: Option<bool>,
     pub provider: Option<LspProvider>,
-    pub trust: Option<LspTrust>,
     pub max_servers: Option<usize>,
     pub multi_server: Option<bool>,
     /// The apps' language help, on unless `false`; `enabled` is the model's tool.
@@ -26,14 +25,8 @@ pub struct LspServerConfig {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub inherit: Vec<String>,
-    #[serde(default)]
     pub quiescent: bool,
-    #[serde(default)]
-    pub offline: std::collections::BTreeMap<String, String>,
     pub options: Option<serde_json::Value>,
-    pub restricted_options: Option<serde_json::Value>,
-    pub convenient_options: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -41,11 +34,4 @@ pub struct LspServerConfig {
 pub enum LspProvider {
     Ripwire,
     Lsp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LspTrust {
-    Restricted,
-    Convenient,
 }

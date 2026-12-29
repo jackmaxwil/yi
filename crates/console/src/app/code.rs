@@ -182,6 +182,8 @@ impl App {
             editor.code_put(put, now);
         }
         editor.code.place();
+        // Incident: a problem told of while nobody typed had no mark until the next key.
+        editor.drawn = None;
         self.dirty = true;
         let here = self
             .editor_mut()
@@ -266,7 +268,7 @@ impl App {
         }
         let id = editor.draft.id;
         // What a server is started with is asked of one that does not answer too.
-        let anyway = matches!(what, Code::Restart | Code::Trust(_));
+        let anyway = what == Code::Restart;
         let shut = editor.shut();
         if let Some(why) = shut.filter(|_| changes || (editor.covered() && !anyway)) {
             return self.note(&why);
@@ -291,7 +293,6 @@ impl App {
             Code::References => Ask::References,
             Code::Fixes => Ask::Fixes,
             Code::Outline => Ask::Outline,
-            Code::Trust(yes) => Ask::Trust(yes),
             Code::Restart => Ask::Restart,
             Code::Problems => {
                 help.ask(Ask::Problems, 0, ms);
@@ -639,6 +640,33 @@ mod tests {
             press(&mut app, code);
         }
         assert_eq!(editor(&mut app)?.text.lines(), ["é(", "x"]);
+        Ok(())
+    }
+
+    /// Dies with a problem that is not marked beside its line until the next key.
+    #[test]
+    fn a_problem_that_comes_while_nobody_types_is_marked() -> TestResult {
+        let mut app = open("é one\ntwo")?;
+        let wrong = |line: u32| json!({"path": "a.rs", "at": span(line, 1, 2), "text": "wröng", "kind": "error"});
+        let mut screens = Vec::new();
+        for problems in [json!([wrong(1)]), json!([wrong(1), wrong(2)])] {
+            let session = serde_json::from_value(json!("s"))?;
+            app.code_told(&session, &AcpLspChanged::default(), Instant::now());
+            answer(&mut app, "diagnostics", &problems)?;
+            let theme = app.theme;
+            let screen = ratatui::backend::TestBackend::new(80, 24);
+            let mut terminal = ratatui::Terminal::new(screen)?;
+            terminal.draw(|frame| {
+                let mut view = crate::render::compute_view(&mut app, frame.area(), &theme);
+                crate::render::render(&mut app, frame, &mut view, &theme);
+            })?;
+            screens.push(terminal.backend().to_string());
+        }
+        let marked: Vec<_> = screens
+            .iter()
+            .map(|s| (s.contains("!1 é one"), s.contains("!2 two")))
+            .collect();
+        assert_eq!(marked, [(true, false), (true, true)], "{screens:#?}");
         Ok(())
     }
 

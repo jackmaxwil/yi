@@ -194,6 +194,176 @@ fn a_format_answered_away_never_goes_over_newer_words() -> Check {
     Ok(())
 }
 
+const MAIN: &str = "fn main() {}\n// é\nmain();\n";
+
+impl Desk {
+    /// The answer of the server to what was asked last: the name on the first line.
+    fn late(&mut self) -> Check {
+        let at = r#"{"line": 1, "col": 4, "endLine": 1, "endCol": 8}"#;
+        let place = format!(r#"[{{"path": "{FILE}", "at": {at}, "text": "fn main() {{}}"}}]"#);
+        let hub = self.rt.state.hub.clone();
+        self.host.late(&mut hub.try_borrow_mut()?.model, &place);
+        self.pass(300)
+    }
+
+    fn edit(&mut self) -> Result<&mut rune::TextEdit, Box<dyn std::error::Error>> {
+        let edit = self
+            .rt
+            .state
+            .edits
+            .get_mut(&super::super::text_of(SCENE_PANE));
+        Ok(edit.ok_or("no editor")?)
+    }
+}
+
+/// Dies with an answer that moves the caret, or takes the keys, of a person who went on typing,
+/// pressed Escape or went to another field since: `fn ZZmain() {`.
+#[test]
+fn an_answer_that_comes_late_takes_neither_the_caret_nor_the_keys() -> Check {
+    for command in [
+        lsp::DEFINITION,
+        lsp::REFERENCES,
+        lsp::OUTLINE,
+        lsp::QUICK_FIX,
+    ] {
+        for (typed, then) in [(" // typing", None), ("", Some(Key::Escape))] {
+            let mut desk = on(MAIN, "[]")?;
+            desk.press_line(3)?;
+            desk.runs(command)?;
+            desk.typed(typed);
+            if let Some(key) = then {
+                press(&mut desk.rt, key, false);
+            }
+            desk.pass(100)?;
+            desk.late()?;
+            assert!(desk.rect("code-0.found").is_none(), "{command:?} {typed}");
+            desk.typed("ZZ");
+            assert_eq!(
+                desk.text(),
+                MAIN.replace("();\n", &format!("();{typed}ZZ\n"))
+            );
+        }
+        // The keys are in another field when it comes.
+        let mut desk = on(MAIN, "[]")?;
+        desk.press_line(3)?;
+        desk.runs(command)?;
+        desk.rt
+            .update(|win, tx| _ = carry(win, tx, FIND, &Target::App));
+        desk.pass(200)?;
+        desk.late()?;
+        desk.typed("QQ");
+        let words = desk.rt.state.edits.get(&query_of(SCENE_PANE));
+        assert_eq!(
+            words.map(|edit| edit.text.as_str()),
+            Some("QQ"),
+            "{command:?}"
+        );
+        assert!(desk.rect("code-0.found").is_none(), "{command:?}");
+        assert_eq!(desk.text(), MAIN);
+    }
+    Ok(())
+}
+
+/// Dies with a list that opens over a file long after it was asked for, as the person comes back
+/// to it from another.
+#[test]
+fn what_was_found_while_another_file_showed_does_not_open_later() -> Check {
+    let mut desk = on(MAIN, "[]")?;
+    desk.press_line(3)?;
+    desk.runs(lsp::REFERENCES)?;
+    desk.opens("src/routes/upload.rs")?;
+    desk.late()?;
+    desk.opens(FILE)?;
+    desk.pass(700)?;
+    assert!(desk.rect("code-0.found").is_none());
+    Ok(())
+}
+
+/// Dies with an answer that never comes: the caret put down with the question was told after it,
+/// another app typed, or the menu it was picked from had the keyboard.
+#[test]
+fn a_question_outlives_its_own_press_and_what_others_type() -> Check {
+    let shows = |desk: &mut Desk| -> Check {
+        desk.late()?;
+        desk.typed("ZZ");
+        assert!(desk.text().contains("fn ZZmain"), "{}", desk.text());
+        Ok(())
+    };
+    // ⌘ on a name of a line the caret is not on.
+    let mut desk = on(MAIN, "[]")?;
+    desk.host.find("hover", "[]");
+    desk.press_line(1)?;
+    let at = desk.over(MAIN.rfind("ain").ok_or("no name")?)?;
+    let held = rune::Mods {
+        cmd: true,
+        logo: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        ..rune::Mods::default()
+    };
+    desk.rt.physical_input(rune::PhysicalInput::Modifiers(held));
+    desk.press_at(at.0, at.1)?;
+    desk.pass(300)?;
+    desk.rt
+        .physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+    assert_eq!(desk.asked("definition 3:"), 1, "{:?}", desk.host.code_asks);
+    shows(&mut desk)?;
+    // Another app types above, and in the very place.
+    for theirs in [format!("// ñ\n{MAIN}"), MAIN.replace("();", "(1);")] {
+        let mut desk = on(MAIN, "[]")?;
+        desk.press_line(3)?;
+        desk.runs(lsp::DEFINITION)?;
+        desk.elsewhere(&theirs)?;
+        desk.late()?;
+        assert_eq!(desk.before_the_caret(), "fn ", "{theirs}");
+    }
+    Ok(())
+}
+
+/// Dies with a definition asked for on a phone that goes nowhere, since the menu had the keyboard
+/// by then, or the finger that opened it put the caret down.
+#[test]
+fn a_definition_asked_for_with_a_finger_is_gone_to() -> Check {
+    let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
+    let small = phone(theme, 1.0);
+    let k = zoom(&small);
+    let name = MAIN.rfind("main").ok_or("no name")?;
+    for from_menu in [true, false] {
+        let tokens = small.clone();
+        let mut desk = Desk::sized((375.0 / k, 700.0 / k), |hub, host| {
+            hub.model.tokens = tokens;
+            let row = Row::new(format!("file:{FILE}")).text("text", MAIN);
+            step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
+            host.yi_writes(&mut hub.model, MAIN);
+            host.find("diagnostics", "[]");
+            host.find("hints", "[]");
+            host.find("hover", "[]");
+        })?;
+        desk.finger_line(1)?;
+        let (x, y) = desk.over(1)?;
+        desk.press_at(x, y)?;
+        if from_menu {
+            let edit = desk.edit()?;
+            edit.set_caret(name + 1);
+            edit.focused = false;
+            desk.rt.update(move |win, tx| {
+                super::super::pick(win, SCENE_PANE, lsp::DEFINITION.0, name + 1, tx);
+            });
+            // The menu is gone.
+            desk.edit()?.focused = true;
+        } else {
+            let (x, y) = desk.over(name + 1)?;
+            desk.press_at(x, y)?;
+            desk.key_in_reach("code-0.keys.define")?;
+            desk.touch("code-0.keys.define")?;
+        }
+        desk.pass(500)?;
+        assert_eq!(desk.asked("definition 3:"), 1, "{:?}", desk.host.code_asks);
+        desk.late()?;
+        assert_eq!(desk.edit()?.focus, 3, "{from_menu}");
+    }
+    Ok(())
+}
+
 /// Dies with a completion that loses the letters being composed: undo could not bring them back.
 #[test]
 fn a_completion_replaces_the_letters_still_being_composed() -> Check {

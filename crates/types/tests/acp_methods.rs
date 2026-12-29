@@ -65,7 +65,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("../apps/skills-v1.jsonl", through::<AcpSkillsResult>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 104);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 103);
     Ok(())
 }
 
@@ -255,7 +255,7 @@ fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn 
 }
 
 /// Dies with a `_yi/lsp` question renamed: an app of one version asks a host of another. Recorded
-/// from `yi acp` and rust-analyzer over a folder nobody had trusted.
+/// from `yi acp` and rust-analyzer.
 #[test]
 fn a_recorded_lsp_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
@@ -274,7 +274,7 @@ fn a_recorded_lsp_request_is_what_its_params_type_writes() -> Result<(), Box<dyn
         assert_eq!(&serde_json::to_value(typed)?, params);
         asks = asks.saturating_add(1);
     }
-    assert_eq!(asks, 18);
+    assert_eq!(asks, 17);
     Ok(())
 }
 

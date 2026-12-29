@@ -410,6 +410,18 @@ fn looking_at_a_warning_does_not_lose_the_references_waited_for() -> Check {
     Ok(())
 }
 
+/// Dies with a list of references beside the file emptied by a key typed into the file.
+#[test]
+fn typing_ends_no_question_whose_answer_is_shown_beside_the_file() -> Check {
+    let mut desk = Desk::open(|_| {});
+    desk.run(lsp::REFERENCES, at(1, 4)?);
+    desk.types(&format!("é{TEXT}"), 2);
+    let place = json!({"path": PATH, "at": span(2, 5, 6), "text": "c"});
+    desk.host.late(&mut desk.model, &json!([place]).to_string());
+    assert!(desk.row(&format!("ref:{PATH}:1:4:0")).is_some());
+    Ok(())
+}
+
 #[test]
 fn references_say_when_there_are_none_and_how_many_were_left_out() -> Check {
     let mut desk = Desk::open(|host| {
@@ -560,7 +572,7 @@ fn an_answer_for_a_file_off_screen_goes_into_the_words_it_has_now() -> Check {
                         let disk = desk.host.disk.clone();
                         desk.host.yi_writes(&mut desk.model, &disk);
                     }
-                    'A' => desk.host.late(&mut desk.model, &items),
+                    'A' => desk.host.late(&mut desk.model, &items.to_string()),
                     // A list is taken from in a pane, whose editor tells its caret too.
                     _ if what == "completion" => {
                         let text = desk.draft().to_owned();

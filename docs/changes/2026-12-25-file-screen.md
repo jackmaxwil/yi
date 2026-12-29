@@ -1,7 +1,7 @@
 ---
 issue: Closes #3220
-growth: +283 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +5, crate console +224, crate types +59
+growth: +277 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and what a run that did not build says at its tests; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
+raise: comments +4, crate console +218, crate types +59
 raise: tests +328
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
@@ -67,8 +67,7 @@ the Mac too, one whose text has to be read again included.
 A language server that failed is a mark on the three dots, and why is a line under Restart in the
 menu, so nothing stands over the text or moves it. The whole reason is on the Language servers page,
 to copy. Every row and button over a file does something or stands dim and says why: Undo with
-nothing typed since the file opened, Rename with no name yet, Save with a clash left to settle. The
-question whether a folder's code may run is one line with its answers.
+nothing typed since the file opened, Rename with no name yet, Save with a clash left to settle.
 
 Find opens from the row, in a file that is only read too. It says which match of how many, keeps
 the match over the keyboard, and "All files" takes the same words and switches to the search panel.

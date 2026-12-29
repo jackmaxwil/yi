@@ -1,7 +1,7 @@
 //! The language-server messages this app sends and reads, hand-written over `serde_json`:
 //! `Content-Length` framing, message kinds, file uris and UTF-16 positions.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -89,11 +89,6 @@ pub fn frame(message: &Value) -> Vec<u8> {
     let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     out.extend_from_slice(body.as_bytes());
     out
-}
-
-pub fn write_message(to: &mut impl Write, message: &Value) -> io::Result<()> {
-    to.write_all(&frame(message))?;
-    to.flush()
 }
 
 pub fn document_changes(old: &str, new: &str, kind: SyncKind) -> Value {
@@ -228,7 +223,8 @@ pub fn classify(mut message: Value) -> Incoming {
                 return Incoming::Other;
             };
             let mut code = None;
-            let result = match message.get_mut("error") {
+            let error = message.get_mut("error");
+            let result = match error.filter(|error| !error.is_null()) {
                 Some(error) => {
                     code = error.get("code").and_then(Value::as_i64);
                     Err(error

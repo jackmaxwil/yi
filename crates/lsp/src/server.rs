@@ -2,12 +2,10 @@
 //! the questions it owes, and how it is stopped.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
@@ -17,14 +15,13 @@ use serde_json::{Value, json};
 
 use crate::model::{
     End, Event, GRACE, Generation, LanguageRef, MORE_BINS, QUEUE, Registration, RequestId, Server,
-    State, Stats, TrustProfile,
+    State, Stats,
 };
 use crate::protocol::{self, ReadError};
 
 /// The most of one stderr line kept, in characters, and read, in bytes.
 const SAID: usize = 240;
 const LINE: u64 = 64 << 10;
-const INHERIT: &[&str] = &["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"];
 
 impl Server {
     pub fn ready(&self) -> bool {
@@ -196,168 +193,28 @@ fn capability_applies(options: &Value, lang: &str) -> bool {
 
 /// The program on `PATH`, then in `~/.cargo/bin` and [`MORE_BINS`], past a rustup proxy
 /// ([`unproxied`]); never a shell lookup.
-pub fn which(program: &str, root: &Path) -> Option<PathBuf> {
-    find(program, root, |_| true)
-}
-
-/// [`which`] past every program a project holds ([`outside`]), however `PATH` came to name it.
-pub fn which_outside(program: &str, root: &Path) -> Option<PathBuf> {
-    find(program, root, |at| outside(at, root))
-}
-
-/// The links followed on the way to a program before it counts as the project's.
-const HOPS: usize = 40;
-
-/// The folder of every link on the way to `at`, its last name included, and where it ends; none
-/// for a way past [`HOPS`] links, as one that goes round is.
-fn way(at: &Path) -> Option<Vec<PathBuf>> {
-    let parts = |path: &Path| -> Vec<OsString> {
-        let parts = path.components().rev();
-        let parts =
-            parts.filter(|part| matches!(part, Component::Normal(_) | Component::ParentDir));
-        parts.map(|part| part.as_os_str().to_owned()).collect()
-    };
-    let mut left = parts(&std::path::absolute(at).ok()?);
-    let (mut here, mut seen) = (PathBuf::from("/"), Vec::new());
-    while let Some(part) = left.pop() {
-        if part == ".." {
-            here.pop();
-            continue;
-        }
-        let Ok(to) = std::fs::read_link(here.join(&part)) else {
-            here.push(part);
-            continue;
-        };
-        seen.push(here.clone());
-        if seen.len() > HOPS {
-            return None;
-        }
-        if to.is_absolute() {
-            here = PathBuf::from("/");
-        }
-        left.extend(parts(&to));
-    }
-    seen.push(here);
-    Some(seen)
-}
-
-/// Whether the way to `at` passes the project: `root`, a repository around it, or the one it is a
-/// checkout of. Where that is a home kept in git, a program that stands there, but not a link.
-pub fn of_folder(at: &Path, root: &Path) -> bool {
-    let (root, home) = (real(root), home());
-    let over = |dir: &Path| {
-        let repos = dir.ancestors().filter(|dir| dir.join(".git").exists());
-        repos.map(real).collect::<Vec<_>>()
-    };
-    let around = over(&root);
-    let holds = |dir: &PathBuf| home.as_ref().is_some_and(|home| home.starts_with(dir));
-    let nearest = around.first().filter(|dir| holds(dir)).cloned();
-    let cut = around.iter().filter_map(|dir| cut_from(dir));
-    let cut: Vec<PathBuf> = cut.flat_map(|dir| over(&dir)).collect();
-    let project = around.into_iter().chain(cut);
-    let project = project.filter(|dir| !holds(dir));
-    let own = project.chain([root]).filter(|dir| dir.parent().is_some());
-    let own: Vec<PathBuf> = own.collect();
-    passes(at, &own) || nearest.is_some_and(|repo| real(at).starts_with(repo))
-}
-
-/// Incident: a link of the project's led on to `/bin/sh`, which ran its file as a script.
-fn passes(at: &Path, own: &[PathBuf]) -> bool {
-    let ours = |path: &PathBuf| own.iter().any(|dir| real(path).starts_with(dir));
-    way(at).is_none_or(|way| way.iter().any(ours))
-}
-
-/// Whether the way to `at` passes no project of `root`'s ([`of_folder`]), none this process was
-/// started in and no copy Yi made of one: the rule for a program the host starts by its name.
-pub fn outside(at: &Path, root: &Path) -> bool {
-    let home = home();
-    // Started in the home folder, as by an app, it stands in no project.
-    let own = std::env::current_dir().ok().map(|own| real(&own));
-    let own = own.filter(|own| Some(own) != home.as_ref());
-    let copies = home.iter();
-    let copies = copies.flat_map(|home| [".yi/lanes", ".yi/forks"].map(|dir| home.join(dir)));
-    let copies: Vec<PathBuf> = copies.map(|dir| real(&dir)).collect();
-    let mut projects = own.into_iter().chain([root.to_path_buf()]);
-    !passes(at, &copies) && !projects.any(|project| of_folder(at, &project))
-}
-
-fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| real(Path::new(&home)))
-}
-
-/// The folder in another repository that the `.git` file of the checkout `dir` names. An agent can
-/// write it, so it is a file alone, of a bounded length, and only ever adds a project.
-fn cut_from(dir: &Path) -> Option<PathBuf> {
-    // `O_NONBLOCK`: a pipe that is put there would hold the open until something writes to it.
-    const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
-    let mut options = std::fs::OpenOptions::new();
-    let options = options.read(true).custom_flags(NONBLOCK);
-    let (file, mut said) = (options.open(dir.join(".git")).ok()?, Vec::new());
-    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
-    file.take(8 << 10).read_to_end(&mut said).ok()?;
-    let named = said.strip_prefix(b"gitdir:")?.trim_ascii();
-    Some(dir.join(OsStr::from_bytes(named)))
-}
-
-/// The first `program` on `PATH`, then in `~/.cargo/bin` and [`MORE_BINS`], that `takes` takes. Of
-/// one a person named by a whole path only what it leads to is judged.
-pub fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+pub fn which(program: &str) -> Option<PathBuf> {
     if Path::new(program).is_absolute() {
-        let there = PathBuf::from(program);
-        return (there.is_file() && takes(&real(&there))).then_some(there);
+        return Some(PathBuf::from(program)).filter(|at| at.is_file());
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let cargo = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo/bin"));
-    let rustup = rustup_home();
-    std::env::split_paths(&path)
-        .chain(cargo)
+    let home = |dir: &str| std::env::var_os("HOME").map(|home| Path::new(&home).join(dir));
+    let found = std::env::split_paths(&path)
+        .chain(home(".cargo/bin"))
         .chain(MORE_BINS.iter().map(PathBuf::from))
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
-        .filter(|at| at.is_file() && takes(at))
-        .map(|found| match &rustup {
-            Some(rustup) => unproxied(found, rustup, root),
-            None => found,
-        })
-        .find(|found| takes(found))
+        .find(|at| at.is_file())?;
+    let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
+    Some(match rustup.or_else(|| home(".rustup")) {
+        Some(rustup) => unproxied(found, &rustup.join("toolchains")),
+        None => found,
+    })
 }
 
-fn rustup_home() -> Option<PathBuf> {
-    let set = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
-    set.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")))
-}
-
-/// The rustup toolchain a folder is worked on with: the one named in the environment, by the
-/// nearest `rust-toolchain`, or by default. One named by a path is the project's own program.
-fn toolchain(rustup: &Path, root: &Path) -> Option<String> {
-    let named = |text: String, key: &str| {
-        let value = |line: &str| {
-            let (name, value) = line.split_once('=')?;
-            let value = value.trim().trim_matches('"').to_owned();
-            (name.trim() == key).then_some(value)
-        };
-        let whole = text.lines().next().filter(|_| text.lines().count() == 1);
-        let whole = whole.filter(|line| !line.contains('=')).map(str::trim);
-        text.lines().find_map(value).or(whole.map(str::to_owned))
-    };
-    let read = |at: PathBuf| std::fs::read_to_string(at).ok();
-    let nearest = root.ancestors().find_map(|dir| {
-        read(dir.join("rust-toolchain")).or_else(|| read(dir.join("rust-toolchain.toml")))
-    });
-    std::env::var("RUSTUP_TOOLCHAIN")
-        .ok()
-        .or_else(|| nearest.and_then(|text| named(text, "channel")))
-        .or_else(|| named(read(rustup.join("settings.toml"))?, "default_toolchain"))
-        .filter(|name| !name.is_empty() && !name.contains(['/', '\\']))
-}
-
-/// `found` itself, unless it is a rustup proxy: then the program from the folder's toolchain, or
-/// from another that has it, since the proxy fails where the folder's toolchain lacks it.
-pub fn unproxied(found: PathBuf, rustup: &Path, root: &Path) -> PathBuf {
+/// `found` itself, unless it is a rustup proxy: then the program of the last toolchain by name
+/// that has it, since the proxy fails where the folder's toolchain lacks it.
+pub fn unproxied(found: PathBuf, toolchains: &Path) -> PathBuf {
     let real = std::fs::canonicalize(&found).ok();
     if real.as_deref().and_then(Path::file_name) != Some("rustup".as_ref()) {
         return found;
@@ -365,26 +222,24 @@ pub fn unproxied(found: PathBuf, rustup: &Path, root: &Path) -> PathBuf {
     let Some(program) = found.file_name() else {
         return found;
     };
-    let toolchains = rustup.join("toolchains");
-    let wanted = toolchain(rustup, root).unwrap_or_default();
-    let listed = std::fs::read_dir(&toolchains)
+    let listed = std::fs::read_dir(toolchains)
         .into_iter()
         .flatten()
         .flatten();
-    let mut have: Vec<PathBuf> = listed
-        .map(|toolchain| toolchain.path().join("bin").join(program))
-        .filter(|at| at.is_file())
-        .collect();
-    // The folder's own sorts last; a name without its platform (`1.94.0`) is the start of one.
-    have.sort_by_key(|at| {
-        let own = at.strip_prefix(&toolchains).ok();
-        let own = own.and_then(|own| own.to_str()?.strip_prefix(&wanted));
-        (
-            own.is_some_and(|rest| rest.starts_with(['/', '-'])) && !wanted.is_empty(),
-            at.clone(),
-        )
-    });
-    have.pop().unwrap_or(found)
+    let have = listed.map(|toolchain| toolchain.path().join("bin").join(program));
+    have.filter(|at| at.is_file()).max().unwrap_or(found)
+}
+
+/// Opens a file that an agent can write. Invariant: a pipe put there would hold the open until
+/// something writes to it, and one of these is opened while a person's question waits.
+pub fn regular(at: &Path) -> io::Result<std::fs::File> {
+    const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(NONBLOCK).open(at)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("this is not a regular file")),
+    }
 }
 
 #[allow(
@@ -394,7 +249,7 @@ pub fn unproxied(found: PathBuf, rustup: &Path, root: &Path) -> PathBuf {
 pub fn command(program: &Path, root: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(root);
-    // A trusted project's own code runs under a server, and the model can write that code (#906).
+    // The project's own code runs under a server, and the model can write that code (#906).
     for variable in yi_types::child_dropped_vars() {
         command.env_remove(variable);
     }
@@ -448,7 +303,7 @@ pub fn start<C: Send + 'static>(
         capabilities: Value::Null,
         registrations: BTreeMap::new(),
         unsupported: std::collections::BTreeSet::new(),
-        next: RequestId(1),
+        next: crate::model::FIRST,
         docs: BTreeMap::new(),
         idle: false,
         said,
@@ -505,57 +360,6 @@ pub fn start<C: Send + 'static>(
         return Err(io::Error::other(why));
     }
     Ok(server)
-}
-
-/// The few variables a server in a folder nobody trusted is given: none that names a secret, and
-/// the tools beside its own program ahead of whatever the folder would choose.
-pub fn restricted_environment(
-    lang: &LanguageRef,
-    program: &Path,
-    root: &Path,
-) -> Vec<(OsString, OsString)> {
-    let mut environment = kept_environment(lang, |key| std::env::var_os(key));
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = program.parent().map(Path::to_path_buf).into_iter();
-    let dirs = dirs
-        .chain(std::env::split_paths(&path))
-        .chain(MORE_BINS.iter().map(PathBuf::from))
-        .filter(|dir| dir.is_absolute() && outside(dir, root));
-    if let Ok(path) = std::env::join_paths(dirs) {
-        environment.push(("PATH".into(), path));
-    }
-    let toolchain = program
-        .parent()
-        .and_then(Path::parent)
-        .filter(|dir| dir.parent().and_then(Path::file_name) == Some("toolchains".as_ref()));
-    let own = toolchain.and_then(Path::file_name).map(OsString::from);
-    // Named even for a server from elsewhere: a proxy reads a `path` from the folder's own file.
-    let named = own.or_else(|| Some(self::toolchain(&rustup_home()?, root)?.into()));
-    environment.extend(named.map(|name| ("RUSTUP_TOOLCHAIN".into(), name)));
-    environment
-}
-
-fn kept_environment(
-    lang: &LanguageRef,
-    var: impl Fn(&str) -> Option<OsString>,
-) -> Vec<(OsString, OsString)> {
-    let mut environment = Vec::new();
-    let inherited = lang.inherit();
-    for key in INHERIT
-        .iter()
-        .copied()
-        .chain(inherited.iter().map(String::as_str))
-    {
-        if let Some(value) = var(key) {
-            environment.push((OsString::from(key), value));
-        }
-    }
-    environment.extend(
-        lang.offline(TrustProfile::Restricted)
-            .into_iter()
-            .map(|(key, value)| (OsString::from(key), OsString::from(value))),
-    );
-    environment
 }
 
 pub fn read_loop<C: Send + 'static>(
@@ -658,7 +462,7 @@ fn shutdown_answered<C>(
             }
             Ok(Event::Ended(from, _)) if from == asked.0 => return false,
             Err(_) => return false,
-            Ok(Event::Cmd(_) | Event::Ended(..) | Event::Done) => {}
+            Ok(Event::Cmd(_) | Event::Ended(..)) => {}
         }
     }
 }
@@ -719,8 +523,9 @@ pub fn reap(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
 
 /// Kills the child's whole group, then reaps it.
 pub fn kill(child: &mut Child) {
-    // A child already reaped is gone, and its number may be another's.
-    if matches!(child.try_wait(), Ok(Some(_))) {
+    // One that is over by itself leaves its helpers; one already reaped is gone, and its number
+    // may be another's.
+    if reap(child, Duration::ZERO).is_some() || matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     if let Some(group) = group_of(child) {
@@ -745,7 +550,7 @@ mod tests {
     use std::sync::mpsc::sync_channel;
     use std::time::{Duration, Instant};
 
-    use crate::model::{Event, GRACE, Language, TrustProfile};
+    use crate::model::{Event, GRACE, Language};
 
     const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake/server.py");
     const TIMEOUT: &str = concat!(
@@ -768,9 +573,7 @@ mod tests {
             extensions: &["rs"],
             program: "python3",
             args: &[FAKE, TIMEOUT],
-            inherit: &[],
-            offline: |_| &[],
-            options: |_| serde_json::Value::default(),
+            options: serde_json::Value::default,
         };
         let mut command = super::command(Path::new("python3"), &root);
         command.args([FAKE, TIMEOUT]);
@@ -799,7 +602,7 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a provider key in what a trusted project's build scripts read.
+    /// Dies with a provider key in what a project's build scripts read.
     #[test]
     fn a_server_is_started_without_a_provider_key() {
         let command = super::command(Path::new("/bin/cat"), Path::new("/"));
@@ -857,43 +660,5 @@ mod tests {
             &serde_json::json!({"documentSelector": [{"language": "go"}]}),
             "rust"
         ));
-    }
-
-    #[test]
-    fn restricted_launch_keeps_only_named_environment_and_applies_offline_overrides() {
-        fn offline(_: TrustProfile) -> &'static [(&'static str, &'static str)] {
-            &[("GOPROXY", "off")]
-        }
-        const LANGUAGE: Language = Language {
-            server: "environment-test",
-            language: "Go",
-            id: "go",
-            quiescent: false,
-            saves: false,
-            extensions: &["go"],
-            program: "unused",
-            args: &[],
-            inherit: &["CARGO_HOME"],
-            offline,
-            options: |_| serde_json::Value::default(),
-        };
-        let environment = super::kept_environment(&super::LanguageRef::Builtin(&LANGUAGE), |key| {
-            matches!(
-                key,
-                "HOME" | "CARGO_HOME" | "AWS_SECRET_ACCESS_KEY" | "GOPROXY"
-            )
-            .then(|| std::ffi::OsString::from(key))
-        });
-        let value = |wanted: &str| {
-            environment
-                .iter()
-                .rev()
-                .find(|(key, _)| key == wanted)
-                .map(|(_, value)| value.clone())
-        };
-        assert_eq!(value("CARGO_HOME"), Some("CARGO_HOME".into()));
-        assert_eq!(value("HOME"), Some("HOME".into()));
-        assert_eq!(value("GOPROXY"), Some("off".into()));
-        assert_eq!(value("AWS_SECRET_ACCESS_KEY"), None);
     }
 }

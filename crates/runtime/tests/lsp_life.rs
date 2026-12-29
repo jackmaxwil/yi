@@ -44,17 +44,6 @@ impl Folder {
         Ok(LspService::with_language_refs(vec![language]).at_home(&self.home))
     }
 
-    /// The same server, in a folder nobody was asked about yet.
-    pub(crate) fn untrusted(&self, script: Value) -> Result<LspService, Box<dyn Error>> {
-        let server = self.language(script)?;
-        let config = json!({"servers": [{
-            "name": server.server, "language": server.language, "id": server.id,
-            "extensions": server.extensions, "program": server.program, "args": server.args
-        }]});
-        let config = serde_json::from_value(config)?;
-        Ok(LspService::configured(Some(&config), &self.home))
-    }
-
     fn language(&self, script: Value) -> Result<CustomLanguage, Box<dyn Error>> {
         let mut whole = json!({"initialize": [{"result": {"capabilities": {
             "textDocumentSync": 2, "hoverProvider": true, "definitionProvider": true,
@@ -75,11 +64,7 @@ impl Folder {
             extensions: vec!["rs".to_owned()],
             program: "python3".to_owned(),
             args: vec![FAKE.to_owned(), at.to_string_lossy().into_owned()],
-            inherit: Vec::new(),
-            offline: Vec::new(),
             options: None,
-            restricted_options: None,
-            convenient_options: None,
         })
     }
 
@@ -268,6 +253,48 @@ fn problems_of_an_older_text_are_never_given_as_todays() -> Done {
     let now = ask(Duration::from_secs(20)).map_err(|why| why.to_string())?;
     let said: Vec<_> = now.items.iter().map(|item| item.text.as_str()).collect();
     assert_eq!(said, ["new"]);
+    Ok(())
+}
+
+/// Dies with a server's endless list of problems kept whole in the host, or cut with no word of it
+/// where a person or the model reads the list.
+#[test]
+fn a_list_of_problems_past_its_limit_says_what_it_leaves_out() -> Done {
+    for pulls in [false, true] {
+        for (all, last) in [
+            (1000, "日本 999"),
+            (
+                1001,
+                "[…] 999 of 1001 problems of this file kept (KEPT 1000)",
+            ),
+        ] {
+            let folder = Folder::new("many")?;
+            let at = json!({"line": 1, "character": 0});
+            let one =
+                |n| json!({"message": format!("日本 {n}"), "range": {"start": at, "end": at}});
+            let list: Vec<_> = (0..all).map(one).collect();
+            let script = match pulls {
+                true => {
+                    json!({"initialize": [{"result": {"capabilities": {"diagnosticProvider": {}}}}],
+                    "textDocument/diagnostic": [{"result": {"kind": "full", "items": list}}]})
+                }
+                false => json!({"textDocument/didOpen": [{"notify": [{"jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {"uri": "$ROOT/src/lib.rs", "version": 1, "diagnostics": list}}]}]}),
+            };
+            let service = folder.service(script)?;
+            let query = folder.query(Operation::Diagnostics);
+            let answer = service.ask(&query).map_err(|why| why.to_string())?;
+            let shown = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+            assert_eq!(shown.items.len(), 1000);
+            let text = shown.items.last().map(|item| item.text.clone());
+            let text = text.unwrap_or_default();
+            assert!(text.starts_with(last), "{pulls} {all}: {text}");
+            let model = service.for_model(&query).map_err(|why| why.to_string())?.0;
+            let read = model[999]["message"].as_str().unwrap_or_default();
+            assert!(read.starts_with(last), "{pulls} {all}: {read}");
+        }
+    }
     Ok(())
 }
 
@@ -655,6 +682,110 @@ fn a_place_in_words_the_server_did_not_read_is_refused() -> Done {
     Ok(())
 }
 
+/// Dies with a rename that changes the wrong words of a file the agent wrote while it was asked,
+/// or with one that is refused for ever because the agent has just written.
+#[test]
+fn a_file_written_during_a_question_is_asked_about_again() -> Done {
+    const TWO: &str = "fn a() { twice(2) }\n";
+    let folder = Folder::new("during")?;
+    let two = folder.root.join("src/two.rs");
+    std::fs::write(&two, TWO)?;
+    let at = json!({"start": {"line": 0, "character": 9}, "end": {"line": 0, "character": 14}});
+    let edit = json!({"changes": {"$ROOT/src/two.rs": [{"range": at, "newText": "double"}]}});
+    let service = folder.service(json!({
+        "textDocument/rename": [{"hold": true}, {"find": "twice"}],
+        "textDocument/hover": [{"release": edit, "echo": true}],
+    }))?;
+    let query = Query {
+        drafts: true,
+        text: Some("double".to_owned()),
+        ..folder.query(Operation::Rename)
+    };
+    let (asking, held) = (service.clone(), query.clone());
+    let waiting = std::thread::spawn(move || asking.ask(&held).map_err(|why| why.to_string()));
+    until("the rename reaches the server", || {
+        (folder.heard(".fake.methods")).contains(&json!("textDocument/rename"))
+    })?;
+    let before = std::fs::metadata(&two)?.modified()?;
+    std::fs::write(&two, format!("fn b() {{ other(1) }}\n{TWO}"))?;
+    std::fs::File::options()
+        .write(true)
+        .open(&two)?
+        .set_modified(before)?;
+    let hover = service.ask(&folder.query(Operation::Hover));
+    hover.map_err(|why| why.to_string())?;
+    let answer = waiting.join().map_err(|_| "the question panicked")??;
+    let shown = typed(&service, &query, &answer);
+    let shown = shown.map(|found| format!("{:?}", found.items.first().map(|item| &item.files)));
+    assert_eq!(shown, Err(Refusal::Stale));
+
+    let mut again = None;
+    until("the rename asked again is shown", || {
+        let answer = service.ask(&query).ok();
+        again = answer.and_then(|answer| typed(&service, &query, &answer).ok());
+        again.is_some()
+    })?;
+    let files = again.ok_or("no answer")?.items.remove(0).files;
+    let hit = (files.first().and_then(|file| file.hits.first())).ok_or("no hit")?;
+    assert_eq!((hit.line, &*hit.text), (2, "fn a() { twice(2) }"));
+    Ok(())
+}
+
+/// Dies with a definition led to an old line of a file that a shell changed before the question,
+/// which its server had not been told of yet, or with one refused for ever.
+#[test]
+fn a_place_in_a_file_the_server_was_not_told_of_is_asked_about_again() -> Done {
+    let folder = Folder::new("untold")?;
+    let two = folder.root.join("src/two.rs");
+    std::fs::write(&two, "fn one() {}\n")?;
+    let at = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 6}});
+    let place = json!([{"uri": "$ROOT/src/two.rs", "range": at}]);
+    let service = folder.service(json!({"textDocument/definition": [{"result": place}]}))?;
+    let query = Query {
+        drafts: true,
+        ..folder.query(Operation::Definition)
+    };
+    let shown = || {
+        let answer = service.ask(&query)?;
+        typed(&service, &query, &answer).map(|found| found.items.len())
+    };
+    assert_eq!(shown(), Ok(1));
+    std::fs::write(&two, "// é\nfn one() {}\n")?;
+    assert_eq!(shown(), Err(Refusal::Stale));
+    until("the server is told", || shown() == Ok(1))
+}
+
+/// Dies with the agent told of a parameter's places as those of the function it asked for.
+#[test]
+fn a_symbol_is_asked_about_where_its_own_name_stands() -> Done {
+    let folder = Folder::new("anchor")?;
+    for (name, line, col) in [
+        ("parse", "fn parse(parser: Parser) {}", 4),
+        ("run", "def run(run_id):", 5),
+        ("größe", "fn größe(größer: u32) {}", 4),
+        ("rate", "pub(crate) fn rate(örate: u32) {}", 15),
+    ] {
+        std::fs::write(folder.root.join("src/lib.rs"), format!("// ö\n{line}\n"))?;
+        let _absent = std::fs::remove_file(folder.root.join(".fake.requests"));
+        let start = json!({"line": 0, "character": 0});
+        let place = json!([{"uri": "$ROOT/src/lib.rs", "range": {"start": start, "end": start}}]);
+        let service = folder.service(json!({
+            "textDocument/definition": [{"record": true, "result": place}],
+        }))?;
+        let context = yi_tools::ToolContext::new(folder.root.clone());
+        let provider = yi_runtime::lsp_semantic::LspSemanticProvider::new(service);
+        let names = [name.to_owned()];
+        yi_tools::SemanticProvider::neighborhood(&provider, &names, 0, &folder.root, &context)?;
+        let asked = folder.heard(".fake.requests");
+        let place = asked
+            .first()
+            .and_then(|asked| asked.pointer("/params/position"));
+        let expected = json!({"line": 1, "character": col - 1});
+        assert_eq!(place, Some(&expected), "{line}");
+    }
+    Ok(())
+}
+
 /// Dies with a rename that cannot be put back byte for byte: in a file whose lines end `\r\n`, or in
 /// one with no line end at all, given the server's own.
 #[test]
@@ -742,6 +873,45 @@ fn a_server_ends_with_what_it_started_in_another_group() -> Done {
     let (server, helper) = (read(".fake.pid")?.parse()?, read(".fake.helper")?.parse()?);
     until("the server is ended", || !alive(server))?;
     until("its check ends with it", || !alive(helper))
+}
+
+/// Dies with the helper of a program that ended by itself left running for good, when words of no
+/// protocol are what tells that it is over.
+#[test]
+fn a_program_that_ended_by_itself_leaves_no_helper() -> Done {
+    let folder = Folder::new("usage")?;
+    let service = folder.service(json!({"helper": "words", "initialize": [{"exit": 2}]}))?;
+    let why = service.ask(&folder.query(Operation::Hover)).err();
+    assert_eq!(why.map(|why| why.state()), Some("failed"));
+    let helper = std::fs::read_to_string(folder.root.join(".fake.helper"))?;
+    let helper = helper.parse()?;
+    until("its helper ends with it", || !alive(helper))
+}
+
+/// Dies with a server taken for ready, with nothing it can do, by an answer to a question nobody
+/// asked, or for broken by an `error` of null beside its result.
+#[test]
+fn only_the_answer_to_initialize_starts_a_server() -> Done {
+    let up = json!({"capabilities": {"hoverProvider": true}});
+    let framed = |message: serde_json::Value| {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let stray = framed(json!({"jsonrpc": "2.0", "id": 999, "result": {}}));
+    let beside = framed(json!({"jsonrpc": "2.0", "id": 1, "result": up, "error": null}));
+    for begins in [json!({"raw": stray, "result": up}), json!({"raw": beside})] {
+        let folder = Folder::new("first")?;
+        let service = folder.service(json!({"initialize": [begins],
+            "textDocument/hover": [{"echo": true}]}))?;
+        let answer = service.ask(&folder.query(Operation::Hover));
+        let answer = answer.map_err(|why| why.to_string())?;
+        assert!(
+            answer.value.to_string().contains("character 25"),
+            "{}",
+            answer.value
+        );
+    }
+    Ok(())
 }
 
 /// Dies with what a server said left on screen as if current: it died while nobody was asking.

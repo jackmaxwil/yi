@@ -22,7 +22,6 @@ impl Ask {
             Self::Format(_) => "format",
             Self::Outline => "outline",
             Self::Symbols(_) => "symbols",
-            Self::Trust(_) => "trust",
             Self::Restart => "restart",
         }
     }
@@ -40,10 +39,18 @@ impl Ask {
         )
     }
 
+    /// Whether its answer moves the caret, takes the keys or opens over the text.
+    pub(super) fn interrupts(&self) -> bool {
+        matches!(
+            self,
+            Self::Hover | Self::Definition | Self::References | Self::Outline | Self::Fixes
+        )
+    }
+
     /// What is said of it where it cannot be sent.
     pub(super) fn unsent(&self) -> &'static str {
         match self {
-            Self::Trust(_) | Self::Restart => UNCHANGED,
+            Self::Restart => UNCHANGED,
             ask if ask.changes() => UNCHANGED,
             _ => "Not connected, so nothing was asked.",
         }

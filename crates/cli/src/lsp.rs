@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use yi_lsp::model::{LanguageRef, Spot};
@@ -66,16 +66,14 @@ pub(crate) fn run(args: &crate::Args) -> i32 {
     match service.for_model(&query) {
         Ok((result, provenance)) => {
             if args.json {
-                println!(
-                    "{}",
-                    json!({"operation": operation.as_str(), "provenance": provenance, "status": service.servers(), "result": result})
-                );
+                let said = json!({"operation": operation.as_str(), "provenance": provenance, "status": service.servers(), "result": result});
+                println!("{}", plain(&said.to_string()));
             } else {
                 println!("[lsp {provenance}]");
                 match result {
-                    Value::String(text) => println!("{text}"),
+                    Value::String(text) => println!("{}", plain(&text)),
                     result => match serde_json::to_string_pretty(&result) {
-                        Ok(text) => println!("{text}"),
+                        Ok(text) => println!("{}", plain(&text)),
                         Err(error) => {
                             eprintln!("error: {error}");
                             return 1;
@@ -86,7 +84,7 @@ pub(crate) fn run(args: &crate::Args) -> i32 {
             0
         }
         Err(error) => {
-            eprintln!("error: {error}");
+            eprintln!("error: {}", plain(&error.to_string()));
             1
         }
     }
@@ -104,13 +102,13 @@ fn servers(json: bool) -> i32 {
         let rows: Vec<Value> = languages
             .iter()
             .map(|language| {
-                let (program, installed) = resolved(language);
+                let program = resolved(language);
                 json!({
                     "server": language.server(),
                     "language": language.language(),
                     "extensions": language.extensions(),
                     "program": language.program(),
-                    "installed": installed == INSTALLED,
+                    "installed": program.is_some(),
                     "resolvedProgram": program,
                 })
             })
@@ -119,12 +117,12 @@ fn servers(json: bool) -> i32 {
         return 0;
     }
     for language in languages {
-        let (program, installed) = resolved(&language);
+        let program = resolved(&language);
         println!(
             "{} · {} · {} · {}",
             language.server(),
             language.language(),
-            installed,
+            program.as_ref().map_or("missing", |_| "installed"),
             program.as_deref().map_or_else(
                 || language.program().to_owned(),
                 |path| path.display().to_string()
@@ -134,23 +132,15 @@ fn servers(json: bool) -> i32 {
     0
 }
 
-const INSTALLED: &str = "installed";
+fn resolved(language: &LanguageRef) -> Option<PathBuf> {
+    let found = yi_lsp::server::which(language.program());
+    found.or_else(|| yi_runtime::lsp_distribution::managed_program(crate::home(), language))
+}
 
-/// The program of a server and how it stands. One of a project's own is not installed: it runs
-/// for that project alone, once its folder is trusted.
-fn resolved(language: &LanguageRef) -> (Option<PathBuf>, &'static str) {
-    let here = std::env::current_dir().unwrap_or_default();
-    // The home folder is no project, so what stands in it is judged from the root.
-    let outside = |at: &Path| yi_lsp::server::outside(at, Path::new("/"));
-    let found = yi_lsp::server::find(language.program(), &here, outside)
-        .or_else(|| yi_runtime::lsp_distribution::managed_program(crate::home(), language));
-    if found.is_some() {
-        return (found, INSTALLED);
-    }
-    match yi_lsp::server::which(language.program(), &here) {
-        Some(own) => (Some(own), "a project's own"),
-        None => (None, "missing"),
-    }
+/// What a server wrote without the characters that drive a terminal.
+fn plain(text: &str) -> String {
+    let shows = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    text.chars().filter(shows).collect()
 }
 
 fn spot(address: &str, operation: Operation) -> Result<Spot, String> {
