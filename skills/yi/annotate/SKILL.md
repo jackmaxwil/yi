@@ -38,7 +38,8 @@ fact that must outlive compaction.
 
 - **pin** a result you will reuse many turns on: a spec you read once, the baseline test
   output you will compare against. A pinned result is never cut, so pin few; each one is
-  resent on every request.
+  resent on every request. A compaction carries pins over in the same words. Pins and the
+  files you edited share 10,000 tokens there, pins first, so one huge pin crowds out the rest.
 - **discard** a big result you are done with (a full build log, a directory listing, a
   file you decided is irrelevant). It waives the age and size floors, but the cut still
   waits until it pays, so the result may stay whole a while.

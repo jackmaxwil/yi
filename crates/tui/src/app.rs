@@ -167,7 +167,7 @@ pub struct App {
     seen_turn: bool,
     /// Incident: a submitted prompt reaches the runtime thread over a channel, so the UI can
     /// look idle after Enter; a script checking only `running` opened the tree mid-write.
-    awaited: Vec<String>,
+    pub(crate) awaited: Vec<String>,
     started_turns: u64,
     user_turns: usize,
     pub(crate) mode: TranscriptMode,

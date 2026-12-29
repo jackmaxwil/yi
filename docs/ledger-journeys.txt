@@ -1149,3 +1149,5 @@ kernel + ipython + rlm() subagents | `child_continue::a_child_cut_off_with_yi_ru
 kernel + ipython + rlm() subagents | `child_continue::a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them`
 kernel + ipython + rlm() subagents | `child_continue::a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_one`
 kernel + ipython + rlm() subagents | `child_continue::a_child_whose_connection_drops_after_it_worked_carries_on_once`
+context P1–P19; prefix-aligned P7 | `compaction_answer::an_answer_past_the_limit_is_followed_by_a_compaction` (T1)
+context P1–P19; prefix-aligned P7 | `compaction_kept::an_edit_right_after_a_compaction_needs_no_read` (T1)

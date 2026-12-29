@@ -16,6 +16,7 @@ use super::{
 };
 use last_word::wire_last_word;
 
+pub(super) mod compact;
 mod pending;
 mod wire;
 
@@ -534,8 +535,11 @@ async fn settle(parts: RunParts, ended_clean: bool) {
     }
     (shared.settling).store(false, std::sync::atomic::Ordering::SeqCst);
     shared.idle.notify_waiters();
-    if let Some(prompt) = next {
-        let _prompt_requeued_if_detached = launch(parts, prompt, None);
+    match next {
+        Some(prompt) => {
+            let _prompt_requeued_if_detached = launch(parts, prompt, None);
+        }
+        None => compact::after_answer(&parts).await,
     }
 }
 
@@ -559,7 +563,7 @@ fn release(shared: &Shared, next_owed: impl FnOnce() -> Option<Next>) -> Option<
     next
 }
 
-pub(super) fn end_compaction(parts: &RunParts) {
+fn end_compaction(parts: &RunParts) {
     if let Some(prompt) = release(&parts.shared, || owed(&parts.shared, true, false)) {
         let _prompt_requeued_if_detached = launch(parts.clone(), prompt, None);
     }
@@ -962,16 +966,16 @@ fn wire_queues_and_coupling(config: &mut LoopConfig, shared: &Arc<Shared>, promp
 }
 
 /// The loop's request with the cuts on record rendered: a manual `/compact` repeats its prefix.
-pub(super) fn loop_request(
-    session: &super::AgentSession,
+fn loop_request(
+    shared: &Arc<Shared>,
+    system: String,
     effort: Effort,
 ) -> crate::compaction::LoopRequest {
-    let tools = session.tools();
+    let tools = shared.tools.lock().as_deref().cloned().unwrap_or_default();
     let reads = tools.iter().any(|tool| tool.name() == "read");
-    let convert = crate::reclaim::convert(reads.then_some(session.reclaimed()));
-    let tail = wire::request_tail(Arc::clone(&session.parts().shared))();
-    crate::compaction::LoopRequest::new(session.system_prompt(), &tools, effort, convert)
-        .with_tail(tail)
+    let convert = crate::reclaim::convert(reads.then(|| Arc::clone(&shared.reclaimed)));
+    let tail = wire::request_tail(Arc::clone(shared))();
+    crate::compaction::LoopRequest::new(system, &tools, effort, convert).with_tail(tail)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use yi_types::image::attach_image_call;
 use yi_types::message::{AgentMessage, Content, has_image};
 use yi_types::model::{CACHE_DIAGNOSTIC, Model, Ttl};
 use yi_types::reclaim::{AnnotationRecord, ReclaimRecord, Reclaimed};
+use yi_types::same_file;
 
 pub(crate) const KEEP_TURNS: u64 = 5;
 pub(crate) const KEEP_BELOW_PCT: u64 = 30;
@@ -153,6 +154,10 @@ impl Cut {
     /// to the price, the view or annotate either.
     fn get(&self, message: &AgentMessage) -> Option<&Mark> {
         find(&self.marks, message).filter(|_| reattach(message).is_ok())
+    }
+
+    pub(crate) fn pinned(&self, message: &AgentMessage) -> bool {
+        find(&self.pins, message).is_some()
     }
 
     pub(crate) fn cut_at(&self, message: &AgentMessage) -> Option<u64> {
@@ -417,13 +422,7 @@ pub(crate) fn newest_reads<M: std::borrow::Borrow<AgentMessage>>(
             _ => {}
         }
     }
-    // ponytail: no cwd here, so `/abs/src/lib.rs` and `src/lib.rs` are one file by suffix; a
-    // same-named file elsewhere keeps its read too, which costs tokens, never an edit's tags.
-    let same = |read: &str| {
-        let read = std::path::Path::new(read);
-        (edited.iter())
-            .any(|path: &String| read.ends_with(path) || std::path::Path::new(path).ends_with(read))
-    };
+    let same = |read: &str| edited.iter().any(|path: &String| same_file(read, path));
     (latest.into_iter())
         .filter_map(|(path, index)| same(&path).then_some(index))
         .collect()

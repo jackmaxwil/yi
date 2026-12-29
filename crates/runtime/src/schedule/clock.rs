@@ -665,6 +665,16 @@ impl HeartbeatService {
         Some(job)
     }
 
+    /// Whether the session ended a turn on a watch or a clock wait that has yet to wake it.
+    pub(crate) fn awaits(&self) -> bool {
+        let session = self.session_id();
+        self.store().holds(|job| {
+            job.session_id == session
+                && job.status == yi_types::schedule::JobStatus::Active
+                && (job.watcher.is_some() || job.id.starts_with("wait-"))
+        })
+    }
+
     /// A bare wait on the clock, armed by the `wait` tool: one time, no todo, and a wake.
     pub(crate) fn wait_until(&self, address: &str) -> Result<Job, String> {
         let now = yi_session::now_ms();

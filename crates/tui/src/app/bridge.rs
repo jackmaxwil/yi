@@ -78,9 +78,12 @@ fn submit_message(session: &AgentSession, message: AgentMessage) -> Option<Strin
     if session.prompt_message(message.clone()).is_ok() {
         return None;
     }
+    let compacting = (session.compactor()).is_some_and(|compactor| compactor.compacting());
     // `wakes`: a run that ended since the refusal starts a turn rather than parking the text.
-    (session.deliver(message, true) == Delivery::Queued)
-        .then(|| "a turn was already running · your message steers it".to_owned())
+    (session.deliver(message, true) == Delivery::Queued).then(|| match compacting {
+        true => "the context is being condensed · your message runs next".to_owned(),
+        false => "a turn was already running · your message steers it".to_owned(),
+    })
 }
 
 fn image_parts(images: Vec<crate::clipboard::ClipImage>) -> impl Iterator<Item = (String, String)> {

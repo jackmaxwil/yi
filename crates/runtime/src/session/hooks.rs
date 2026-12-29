@@ -81,6 +81,15 @@ fn forget_examinations() {
     EXAMINED.with(|count| count.set(0));
 }
 
+pub(super) fn wait_hook(shared: &Arc<Shared>) -> Arc<crate::compaction::WaitFn> {
+    let shared = Arc::clone(shared);
+    Arc::new(move |wait| {
+        let _ = shared
+            .events
+            .send(yi_types::event::AgentEvent::Wait { wait });
+    })
+}
+
 pub(super) fn settings_of(shared: &Shared) -> (Model, Effort) {
     let model = shared
         .model
@@ -741,12 +750,7 @@ impl AgentSession {
     }
 
     pub fn wait_hook(&self) -> Arc<crate::compaction::WaitFn> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move |wait| {
-            let _ = shared
-                .events
-                .send(yi_types::event::AgentEvent::Wait { wait });
-        })
+        wait_hook(&self.shared)
     }
 
     pub fn notice_hook(
