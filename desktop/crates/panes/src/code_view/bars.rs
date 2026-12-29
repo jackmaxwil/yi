@@ -492,8 +492,11 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         });
     // Outside the row that scrolls, so it is always in reach.
     let hide = hides_keyboard(cap("hide", "Hide the keyboard", "⌄"));
+    // Incident: with no key, a line that came over the file scrolled it back to its start, and the
+    // finger on its way to Rename hid the keyboard.
     Some(
         row()
+            .key(format!("{key}.over-keyboard"))
             .w_full()
             .gap(6.0)
             .px(8.0)
