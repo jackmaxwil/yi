@@ -4,16 +4,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use yi_tui::colors::Theme;
 use yi_types::kernel::{JSON_MIME, MARKDOWN_MIME, PYTHON_MIME};
+use yi_types::same_file;
 
 use crate::app::comment;
 use crate::model::{NbCell, SessionId};
-
-/// An edit's patch names its file absolutely, while git and a model's read may name it from
-/// the repository root: one file either way.
-pub(crate) fn same_file(one: &str, other: &str) -> bool {
-    let (one, other) = (std::path::Path::new(one), std::path::Path::new(other));
-    one.ends_with(other) || other.ends_with(one)
-}
 
 pub fn review_files(
     diff: &crate::model::SessionDiff,

@@ -226,12 +226,14 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   A `custom{reclaim}` entry names the cut results, which render from then on as one
   `[reclaimed: … get it: read("history://self/<entry>")]` line; the stored results never change.
 - `annotate` writes `custom{annotation}`: `pin` keeps the newest result whose call contains
-  `call` out of every cut, `discard` waives its age and size floors, and a `finding` (note ≤ 280
+  `call` out of every cut and carries it whole over a compaction, `discard` waives its age and size floors, and a `finding` (note ≤ 280
   chars) is listed whole under `[Findings]` in every compaction view.
-- Due when scheduled (`/compact`, `compact.run`) or when the whole request would leave less than
-  the reserve of the window for the summary request (last usage + bytes/3 after it; D338), or
-  would pass `compaction.at` tokens when that comes first (a root session's ceiling, raised with a
-  warning to `keep_recent` plus twice the reserve, which a compaction can get under). The reserve
+- Due when scheduled (`/compact`, `compact.run`), or at one of two limits on the whole request (last
+  usage + bytes/3 after it). Unfinished work compacts past 80% of the window, or where the reserve
+  for the summary request starts when that is sooner. A finished answer is followed by a compaction
+  past 45% of the window, never under `keep_recent` plus twice the reserve, which a compaction can
+  get under. Both limits come down to `compaction.at` when that is lower (a root session's ceiling,
+  raised with a warning to the same floor). The reserve
   is `compaction.reserve`, 16,384 unset, and never below the model's own output ceiling capped at
   20,000 plus the 13,000 the summary request needs. Three failed summaries in
   a row, or three compactions refilled within three runs, pause auto-compaction with one notice
@@ -240,6 +242,16 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   at bytes/3.
   The cut keeps 20,000 recent tokens, never at a tool result; up to 64,000 tokens of summarized
   user text join the tail.
+- The compaction after an answer runs only in a root session that stays open, and only when nothing
+  is still going: no running command, child, test run or debugger, no open `wait` or watch, no
+  message waiting, no failure or interrupt. A message sent while it runs waits and then starts. It
+  respects the pause above and never counts toward the refill part of it.
+- A compaction carries exact text beside the summary: pinned results first, then the files the
+  session edited since the last one, newest edit first, read again from disk through the session's
+  own `read` at the lines it had shown, each under its `[path#TAG]` header so the next edit needs no
+  read. One `compaction_kept` message holds it, at most 10,000 tokens (`KEPT_CAP`) and never more
+  than `keep_recent`; what does not fit is cut with a row naming the read. It is dropped when the
+  next compaction builds its own, or when the replacement would not fit the window with it.
 - The summarizer replays the loop's request (system prompt, tools, effort of its last request) and
   converted messages plus a trailing directive; `models.summarizer` on another model sends no tools
   or thinking. A blank or failed reply retries once without the first quarter, cold; a cold

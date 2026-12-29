@@ -35,8 +35,8 @@ pub use fit::{
 };
 pub use floor::{RETENTION_FLOOR_BUDGET, retain_floor};
 pub use policy::{
-    BLOCK_BELOW, ContextUsage, Settings, THRESHOLD_BELOW, WARN_BELOW, should_compact,
-    should_compact_with, usage_level,
+    BLOCK_BELOW, ContextUsage, Settings, THRESHOLD_BELOW, WARN_BELOW, should_compact_with,
+    usage_level,
 };
 pub use prepare::{
     DROPPED_CARRIED_CAP, Preparation, VALUES_CARRIED_CAP, compose_summary, keep_values,

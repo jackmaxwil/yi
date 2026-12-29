@@ -2,8 +2,15 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::{JobId, JobReport, JobState, Jobs, Outcome};
+use super::{Job, JobId, JobOwner, JobReport, JobState, Jobs, Outcome, owned_by, state};
 use crate::tool::{ToolContext, ToolOutput, error_output, text_output};
+
+impl Jobs {
+    pub fn running_for(&self, owner: JobOwner) -> bool {
+        let running = |job: &Job| owned_by(job, Some(owner)) && state(job) == JobState::Running;
+        self.lock().values().any(running)
+    }
+}
 
 /// The source a job's words belong to when the program it ran is not Yi's own, so the runtime fences
 /// what it printed even when the poll names no command.

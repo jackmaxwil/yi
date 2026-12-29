@@ -70,7 +70,8 @@ impl Read {
         Read::on(runtime)
     }
 
-    fn on(runtime: Runtime<Win>) -> Result<Read, Box<dyn Error>> {
+    fn on(mut runtime: Runtime<Win>) -> Result<Read, Box<dyn Error>> {
+        runtime.set_key_platform(rune::KeyPlatform::Mac);
         let pane = one(&runtime, PaneKind::Code)?;
         let id = edit::id_of(&*runtime.state.hub.try_borrow()?, pane).ok_or("no file")?;
         Ok(Read { runtime, pane, id })
@@ -857,7 +858,7 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
     runtime.pointer_up(right, y);
     settle(runtime, SOON);
     assert!(!holds(&mut read, &text), "the words of the chat");
-    strike(&mut read.runtime, Key::Text("c".into()), main_key());
+    strike(&mut read.runtime, Key::Text("c".into()), cmd());
     let copied = clipboard.text().map(|text| text.to_string());
     assert_eq!(copied.as_deref(), Some("After."), "⌘C from the chat");
     strike(&mut read.runtime, Key::Text("s".into()), cmd());

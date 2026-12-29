@@ -67,6 +67,11 @@ pub fn expand_tilde(path: &str, home: Option<&str>) -> String {
     }
 }
 
+pub fn same_file(one: &str, other: &str) -> bool {
+    let (one, other) = (std::path::Path::new(one), std::path::Path::new(other));
+    one.ends_with(other) || other.ends_with(one)
+}
+
 pub fn canonical_or_original<'a>(
     path: &'a std::path::Path,
     resolve: impl FnOnce(&'a std::path::Path) -> std::io::Result<std::path::PathBuf>,

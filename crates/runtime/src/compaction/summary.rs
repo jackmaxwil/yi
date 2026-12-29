@@ -57,7 +57,7 @@ impl Compactor {
     pub(super) fn fit_replacement(
         &self,
         composed: String,
-        tail: Vec<AgentMessage>,
+        (lead, tail): (Option<AgentMessage>, Vec<AgentMessage>),
         tokens_before: u64,
         model: &Model,
         loop_request: &LoopRequest,
@@ -102,7 +102,14 @@ impl Compactor {
         }
         let remaining = available.saturating_sub(summary_cost(&composed));
         let fit = fit_window(&tail, remaining, charge);
-        Ok((composed, fit.kept))
+        // The recent work comes first: what is carried over takes only the room it leaves.
+        let lead = lead.filter(|lead| {
+            let with = charge
+                .messages(&fit.kept)
+                .saturating_add(charge.message(lead));
+            fit.dropped == 0 && fit.truncated == 0 && with <= remaining
+        });
+        Ok((composed, lead.into_iter().chain(fit.kept).collect()))
     }
 
     #[allow(unused_assignments, clippy::too_many_arguments)]

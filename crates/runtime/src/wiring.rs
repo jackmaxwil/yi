@@ -812,7 +812,29 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
         wiring.auto_background,
     );
     wire_job_completions(session);
+    wire_at_rest(session, &host, wiring.depth == 0 && !wiring.exits_idle);
     host
+}
+
+/// Invariant: only the root of a session that stays open is wired: a child or a one-shot run
+/// ends with its answer, so a compaction after it is spent on nobody.
+fn wire_at_rest(session: &AgentSession, host: &Arc<SubagentHost>, stays: bool) {
+    if !stays {
+        return;
+    }
+    let (host, owner) = (Arc::downgrade(host), session.job_owner());
+    let heartbeats = session
+        .heartbeat_service()
+        .map(|service| Arc::downgrade(&service));
+    session.set_at_rest(Arc::new(move || {
+        let awaits = (heartbeats.as_ref().and_then(std::sync::Weak::upgrade))
+            .is_some_and(|service| service.awaits());
+        !awaits
+            && !yi_tools::jobs::registry().running_for(owner)
+            && !crate::testing::live(owner)
+            && !crate::debug::live(owner)
+            && host.upgrade().is_some_and(|host| !host.holds_owner())
+    }));
 }
 
 /// A child's lifecycle notice wakes its parent (§7.5) unless its news was read before a turn

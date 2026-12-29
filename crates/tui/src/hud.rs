@@ -107,7 +107,11 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
     }
     if !input.steering.is_empty() {
         content.push(Line::from(Span::styled(
-            format!("Steering · {}", input.steering.len()),
+            format!(
+                "{} · {}",
+                if input.live { "Steering" } else { "Queued" },
+                input.steering.len()
+            ),
             theme.muted_style(),
         )));
         for (i, item) in input.steering.iter().enumerate() {
