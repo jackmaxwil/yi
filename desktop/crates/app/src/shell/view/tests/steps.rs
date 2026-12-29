@@ -36,11 +36,6 @@ fn opened(runtime: &Runtime<Win>, step: &str) -> Result<String, Box<dyn Error>> 
     Ok(format!("{words} {}", output.unwrap_or_default()))
 }
 
-fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
-    let shown = runtime.elements();
-    Ok(by_key(&shown, key).ok_or_else(|| format!("no {key}"))?.rect)
-}
-
 #[test]
 fn a_wide_chat_pane_reads_as_a_capped_column_in_its_middle() -> Check {
     let mut runtime = runtime("shell/everything")?;
