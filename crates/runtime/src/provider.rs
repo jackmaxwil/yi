@@ -79,8 +79,15 @@ fn provider_api(api: &str) -> Option<ProviderApi> {
     }
 }
 
+/// A credential and the login file it was resolved beside, `None` where there was none.
+type Held = (Arc<Resolved>, Option<crate::file_cache::Stamp>);
+
+fn login_stamp(provider: &str) -> Option<crate::file_cache::Stamp> {
+    crate::file_cache::Stamp::of(&yi_ai::auth::login_file(provider), None)
+}
+
 pub struct ProviderStream {
-    credentials: Arc<Mutex<BTreeMap<String, Arc<Resolved>>>>,
+    credentials: Arc<Mutex<BTreeMap<String, Held>>>,
     /// The family's affinity key: the root's id, cut to 64 characters (D314).
     codex: codex::RequestContext,
     pub session_id: Option<String>,
@@ -220,20 +227,24 @@ impl ProviderStream {
     #[must_use]
     pub fn with_auth(self, provider: &str, resolved: Resolved) -> Self {
         if let Ok(mut credentials) = self.credentials.lock() {
-            credentials.insert(provider.to_owned(), Arc::new(resolved));
+            let held = (Arc::new(resolved), login_stamp(provider));
+            credentials.insert(provider.to_owned(), held);
         }
         self
     }
 
-    /// Per provider on first use, re-resolved outside the map lock 30 s before expiry (D191);
-    /// a miss is not kept, so a `yi login` mid-session is seen on the next call (D294).
+    /// Per provider on first use, re-resolved outside the map lock 30 s before expiry (D191) or once
+    /// the login file changed; a miss is not kept, so a first `yi login` is seen too (D294).
     pub fn credential(&self, provider: &str) -> Result<Arc<Resolved>, String> {
+        // Invariant: stamped before the read, so a login saved during it is read by the next call.
+        let stamp = login_stamp(provider);
         let held = self
             .credentials
             .lock()
             .ok()
             .and_then(|credentials| credentials.get(provider).cloned());
-        if let Some(held) = &held
+        if let Some((held, seen)) = &held
+            && *seen == stamp
             && held.expires.is_none_or(|at| auth_now() + HALF_MINUTE < at)
         {
             return Ok(Arc::clone(held));
@@ -242,12 +253,14 @@ impl ProviderStream {
             Some(fresh) => {
                 let fresh = Arc::new(fresh);
                 if let Ok(mut credentials) = self.credentials.lock() {
-                    credentials.insert(provider.to_owned(), Arc::clone(&fresh));
+                    credentials.insert(provider.to_owned(), (Arc::clone(&fresh), stamp));
                 }
                 Ok(fresh)
             }
             // The credential is gone (logout, env unset): keep what was held.
-            None => held.ok_or_else(|| yi_ai::auth::missing_message(provider)),
+            None => held
+                .map(|(held, _)| held)
+                .ok_or_else(|| yi_ai::auth::missing_message(provider)),
         }
     }
 

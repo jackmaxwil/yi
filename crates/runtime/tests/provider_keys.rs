@@ -7,6 +7,7 @@
 //! | `a_child_model_streams_with_its_own_providers_key` | T1 | An `anthropic` model on a stream that also holds an `openrouter` key sends the `anthropic` one. | `ProviderStream::credential` keyed by `model.provider`. | One stored secret: the last seeded key goes to every provider (the dogfood 401). |
 //! | `a_model_with_no_credential_never_reaches_the_wire` | T1 | A provider with no credential gets one `Error` event carrying the startup refusal text, and no connection. | `stream_raw` resolves before it opens a request. | The request goes out with another provider's key. |
 //! | `an_entry_near_its_expiry_is_resolved_again_before_use` | T1 | A held credential within 30 s of expiry is resolved again before the request; one two minutes out is kept. | The expiry check in `credential` (D191). | Keep an expiring entry and a days-long session streams a dead token turn by turn. |
+//! | `a_login_saved_while_one_is_held_is_the_next_requests` | T1 | A second `yi login` replaces the held, unexpired token on the next call, for sixteen callers at once, with the file's length and time unchanged; a deleted file keeps the held one. | `credential` compares the login file's stamp. | Subagents kept sending a revoked token after a new login until Yi was restarted. |
 //! | `only_credentialed_models_are_offered_or_spawned` | T1 | On an OpenRouter-only setup `find_models` lists only `openrouter` models and `rlm.run(model="anthropic/claude-haiku-4-5")` is refused with the missing-credential text. | `has_credential` filters the listing; `cast` checks before a lane or a lease. | A text-only filter offers models the child then fails on with 401. |
 
 use crate::scratch::Scratch;
@@ -147,6 +148,68 @@ fn an_entry_near_its_expiry_is_resolved_again_before_use() -> TestResult {
     assert_eq!(near.secret.expose(), "key-fresh");
     let far = held(120).credential("openrouter")?;
     assert_eq!(far.secret.expose(), "key-stale");
+    Ok(())
+}
+
+/// `yi login`'s own write: a fresh file renamed over the old one.
+fn save_login(home: &std::path::Path, access: &str, expires: u64) -> TestResult {
+    let dir = home.join(".yi/providers/tokens");
+    std::fs::create_dir_all(&dir)?;
+    let file = json!({"version": 1, "kind": "oauth", "access": access, "refresh": "fake", "expires_ms": expires});
+    std::fs::write(dir.join("anthropic.json.tmp"), file.to_string())?;
+    std::fs::rename(dir.join("anthropic.json.tmp"), dir.join("anthropic.json"))?;
+    Ok(())
+}
+
+/// Nextest runs each test in its own process, so HOME set here reaches no other test.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the logins expire against the clock credential() reads"
+)]
+fn a_login_saved_while_one_is_held_is_the_next_requests() -> TestResult {
+    let root = Scratch::new("yi-provider-relogin")?;
+    let home = root.home()?;
+    unsafe { std::env::set_var("HOME", &home) };
+    unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .saturating_add(Duration::from_secs(86_400));
+    let expires = u64::try_from(day.as_millis())?;
+    let file = home.join(".yi/providers/tokens/anthropic.json");
+
+    save_login(&home, "revoked", expires)?;
+    let provider = ProviderStream::new(None);
+    let first = provider.credential("anthropic")?;
+    assert_eq!(first.secret.expose(), "revoked");
+    let again = provider.credential("anthropic")?;
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &again),
+        "an unchanged file is not read again"
+    );
+
+    let saved = std::fs::metadata(&file)?.modified()?;
+    save_login(&home, "renewed", expires)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(saved)?;
+    let seen = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| provider.credential("anthropic")))
+            .collect();
+        (calls.into_iter())
+            .map(|call| match call.join() {
+                Ok(Ok(held)) => held.secret.expose().to_owned(),
+                other => format!("{:?}", other.map(|held| held.is_ok())),
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(seen, ["renewed"; 16]);
+
+    std::fs::remove_file(&file)?;
+    let kept = provider.credential("anthropic")?;
+    assert_eq!(kept.secret.expose(), "renewed");
     Ok(())
 }
 
