@@ -1,4 +1,6 @@
 ---
+version: 0.1653.0
+decisions: D979
 issue: Refs #3210
 growth: +5975 the shared engine adds protocol, registration, diagnostic and checked-edit state; the runtime adds per-session lifecycle, readiness, incremental sync, capability and path policy, typed tool paging, semantic anchoring, CLI/provider routing, cancellation, custom and multiple providers, verified TypeScript distribution and unapplied mutation proposals; ACP adds a typed adapter; Desktop's 929 deleted duplicate lines are netted out. Weighed for deletion and rejected: a second protocol engine, changing the existing unit `GetContextTool` instead of adding a routed wrapper, a daemon-wide broker, and new Node/runtime abstractions with no pilot.
 raise: crate acp +377, crate cli +221, crate lsp +1859, crate runtime +3027, crate tools +97, crate types +137, tests +1863, comments +40

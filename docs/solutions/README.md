@@ -949,5 +949,7 @@ edited by hand.
 - [D976](adr/d976.md) - a Codex request carries the whole history, and previous_response_id is sent...
 - [D977](adr/d977.md) - advice is asked for, never scheduled (amends D50, D56, D59, D80)
 - [D978](adr/d978.md) - an ask owns its child's ending
+- [D979](adr/d979.md) - resident language servers enter Core as a complementary provider to ripwire...
+- [D980](adr/d980.md) - language help belongs to the host and is the same in every app
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
