@@ -63,7 +63,7 @@ impl SubagentHost {
         reader::admits(Some(reader::Role::Reader), shape, depth, max_depth)?;
         crate::lease::Ask::from_kwargs(&kwargs)?;
         let context = crate::mailbox::context_block(&kwargs)?;
-        let mut cast = self.cast(&kwargs, &isolation)?;
+        let mut cast = self.cast(&kwargs, &isolation, None)?;
         let (seed, question) = reader::brief(self, &kwargs, prompt, &mut cast)?;
         let (model, thinking, _, child) = cast;
         let key = json!([

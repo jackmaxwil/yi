@@ -1,6 +1,6 @@
 {
   "claude_code": {
-    "version": "2.1.337",
+    "version": "2.1.358",
     "entrypoint": "sdk-cli",
     "dispatch_id": "v2d",
     "turn_origin": "sdk",

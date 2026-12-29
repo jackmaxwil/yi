@@ -128,6 +128,36 @@ fn a_pipe_named_as_a_place_holds_up_no_search_of_the_agent() -> Done {
     Ok(())
 }
 
+/// Dies with an app that waits for ever once it asks about a pipe, or a server names one as a
+/// definition. A file beside it is still asked about.
+#[test]
+fn a_pipe_asked_about_or_named_as_a_place_holds_up_no_app() -> Done {
+    let folder = Folder::new("asked")?;
+    pipe(&folder.root.join("src/ö.rs"))?;
+    let start = json!({"line": 0, "character": 0});
+    let place = json!([{"uri": "$ROOT/src/ö.rs", "range": {"start": start, "end": start}}]);
+    let service = folder.service(json!({"textDocument/definition": [{"result": place}]}))?;
+    let mut asked = folder.query(Operation::Definition);
+    let named = in_time({
+        let (service, asked) = (service.clone(), asked.clone());
+        move || {
+            let answer = service.ask(&asked).map_err(|why| why.to_string())?;
+            let typed = typed(&service, &asked, &answer);
+            Ok::<_, String>(
+                typed
+                    .map(|typed| typed.items.len())
+                    .map_err(|why| why.to_string()),
+            )
+        }
+    });
+    let _refused = named.ok_or("no word of the place")??;
+    asked.path = "src/ö.rs".to_owned();
+    let about = in_time(move || service.ask(&asked).err().map(|why| why.to_string()));
+    let about = about.ok_or("no word of the pipe")?.unwrap_or_default();
+    assert!(about.contains("is not a regular file"), "{about}");
+    Ok(())
+}
+
 /// Dies with words of a file a reviewer may not read reaching them through any answer that is
 /// words and names no file: the server itself must not be able to read it.
 #[test]

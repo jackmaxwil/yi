@@ -246,11 +246,7 @@ fn a_commit_runs_its_hook_in_sight_of_both_apps_and_either_stops_it() -> TestRes
         (&json!("origin"), &json!(true))
     );
     let branch = to["branch"].as_str().ok_or("no branch")?;
-    // Nobody said which branch is this remote's main one, so it is asked for by name.
-    let asked = mac.ask("asked", "_yi/push", &json!({"branch": branch}))?;
-    assert_eq!(asked["confirm"], branch, "{asked}");
-    let yes = json!({"branch": branch, "confirm": branch});
-    let pushed = mac.ask("push", "_yi/push", &yes)?;
+    let pushed = mac.ask("push", "_yi/push", &json!({"branch": branch}))?;
     assert_eq!(pushed["pushed"], format!("origin/{branch}"), "{pushed}");
     let there = git_in(&root, &["ls-remote", "origin", branch])?;
     assert!(there.starts_with(sha), "{there}");

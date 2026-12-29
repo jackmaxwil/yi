@@ -3,8 +3,8 @@ name: tool-schemas
 description: >
   Deferred tool schemas: read `yi://tools/<name>` for a tool's parameter prose,
   `yi://tools/<name>/schema` for its whole schema, and `yi://tools` for the index of
-  which tools defer. Use when a call to plan, wait, web_search, show, offer, annotate,
-  ask_user, get_context, session_search or session_new is refused, when a parameter's
+  which tools defer. Use when a call to advise, plan, wait, web_search, show, offer,
+  annotate, ask_user, get_context, session_search or session_new is refused, when a parameter's
   meaning is not in the table, or when you need to know which tools carry their whole
   description. Do NOT use it to learn a core tool: read, edit, write, grep, bash and
   ipython keep their prose in the table.
@@ -33,7 +33,7 @@ the schema root. The tool's own one-line summary stays, and it names the address
 moved to. A call built from the shape alone validates and decodes exactly as before; only
 the words that tell you what a parameter means are elsewhere.
 
-The deferred tools are `plan`, `get_context`, `wait`, `web_search`, `show`, `offer`,
+The deferred tools are `advise`, `plan`, `get_context`, `wait`, `web_search`, `show`, `offer`,
 `annotate`, `ask_user`, `session_search` and `session_new`. Every other tool in the table
 is whole: its descriptions are already where you are reading.
 

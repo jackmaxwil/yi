@@ -12,7 +12,7 @@ error, stale entry = error, undeclared internal dep = error. Standing rules (YI_
   failure is encoded as values; `AgentTool::validate` is its one `Result` (§2).
 - yi-tui / yi-console / yi-acp / yi-cli never depend on yi-tools, yi-ai, or yi-permission directly; nothing
   below yi-cli may depend on yi-mcp-cli.
-- subagent / mailbox / lane / wiring / goal / plan / rules / wall / schedule / advisor are
+- subagent / mailbox / lane / wiring / goal / plan / rules / wall / schedule / advise are
   modules inside yi-runtime, never crates. A module that outgrows the 1,200-line file ceiling
   splits at a seam (subagent -> mailbox for envelopes, lane for the worktree hand-back and the D119 slot pool, wiring for
   `attach_runtime` and the `wire_*` helpers), never by line count; an inherent `impl` may live

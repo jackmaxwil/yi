@@ -719,6 +719,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         held: false,
         files: None,
         hint,
+        advising: false,
         stopping: false,
         rewrite: None,
         improve: hub.model.wire.improving(),

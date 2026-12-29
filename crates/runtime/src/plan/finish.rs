@@ -417,7 +417,8 @@ impl SubagentHost {
     }
 
     pub(crate) fn finish_taken(&self, name: &str, exit: ChildExit, error: Option<String>) -> bool {
-        let hook = self.finished.lock().ok().and_then(|slot| slot.clone());
+        let plan = || self.finished.lock().ok().and_then(|slot| slot.clone());
+        let hook = self.claimed(name).or_else(plan);
         hook.is_some_and(|hook| hook(name.to_owned(), exit, error))
     }
 
@@ -518,7 +519,28 @@ impl SubagentHost {
         read(children.get(&key)?)
     }
 
-    fn answer_of(&self, name: &str) -> Option<String> {
+    /// The live count trails the last reply; the child's own messages hold it.
+    pub(crate) fn settle_cost(&self, name: &str) {
+        let children = self.children.lock().ok();
+        let key = children.and_then(|children| Self::key_of(&children, name).ok());
+        if let Some(key) = key {
+            self.refold(&key);
+        }
+    }
+
+    /// The words of the child's very last reply, none when that reply has none: what it said on
+    /// the way there is no answer.
+    pub(crate) fn last_reply_of(&self, name: &str) -> Option<String> {
+        self.child_text(name, |held| {
+            use yi_types::message::AgentMessage as Message;
+            let messages = held.session.messages();
+            let reply = |message: &&Message| matches!(message, Message::Assistant { .. });
+            let last = messages.iter().rfind(reply)?;
+            crate::subagent::last_assistant_text(std::slice::from_ref(last))
+        })
+    }
+
+    pub(crate) fn answer_of(&self, name: &str) -> Option<String> {
         self.child_text(name, |held| {
             crate::subagent::answer_text(&held.session.messages())
         })

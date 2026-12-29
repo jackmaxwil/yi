@@ -116,8 +116,7 @@ pub fn pane_edits(id: &str) -> bool {
 }
 
 /// Model roles that do nothing until named: the pages flag them and a session start lists them.
-pub const OFF_WHEN_UNSET: [(&str, &str); 4] = [
-    ("models.advisor", "no review of the work"),
+pub const OFF_WHEN_UNSET: [(&str, &str); 3] = [
     ("models.selector", "cut bash output is not narrowed"),
     ("models.rewriter", "drafts are sent as typed"),
     ("models.suggester", "no next-prompt line"),

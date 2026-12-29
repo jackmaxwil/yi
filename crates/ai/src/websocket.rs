@@ -1,6 +1,7 @@
 use ring::rand::SecureRandom;
 use std::io::{Read, Write};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use miniz_oxide::inflate::stream::InflateState;
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
@@ -19,6 +20,51 @@ pub enum ConnectError {
 pub struct Connection {
     stream: ureq::Upgrade,
     inflater: Option<Inflater>,
+    opened: SystemTime,
+}
+
+/// Incident: live, 2026-12-28, the Codex backend closed a socket left idle between 60 and 120
+/// seconds; it also ends every socket at 60 minutes.
+const IDLE_LIMIT: Duration = Duration::from_secs(45);
+const AGE_LIMIT: Duration = Duration::from_secs(50 * 60);
+
+struct Idle {
+    key: String,
+    since: SystemTime,
+    connection: Connection,
+}
+
+static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+
+/// Invariant: wall time, not a monotonic clock, which stops while a laptop sleeps.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a held socket's age is measured against the server's own limits"
+)]
+fn clock() -> SystemTime {
+    SystemTime::now()
+}
+
+fn within(since: SystemTime, limit: Duration) -> bool {
+    since.elapsed().is_ok_and(|elapsed| elapsed < limit)
+}
+
+pub fn take_idle(key: &str) -> Option<Connection> {
+    let mut idle = IDLE.lock().ok()?;
+    idle.retain(|held| within(held.since, IDLE_LIMIT) && within(held.connection.opened, AGE_LIMIT));
+    let at = idle.iter().position(|held| held.key == key)?;
+    Some(idle.swap_remove(at).connection)
+}
+
+pub fn keep_idle(key: String, connection: Connection) {
+    if let Ok(mut idle) = IDLE.lock() {
+        idle.retain(|held| within(held.since, IDLE_LIMIT));
+        idle.push(Idle {
+            key,
+            since: clock(),
+            connection,
+        });
+    }
 }
 
 struct Inflater {
@@ -90,7 +136,11 @@ pub fn connect(
     stream
         .set_read_timeout(Some(read_timeout))
         .map_err(|error| ConnectError::Failed(format!("WebSocket read timeout: {error}")))?;
-    Ok(Connection { stream, inflater })
+    Ok(Connection {
+        stream,
+        inflater,
+        opened: clock(),
+    })
 }
 
 impl Connection {
@@ -347,7 +397,10 @@ pub(crate) mod tests {
             &format!("http://127.0.0.1:{port}/backend-api/codex/responses"),
             &[
                 ("originator".to_owned(), "codex_exec".to_owned()),
-                ("version".to_owned(), "0.177.4".to_owned()),
+                (
+                    "version".to_owned(),
+                    yi_types::CODEX_CLIENT_VERSION.to_owned(),
+                ),
             ],
             None,
             Duration::from_secs(5),
@@ -378,7 +431,7 @@ pub(crate) mod tests {
         );
         assert!(head.starts_with("GET /backend-api/codex/responses HTTP/1.1\r\n"));
         assert!(head.contains("originator: codex_exec\r\n"));
-        assert!(head.contains("version: 0.177.4\r\n"));
+        assert!(head.contains(&format!("version: {}\r\n", yi_types::CODEX_CLIENT_VERSION)));
         assert!(
             head.contains(
                 "sec-websocket-extensions: permessage-deflate; client_max_window_bits\r\n"

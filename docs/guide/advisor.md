@@ -1,46 +1,45 @@
-# The advisor
+# A second opinion
 
-## Advisor
+Yi can ask another model what it thinks before it commits to something that is hard to undo: a plan
+of several steps, a design, a proposal, or a third try at the same failure. The other model reads
+what you typed, Yi's latest work, the changes and the code, looks further for itself, and answers
+once. It never edits anything, and it cannot give permission in your place.
 
-The advisor is a second model that watches the first. It reads a digest of the session's work and
-may leave one piece of advice per review, such as "that edit does not match what you were asked".
-It is off until you name a model for it, and it never edits anything.
+**Ask for one yourself.** The question is optional; without one it judges the latest work.
 
-**1. Pick a model.** A different model from your main one gives the most independent second
-opinion. `yi models recommend` ranks models per role from OpenRouter's benchmarks:
-
-```bash
-yi models refresh                     # fetch the benchmark snapshot once
-yi models recommend --role advisor    # high, medium and low picks
+```text
+/advise
+/advise is one table per tenant the right split?
 ```
 
-**2. Name it in `~/.yi/config.json`.**
+The answer shows in the chat as a card. Yi reads it and decides whether to answer it, act on it or
+leave it, and says which. Asked while Yi is working, the card shows at Yi's next step. Stop ends the
+ask (Esc twice in the terminal), and Yi does not start on its own.
+
+**Choose who answers.** A different model from your main one gives the most independent opinion.
+With none named, your main model answers, and the card says so.
 
 ```json
 {
   "model": "openrouter/<main model>",
-  "models": { "advisor": "openrouter/<advisor model>" }
+  "models": { "advisor": "openrouter/<advisor model>" },
+  "advisor": { "thinking": "high" }
 }
 ```
 
-**3. Optionally, tell it what to look for.** A file named `ADVISOR.md` in the directory you run
-Yi from is added to the advisor's instructions: the conventions, risks and scope limits you want it to hold
-the agent to.
+`yi models recommend --role advisor` ranks models for it from OpenRouter's benchmarks, after
+`yi models refresh` has fetched them once.
+
+**Tell it what to look for.** A file named `ADVISOR.md` in the directory you run Yi from is added to
+the advisor's instructions once it is committed or you have trusted it with `yi trust`:
 
 ```markdown
-Flag any change outside `crates/parser/`. Warn on a new dependency. Hold a push to `main`.
+Say so when a plan changes anything outside `crates/parser/`, or adds a dependency.
 ```
 
-How it behaves:
+A file that is neither is not read, and the answer says so.
 
-- **When it reviews.** When a plan changes and when the session compacts. Each review is a
-  fresh session that sees a digest of the work since the last review, not the whole transcript.
-- **What it can say.** One piece of advice per review, as a `note`, a `warn` or a `hold`, about a
-  `correction`, `risk`, `scope` or `stop`. A note or warn arrives in the session as a message,
-  between turns or in the middle of one. A `hold` makes the tool or path it names ask you before
-  it runs, for an hour; with no one to ask, as in `yi ask`, it becomes a warn.
-- **Keeping advice.** `/advisor` lists the advice you can keep, and `/advisor promote <id>` saves
-  one as a rule in `.yi/rules/`, so it applies to every later session in the repository. Nothing
-  else the advisor says is stored.
+Each answer names the model, how long it took, what it cost, and an address where Yi can read
+everything the advisor looked at.
 
 Design: [YI_DESIGN.md §16](../YI_DESIGN.md).

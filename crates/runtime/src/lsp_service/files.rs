@@ -94,8 +94,14 @@ impl View {
         ]
     }
 
+    fn open(&self, abs: &Path) -> std::io::Result<std::fs::File> {
+        let judged = self.gate.judge_read(abs, &self.walls);
+        judged.and_then(|()| crate::fetch::regular(abs))?;
+        self.gate.open(abs, &self.walls)
+    }
+
     pub(super) fn text(&self, abs: &Path) -> Result<String, String> {
-        let opened = self.gate.open(abs, &self.walls);
+        let opened = self.open(abs);
         let kept_out = matches!(&opened, Err(why) if why.kind() == ErrorKind::PermissionDenied);
         let draft = self.drafts.as_ref().filter(|_| !kept_out);
         match draft.and_then(|home| crate::draft::unsaved_text(home, abs)) {
@@ -109,7 +115,7 @@ impl View {
         let home = self.drafts.as_ref();
         let draft = home.and_then(|home| crate::draft::unsaved_text(home, abs));
         draft.is_some_and(|draft| {
-            let disk = crate::draft::file_text(abs, self.gate.open(abs, &self.walls));
+            let disk = crate::draft::file_text(abs, self.open(abs));
             disk.is_ok_and(|disk| disk != draft)
         })
     }

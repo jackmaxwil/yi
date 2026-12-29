@@ -85,7 +85,7 @@ impl App {
         let diff = self.diff_mut(&session);
         let told = diff.commit.shown.is_some();
         let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
-        let answers = plain && matches!(key.code, KeyCode::Char('y' | 'p'));
+        let answers = plain && key.code == KeyCode::Char('y');
         if answers && diff.commit.question(live).is_some() && !diff.commit.seen {
             return self.note(UNSEEN);
         }

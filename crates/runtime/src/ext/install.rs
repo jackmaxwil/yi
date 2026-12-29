@@ -65,6 +65,13 @@ pub fn install(options: ExtOptions) -> Host {
             crate::delegation_fragment().to_owned(),
         );
     }
+    // A child, which alone comes with a pointer to its parent, has no `advise` to call.
+    if can_delegate && pointer.is_none() {
+        host.attach(
+            Slot::new(Rank::Doctrine, "advise"),
+            crate::advise::HABIT.clone(),
+        );
+    }
     host.attach(
         Slot::new(Rank::Mode, "permission"),
         yi_permission::mode_fragment(mode).to_owned(),

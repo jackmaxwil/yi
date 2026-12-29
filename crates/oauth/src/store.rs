@@ -91,7 +91,7 @@ impl Store {
         Self::open(Self::default_root())
     }
 
-    fn path(&self, provider: &str) -> PathBuf {
+    pub fn path(&self, provider: &str) -> PathBuf {
         let name = provider.replace('%', "%25").replace('/', "%2F");
         self.root.join("tokens").join(format!("{name}.json"))
     }

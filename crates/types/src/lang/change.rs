@@ -112,9 +112,9 @@ impl Help {
         !self.apart && (out || self.wants.iter().any(|(_, ask, _)| ask.interrupts()))
     }
 
-    /// Ends those questions. What a starting server said to one is asked again for the file, or
-    /// "still checking" would stay with nobody waiting.
-    pub(super) fn let_go(&mut self) {
+    /// Ends those questions, as when a person leaves the file. One a starting server put off is
+    /// asked again for the file, or "still checking" would stay with nobody waiting.
+    pub fn let_go(&mut self) {
         if self.awaited() {
             self.drop_asks(Ask::interrupts);
             if self.state == "starting" {

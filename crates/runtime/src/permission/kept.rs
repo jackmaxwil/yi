@@ -26,7 +26,6 @@ impl PermissionBroker {
             mode: Arc::clone(&self.mode),
             config_rules: self.config_rules.clone(),
             session_rules: Mutex::new(SessionRules::load(rules).unwrap_or_default()),
-            holds: Arc::clone(&self.holds),
             journal: self.journal.clone(),
             approver: self.approver.clone(),
             prompts_close_on_settle: std::sync::atomic::AtomicBool::new(

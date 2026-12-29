@@ -180,7 +180,7 @@ fn a_push_follows_its_commit_out_of_sight() -> Result<(), Box<dyn Error>> {
             crate::model::Editor::new("/r/ü", "", "/r".to_owned()),
         )));
     }
-    desk.answer(Ask::Commit(Some(None)), &recorded("commit")?);
+    desk.answer(Ask::Commit(true), &recorded("commit")?);
     desk.app.ask_commits(&desk.outbound);
     let pushes = sent.try_iter().filter(|frame| frame.contains(PUSH_METHOD));
     assert_eq!(pushes.count(), 1);
@@ -191,14 +191,10 @@ fn a_push_follows_its_commit_out_of_sight() -> Result<(), Box<dyn Error>> {
 /// paste or a click, or takes the key that asked it, held down, for its answer.
 #[test]
 fn a_question_is_answered_by_the_next_key_alone() -> Result<(), Box<dyn Error>> {
-    let mut desk = Desk::on_main()?;
+    let mut desk = Desk::told()?;
     desk.press("eMine⎋");
-    let pushes = format!("The project's work lands there. y pushes{CANCELS}");
     let backs = format!("y puts it back as the last commit has it{CANCELS}");
-    for (key, asks, method) in [
-        ("u", backs, yi_types::lane::REVERT_HUNK_METHOD),
-        ("p", pushes, COMMIT_METHOD),
-    ] {
+    for (key, asks, method) in [("u", backs, yi_types::lane::REVERT_HUNK_METHOD)] {
         desk.press(&key.repeat(9));
         assert_eq!(desk.methods(), Vec::<&str>::new(), "{key} was held");
         assert!(said(&desk.rows(), &asks), "{:#?}", desk.rows());
@@ -238,7 +234,6 @@ fn a_question_is_answered_by_the_next_key_alone() -> Result<(), Box<dyn Error>> 
 /// pane one row taller asks nothing or names keys beside the question that would only cancel it.
 #[test]
 fn a_question_too_tall_for_its_pane_is_not_answered() -> Result<(), Box<dyn Error>> {
-    let pushes = format!("The project's work lands there. y pushes{CANCELS}");
     let backs = format!("y puts it back as the last commit has it{CANCELS}");
     let stops = format!("it then says what was written. y stops{CANCELS}");
     let stands = yi_types::settle::BringResult {
@@ -246,12 +241,12 @@ fn a_question_too_tall_for_its_pane_is_not_answered() -> Result<(), Box<dyn Erro
         active: true,
         ..Default::default()
     };
-    for (key, asks) in [("u", &backs), ("p", &pushes), ("B", &stops)] {
+    for (key, asks) in [("u", &backs), ("B", &stops)] {
         let mut fits = Vec::new();
         let sizes = (3..=24).flat_map(|high| [(40, high), (80, high)]);
         let sizes = sizes.flat_map(|size| [(size, false), (size, true)]);
         for ((width, height), shrunk) in sizes {
-            let mut desk = Desk::on_main()?;
+            let mut desk = Desk::told()?;
             desk.app.diff_mut(&desk.session).bring.stands = Some(stands.clone());
             desk.press("eMine⎋");
             desk.ahead(key);
@@ -281,11 +276,11 @@ fn a_question_too_tall_for_its_pane_is_not_answered() -> Result<(), Box<dyn Erro
     Ok(())
 }
 
-/// Dies when words typed into a review all at once push, put back, land or give up a merge.
+/// Dies when words typed into a review all at once put back, land or give up a merge.
 #[test]
 fn an_answer_typed_ahead_of_its_question_does_nothing() -> Result<(), Box<dyn Error>> {
-    for keys in ["py", "uy", "only", "By"] {
-        let mut desk = Desk::on_main()?;
+    for keys in ["uy", "only", "By"] {
+        let mut desk = Desk::told()?;
         named(&mut desk);
         desk.app.diff_mut(&desk.session).bring.stands = Some(yi_types::settle::BringResult {
             from: "main".to_owned(),
@@ -303,50 +298,6 @@ fn an_answer_typed_ahead_of_its_question_does_nothing() -> Result<(), Box<dyn Er
         assert!(!desk.shows(CANCELS), "{keys}: {:#?}", desk.rows());
         assert_ne!(desk.app.state.banner.as_deref(), None);
     }
-    Ok(())
-}
-
-/// Dies when the push a made commit still waits on is given up, or made, by a key pressed while its
-/// question is not on screen.
-#[test]
-fn a_push_still_owed_is_asked_once_its_review_is_on_show() -> Result<(), Box<dyn Error>> {
-    let mut desk = Desk::told()?;
-    desk.look("ahead", |answer| {
-        answer["push"] = json!({"remote": "origin", "branch": "work", "ahead": 1});
-    })?;
-    let confirm = json!({"result": {"confirm": "work", "output": ""}});
-    desk.press("s");
-    desk.answer(Ask::Push, &confirm);
-    desk.press("↓sss");
-    assert!(desk.shows("p pushes"), "{:#?}", desk.rows());
-    desk.rows_in(40, 3);
-    desk.ahead("↓p");
-    assert_eq!(desk.methods(), Vec::<&str>::new());
-    desk.press("p");
-    assert_eq!(desk.methods(), [PUSH_METHOD]);
-    Ok(())
-}
-
-/// Dies when a yes to one branch pushes another, the folder having moved while the question stood.
-#[test]
-fn a_question_goes_with_the_branch_it_named() -> Result<(), Box<dyn Error>> {
-    let mut desk = Desk::on_main()?;
-    desk.press("eMine⎋p");
-    let refused = json!({"result": {"id": "", "refused": "A merge is on its way.", "files": []}});
-    desk.answer(Ask::Changes, &refused);
-    assert!(!desk.shows("somewhere else"), "{:#?}", desk.rows());
-    desk.look("main again", |answer| {
-        answer["push"] = json!({"remote": "origin", "branch": "main", "main": true});
-    })?;
-    assert!(desk.shows("y pushes"), "{:#?}", desk.rows());
-    desk.look("moved", |answer| {
-        answer["push"] = json!({"remote": "origin", "branch": "wörk"});
-    })?;
-    assert!(!desk.shows("y pushes"), "{:#?}", desk.rows());
-    let moved = "A push goes somewhere else now, so nothing was pushed.";
-    assert!(desk.shows(moved), "{:#?}", desk.rows());
-    desk.press("y");
-    assert_eq!(desk.methods(), Vec::<&str>::new());
     Ok(())
 }
 
@@ -382,7 +333,7 @@ fn a_late_draft_says_nothing_over_a_commit() -> Result<(), Box<dyn Error>> {
         if first {
             desk.answer(Ask::Draft, &draft);
         }
-        desk.answer(Ask::Commit(None), &recorded("commit")?);
+        desk.answer(Ask::Commit(false), &recorded("commit")?);
         if !first {
             desk.answer(Ask::Draft, &draft);
         }
@@ -402,7 +353,7 @@ fn a_late_draft_is_not_the_next_ones() -> Result<(), Box<dyn Error>> {
     desk.press("d");
     desk.app.ask_commits(&desk.outbound);
     desk.press("eMine⎋c");
-    desk.answer(Ask::Commit(None), &recorded("commit")?);
+    desk.answer(Ask::Commit(false), &recorded("commit")?);
     desk.press("d");
     desk.app.ask_commits(&desk.outbound);
     let asked = sent.try_iter().filter_map(|frame| {
@@ -448,7 +399,7 @@ fn a_short_pane_and_a_long_hook_say_what_is_not_shown() -> Result<(), Box<dyn Er
     let mut desk = Desk::told()?;
     let printed: String = (1..=9).map(|n| format!("rot 日本 {n}\n")).collect();
     let refused = json!({"result": {"refused": "The hook refused it.", "output": printed}});
-    desk.answer(Ask::Commit(None), &refused);
+    desk.answer(Ask::Commit(false), &refused);
     let cut = "  […] the last 6 of 9 lines · 6 at most · commit in a terminal to read them all";
     assert!(desk.has(cut), "{:#?}", desk.rows());
     let whole = desk.rows_in(100, 60);

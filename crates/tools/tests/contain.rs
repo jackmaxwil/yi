@@ -360,6 +360,33 @@ fn a_link_to_a_store_is_no_way_around_it() -> TestResult {
     Ok(())
 }
 
+/// Yi's folder reached through a link, with one session's own files spared in the closed store.
+fn a_linked_store(base: &Path) -> Result<Sandbox, Box<dyn Error>> {
+    for name in ["own", "other"] {
+        std::fs::create_dir_all(base.join("disk/sessions").join(name))?;
+        std::fs::write(base.join("disk/sessions").join(name).join("spill"), "x")?;
+    }
+    std::os::unix::fs::symlink("disk", base.join("yi"))?;
+    let mut sandbox = plain(Vec::new());
+    sandbox.deny_read = vec![base.join("yi/sessions")];
+    sandbox.spared = vec![base.join("yi/sessions/own")];
+    Ok(sandbox)
+}
+
+/// Dies with a session that lost its own spilled output, or that reads another's, where Yi's
+/// folder is a link.
+#[test]
+fn a_spare_reached_through_a_link_is_granted_and_nothing_beside_it() -> TestResult {
+    let base = Scratch::new("yi-contain-spare")?;
+    let grants = a_linked_store(&base)?.read_grants(None);
+    let real = grants.iter().filter_map(|grant| grant.canonicalize().ok());
+    let real: Vec<PathBuf> = real.collect();
+    let sessions = base.join("disk/sessions").canonicalize()?;
+    assert!(covers(&real, &sessions.join("own")), "{grants:?}");
+    assert!(!covers(&real, &sessions.join("other")), "{grants:?}");
+    Ok(())
+}
+
 /// Dies with a project outside home reading as absent to its own language server, or with a walled
 /// file in it read, or a folder that lies in a credential store opened by being the project.
 #[test]
@@ -1150,6 +1177,21 @@ mod kernel {
         let inside = sh(&sandbox, &format!("echo x > '{}'/sub/f", tree.display()))?;
         assert!(inside.status.success(), "{inside:?}");
         assert!(tree.join("sub/f").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn a_contained_process_reads_its_own_spill_through_a_link_and_no_other() -> TestResult {
+        if !contained()? {
+            return Ok(());
+        }
+        let base = Scratch::new("yi-landlock-spare")?;
+        let sandbox = a_linked_store(&base)?;
+        for (name, read) in [("own", true), ("other", false)] {
+            let spill = base.join("yi/sessions").join(name).join("spill");
+            let ran = sh(&sandbox, &format!("cat '{}'", spill.display()))?;
+            assert_eq!(ran.status.success(), read, "{name}: {ran:?}");
+        }
         Ok(())
     }
 

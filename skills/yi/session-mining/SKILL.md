@@ -131,8 +131,7 @@ smallest change that would have prevented it, and where it lands.
 
 ### 5. Propose, never apply
 
-The user lands changes. A rule they accept becomes a file in `.yi/rules`, which
-is also where `/advisor promote <advice-id>` lands one they agreed with live.
+The user lands changes. A rule they accept becomes a file in `.yi/rules`.
 Never edit config, rules, prompts, or skills yourself.
 
 ## Redaction

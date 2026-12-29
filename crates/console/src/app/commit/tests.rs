@@ -151,7 +151,7 @@ impl Desk {
     fn on_main() -> Result<Self, Box<dyn Error>> {
         let mut desk = Self::told()?;
         desk.look("main", |answer| {
-            answer["push"] = json!({"remote": "origin", "branch": "main", "main": true});
+            answer["push"] = json!({"remote": "origin", "branch": "main"});
         })?;
         Ok(desk)
     }
@@ -216,7 +216,7 @@ fn a_commit_is_sent_with_the_ticked_piece_and_the_typed_message() -> Result<(), 
     assert_eq!(*method, COMMIT_METHOD);
     assert_eq!(params["pieces"], recorded["params"]["pieces"]);
     assert_eq!(params["message"], "Add c\n\nIt is 日本.");
-    desk.answer(Ask::Commit(None), &self::recorded("commit")?);
+    desk.answer(Ask::Commit(false), &self::recorded("commit")?);
     assert!(desk.shows("Committed "), "{:#?}", desk.rows());
     let left_out = desk.has("1 of 2 pieces · 1 file · +1");
     assert!(left_out, "the commit ticked the piece left out of it");
@@ -285,28 +285,22 @@ fn a_running_hook_is_shown_with_its_stop_and_a_refusal_keeps_the_message()
         assert!(!running || desk.sent() == stops);
         desk.sent();
     }
-    desk.answer(Ask::Commit(None), &recorded("stopped")?);
+    desk.answer(Ask::Commit(false), &recorded("stopped")?);
     assert!(desk.has("Stopped. Nothing was committed."));
     assert!(desk.shows("│Mine"), "{:#?}", desk.rows());
     Ok(())
 }
 
-/// Dies when the main branch goes away unasked, or a piece is put back that the cursor has left or
-/// that changed under it.
+/// Dies when a push to the main branch waits for a second press, or a piece is put back that the
+/// cursor has left or that changed under it.
 #[test]
-fn the_main_branch_and_a_put_back_each_take_a_yes() -> Result<(), Box<dyn Error>> {
+fn one_press_pushes_to_main_and_a_put_back_takes_a_yes() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::on_main()?;
     desk.press("eAll⎋p");
-    assert_eq!(desk.sent(), []);
-    let asks =
-        "Push to origin/main? The project's work lands there. y pushes · any other key cancels";
-    assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
-    desk.press("y");
     assert_eq!(desk.methods(), [COMMIT_METHOD]);
-    let committed = Ask::Commit(Some(Some("main".to_owned())));
-    desk.answer(committed, &recorded("commit")?);
+    desk.answer(Ask::Commit(true), &recorded("commit")?);
     let branch = recorded("changes")?["result"]["branch"].clone();
-    let push = json!({"confirm": "main", "branch": branch});
+    let push = json!({"confirm": branch, "branch": branch});
     assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
     let mut desk = Desk::told()?;
     desk.press("↓u↓u");
@@ -325,8 +319,7 @@ fn the_main_branch_and_a_put_back_each_take_a_yes() -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-/// Dies when work left out of a commit keeps that commit from being pushed, or a yes to the main
-/// branch commits what is left in place of pushing what was made.
+/// Dies when work left out of a commit keeps that commit from being pushed.
 #[test]
 fn a_made_commit_is_pushed_past_what_was_left_out() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::told()?;
@@ -335,23 +328,9 @@ fn a_made_commit_is_pushed_past_what_was_left_out() -> Result<(), Box<dyn Error>
     })?;
     desk.press("p");
     assert_eq!(desk.sent(), [], "a ticked piece was left behind");
-    desk.answer(
-        Ask::Push,
-        &json!({"result": {"confirm": "work", "output": ""}}),
-    );
-    let asks =
-        "Push to origin/work? The project's work may land there. p pushes · any other key cancels";
-    assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
-    desk.press("p");
     let branch = recorded("changes")?["result"]["branch"].clone();
-    let push = json!({"confirm": "work", "branch": branch});
-    assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
-    desk.answer(
-        Ask::Push,
-        &json!({"result": {"pushed": "origin/work", "output": ""}}),
-    );
     desk.press(" p");
-    let push = json!({"confirm": null, "branch": branch});
+    let push = json!({"confirm": branch, "branch": branch});
     assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
     Ok(())
 }
@@ -468,7 +447,7 @@ fn every_word_of_a_refusal_and_a_note_is_in_the_pane() -> Result<(), Box<dyn Err
     desk.answer(Ask::Changes, &answer);
     let notice = "Run `git reset -- 'a 日本.txt'` in the folder before the next commit";
     desk.answer(
-        Ask::Commit(None),
+        Ask::Commit(false),
         &json!({"result": {"sha": "0123456789", "output": "", "note": notice}}),
     );
     let rows = desk.rows_in(WIDE, 80);
@@ -577,8 +556,8 @@ fn the_shown_branch_goes_along_and_a_draft_stops() -> Result<(), Box<dyn Error>>
     };
     assert_eq!(params["branch"], "wörk");
     let made = json!({"result": {"sha": "0123456789", "output": "", "note": "Do this."}});
-    desk.answer(Ask::Commit(Some(None)), &made);
-    let push = json!({"confirm": null, "branch": "wörk"});
+    desk.answer(Ask::Commit(true), &made);
+    let push = json!({"confirm": "wörk", "branch": "wörk"});
     assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
     let pushed = json!({"result": {"pushed": "origin/wörk", "output": ""}});
     desk.answer(Ask::Push, &pushed);

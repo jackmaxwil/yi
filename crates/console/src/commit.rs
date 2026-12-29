@@ -25,28 +25,22 @@ const OUTPUT_ROWS: usize = 6;
 pub enum Ask {
     Changes,
     Draft,
-    /// Commits, and pushes after when asked, to the main branch only by the name in it.
-    Commit(Option<Push>),
+    /// Commits, and pushes after when `true`.
+    Commit(bool),
     Push,
     PutBack,
     Stop,
 }
-
-/// The branch a push to the main branch is confirmed by; `None` for any other.
-pub type Push = Option<String>;
 
 /// Said of an answer typed ahead of its question, which stays asked.
 pub(crate) const UNSEEN: &str = "the question was not on screen yet, so nothing was done";
 /// Why a question is not on screen, in its place.
 pub(crate) const TOO_SHORT: &str = "too short to ask here: make it taller";
 
-/// What is asked about before it is done, a push by where it goes. The next key answers: `y`,
-/// which no key held down since the question can be.
+/// What is asked about before it is done. The next key answers: `y`, which no key held down since
+/// the question can be.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Armed {
-    Push(PushTo),
-    /// The commit is made and only its push waits, for a `p`: the `y` may still be held.
-    Owed(PushTo),
     PutBack(String),
     /// The merge that is on its way is given up.
     Stop,
@@ -115,8 +109,6 @@ pub struct Uncommitted {
     /// Invariant: the last frame drew its question. No key answers one that it did not.
     pub(crate) seen: bool,
     drawn: Drawn,
-    /// The main branch's name, once a person has said yes to a push to it.
-    pub(crate) confirm: Push,
     /// The host answers no `_yi/changes`: it is an older Yi.
     pub(crate) older: bool,
     pub(crate) asked: Option<Instant>,
@@ -141,8 +133,6 @@ impl Uncommitted {
     pub(crate) fn question(&self, live: bool) -> Option<String> {
         let live = live && !self.typing;
         let said = match self.armed.as_ref()? {
-            Armed::Push(to) if live => format!("{} y pushes", to.question()),
-            Armed::Owed(to) if live => format!("{} p pushes", to.question()),
             Armed::PutBack(_) if live => "y puts it back as the last commit has it".to_owned(),
             Armed::Stop => format!("{} y stops", yi_types::settle_screen::STOP),
             Armed::Land(title) => format!("y sends /land {title}"),

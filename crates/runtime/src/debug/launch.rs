@@ -226,13 +226,7 @@ fn interpreter(program: &Path) -> Option<Interpreter> {
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
-    let path = yi_tools::keyless_command(name)
-        .get_envs()
-        .find_map(|(key, value)| (key == "PATH").then(|| value.map(ToOwned::to_owned))?)
-        .or_else(|| std::env::var_os("PATH"))?;
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|file| runnable(file))
+    yi_tools::host_path(name, Path::new("/"))
 }
 
 fn runnable(file: &Path) -> bool {

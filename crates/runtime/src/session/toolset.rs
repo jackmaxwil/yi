@@ -89,6 +89,7 @@ impl AgentSession {
         let task_sink = self.task_sink();
         let secret = self.secret_broker.lock().ok().and_then(|slot| slot.clone());
         let handoff = Arc::clone(&self.front.handoff);
+        let desk = self.desk.lock().ok().and_then(|desk| desk.clone());
         tools.into_iter().map(move |tool| {
             let cancelled = cancel.clone().unwrap_or_else(|| {
                 let shared = Arc::clone(&shared);
@@ -110,6 +111,7 @@ impl AgentSession {
                     .with_task_sink(task_sink.clone())
                     .with_extensions(Some(ext.clone()))
                     .with_secret_broker(secret.clone())
+                    .with_nudge(desk.as_ref().map(|desk| Arc::clone(&desk.nudge)))
                     .with_handoff(Arc::clone(&handoff)),
             ) as Arc<dyn yi_loop::AgentTool>
         })

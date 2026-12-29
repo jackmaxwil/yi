@@ -70,7 +70,7 @@ impl App {
             "edit" | "write" => "edited",
             "bash" => "ran",
             "ipython" => "computed",
-            "todo" | "plan" | "ask_user" | "annotate" => return,
+            "todo" | "plan" | "ask_user" | "annotate" | "advise" => return,
             _ => "used",
         };
         self.turn_tools = self.turn_tools.saturating_add(1);

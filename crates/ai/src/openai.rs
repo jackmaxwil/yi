@@ -49,8 +49,6 @@ pub struct OpenAiOptions {
     pub reasoning_summary: Option<String>,
     pub verbosity: Option<String>,
     pub include_output_encrypted_content: bool,
-    pub continuation:
-        Option<std::sync::Arc<std::sync::Mutex<crate::openai_responses::ResponseContinuation>>>,
 }
 
 /// OpenRouter routes by default: Auto Exacto ranks hosts on tool calls and `session_id` keeps a

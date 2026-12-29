@@ -132,21 +132,27 @@ fn look_soon(handle: &Handle, root: &Path, language: &LanguageRef, named: &[Path
     });
 }
 
-/// Tells the server which project files moved since it was last told: before a question about the
-/// whole project, and beside any other at most every few seconds.
+/// Tells the server which files moved: before a `whole` question, and beside another at most every
+/// few seconds. Gives what the server was told of by the question; none while an earlier look goes on.
 pub(super) fn look_around(
     project: &Arc<Mutex<Project>>,
     to: &SyncSender<Event<Cmd>>,
     root: &Path,
     language: &LanguageRef,
     whole: bool,
-) {
+) -> Option<Arc<files::Seen>> {
     if whole {
-        return tell_changes(&mut locked(project), to, root, language, None);
+        let mut project = locked(project);
+        tell_changes(&mut project, to, root, language, None);
+        return Some(Arc::clone(&project.seen));
     }
     let due = |project: &Project| project.looked.elapsed() >= LOOK;
-    if !project.try_lock().is_ok_and(|project| due(&project)) {
-        return;
+    let (told, looks) = {
+        let project = project.try_lock().ok()?;
+        (Arc::clone(&project.seen), due(&project))
+    };
+    if !looks {
+        return Some(told);
     }
     let (project, to) = (Arc::clone(project), to.clone());
     let (root, language) = (root.to_path_buf(), language.clone());
@@ -156,6 +162,7 @@ pub(super) fn look_around(
             tell_changes(&mut project, &to, &root, &language, None);
         }
     });
+    Some(told)
 }
 
 /// `wrote` is there when something was written, with the files that a call named.

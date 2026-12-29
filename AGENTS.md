@@ -7,7 +7,7 @@ Primitives, governing principles, and naming rules are contract `methodology` (`
 
 Yi is a personal native-Rust coding agent: one `yi` binary, a persistent Jupyter-kernel
 runtime (subagents, mailbox, plans, heartbeats), hashline editing, worktree lanes, and an
-advisor. Its sessions are stored in Pi's v4 session JSONL format.
+advisor it can ask. Its sessions are stored in Pi's v4 session JSONL format.
 
 Authority order: docs/YI_DESIGN.md is the law — the deep design with primitive
 tables. docs/ARCHITECTURE.md is the map — version, feature ledger, decision
@@ -78,7 +78,7 @@ error, stale entry = error, undeclared internal dep = error. Standing rules (YI_
   failure is encoded as values; `AgentTool::validate` is its one `Result` (§2).
 - yi-tui / yi-console / yi-acp / yi-cli never depend on yi-tools, yi-ai, or yi-permission directly; nothing
   below yi-cli may depend on yi-mcp-cli.
-- subagent / mailbox / lane / wiring / goal / plan / rules / wall / schedule / advisor are
+- subagent / mailbox / lane / wiring / goal / plan / rules / wall / schedule / advise are
   modules inside yi-runtime, never crates. A module that outgrows the 1,200-line file ceiling
   splits at a seam (subagent -> mailbox for envelopes, lane for the worktree hand-back and the D119 slot pool, wiring for
   `attach_runtime` and the `wire_*` helpers), never by line count; an inherent `impl` may live
@@ -701,6 +701,8 @@ and `crates/orb` by path, so a change to any of them runs that gate before it la
   banned list.
 - Never edit a guardrail baseline in the same commit as code.
 - Never commit while a gate is red; never commit or push unasked.
+- Never test a live login refresh with a copy of a real login: the refresh cancels the token the
+  real one still holds. Use a fake login server.
 - Never modify committed golden fixtures; add new ones beside them.
 - Never cut, clamp, page, filter, or fall back on a model-facing view without a `[…]` row at
   the cut naming kept/total, the cap, and the next call (045-loud-caps.md).

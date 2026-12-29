@@ -11,7 +11,8 @@ use yi_types::model::ToolDef;
 use crate::permission::{Containment, PermissionBroker};
 use crate::rules::RuleEngine;
 
-pub const DEFERRED: [&str; 10] = [
+pub const DEFERRED: [&str; 11] = [
+    "advise",
     "annotate",
     "ask_user",
     "get_context",
@@ -81,6 +82,7 @@ pub struct ToolAdapter {
     notices: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
     secret: Option<Arc<crate::secret::SecretBroker>>,
     handoff: Option<Arc<crate::handoff::Seat>>,
+    nudge: Option<Arc<crate::advise::nudge::Nudge>>,
 }
 
 fn files_matched(name: &str, result: &yi_types::event::ToolResult) -> u32 {
@@ -402,6 +404,7 @@ impl ToolAdapter {
             notices: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             secret: None,
             handoff: None,
+            nudge: None,
         }
     }
 }
@@ -917,6 +920,9 @@ impl ToolAdapter {
                             .and_then(Value::as_i64)
                             .is_none_or(|code| code == 0);
                         crate::harness::note_gate(&self.cwd, &command, !output.is_error && exit_ok);
+                    }
+                    if let Some(row) = self.second_look(&name, &args_json, &output) {
+                        crate::affordance::append(&mut output.result, &row);
                     }
                     if name == "bash"
                         && let Ok(mut seen) = self.notices.lock()

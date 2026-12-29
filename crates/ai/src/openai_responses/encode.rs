@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use yi_types::message::{AgentMessage, Content, UserContent};
+use yi_types::message::{AgentMessage, Attribution, Content, UserContent};
 use yi_types::model::{LlmContext, Model, ToolChoice, ToolDef};
 
 use crate::breakpoints::Encoded;
@@ -209,13 +209,16 @@ fn freeform_names(context: &LlmContext) -> std::collections::BTreeSet<String> {
 }
 
 /// The system and history items, then the per-request items that render after them.
-fn convert_input(model: &Model, context: &LlmContext) -> (Vec<Value>, Vec<Value>) {
+fn convert_input(model: &Model, context: &LlmContext, thread: &str) -> (Vec<Value>, Vec<Value>) {
     let _span = yi_types::trace::span("ai.convert_messages");
     let mut input = Vec::new();
-    // The `openai-codex` backend takes the system text as top-level `instructions`;
-    // sending it as an input message too would bill it twice.
+    // The `openai-codex` backend takes the system text as top-level `instructions`, or from
+    // [`responses_lite_prefix`]; sending it here too would bill it twice.
     let codex = model.provider == "openai-codex";
-    if !context.system_prompt.is_empty() && !codex {
+    let lite = model.use_responses_lite();
+    if lite {
+        input.extend(responses_lite_prefix(model, context));
+    } else if !context.system_prompt.is_empty() && !codex {
         let role = if developer_role(model) {
             "developer"
         } else {
@@ -239,8 +242,15 @@ fn convert_input(model: &Model, context: &LlmContext) -> (Vec<Value>, Vec<Value>
         let mut out = Vec::new();
         for message in messages {
             match message.as_ref() {
-                AgentMessage::User { content, .. } => {
-                    if let Some(item) = convert_user(content) {
+                AgentMessage::User {
+                    content,
+                    attribution,
+                    ..
+                } => {
+                    if let Some(mut item) = convert_user(content) {
+                        if lite && *attribution == Attribution::User {
+                            attribute_to_user(&mut item);
+                        }
                         out.push(item);
                     }
                 }
@@ -264,7 +274,86 @@ fn convert_input(model: &Model, context: &LlmContext) -> (Vec<Value>, Vec<Value>
         out
     };
     input.extend(items(&history));
-    (input, items(&transient))
+    let mut transient = items(&transient);
+    if lite {
+        transient.iter_mut().for_each(environment_as_developer);
+        identify(input.iter_mut().chain(&mut transient), thread);
+    }
+    (input, transient)
+}
+
+/// Incident: behind a trailing `user` environment block a short tool loop's cached prefix stayed
+/// at 15,616 tokens; as a `developer` item it advances. External text keeps its role.
+fn environment_as_developer(item: &mut Value) {
+    let ours = item["content"][0]["text"].as_str().is_some_and(|text| {
+        text.strip_prefix("<yi_internal_context source=\"environment\">\n")
+            .is_some_and(|body| body.starts_with(yi_types::message::ENVIRONMENT_TAG))
+    });
+    if ours {
+        item["role"] = json!("developer");
+        item[METADATA] = harness_metadata("environments.environment_context");
+    }
+}
+
+const METADATA: &str = "internal_chat_message_metadata_passthrough";
+
+fn harness_metadata(kind: &str) -> Value {
+    json!({
+        "content_item_kinds": [kind],
+        "content_item_metadata": [{"provenance": {"type": "harness", "hook": false}}],
+    })
+}
+
+fn attribute_to_user(item: &mut Value) {
+    let kinds: Vec<&str> = (item["content"].as_array().into_iter().flatten())
+        .map(|part| match part["type"].as_str() {
+            Some("input_image") => "user.image",
+            _ => "user.text",
+        })
+        .collect();
+    let sources = vec![json!({"provenance": {"type": "user"}}); kinds.len()];
+    item[METADATA] = json!({"content_item_kinds": kinds, "content_item_metadata": sources});
+}
+
+/// Invariant: an id is derived from the thread and the item's own place and content, so an
+/// unchanged item keeps its id and the cached prefix holds across requests and restarts.
+fn identify<'a>(items: impl Iterator<Item = &'a mut Value>, thread: &str) {
+    const NAMESPACE_OID: u128 = 0x6ba7_b812_9dad_11d1_80b4_00c0_4fd4_30c8;
+    let namespace = uuid_v5(NAMESPACE_OID, thread);
+    for (at, item) in items.enumerate() {
+        let (prefix, seed) = match (item["type"].as_str(), item["role"].as_str()) {
+            (Some("additional_tools"), _) => ("at", item["tools"].to_string()),
+            (Some("function_call_output"), _) => ("fco", item["call_id"].to_string()),
+            (Some("custom_tool_call_output"), _) => ("ctco", item["call_id"].to_string()),
+            (Some("function_call" | "custom_tool_call"), _) => {
+                item["namespace"] = json!("functions");
+                continue;
+            }
+            (_, Some("user" | "developer")) => {
+                item["type"] = json!("message");
+                ("msg", format!("{at}:{}", item["content"]))
+            }
+            _ => continue,
+        };
+        let id = uuid_v5(namespace, &seed);
+        item["id"] = json!(format!(
+            "{prefix}_{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            id >> 96,
+            (id >> 80) & 0xffff,
+            (id >> 64) & 0xffff,
+            (id >> 48) & 0xffff,
+            id & 0xffff_ffff_ffff
+        ));
+    }
+}
+
+fn uuid_v5(namespace: u128, name: &str) -> u128 {
+    let mut input = namespace.to_be_bytes().to_vec();
+    input.extend_from_slice(name.as_bytes());
+    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &input);
+    let raw =
+        (digest.as_ref().iter().take(16)).fold(0, |id: u128, byte| (id << 8) | u128::from(*byte));
+    (raw & !(0xf << 76) & !(0x3 << 62)) | (0x5 << 76) | (0x2 << 62)
 }
 
 /// A custom tool call's raw text becomes the one argument the tool schema
@@ -310,6 +399,33 @@ fn convert_tools(tools: &[ToolDef], strict: bool) -> Vec<Value> {
         .collect()
 }
 
+/// Incident: with top-level `instructions` and `tools` a Responses Lite model re-billed the whole
+/// system prompt on every request; Codex 0.180.0 opens `input` with these two items.
+fn responses_lite_prefix(model: &Model, context: &LlmContext) -> Vec<Value> {
+    let mut prefix = Vec::new();
+    if let Some(tools) = context.tools.as_deref().filter(|tools| !tools.is_empty()) {
+        prefix.push(json!({
+            "type": "additional_tools",
+            "role": "developer",
+            "tools": [{
+                "type": "namespace",
+                "name": "functions",
+                "description": "",
+                "tools": convert_tools(tools, crate::compat::strict_tools(model)),
+            }],
+        }));
+    }
+    if !context.system_prompt.is_empty() {
+        prefix.push(json!({
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": system_text(&context.system_prompt)}],
+            METADATA: harness_metadata("model.base_instructions"),
+        }));
+    }
+    prefix
+}
+
 fn convert_tool_choice(choice: &ToolChoice, tools: Option<&[ToolDef]>) -> Value {
     match choice {
         ToolChoice::Auto => json!("auto"),
@@ -352,15 +468,16 @@ fn apply_reasoning(model: &Model, options: &OpenAiOptions, params: &mut Value) {
                     reasoning.insert("summary".to_owned(), json!(summary));
                 }
             }
-            if model.use_responses_lite() {
-                reasoning.insert("context".to_owned(), json!("all_turns"));
-            }
             params["reasoning"] = Value::Object(reasoning);
             let mut include = vec![json!("reasoning.encrypted_content")];
             if options.include_output_encrypted_content {
                 include.push(json!("output.encrypted_content"));
             }
             params["include"] = Value::Array(include);
+        }
+        if model.use_responses_lite() {
+            params["reasoning"]["context"] = json!("all_turns");
+            params["parallel_tool_calls"] = json!(false);
         }
         if let Some(verbosity) = options
             .verbosity
@@ -399,23 +516,23 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
     let _span = yi_types::trace::span("ai.build_params")
         .arg("api", "responses")
         .arg("messages", context.messages.len());
-    let (input, transient) = convert_input(model, context);
-    let explicit_incremental = options.incremental_input.clone();
-    let input = explicit_incremental.clone().unwrap_or(Value::Array(input));
+    let thread = (options.prompt_cache_key.as_deref()).or(options.session_id.as_deref());
+    let (input, transient) = convert_input(model, context, thread.unwrap_or_default());
+    let input = options
+        .incremental_input
+        .clone()
+        .unwrap_or(Value::Array(input));
     let mut params = object([
         ("model", json!(model.id)),
         ("input", input),
         ("stream", json!(true)),
         ("store", json!(false)),
     ]);
-    if model.provider == "openai-codex" {
+    let lite = model.use_responses_lite();
+    if model.provider == "openai-codex" && !lite {
         params["instructions"] = json!(system_text(&context.system_prompt));
     }
-    if let Some(key) = options
-        .prompt_cache_key
-        .as_deref()
-        .or(options.session_id.as_deref())
-    {
+    if let Some(key) = thread {
         params["prompt_cache_key"] = json!(key);
     }
     if let Some(ttl) = &options.prompt_cache_ttl {
@@ -438,57 +555,17 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
     if let Some(max_tokens) = options.max_tokens.filter(|max_tokens| *max_tokens > 0) {
         params["max_output_tokens"] = json!(max_tokens);
     }
-    if let Some(tools) = &context.tools
-        && !tools.is_empty()
+    if let Some(tools) = context.tools.as_deref().filter(|tools| !tools.is_empty())
+        && !lite
     {
         params["tools"] = Value::Array(convert_tools(tools, crate::compat::strict_tools(model)));
     }
     if let Some(choice) = &context.tool_choice {
         params["tool_choice"] = convert_tool_choice(choice, context.tools.as_deref());
+    } else if lite {
+        params["tool_choice"] = json!("auto");
     }
     apply_reasoning(model, options, &mut params);
-    if explicit_incremental.is_none()
-        && model.provider == "openai-codex"
-        && let Some(continuation) = options.continuation.as_ref()
-        && let Ok(mut state) = continuation.lock()
-    {
-        let properties = Value::Object(
-            params
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(key, _)| {
-                    !matches!(key.as_str(), "input" | "previous_response_id" | "generate")
-                })
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        );
-        if params.get("previous_response_id").is_none()
-            && state.previous_properties.as_ref() == Some(&properties)
-            && let Some((index, response_id)) =
-                context
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find_map(|(index, message)| match message {
-                        yi_types::message::AgentMessage::Assistant {
-                            response_id: Some(response_id),
-                            ..
-                        } => Some((index, response_id.clone())),
-                        _ => None,
-                    })
-        {
-            let mut tail = context.clone();
-            tail.messages = context.messages[index + 1..].to_vec();
-            let (tail_input, _) = convert_input(model, &tail);
-            if !tail_input.is_empty() || !transient.is_empty() {
-                params["previous_response_id"] = json!(response_id);
-                params["input"] = Value::Array(tail_input);
-            }
-        }
-        state.previous_properties = Some(properties);
-    }
     // No explicit breakpoint is known to be accepted on this wire; the provider caches its own
     // prefix, and the per-request facts still render last (design §11).
     Encoded::provider_prefix(params, "input", transient)

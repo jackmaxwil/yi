@@ -697,8 +697,7 @@ impl Resolver {
         if *url.scheme() == Scheme::Agent {
             self.history_walled(&url)?;
         }
-        let stores = &self.session_stores;
-        match (self.wall()).check_url_beside(&url, &self.workspace, stores) {
+        match self.wall().check_url(&url, &self.workspace) {
             Some(refusal) => Err(FetchError::Denied {
                 url: url.to_string(),
                 refusal,
@@ -915,7 +914,7 @@ fn read_text(
 }
 
 /// Incident: opening a named pipe waits for a writer, so one `read` of it held its thread for good.
-fn regular(path: &Path) -> std::io::Result<()> {
+pub(crate) fn regular(path: &Path) -> std::io::Result<()> {
     match std::fs::metadata(path) {
         Ok(meta) if !meta.is_file() => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

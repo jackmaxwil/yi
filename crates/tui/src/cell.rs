@@ -265,6 +265,7 @@ pub(crate) fn glyph(tool: &str) -> char {
         "todo" | "plan" => '≡',
         "answer" => '»',
         "ask_user" => '?',
+        "advise" => '◆',
         "annotate" => '#',
         _ => '⚙',
     }

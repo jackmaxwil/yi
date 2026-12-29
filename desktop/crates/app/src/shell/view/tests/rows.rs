@@ -104,8 +104,8 @@ fn a_step_and_a_finding_open_their_agent_on_a_mac() -> Check {
 }
 
 #[test]
-fn every_stop_of_a_child_asks_once() -> Check {
-    does::every_stop_of_a_child_asks_once(&APP)
+fn every_stop_of_a_child_ends_it_at_once() -> Check {
+    does::every_stop_of_a_child_ends_it_at_once(&APP)
 }
 
 #[test]
@@ -181,11 +181,6 @@ fn yi_is_updated_after_one_question_on_a_mac() -> Check {
 #[test]
 fn a_question_never_moves_to_another_change() -> Check {
     does::a_question_never_moves_to_another_change(&APP)
-}
-
-#[test]
-fn a_menus_question_goes_with_its_agent() -> Check {
-    does::a_menus_question_goes_with_its_agent(&APP)
 }
 
 #[test]
@@ -370,8 +365,8 @@ fn an_ask_comes_into_view_on_a_mac() -> Check {
 }
 
 #[test]
-fn no_key_answers_what_is_not_in_view_on_a_mac() -> Check {
-    arrive::no_key_answers_what_is_not_in_view(&APP, window((720.0, 480.0), 1.0))
+fn a_key_answers_the_ask_that_stands_there_on_a_mac() -> Check {
+    arrive::a_key_answers_the_ask_that_stands_there(&APP, window((720.0, 480.0), 1.0))
 }
 
 #[test]
@@ -410,23 +405,6 @@ fn words_sent_with_the_host_away_stay_on_a_mac() -> Check {
 }
 
 #[test]
-fn a_long_ask_is_read_to_its_end_on_a_mac() -> Check {
-    let pane = window((720.0, 480.0), 1.0);
-    let page = gaps::Room {
-        document: true,
-        ..pane
-    };
-    // More than the room holds; a jump past what was never drawn, in the command's own scroller
-    // and in the card's.
-    let asks = [
-        (pane, 0, 10, false),
-        (page, 0, 40, true),
-        (pane, 1, 24, true),
-    ];
-    arrive::a_long_ask_is_read_to_its_end(&APP, &asks)
-}
-
-#[test]
 fn a_held_key_answers_one_ask_on_a_mac() -> Check {
     arrive::a_held_key_answers_one_ask(&APP, window((720.0, 480.0), 1.0))
 }
@@ -434,11 +412,6 @@ fn a_held_key_answers_one_ask_on_a_mac() -> Check {
 #[test]
 fn an_ask_not_drawn_is_shown_first_on_a_mac() -> Check {
     arrive::an_ask_not_drawn_is_shown_first(&APP, window((1200.0, 800.0), 1.0))
-}
-
-#[test]
-fn a_suggested_prompt_answers_nothing_unseen_on_a_mac() -> Check {
-    arrive::a_suggested_prompt_answers_nothing_unseen(&APP, window((720.0, 480.0), 1.0))
 }
 
 #[test]
@@ -452,14 +425,13 @@ fn words_sent_by_the_button_come_back_on_a_mac() -> Check {
 }
 
 #[test]
-fn an_ask_that_wraps_anew_is_read_anew_on_a_mac() -> Check {
-    let rooms = [(1400.0, 900.0), (720.0, 480.0)].map(|size| window(size, 1.0));
-    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, rooms, (45, " und noch viel mehr dazu"))
+fn a_button_takes_its_own_keys_on_a_mac() -> Check {
+    arrive::a_button_takes_its_own_keys(&APP, window((720.0, 480.0), 1.0))
 }
 
 #[test]
-fn a_button_takes_its_own_keys_on_a_mac() -> Check {
-    arrive::a_button_takes_its_own_keys(&APP, window((720.0, 480.0), 1.0))
+fn a_press_answers_the_ask_it_began_on_on_a_mac() -> Check {
+    arrive::a_press_answers_the_ask_it_began_on(&APP, window((720.0, 480.0), 1.0))
 }
 
 #[test]
@@ -468,31 +440,8 @@ fn a_key_with_no_button_still_answers_on_a_mac() -> Check {
 }
 
 #[test]
-fn a_folder_is_read_before_a_key_allows_on_a_mac() -> Check {
-    arrive::a_folder_is_read_before_a_key_allows(
-        &APP,
-        &[1.0, 1.6].map(|text| window((720.0, 480.0), text)),
-    )
-}
-
-#[test]
-fn a_key_answers_nothing_cut_on_a_mac() -> Check {
-    arrive::a_key_answers_nothing_cut(&APP, &[window((720.0, 480.0), 1.0)])
-}
-
-#[test]
 fn a_long_path_in_a_question_wraps_on_a_mac() -> Check {
     arrive::a_long_path_in_a_question_wraps(&APP, window((720.0, 480.0), 1.0))
-}
-
-#[test]
-fn words_that_change_are_read_anew_on_a_mac() -> Check {
-    arrive::words_that_change_are_read_anew(&APP, window((720.0, 480.0), 1.0))
-}
-
-#[test]
-fn a_button_out_of_view_is_shown_first_on_a_mac() -> Check {
-    arrive::a_button_out_of_view_is_shown_first(&APP, window((720.0, 480.0), 1.0))
 }
 
 #[test]

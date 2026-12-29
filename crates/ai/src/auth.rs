@@ -179,6 +179,10 @@ pub fn stored_key(home: &std::path::Path, provider: &str) -> Option<Secret> {
     key_at(Store::root_under(home), provider)
 }
 
+pub fn login_file(provider: &str) -> std::path::PathBuf {
+    Store::user().path(provider)
+}
+
 pub fn resolve(provider: &str) -> Option<Resolved> {
     resolve_with_proxy(provider, None)
 }

@@ -1,5 +1,5 @@
-# Domain words, not typos: `ratatui` is the TUI crate, `advices` the advisor's
-# own plural, `unparseable` a valid variant, `jsut` the deliberate mistyping a check-probe test
+# Domain words, not typos: `ratatui` is the TUI crate, `advices` a word the archived
+# todo list uses, `unparseable` a valid variant, `jsut` the deliberate mistyping a check-probe test
 # refuses, `disjointness` the set property
 # gating parallel siblings, `modle` the deliberate config typo a 0.55.0 test
 # asserts on, `iTerm` the terminal whose TERM_PROGRAM the console matches. Short fixture fragments carry inline directives. The recorded

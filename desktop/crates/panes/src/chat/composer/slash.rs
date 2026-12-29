@@ -23,7 +23,10 @@ pub(crate) const COMMANDS: [(&str, &str); 32] = [
     ("undo", "restore the last turn's files"),
     ("tree", "open the entry tree"),
     ("editor", "edit the draft in an editor"),
-    ("advisor", "ask the advisor"),
+    (
+        "advise",
+        "get a second opinion, on a question or the latest work",
+    ),
     ("plan", "open a plan"),
     ("plantree", "show the plan tree"),
     ("goal", "set the session goal"),

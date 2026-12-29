@@ -258,14 +258,17 @@ fn a_refresh_keeps_the_account_id_the_response_does_not_repeat() -> Res {
             .any(|row| row.contains("content-type: application/json")
                 && row.contains(r#""grant_type":"refresh_token""#)
                 && row.contains(r#""refresh_token":"old-refresh""#)
-                && row.contains(r#""refresh_reason":"scheduled""#)),
+                && row.contains(r#""refresh_reason":"proactive_expiry""#)),
         "{rows:?}"
     );
     assert!(
         rows.iter().all(|row| {
             let lowercase = row.to_ascii_lowercase();
             lowercase.contains("originator: codex_exec")
-                && lowercase.contains("user-agent: codex_exec/0.177.4 (")
+                && lowercase.contains(&format!(
+                    "user-agent: codex_exec/{} (",
+                    yi_types::CODEX_CLIENT_VERSION
+                ))
                 && lowercase.contains("accept: */*")
                 && lowercase.contains("accept-encoding: gzip")
         }),

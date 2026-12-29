@@ -382,7 +382,7 @@ fn build_session(
             family_dir: session_id.map(|id| sessions::board_dir(&default_session_dir(args), id)),
             sessions_dir: Some(default_session_dir(args)),
             summarizer: roles::summarizer_model(args),
-            advisor: roles::advisor_model(),
+            advisor: Some(roles::advisor()),
             parent_link: None,
             wall,
             plan_stale_turns: config()

@@ -134,6 +134,31 @@ fn escape_with_nothing_queued_still_needs_a_second_press() -> TestResult {
     Ok(())
 }
 
+/// Dies with a typed ask nothing can stop: no turn runs while the advisor works, so Esc opened the
+/// entry tree and Ctrl-C only quit. An answered one leaves Esc as it was.
+#[test]
+fn esc_twice_or_ctrl_c_stops_an_advise_while_no_turn_runs() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let ask = |app: &mut App| {
+        type_text(app, &tx, "/advise right?");
+        press(app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    };
+    ask(&mut app);
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(sent(&mut rx), ["abort"]);
+    ask(&mut app);
+    press(&mut app, &tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(sent(&mut rx), ["abort"]);
+    ask(&mut app);
+    app.apply(Reply::Notice("/advise: answered; Yi decides".to_owned()));
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(sent(&mut rx).is_empty(), "nothing is left to stop");
+    Ok(())
+}
+
 /// Dies with `wait-idle` walking on before a turn started (A10): a busy prompt was counted off the
 /// moment the runtime called it a steer, so one that missed the run's last boundary and opened a
 /// turn of its own left every later prompt looking already begun.

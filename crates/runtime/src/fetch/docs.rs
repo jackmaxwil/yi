@@ -26,7 +26,12 @@ struct ToolDoc {
 
 /// Invariant: every tool whose description names `yi://tools/<name>` has a row here; the
 /// request-budget test reads each pointer back through the session's own `read`.
-const TOOL_DOCS: [ToolDoc; 13] = [
+const TOOL_DOCS: [ToolDoc; 14] = [
+    ToolDoc {
+        name: "advise",
+        prose: || crate::advise::GUIDE.to_owned(),
+        schema: Some(crate::advise::schema),
+    },
     ToolDoc {
         name: "annotate",
         prose: || crate::annotate::GUIDE.to_owned(),

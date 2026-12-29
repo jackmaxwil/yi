@@ -135,29 +135,25 @@ fn the_ticked_piece_and_the_message_are_what_is_sent() -> Check {
     Ok(())
 }
 
-/// Dies with a main branch pushed on one press, or the push sent before its commit is made.
+/// Dies with a push to the main branch that waits for a second press, or is sent before its
+/// commit is made.
 #[test]
-fn a_push_to_the_main_branch_waits_for_its_name() -> Check {
+fn one_press_commits_and_pushes_to_the_main_branch() -> Check {
     let mut app = App::shown()?;
     let mut main = recorded("changes")?;
     main["id"] = json!("moved");
-    main["push"] = json!({"remote": "origin", "branch": "main", "main": true, "ahead": 1});
+    main["push"] = json!({"remote": "origin", "branch": "main", "ahead": 1});
     let look = app.act(CommitAct::Look(Millis(LOOK.0 + 10)))?;
     app.answer(&look, main)?;
     app.act(CommitAct::Write("Add a line".to_owned()))?;
-    assert!(app.act(CommitAct::Commit { push: true })?.is_empty());
-    assert_eq!(app.commit()?.confirm.as_deref(), Some("main"));
-    assert!(app.act(CommitAct::Confirm(false))?.is_empty());
-    app.act(CommitAct::Commit { push: true })?;
-    let ask = app.act(CommitAct::Confirm(true))?;
+    let ask = app.act(CommitAct::Commit { push: true })?;
     assert_eq!(ask.first().map(|ask| ask.1.as_str()), Some(COMMIT_METHOD));
     let push = app.answer(&ask, recorded("commit")?)?;
     let (_, method, params) = push.first().ok_or("no push followed")?;
-    assert_eq!(
-        (method.as_str(), &params["confirm"]),
-        (PUSH_METHOD, &json!("main"))
-    );
-    assert_eq!(params["branch"], recorded("changes")?["branch"]);
+    assert_eq!(method, PUSH_METHOD);
+    let branch = recorded("changes")?["branch"].clone();
+    let wants = json!({"confirm": branch, "branch": branch, "sessionId": "s"});
+    assert_eq!(params, &wants);
     app.answer(&push, json!({"pushed": "origin/main"}))?;
     let said = Some((true, "Pushed to origin/main.".to_owned()));
     assert_eq!(app.commit()?.said, said);
@@ -165,7 +161,7 @@ fn a_push_to_the_main_branch_waits_for_its_name() -> Check {
 }
 
 /// Dies with what a person left out taken by the next commit, or keeping the made one from being
-/// pushed, or a yes to the main branch committing what is left in place of pushing.
+/// pushed.
 #[test]
 fn what_was_left_out_stays_out_and_holds_no_push_back() -> Check {
     let mut app = App::shown()?;
@@ -179,13 +175,6 @@ fn what_was_left_out_stays_out_and_holds_no_push_back() -> Check {
     app.answer(&look, goes)?;
     let ask = app.act(CommitAct::Commit { push: true })?;
     let push = app.answer(&ask, recorded("commit")?)?;
-    app.answer(&push, json!({"confirm": "work"}))?;
-    let push = app.act(CommitAct::Confirm(true))?;
-    let (_, method, params) = push.first().ok_or("nothing was sent")?;
-    assert_eq!(
-        (method.as_str(), &params["confirm"]),
-        (PUSH_METHOD, &json!("work"))
-    );
     app.answer(&push, json!({"refused": "The remote has newer work."}))?;
 
     let mut left = recorded("changes")?;
@@ -336,50 +325,6 @@ fn a_late_draft_is_not_the_next_ones() -> Check {
     assert_eq!((commit.drafting(), commit.message.as_str()), (true, ""));
     app.answer(&next, json!({"text": "日本"}))?;
     assert_eq!(app.commit()?.message, "日本");
-    Ok(())
-}
-
-/// Dies when a yes to one branch pushes another, the folder having moved while the question stood,
-/// or when a look that only now names the branch the host asked by takes the question away.
-#[test]
-fn a_question_goes_with_the_branch_it_named() -> Check {
-    let goes = |branch: &str, main: bool| {
-        let mut answer = recorded("changes")?;
-        answer["id"] = json!(branch);
-        answer["push"] = json!({"remote": "origin", "branch": branch, "main": main, "ahead": 1});
-        Ok::<Value, Box<dyn std::error::Error>>(answer)
-    };
-    let mut app = App::shown()?;
-    let look = app.act(CommitAct::Look(Millis(LOOK.0 + 10)))?;
-    app.answer(&look, goes("main", true)?)?;
-    app.act(CommitAct::Write("Größe".to_owned()))?;
-    assert_eq!(app.act(CommitAct::Commit { push: true })?, []);
-    let refused = json!({"id": "", "refused": "A merge is on its way.", "files": []});
-    for (n, answer) in [(2, refused.clone()), (3, goes("main", true)?), (4, refused)] {
-        let look = app.act(CommitAct::Look(Millis(n * LOOK.0 + 10)))?;
-        app.answer(&look, answer)?;
-        let commit = app.commit()?;
-        assert_eq!(
-            (commit.confirm.as_deref(), &commit.said),
-            (Some("main"), &None)
-        );
-    }
-    let look = app.act(CommitAct::Look(Millis(5 * LOOK.0 + 10)))?;
-    app.answer(&look, goes("wörk", false)?)?;
-    let moved = "A push goes somewhere else now, so nothing was pushed.";
-    let commit = app.commit()?;
-    assert_eq!(commit.confirm, None);
-    assert_eq!(commit.said, Some((false, moved.to_owned())));
-    assert_eq!(app.act(CommitAct::Confirm(true))?, []);
-
-    let ask = app.act(CommitAct::Commit { push: true })?;
-    let push = app.answer(&ask, recorded("commit")?)?;
-    app.answer(&push, json!({"confirm": "main"}))?;
-    let look = app.act(CommitAct::Look(Millis(6 * LOOK.0 + 10)))?;
-    app.answer(&look, goes("main", true)?)?;
-    let push = app.act(CommitAct::Confirm(true))?;
-    let sent = push.first().map(|ask| (ask.1.as_str(), &ask.2["confirm"]));
-    assert_eq!(sent, Some((PUSH_METHOD, &json!("main"))));
     Ok(())
 }
 

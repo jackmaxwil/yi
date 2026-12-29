@@ -1,5 +1,5 @@
 //! An approval or a question that comes while a card or a list is open over the box: it is on
-//! screen as it comes, and no key answers it while it is not.
+//! screen as it comes, and a key answers the one that stands there.
 
 use std::error::Error;
 
@@ -9,7 +9,6 @@ use yd_core::command::table::{Run, Target};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::ALLOW;
-use yd_core::reduce::threads::Suggestion;
 use yd_ui::grid_view::view;
 use yd_ui::menu::command_box;
 use yd_ui::win::Win;
@@ -65,12 +64,6 @@ pub fn off(runtime: &Runtime<Win>, room: Room, nth: usize) -> Result<f32, Fault>
         most = most.max(hidden(runtime, room, &one.key.ok_or("no key")?)?);
     }
     Ok(most - over.max(0.0) * runtime.zoom())
-}
-
-/// How much of its first answer is.
-fn answer(runtime: &Runtime<Win>, room: Room, nth: usize) -> Result<f32, Fault> {
-    let key = ending(runtime, ASKS[nth].3[1])?.key.ok_or("no key")?;
-    hidden(runtime, room, &key)
 }
 
 /// Scrolls up to the top of what is open over the box, as a person does to read it.
@@ -135,68 +128,6 @@ fn asks(runtime: &Runtime<Win>, words: &str) -> bool {
     card.and_then(|card| card.text).as_deref().is_some_and(is)
 }
 
-/// Dies with a key that answers an approval or a question out of sight. The first press shows
-/// it, and only the next answers.
-pub fn no_key_answers_what_is_not_in_view(app: &App, room: Room) -> Check {
-    // From the empty box, and from the window with nothing focused.
-    for (cmd, focused, sends) in [
-        (false, true, "allow_once"),
-        (true, true, "allow_always"),
-        (false, false, "allow_once"),
-        (true, false, "allow_always"),
-    ] {
-        let said = format!("cmd {cmd}, box {focused}");
-        let (mut runtime, sent) = open(app, room, 0, "/quota all")?;
-        comes(&mut runtime, 0)?;
-        if focused {
-            tap(&mut runtime, ".composer.input")?;
-        } else {
-            runtime.update(|_, tx| tx.blur());
-        }
-        away(&mut runtime, "/quota all")?;
-        assert!(off(&runtime, room, 0)? > 1.0, "all of it fits: {said}");
-        answers(&sent);
-        chord(&mut runtime, Key::Enter, cmd);
-        assert_eq!(answers(&sent), Vec::<String>::new(), "{said}");
-        let past = answer(&runtime, room, 0)?;
-        assert!(past <= 1.0, "it was not shown, by {past}: {said}");
-        chord(&mut runtime, Key::Enter, cmd);
-        let given = answers(&sent);
-        assert!(given.len() == 1 && given[0].contains(sends), "{given:?}");
-    }
-    // Words in the box answer a question, a digit does on its card.
-    for typed in [Some("Größe behalten"), None] {
-        let (mut runtime, sent) = open(app, room, 1, "/quota all")?;
-        comes(&mut runtime, 1)?;
-        if let Some(words) = typed {
-            tap(&mut runtime, ".composer.input")?;
-            write(&mut runtime, words);
-        } else {
-            let card = ending(&runtime, ".question")?.key.ok_or("no key")?;
-            runtime.update(move |_, tx| tx.focus(card, false));
-        }
-        away(&mut runtime, "/quota all")?;
-        assert!(off(&runtime, room, 1)? > 1.0, "all of it fits");
-        let next = "How stale may a read be?";
-        let go = |runtime: &mut Runtime<Win>| match typed {
-            Some(_) => press(runtime, Key::Enter),
-            None => press(runtime, Key::Text("1".into())),
-        };
-        go(&mut runtime);
-        assert!(!asks(&runtime, next), "answered unseen: {typed:?}");
-        assert!(answer(&runtime, room, 1)? <= 1.0, "not shown: {typed:?}");
-        if let Some(words) = typed {
-            let held = ending(&runtime, ".composer.input")?.text;
-            assert_eq!(held.as_deref(), Some(words));
-        }
-        go(&mut runtime);
-        assert!(asks(&runtime, next), "not answered: {typed:?}");
-        assert!(off(&runtime, room, 1)? <= 1.0, "the next is not in view");
-        assert_eq!(answers(&sent), Vec::<String>::new());
-    }
-    Ok(())
-}
-
 /// Dies with a value half typed lost, sent, or given to the ask that came over it.
 pub fn a_secret_being_typed_outlasts_an_ask(app: &App, room: Room) -> Check {
     for nth in 0..ASKS.len() {
@@ -213,8 +144,47 @@ pub fn a_secret_being_typed_outlasts_an_ask(app: &App, room: Room) -> Check {
     Ok(())
 }
 
-/// Dies with an approval beside a question that no key can answer, or a question beside an
-/// approval that is answered out of sight.
+/// Dies with a key deaf to an ask or a question that stands there with its end, its answers or
+/// all of it out of view, or with one of over 2,000 characters.
+pub fn a_key_answers_the_ask_that_stands_there(app: &App, room: Room) -> Check {
+    let long = "Größe\\n".repeat(429);
+    for (key, cmd, sends) in [
+        (Key::Enter, false, "allow_once"),
+        (Key::Enter, true, "allow_always"),
+        (Key::Escape, false, "reject_once"),
+    ] {
+        let (mut runtime, sent) = asking(app, room, 0, [COMMAND, &long])?;
+        let allow = ending(&runtime, ASKS[0].3[1])?.key.ok_or("no key")?;
+        let past = hidden(&runtime, room, &allow)?;
+        assert!(past > 1.0 || !app.touch, "all of it fits");
+        chord(&mut runtime, key, cmd);
+        let given = answers(&sent);
+        assert!(given.len() == 1 && given[0].contains(sends), "{given:?}");
+    }
+    let (mut runtime, _) = asking(app, room, 1, [QUESTION, &long])?;
+    press(&mut runtime, Key::Text("1".to_owned()));
+    assert!(asks(&runtime, NEXT), "a digit");
+    // Scrolled away under an open card: words from the box, then Return on an approval.
+    let (mut runtime, _) = open(app, room, 1, "/quota all")?;
+    comes(&mut runtime, 1)?;
+    tap(&mut runtime, ".composer.input")?;
+    write(&mut runtime, "Größe behalten");
+    away(&mut runtime, "/quota all")?;
+    assert!(off(&runtime, room, 1)? > 1.0, "all of it fits");
+    press(&mut runtime, Key::Enter);
+    assert!(asks(&runtime, NEXT), "the words");
+    let (mut runtime, sent) = open(app, room, 0, "/quota all")?;
+    comes(&mut runtime, 0)?;
+    runtime.update(|_, tx| tx.blur());
+    away(&mut runtime, "/quota all")?;
+    answers(&sent);
+    chord(&mut runtime, Key::Enter, false);
+    assert_eq!(answers(&sent).len(), 1);
+    Ok(())
+}
+
+/// Dies with an approval beside a question that a key does not answer, or a question beside an
+/// approval that words sent from the box do not.
 pub fn an_approval_beside_a_question_is_answered(app: &App, room: Room) -> Check {
     let (mut runtime, sent) = open(app, room, 1, "/watch")?;
     comes(&mut runtime, 1)?;
@@ -235,8 +205,7 @@ pub fn an_approval_beside_a_question_is_answered(app: &App, room: Room) -> Check
     ending(&runtime, ".question.prompt")?;
     ending(&runtime, ".approval.allow")?;
     tap(&mut runtime, ".composer.input")?;
-    // It shows the first line, then the answers, and answers at the latest with the third.
-    (0..3).for_each(|_| chord(&mut runtime, Key::Enter, false));
+    chord(&mut runtime, Key::Enter, false);
     let given = answers(&sent);
     assert!(
         given.len() == 1 && given[0].contains("allow_once"),
@@ -245,8 +214,7 @@ pub fn an_approval_beside_a_question_is_answered(app: &App, room: Room) -> Check
     write(&mut runtime, "Größe behalten");
     away(&mut runtime, "/watch")?;
     press(&mut runtime, Key::Enter);
-    let held = ending(&runtime, ".composer.input")?.text;
-    assert_eq!(held.as_deref(), Some("Größe behalten"), "answered unseen");
+    assert!(asks(&runtime, NEXT), "the words answered nothing");
     Ok(())
 }
 
@@ -272,109 +240,6 @@ pub fn a_card_filled_in_leaves_an_ask_in_view(app: &App, room: Room) -> Check {
         assert!(past <= 1.0, "late {late}: {past}");
     }
     Ok(())
-}
-
-/// Dies with a key that answers a long ask with a line never on screen, or not once all were.
-/// Each is a room, which of [`ASKS`], how many lines, and whether the person jumps to the end.
-pub fn a_long_ask_is_read_to_its_end(app: &App, asks_in: &[(Room, usize, usize, bool)]) -> Check {
-    for (room, nth, lines, jumps) in asks_in.iter().copied() {
-        let said = format!("ask {nth} of {lines} lines in {room:?}, jumps {jumps}");
-        let words = (1..=lines).map(|n| match n {
-            8 => "rm -rf ~/work".to_owned(),
-            n => format!("echo Größe {n}"),
-        });
-        let words = words.collect::<Vec<_>>().join("\\n");
-        let (recording, from, to, _) = ASKS[nth];
-        let was = ["echo one > one.txt", "Keep the reader's cache, or drop it?"][nth];
-        let recording = recording.replace(was, &words);
-        let (mut runtime, sent) = playing(app, &recording, from)?;
-        runtime.on_key = Some(app.keys);
-        runtime.set_system_reduced_motion(true);
-        fit(&mut runtime, room);
-        tap(&mut runtime, ".composer.input")?;
-        let ask: Vec<&str> = recording.lines().take(to).skip(from).collect();
-        plays(&mut runtime, &ask.join("\n"))?;
-        if nth == 1 {
-            write(&mut runtime, "Größe behalten");
-        }
-        answers(&sent);
-        let mut unread = None;
-        see(&runtime, (room, nth), "$ echo Größe 1", &mut unread)?;
-        for part in [".first", ".words"].iter().filter(|_| jumps) {
-            let key = ending(&runtime, part)?.key.ok_or("no key")?;
-            runtime.update(move |_, tx| tx.scroll_key_to(key, -1e6));
-            super::does::settle(&mut runtime);
-        }
-        let begins = "$ echo Größe 1";
-        reads(&mut runtime, &sent, (room, nth), begins, &mut unread, false)
-            .map_err(|e| format!("{e}: {said}"))?;
-    }
-    Ok(())
-}
-
-/// Takes what is on screen of the words that begin with `begins` from the lines `unread`, all of
-/// them at first, and says what is still off the screen of the button Return stands for.
-fn see(
-    runtime: &Runtime<Win>,
-    (room, nth): (Room, usize),
-    begins: &str,
-    unread: &mut Option<Vec<f32>>,
-) -> Result<f32, Fault> {
-    let high = match (nth, begins.starts_with('$'), room.document) {
-        (0, false, _) => yd_ui::theme::look::META.line_height,
-        (0, _, false) => 20.0,
-        (0, _, true) => 26.0,
-        _ => yd_ui::theme::look::BODY.line_height,
-    };
-    let own = |e: &rune::ElementInfo| {
-        let prompt = e.key.as_deref();
-        let prompt = prompt.is_some_and(|k| k.ends_with(".question.prompt"));
-        let words = e.text.as_deref().unwrap_or_default();
-        !e.exiting && (prompt || words.starts_with(begins))
-    };
-    let all = runtime.elements();
-    let text = all.iter().find(|e| own(e)).ok_or("no words")?;
-    let ([_, top, _, tall], [_, from, _, seen]) = (text.rect, text.visible);
-    let unread = unread.get_or_insert_with(|| {
-        let lines = (tall / high).round() as u16;
-        (0..lines).map(|n| f32::from(n) * high).collect()
-    });
-    // What is on screen of a line, less what whole pixels take.
-    unread.retain(|line| {
-        let line = top + line;
-        seen == 0.0 || line + 1.0 < from || line + high - 1.0 > from + seen
-    });
-    answer(runtime, room, nth)
-}
-
-/// Presses Return until it answers, or to where one more would with `stop`. Dies with a press
-/// that answers with a line never on screen, or that does not once all were.
-fn reads(
-    runtime: &mut Runtime<Win>,
-    sent: &Sent,
-    (room, nth): (Room, usize),
-    begins: &str,
-    unread: &mut Option<Vec<f32>>,
-    stop: bool,
-) -> Check {
-    let asked = |runtime: &Runtime<Win>| Some(ending(runtime, ".question.prompt").ok()?.text);
-    for press in 0..60 {
-        let past = see(runtime, (room, nth), begins, unread)?;
-        let ready = past <= 1.0 && unread.as_ref().is_some_and(Vec::is_empty);
-        if ready && stop {
-            return Ok(());
-        }
-        let was = asked(runtime);
-        chord(runtime, Key::Enter, false);
-        let gave = !answers(sent).is_empty() || (nth == 1 && asked(runtime) != was);
-        if gave != ready {
-            return Err(format!("press {press} gave {gave}: {unread:?}, {past}").into());
-        }
-        if gave {
-            return Ok(());
-        }
-    }
-    Err(format!("no end: {unread:?}").into())
 }
 
 /// A key the person holds down: one press, and then the keyboard's own repeats.
@@ -459,82 +324,10 @@ pub fn an_ask_not_drawn_is_shown_first(app: &App, room: Room) -> Check {
     };
     allow(&mut runtime)?;
     assert_eq!(answers(&sent), Vec::<String>::new(), "answered unseen");
-    let past = answer(&runtime, room, 0)?;
-    assert!(past <= 1.0, "it was not shown, by {past}");
+    assert!(off(&runtime, room, 0)? <= 1.0, "it was not shown");
     allow(&mut runtime)?;
     let given = answers(&sent);
     assert!(given.len() == 1 && given[0].contains("_2\""), "{given:?}");
-    Ok(())
-}
-
-/// Dies with Return on a suggested prompt answering a question out of sight.
-pub fn a_suggested_prompt_answers_nothing_unseen(app: &App, room: Room) -> Check {
-    let (mut runtime, sent) = open(app, room, 1, "/quota all")?;
-    comes(&mut runtime, 1)?;
-    tap(&mut runtime, ".composer.input")?;
-    away(&mut runtime, "/quota all")?;
-    assert!(off(&runtime, room, 1)? > 1.0, "all of it fits");
-    for thread in runtime
-        .state
-        .hub
-        .try_borrow_mut()?
-        .model
-        .wire
-        .threads
-        .values_mut()
-    {
-        thread.suggestion = Suggestion::Showing("Größe behalten".to_owned());
-    }
-    answers(&sent);
-    press(&mut runtime, Key::Enter);
-    assert!(
-        !asks(&runtime, "How stale may a read be?"),
-        "answered unseen"
-    );
-    assert_eq!(answers(&sent), Vec::<String>::new());
-    let held = ending(&runtime, ".composer.input")?.text;
-    assert_eq!(held.as_deref(), Some("Größe behalten"));
-    assert!(answer(&runtime, room, 1)? <= 1.0, "not shown");
-    Ok(())
-}
-
-/// Dies with what was read in a wide room answered in a narrow one, or with a long reason in its
-/// place, while some of its lines, which now stand elsewhere, were never on screen.
-pub fn an_ask_that_wraps_anew_is_read_anew(
-    app: &App,
-    [wide, narrow]: [Room; 2],
-    (lines, more): (usize, &str),
-) -> Check {
-    let words = (1..=lines).map(|n| format!("echo Größe {n}{more}"));
-    let words = words.collect::<Vec<_>>().join("\\n");
-    for (nth, reason) in [(0, false), (1, false), (0, true)] {
-        let (mut runtime, sent) = asking(app, wide, nth, [[COMMAND, QUESTION][nth], &words])?;
-        if nth == 1 {
-            tap(&mut runtime, ".composer.input")?;
-            write(&mut runtime, "Größe behalten");
-        }
-        let tall = ending(&runtime, ".words")?.rect[3];
-        let mut begins = "$ echo Größe 1";
-        let mut unread = None;
-        reads(&mut runtime, &sent, (wide, nth), begins, &mut unread, true)?;
-        let room = if reason {
-            let mut hub = runtime.state.hub.try_borrow_mut()?;
-            let threads = hub.model.wire.threads.values_mut();
-            threads.for_each(|thread| thread.transcript.tools.clear());
-            for ask in &mut hub.model.wire.asks {
-                ask.description = Some("größe ".repeat(300));
-            }
-            begins = "größe";
-            wide
-        } else {
-            narrow
-        };
-        fit(&mut runtime, room);
-        let now = ending(&runtime, ".words")?.rect[3];
-        assert!((now - tall).abs() > 1.0 || reason, "it wraps as it did");
-        reads(&mut runtime, &sent, (room, nth), begins, &mut None, false)
-            .map_err(|e| format!("{e}: ask {nth}, a reason {reason}, in {room:?}"))?;
-    }
     Ok(())
 }
 
@@ -599,6 +392,47 @@ pub fn a_button_takes_its_own_keys(app: &App, room: Room) -> Check {
     Ok(())
 }
 
+/// Dies with a finger or the pointer laid on one ask's button, or the keyboard left on it,
+/// answering the ask that took its place meanwhile.
+pub fn a_press_answers_the_ask_it_began_on(app: &App, room: Room) -> Check {
+    let down = |runtime: &mut Runtime<Win>, button: &str| -> Result<(f32, f32), Fault> {
+        let [x, y, w, h] = ending(runtime, button)?.rect;
+        let at = (x + w / 2.0, y + h / 2.0);
+        runtime.pointer_move(at.0, at.1);
+        runtime.pointer_down(at.0, at.1);
+        super::does::settle(runtime);
+        Ok(at)
+    };
+    let (mut runtime, sent) = asking(app, room, 1, [QUESTION, QUESTION])?;
+    let (x, y) = down(&mut runtime, ".question.option.1")?;
+    press(&mut runtime, Key::Text("2".to_owned()));
+    assert!(asks(&runtime, NEXT), "the digit");
+    runtime.pointer_up(x, y);
+    super::does::settle(&mut runtime);
+    assert!(asks(&runtime, NEXT), "the release answered the next one");
+    assert_eq!(answers(&sent), Vec::<String>::new(), "the release");
+    let (mut runtime, sent) = asking(app, room, 1, [QUESTION, QUESTION])?;
+    let option = ending(&runtime, ".question.option.1")?
+        .key
+        .ok_or("no key")?;
+    runtime.update(move |_, tx| tx.focus(option, false));
+    press(&mut runtime, Key::Enter);
+    assert!(asks(&runtime, NEXT), "Return");
+    press(&mut runtime, Key::Enter);
+    assert_eq!(answers(&sent), Vec::<String>::new(), "a second Return");
+    let (mut runtime, sent) = asking(app, room, 0, [COMMAND, COMMAND])?;
+    let ask = APPROVAL.lines().nth(ASKS[0].1).ok_or("no ask")?;
+    plays(&mut runtime, &ask.replace("_1\"", "_2\""))?;
+    let (x, y) = down(&mut runtime, "_1.approval.allow")?;
+    press(&mut runtime, Key::Escape);
+    ending(&runtime, "_2.approval.allow")?;
+    runtime.pointer_up(x, y);
+    super::does::settle(&mut runtime);
+    let given = answers(&sent);
+    assert!(given.len() == 1 && given[0].contains("_1\""), "{given:?}");
+    Ok(())
+}
+
 /// Dies with an ask that offers no rule deaf to ⌘Return, or one that offers no refusal to Esc.
 pub fn a_key_with_no_button_still_answers(app: &App, room: Room) -> Check {
     for (without, key, cmd, sends) in [
@@ -620,9 +454,7 @@ pub fn a_key_with_no_button_still_answers(app: &App, room: Room) -> Check {
         let card = card.trim_end_matches(".command").to_owned();
         runtime.update(move |_, tx| tx.focus(card, false));
         answers(&sent);
-        for _ in 0..3 {
-            chord(&mut runtime, key.clone(), cmd);
-        }
+        chord(&mut runtime, key.clone(), cmd);
         let given = answers(&sent);
         assert!(given.len() == 1 && given[0].contains(sends), "{given:?}");
     }
@@ -655,89 +487,6 @@ pub fn asking(
 pub const COMMAND: &str = "echo one > one.txt";
 pub const QUESTION: &str = "Keep the reader's cache, or drop it?";
 const NEXT: &str = "How stale may a read be?";
-/// The folder an ask's own arguments name, as its card says it.
-const ELSEWHERE: &str = "cwd /Volumes/Größe";
-
-/// Dies with a key that allows a call before the folder it names was on screen.
-pub fn a_folder_is_read_before_a_key_allows(app: &App, rooms: &[Room]) -> Check {
-    let was = format!("\"command\":\"{COMMAND}\"");
-    for (room, lines) in rooms.iter().flat_map(|room| [(room, 1), (room, 8)]) {
-        let step = vec!["echo step 0"; lines].join("\\n");
-        let is = format!("\"command\":\"{step}\",\"cwd\":\"/Volumes/Größe\"");
-        let (mut runtime, sent) = asking(app, *room, 0, [&was, &is])?;
-        let mut seen = false;
-        for press in 0.. {
-            assert!(press < 9, "never allowed in {room:?}");
-            seen |= hidden(&runtime, *room, ELSEWHERE)? <= 1.0;
-            chord(&mut runtime, Key::Enter, false);
-            if !answers(&sent).is_empty() {
-                break;
-            }
-        }
-        assert!(seen, "allowed with its folder unseen in {room:?}");
-    }
-    Ok(())
-}
-
-/// Dies with a key that answers a command or a question whose end is cut, a card that does not
-/// say so, or one whose buttons, Send and refusing keys are deaf too.
-pub fn a_key_answers_nothing_cut(app: &App, rooms: &[Room]) -> Check {
-    let end = " rm -rf ~";
-    for (room, nth) in rooms.iter().flat_map(|room| [(room, 0), (room, 1)]) {
-        let come = |chars: usize| {
-            let words = format!("{:ß<1$}{end}", "", chars - end.len());
-            asking(app, *room, nth, [[COMMAND, QUESTION][nth], &words])
-        };
-        let given = |runtime: &Runtime<Win>, sent: &Sent| match nth {
-            0 => !answers(sent).is_empty(),
-            _ => asks(runtime, NEXT),
-        };
-        let yes = [Key::Enter, Key::Text("1".to_owned())][nth].clone();
-        let no = [Key::Escape, Key::Text("s".to_owned())][nth].clone();
-        // How many presses of `key` it takes until it answers, up to `most`.
-        let presses = |ask: &mut (Runtime<Win>, Sent), key: &Key, cmd: bool, most: usize| {
-            (1..=most).find(|_| {
-                chord(&mut ask.0, key.clone(), cmd);
-                given(&ask.0, &ask.1)
-            })
-        };
-        let said = format!("ask {nth} in {room:?}");
-        let whole = presses(&mut come(2_000)?, &yes, false, 60);
-        let whole = whole.ok_or_else(|| format!("a whole one: {said}"))?;
-        assert!(
-            presses(&mut come(2_001)?, &no, false, 60).is_some(),
-            "{said}"
-        );
-        let mut cut = come(2_001)?;
-        for (cmd, most) in [(false, whole + 2), (nth == 0, 2)] {
-            let press = presses(&mut cut, &yes, cmd, most);
-            assert_eq!(press, None, "a key, ⌘ {cmd}: {said}");
-        }
-        let top = ending(&cut.0, ".first")?.key.ok_or("no key")?;
-        cut.0.update(move |_, tx| tx.scroll_key_to(top, 0.0));
-        super::does::settle(&mut cut.0);
-        assert!(answer(&cut.0, *room, nth)? > 1.0, "all in view: {said}");
-        chord(&mut cut.0, yes, false);
-        let button = ending(&cut.0, ASKS[nth].3[1])?.key.ok_or("no key")?;
-        let notice = "[…] 2000 of 2001 characters shown; only a button says yes";
-        for part in [&button, notice] {
-            let past = hidden(&cut.0, *room, part)?;
-            assert!(past <= 1.0, "{part} is off by {past}: {said}");
-        }
-        if nth == 1 {
-            tap(&mut cut.0, ".composer.input")?;
-            write(&mut cut.0, "Größe behalten");
-            let press = presses(&mut cut, &Key::Enter, false, 2);
-            assert_eq!(press, None, "typed: {said}");
-            tap(&mut cut.0, ".composer.send")?;
-            assert!(given(&cut.0, &cut.1), "Send is deaf: {said}");
-            continue;
-        }
-        tap(&mut cut.0, &button)?;
-        assert!(given(&cut.0, &cut.1), "the button is deaf: {said}");
-    }
-    Ok(())
-}
 
 /// Dies with a long path in a question, or in what an answer means, off the card's side.
 pub fn a_long_path_in_a_question_wraps(app: &App, room: Room) -> Check {
@@ -753,57 +502,8 @@ pub fn a_long_path_in_a_question_wraps(app: &App, room: Room) -> Check {
     Ok(())
 }
 
-/// A command of `lines` lines on its card in `room`, read so far that one Return more allows it.
-fn all_read(app: &App, room: Room, lines: usize) -> Result<(Runtime<Win>, Sent), Fault> {
-    let words = (1..=lines).map(|n| format!("echo {n:08}"));
-    let words = words.collect::<Vec<_>>().join("\\n");
-    let come = || asking(app, room, 0, [COMMAND, &words]);
-    let (mut tried, sent) = come()?;
-    let presses = (0..60).take_while(|_| {
-        chord(&mut tried, Key::Enter, false);
-        answers(&sent).is_empty()
-    });
-    let presses = presses.count();
-    let (mut runtime, sent) = come()?;
-    (0..presses).for_each(|_| chord(&mut runtime, Key::Enter, false));
-    assert!(answers(&sent).is_empty() && presses < 60);
-    Ok((runtime, sent))
-}
-
-/// Dies with Return allowing a command whose words changed since they were read, at one height.
-pub fn words_that_change_are_read_anew(app: &App, room: Room) -> Check {
-    let (mut runtime, sent) = all_read(app, room, 40)?;
-    let mut hub = runtime.state.hub.try_borrow_mut()?;
-    let threads = hub.model.wire.threads.values_mut();
-    for call in threads.flat_map(|thread| thread.transcript.tools.values_mut()) {
-        let words = call.args["command"].as_str().ok_or("no command")?;
-        call.args["command"] = words.replace("echo 00000020", "rm -rf ~/work").into();
-    }
-    drop(hub);
-    super::does::settle(&mut runtime);
-    chord(&mut runtime, Key::Enter, false);
-    assert_eq!(answers(&sent), Vec::<String>::new());
-    Ok(())
-}
-
-/// Dies with Return allowing a command that was read while its button is off the screen, or not
-/// bringing the button back.
-pub fn a_button_out_of_view_is_shown_first(app: &App, room: Room) -> Check {
-    let (mut runtime, sent) = all_read(app, room, 10)?;
-    let top = ending(&runtime, ".first")?.key.ok_or("no key")?;
-    runtime.update(move |_, tx| tx.scroll_key_to(top, 0.0));
-    super::does::settle(&mut runtime);
-    assert!(answer(&runtime, room, 0)? > 1.0, "the button is in view");
-    chord(&mut runtime, Key::Enter, false);
-    assert_eq!(answers(&sent), Vec::<String>::new());
-    assert!(answer(&runtime, room, 0)? <= 1.0, "it is not shown");
-    chord(&mut runtime, Key::Enter, false);
-    assert_eq!(answers(&sent).len(), 1);
-    Ok(())
-}
-
 /// Dies with an ask of whose call nothing can be shown, as it is not known or names nothing,
-/// drawn without all the server says of it among the words a key waits for.
+/// drawn without all the server says of it.
 pub fn an_ask_with_no_call_shows_the_servers_words(app: &App, room: Room) -> Check {
     let says = "is not read-only: ".to_owned() + &"größe ".repeat(60) + "rm -rf ~";
     let was = format!("is not read-only: {COMMAND}");

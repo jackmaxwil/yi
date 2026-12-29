@@ -242,7 +242,7 @@ pub(crate) fn slash_off_thread(
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
     let runtime = tokio::runtime::Handle::current();
-    let ask = yi_runtime::slash::mcp_prompt(&session, &line);
+    let ask = yi_runtime::slash::taken(&session, &line);
     std::thread::spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
         if command == "host"
@@ -264,7 +264,7 @@ pub(crate) fn slash_off_thread(
             return;
         } else {
             let _entered = runtime.enter();
-            ask.map(|ask| ask.run(&host))
+            ask.map(|ask| ask(&host))
                 .or_else(|| yi_runtime::slash::run(&session, command, args))
         }
         .unwrap_or_else(|| format!("unknown command: /{command}"));
@@ -780,7 +780,7 @@ impl App {
                     self.replay_entries(&entries);
                 }
             }
-            Reply::Notice(text) => self.notice(text),
+            Reply::Notice(text) => self.replied(text),
             Reply::Advisory(source, text) => self.advisory(source, text),
             Reply::Hosts { note, state } => {
                 self.commit_cell(&Cell::Hosts { state, note });

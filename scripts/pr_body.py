@@ -190,7 +190,7 @@ def selfcheck():
     cases = [
         ("crates/runtime/src/wiring.rs", "crates/runtime", True),
         ("crates/runtime/tests/plan_e2e.rs", "crates/runtime", False),
-        ("crates/runtime/src/advisor/mod.rs", "crates/runtime", True),
+        ("crates/runtime/src/advise/nudge.rs", "crates/runtime", True),
         ("crates/types/Cargo.toml", "crates/types", False),
         ("crates/tui/src/render.py", "crates/tui", False),
         ("docs/ARCHITECTURE.md", "docs", False),

@@ -5,7 +5,10 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 32] = [
     ("quit", "leave the session"),
     ("tree", "open the entry tree"),
     ("editor", "edit the draft in an editor"),
-    ("advisor", "ask the advisor"),
+    (
+        "advise",
+        "get a second opinion, on a question or the latest work",
+    ),
     ("plan", "open a plan"),
     ("plantree", "show the plan tree"),
     ("goal", "set the session goal"),

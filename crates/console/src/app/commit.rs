@@ -6,11 +6,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
 use yi_types::commit::{
     CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesResult,
-    CommitResult, CommitRun, Doing, PUSH_METHOD, Picks, PushStep, PushTo,
+    CommitResult, CommitRun, Doing, PUSH_METHOD, Picks,
 };
 
 use crate::client::Outbound;
-use crate::commit::{Armed, Ask, Push, Uncommitted};
+use crate::commit::{Armed, Ask, Uncommitted};
 use crate::model::{PaneContent, ReviewScope, SessionId};
 
 use super::{App, RequestKind};
@@ -21,7 +21,6 @@ const LOOK: Duration = Duration::from_secs(3);
 pub(super) const OFFLINE: &str =
     "not connected, so nothing was asked: press it again once Yi is back";
 const LOST: &str = "The connection went away before the answer came. What shows here once it is back is how things stand.";
-const PUSH_MOVED: &str = "A push goes somewhere else now, so nothing was pushed.";
 
 impl App {
     fn commit_mut(&mut self, session: &SessionId) -> &mut Uncommitted {
@@ -75,7 +74,7 @@ impl App {
             return true;
         }
         let armed = match key.code {
-            KeyCode::Char('y' | 'p') => commit.armed.take(),
+            KeyCode::Char('y') => commit.armed.take(),
             _ => None,
         };
         let running = commit.running().is_some();
@@ -256,14 +255,6 @@ impl App {
         }
         let any = !answer.files.is_empty();
         let commit = self.commit_mut(session);
-        if answer.refused.is_none()
-            && let Some(Armed::Push(asked) | Armed::Owed(asked)) = &commit.armed
-            && commit.push().map(PushTo::name) != answer.push.as_ref().map(PushTo::name)
-            && answer.push.as_ref().map(PushTo::name) != Some(asked.name())
-        {
-            commit.armed = None;
-            commit.said = Some((false, PUSH_MOVED.to_owned()));
-        }
         if !any && answer.refused.is_none() {
             // What a person unticked stays out of every later commit until the folder is clean.
             commit.picks = Picks::default();
@@ -382,8 +373,8 @@ impl Uncommitted {
                 self.before = self.message.text();
                 self.ask(Ask::Draft);
             }
-            KeyCode::Char('c') => self.commit(None),
-            KeyCode::Char('p') => self.commit_and_push(armed),
+            KeyCode::Char('c') => self.commit(false),
+            KeyCode::Char('p') => self.commit_and_push(),
             KeyCode::Char('u') => {
                 if let Some(id) = self.here().map(|(_, id)| id.to_owned()) {
                     self.arm(Armed::PutBack(id));
@@ -397,8 +388,7 @@ impl Uncommitted {
                     let said = "That piece changed, so nothing was put back.";
                     self.said = Some((false, said.to_owned()));
                 }
-                Some(push) => self.commit_and_push(Some(push)),
-                None => return false,
+                _ => return false,
             },
             _ => return false,
         }
@@ -414,7 +404,7 @@ impl Uncommitted {
         picked
     }
 
-    fn commit(&mut self, push: Option<Push>) {
+    fn commit(&mut self, push: bool) {
         if !self.picked() {
             return;
         }
@@ -438,32 +428,19 @@ impl Uncommitted {
         });
     }
 
-    /// What may be the main branch is asked about first, by its name; with nothing ticked the branch
-    /// goes as it stands.
-    fn commit_and_push(&mut self, armed: Option<Armed>) {
-        let Some(push) = self.push().cloned() else {
+    /// With nothing ticked the branch goes as it stands.
+    fn commit_and_push(&mut self) {
+        let Some(push) = self.push() else {
             let why = self.shown.as_ref().and_then(|shown| shown.refused.clone());
             let why = why.unwrap_or_else(|| "There is nowhere to push from here.".to_owned());
             self.said = Some((false, why));
             return;
         };
-        let owed = matches!(armed, Some(Armed::Owed(_)));
-        let confirm = armed.and_then(|armed| match armed {
-            Armed::Push(to) | Armed::Owed(to) => Some(to.branch),
-            _ => None,
-        });
-        let picked = self.picks.tally(self.files()).picked;
-        match push.step(confirm.is_some(), owed, picked) {
-            PushStep::Ask => {
-                self.arm(Armed::Push(push));
-                self.said = None;
-            }
-            PushStep::Push => {
-                self.confirm = confirm;
-                self.began(Doing::Push);
-                self.ask(Ask::Push);
-            }
-            PushStep::Commit => self.commit(Some(confirm)),
+        if push.alone(self.picks.tally(self.files()).picked) {
+            self.began(Doing::Push);
+            self.ask(Ask::Push);
+        } else {
+            self.commit(true);
         }
     }
 
@@ -488,10 +465,7 @@ impl Uncommitted {
                     json!({ "message": message, "pieces": pieces(), "branch": branch }),
                 )
             }
-            Ask::Push => (
-                PUSH_METHOD,
-                json!({ "confirm": self.confirm, "branch": branch }),
-            ),
+            Ask::Push => (PUSH_METHOD, json!({ "confirm": branch, "branch": branch })),
             Ask::Stop => (COMMIT_STOP_METHOD, json!({})),
             Ask::PutBack => {
                 let (path, id) = self.here().map_or(("", ""), |(file, id)| (&file.path, id));
@@ -516,8 +490,7 @@ impl Uncommitted {
             self.said = Some((well, tell(format!("Committed {short}."))));
             self.message.set_text("");
             (self.drafted, self.at) = (None, 0);
-            if let Ask::Commit(Some(confirm)) = ask {
-                self.confirm = confirm.clone();
+            if matches!(ask, Ask::Commit(true)) {
                 self.ask(Ask::Push);
             }
         }
@@ -526,14 +499,6 @@ impl Uncommitted {
         }
         if let Some(why) = &answer.refused {
             self.said = Some((false, tell(why.clone())));
-        }
-        // The branch became the project's main one since the last look: it is asked for by name.
-        if let (Some(branch), Some(push)) = (answer.confirm, self.push()) {
-            let push = PushTo {
-                branch,
-                ..push.clone()
-            };
-            self.arm(Armed::Owed(push));
         }
     }
 }

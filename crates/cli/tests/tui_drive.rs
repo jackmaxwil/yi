@@ -403,8 +403,7 @@ fn a_solo_start_names_each_model_role_left_unset() -> TestResult {
     );
     let entries = frame_entries(&frames)?;
     let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
-    let row = "· model roles not set: advisor (no review of the work), selector (cut bash output \
-               is not narrowed), rewriter (drafts are sent as typed), suggester (no next-prompt \
+    let row = "· model roles not set: selector (cut bash output is not narrowed), rewriter (drafts are sent as typed), suggester (no next-prompt \
                line) · set them in yi console under Settings > Models";
     assert!(
         last.lines()

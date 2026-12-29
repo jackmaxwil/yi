@@ -11,7 +11,6 @@ use yi_types::acp::{
 
 use super::diffs::SideKind;
 use super::{App, Outbound};
-use crate::commit::Armed;
 use crate::model::{PaneContent, SessionId};
 
 /// The owner's rule for `front`: "Front only if you are idle there"; this long without input.
@@ -106,24 +105,15 @@ impl App {
         if press {
             self.news.away = false;
         }
-        // Invariant: a terminal sends a held key as presses, so what `l`, `B`, `0`, `p` and `u` ask
+        // Invariant: a terminal sends a held key as presses, so what `l`, `B`, `0` and `u` ask
         // is answered by `y` alone; whatever else is pressed or pasted, anywhere, takes it back.
-        let typed = match event {
-            Event::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(key.code),
-            _ => None,
-        };
-        let yes = typed == Some(KeyCode::Char('y'));
+        let yes = matches!(event, Event::Key(key) if key.code == KeyCode::Char('y')
+            && (key.modifiers - KeyModifiers::SHIFT).is_empty());
         let click =
             matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
         if press || click || matches!(event, Event::Paste(_)) {
             for diff in self.state.diffs.values_mut() {
-                let commit = &mut diff.commit;
-                // The one question no key asked: it may come while its review is out of sight.
-                let stays = match commit.armed {
-                    Some(Armed::Owed(_)) => !commit.seen || typed == Some(KeyCode::Char('p')),
-                    _ => yes,
-                };
-                self.dirty |= !stays && commit.armed.take().is_some();
+                self.dirty |= !yes && diff.commit.armed.take().is_some();
             }
             for pane in self.state.panes.values_mut() {
                 if let PaneContent::Editor(editor) = &mut pane.content

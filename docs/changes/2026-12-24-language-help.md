@@ -8,17 +8,18 @@ shares: #3305 the same section on subagents, on top of #3303
 shares: #3307 a draft for another provider's requests; both add to the file of keys, the list of types and the design, in places apart
 shares: #3308 it takes six questions and blocks out beside these places; one small clash in the list of names a menu brings in, settled in whichever lands second
 shares: #3304 each adds a function of its own to the file of keys, a hundred lines apart
-growth: +5966 the engine's questions answered off the worker's loop, one server a language and folder with its idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +6070 the engine's questions answered off the worker's loop, one server a language and folder with its idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate ai +6
 raise: crate acp +143
 raise: crate cli +4
-raise: crate console +2176
-raise: crate runtime +1912
-raise: crate tools +22
+raise: crate console +2232
+raise: crate runtime +1924
+raise: crate tools +24
 raise: crate types +1952
 raise: crate permission +8
-raise: comments +395
-raise: tests +5578
+raise: crate lsp +34
+raise: comments +396
+raise: tests +5714
 cut: none crates/console/src/app/chat.rs
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
@@ -146,7 +147,10 @@ took that copy meanwhile, and the next press and what is typed after it reach th
 A server starts whole with the first question about a file, in every project and permission mode:
 its project's build scripts, macros and tools run as the person, without Yi's own provider keys or
 those the person's providers name, and what a server started in the background ends with it.
-Nothing asks first and there is no setting for it. A start held in the sandbox until each folder was
+Opening a code file starts that project's server, also in a project just downloaded, outside Yi's
+sandbox and with the network open, and it can run the project's build scripts. Nothing asks first;
+`lsp.apps` set to `false` turns it off in the apps.
+A start held in the sandbox until each folder was
 answered for was part of this change and is out by the owner's decision; what a review found of
 the ways around it (its findings 1a, 1b, 5 and 7) went with it. Only a session that may not read
 some files has its server in the sandbox, so that no answer tells what is in them. A

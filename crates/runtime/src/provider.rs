@@ -79,8 +79,15 @@ fn provider_api(api: &str) -> Option<ProviderApi> {
     }
 }
 
+/// A credential and the login file it was resolved beside, `None` where there was none.
+type Held = (Arc<Resolved>, Option<crate::file_cache::Stamp>);
+
+fn login_stamp(provider: &str) -> Option<crate::file_cache::Stamp> {
+    crate::file_cache::Stamp::of(&yi_ai::auth::login_file(provider), None)
+}
+
 pub struct ProviderStream {
-    credentials: Arc<Mutex<BTreeMap<String, Arc<Resolved>>>>,
+    credentials: Arc<Mutex<BTreeMap<String, Held>>>,
     /// The family's affinity key: the root's id, cut to 64 characters (D314).
     codex: codex::RequestContext,
     pub session_id: Option<String>,
@@ -89,7 +96,6 @@ pub struct ProviderStream {
     pub faux_hold: Arc<FauxHold>,
     pub faux_time: Arc<FauxTime>,
     long_cache: bool,
-    continuation: Arc<Mutex<yi_ai::openai_responses::ResponseContinuation>>,
     pub prompt_cache_ttl: Option<String>,
     pub reasoning_summary: Option<String>,
     pub verbosity: Option<String>,
@@ -134,7 +140,6 @@ impl ProviderStream {
             faux_hold: Arc::default(),
             faux_time: Arc::default(),
             long_cache: false,
-            continuation: Arc::default(),
             prompt_cache_ttl: None,
             reasoning_summary: None,
             verbosity: None,
@@ -164,10 +169,6 @@ impl ProviderStream {
         }
     }
 
-    pub(crate) fn for_child(&self) -> Self {
-        self.for_child_with_subagent(None)
-    }
-
     pub(crate) fn for_child_with_subagent(&self, subagent: Option<String>) -> Self {
         let mut codex = self.codex.clone();
         codex.subagent = subagent;
@@ -181,7 +182,6 @@ impl ProviderStream {
             faux_hold: Arc::default(),
             faux_time: Arc::default(),
             long_cache: false,
-            continuation: Arc::default(),
             prompt_cache_ttl: self.prompt_cache_ttl.clone(),
             reasoning_summary: self.reasoning_summary.clone(),
             verbosity: self.verbosity.clone(),
@@ -220,20 +220,24 @@ impl ProviderStream {
     #[must_use]
     pub fn with_auth(self, provider: &str, resolved: Resolved) -> Self {
         if let Ok(mut credentials) = self.credentials.lock() {
-            credentials.insert(provider.to_owned(), Arc::new(resolved));
+            let held = (Arc::new(resolved), login_stamp(provider));
+            credentials.insert(provider.to_owned(), held);
         }
         self
     }
 
-    /// Per provider on first use, re-resolved outside the map lock 30 s before expiry (D191);
-    /// a miss is not kept, so a `yi login` mid-session is seen on the next call (D294).
+    /// Per provider on first use, re-resolved outside the map lock 30 s before expiry (D191) or once
+    /// the login file changed; a miss is not kept, so a first `yi login` is seen too (D294).
     pub fn credential(&self, provider: &str) -> Result<Arc<Resolved>, String> {
+        // Invariant: stamped before the read, so a login saved during it is read by the next call.
+        let stamp = login_stamp(provider);
         let held = self
             .credentials
             .lock()
             .ok()
             .and_then(|credentials| credentials.get(provider).cloned());
-        if let Some(held) = &held
+        if let Some((held, seen)) = &held
+            && *seen == stamp
             && held.expires.is_none_or(|at| auth_now() + HALF_MINUTE < at)
         {
             return Ok(Arc::clone(held));
@@ -242,12 +246,14 @@ impl ProviderStream {
             Some(fresh) => {
                 let fresh = Arc::new(fresh);
                 if let Ok(mut credentials) = self.credentials.lock() {
-                    credentials.insert(provider.to_owned(), Arc::clone(&fresh));
+                    credentials.insert(provider.to_owned(), (Arc::clone(&fresh), stamp));
                 }
                 Ok(fresh)
             }
             // The credential is gone (logout, env unset): keep what was held.
-            None => held.ok_or_else(|| yi_ai::auth::missing_message(provider)),
+            None => held
+                .map(|(held, _)| held)
+                .ok_or_else(|| yi_ai::auth::missing_message(provider)),
         }
     }
 
@@ -351,7 +357,7 @@ fn openai_extra(
     effort: Effort,
 ) -> Vec<(String, String)> {
     if model.provider == "openai-codex" {
-        return context.headers(credential, &model.id, &codex_metadata_effort(model, effort));
+        return context.headers(credential, model, &codex_metadata_effort(model, effort));
     }
     let mut extra = credential.headers.clone();
     if let Some(org) = &credential.org {
@@ -529,12 +535,11 @@ impl ProviderStream {
             reasoning_summary: self.reasoning_summary.clone(),
             verbosity: self.verbosity.clone(),
             include_output_encrypted_content: self.include_output_encrypted_content,
-            continuation: Some(Arc::clone(&self.continuation)),
             session_id: self.session_id.clone(),
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
             codex_turn_state: (model.provider == "openai-codex").then(|| self.codex.turn_state()),
-            codex_compress_body: model.provider == "openai-codex",
+            codex_compress_body: oauth && model.provider == "openai-codex",
             pin: self.pinned_upstream(model),
             avoid: self.avoided_upstreams(model),
             stop: Some(signal.cut_flag()),
@@ -543,7 +548,7 @@ impl ProviderStream {
             settle: self.settle.lock().ok().and_then(|hook| hook.clone()),
             ..OpenAiOptions::default()
         };
-        match api {
+        let receiver = match api {
             ProviderApi::AnthropicMessages => {
                 let options = AnthropicOptions {
                     thinking: yi_ai::compat::anthropic_thinking(model, effort),
@@ -580,7 +585,42 @@ impl ProviderStream {
                     &options,
                 )
             }
-        }
+        };
+        self.watch_credential_refusal(&model.provider, receiver)
+    }
+
+    fn watch_credential_refusal(
+        &self,
+        provider: &str,
+        mut receiver: Receiver<AssistantMessageEvent>,
+    ) -> Receiver<AssistantMessageEvent> {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return receiver;
+        };
+        let (sender, out) = tokio::sync::mpsc::channel(32);
+        let credentials = Arc::clone(&self.credentials);
+        let provider = provider.to_owned();
+        handle.spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if let AssistantMessageEvent::Error {
+                    error:
+                        AgentMessage::Assistant {
+                            error_message: Some(message),
+                            ..
+                        },
+                    ..
+                } = &event
+                    && yi_ai::request::credential_refused(message)
+                    && let Ok(mut credentials) = credentials.lock()
+                {
+                    credentials.remove(&provider);
+                }
+                if sender.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        out
     }
 
     fn faux_stream(&self) -> Receiver<AssistantMessageEvent> {
@@ -1039,7 +1079,7 @@ mod tests {
         );
         drop(
             provider
-                .for_child()
+                .for_child_with_subagent(None)
                 .stream(&model, &context, Effort::Off, &signal),
         );
         let seen = CURSOR_TOOLS_SEEN.lock().map(|seen| seen.clone());
@@ -1201,7 +1241,7 @@ mod tests {
         assert!(!ProviderStream::new(None).has_credential(provider));
         let forced = ProviderStream::new(None).with_forced_faux(true);
         assert!(forced.has_credential(provider));
-        assert!(forced.for_child().forces_faux());
+        assert!(forced.for_child_with_subagent(None).forces_faux());
     }
 
     fn answer_in(lag_ms: u64) -> (ProviderStream, std::time::Duration) {

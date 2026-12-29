@@ -253,7 +253,7 @@ impl SubagentHost {
             kwargs.insert("model".to_owned(), contract.model.as_str().into());
         }
         kwargs.insert("thinking".to_owned(), contract.thinking.as_str().into());
-        let mut cast = self.cast(&kwargs, &isolation_of(self, contract)?)?;
+        let mut cast = self.cast(&kwargs, &isolation_of(self, contract)?, None)?;
         if let Some(reader) = cast.3.as_mut() {
             let partition = kwargs.get("partition").and_then(Value::as_array);
             reader.fenced = partition.is_some_and(|urls| !urls.is_empty());

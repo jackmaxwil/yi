@@ -124,8 +124,8 @@ fn a_step_and_a_finding_open_their_agent_on_a_phone() -> Check {
 }
 
 #[test]
-fn every_stop_of_a_child_asks_once() -> Check {
-    does::every_stop_of_a_child_asks_once(&APP)
+fn every_stop_of_a_child_ends_it_at_once() -> Check {
+    does::every_stop_of_a_child_ends_it_at_once(&APP)
 }
 
 #[test]
@@ -201,11 +201,6 @@ fn yi_is_updated_after_one_question_on_a_phone() -> Check {
 #[test]
 fn a_question_never_moves_to_another_change() -> Check {
     does::a_question_never_moves_to_another_change(&APP)
-}
-
-#[test]
-fn a_menus_question_goes_with_its_agent() -> Check {
-    does::a_menus_question_goes_with_its_agent(&APP)
 }
 
 #[test]
@@ -481,8 +476,8 @@ fn an_ask_comes_into_view_on_a_phone() -> Check {
 }
 
 #[test]
-fn no_key_answers_what_is_not_in_view_on_a_phone() -> Check {
-    arrive::no_key_answers_what_is_not_in_view(&APP, phones(1.0)[0])
+fn a_key_answers_the_ask_that_stands_there_on_a_phone() -> Check {
+    arrive::a_key_answers_the_ask_that_stands_there(&APP, phones(1.0)[0])
 }
 
 #[test]
@@ -560,18 +555,6 @@ fn words_sent_with_the_host_away_stay_on_a_phone() -> Check {
 }
 
 #[test]
-fn a_long_ask_is_read_to_its_end_on_a_phone() -> Check {
-    let [small, tall] = phones(1.6);
-    // More than the room holds; a question whose first answer is enough; a jump past a line.
-    let asks = [
-        (small, 0, 10, false),
-        (small, 1, 3, false),
-        (tall, 0, 10, true),
-    ];
-    arrive::a_long_ask_is_read_to_its_end(&APP, &asks)
-}
-
-#[test]
 fn a_held_key_answers_one_ask_on_a_phone() -> Check {
     arrive::a_held_key_answers_one_ask(&APP, phones(1.0)[0])
 }
@@ -579,11 +562,6 @@ fn a_held_key_answers_one_ask_on_a_phone() -> Check {
 #[test]
 fn an_ask_not_drawn_is_shown_first_on_a_phone() -> Check {
     arrive::an_ask_not_drawn_is_shown_first(&APP, phones(1.0)[0])
-}
-
-#[test]
-fn a_suggested_prompt_answers_nothing_unseen_on_a_phone() -> Check {
-    arrive::a_suggested_prompt_answers_nothing_unseen(&APP, phones(1.0)[0])
 }
 
 #[test]
@@ -597,21 +575,13 @@ fn words_sent_by_the_button_come_back_on_a_phone() -> Check {
 }
 
 #[test]
-fn an_ask_that_wraps_anew_is_read_anew_on_a_phone() -> Check {
-    // With no keyboard up, then with one and the largest text.
-    let narrow = phones(1.6)[1];
-    let wide = gaps::Room {
-        bars: (59.0, 34.0),
-        text: 1.0,
-        ..narrow
-    };
-    let words = (45, " und noch viel mehr dazu");
-    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, [wide, narrow], words)
+fn a_button_takes_its_own_keys_on_a_phone() -> Check {
+    arrive::a_button_takes_its_own_keys(&APP, phones(1.0)[0])
 }
 
 #[test]
-fn a_button_takes_its_own_keys_on_a_phone() -> Check {
-    arrive::a_button_takes_its_own_keys(&APP, phones(1.0)[0])
+fn a_press_answers_the_ask_it_began_on_on_a_phone() -> Check {
+    arrive::a_press_answers_the_ask_it_began_on(&APP, phones(1.0)[0])
 }
 
 /// Dies with a finger on the words of an ask that never brings its buttons on screen.
@@ -656,28 +626,8 @@ fn a_key_with_no_button_still_answers_on_a_phone() -> Check {
 }
 
 #[test]
-fn a_folder_is_read_before_a_key_allows_on_a_phone() -> Check {
-    arrive::a_folder_is_read_before_a_key_allows(&APP, &[phones(1.0), phones(1.6)].concat())
-}
-
-#[test]
-fn a_key_answers_nothing_cut_on_a_phone() -> Check {
-    arrive::a_key_answers_nothing_cut(&APP, &[phones(1.0)[0]])
-}
-
-#[test]
 fn a_long_path_in_a_question_wraps_on_a_phone() -> Check {
     arrive::a_long_path_in_a_question_wraps(&APP, phones(1.0)[0])
-}
-
-#[test]
-fn words_that_change_are_read_anew_on_a_phone() -> Check {
-    arrive::words_that_change_are_read_anew(&APP, phones(1.0)[0])
-}
-
-#[test]
-fn a_button_out_of_view_is_shown_first_on_a_phone() -> Check {
-    arrive::a_button_out_of_view_is_shown_first(&APP, phones(1.0)[0])
 }
 
 #[test]
