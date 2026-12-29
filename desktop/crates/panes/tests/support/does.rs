@@ -232,7 +232,7 @@ pub fn a_question_keeps_what_was_typed_and_sends_nothing(app: &App) -> Check {
     question(runtime, &sent)
 }
 
-/// Stop on a child asks once, since its work is lost; Stop on a chat ends its turn at once.
+/// Stop on a child and on a chat each end what they name at once.
 pub fn stop_ends_what_it_names(app: &App) -> Check {
     let (mut runtime, sent) = playing(app, CHILD, RUNS)?;
     let (thread, child) = {
@@ -244,12 +244,6 @@ pub fn stop_ends_what_it_names(app: &App) -> Check {
     menu(&mut runtime, &child);
     tap(&mut runtime, &row(AGENT_STOP))?;
     let stops = |method: &str| sent.borrow().iter().filter(|l| l.contains(method)).count();
-    assert_eq!(stops("_yi/child_abort"), 0, "stopped with no question");
-    assert!(says(
-        &runtime,
-        "What it has not finished is lost. Press again to stop it."
-    ));
-    tap(&mut runtime, &row(AGENT_STOP))?;
     assert_eq!(stops("_yi/child_abort"), 1);
     menu(&mut runtime, &thread);
     tap(&mut runtime, &row(THREAD_STOP))?;
@@ -257,9 +251,9 @@ pub fn stop_ends_what_it_names(app: &App) -> Check {
     Ok(())
 }
 
-/// Every Stop of a child asks before the work is lost, in the chat's own row, in the child's chat
-/// and in the Agents panel; the chat's own turn ends at the first press.
-pub fn every_stop_of_a_child_asks_once(app: &App) -> Check {
+/// Every Stop of a child ends it at the first press: in the chat's own row, in the child's chat
+/// and in the Agents panel, where the chat's own turn ends as well.
+pub fn every_stop_of_a_child_ends_it_at_once(app: &App) -> Check {
     let (mut runtime, sent) = playing(app, CHILD, RUNS)?;
     let (id, child) = {
         let hub = runtime.state.hub.try_borrow()?;
@@ -269,23 +263,19 @@ pub fn every_stop_of_a_child_asks_once(app: &App) -> Check {
         (agent.id.clone(), at)
     };
     let stops = |method: &str| sent.borrow().iter().filter(|l| l.contains(method)).count();
-    let asks = |runtime: &mut Runtime<Win>, stop: &str, before: usize| -> Check {
-        assert!(!says(runtime, context::LOST), "{stop}: said unasked");
-        tap(runtime, stop)?;
-        assert_eq!(stops("_yi/child_abort"), before, "{stop}: no question");
-        assert!(says(runtime, context::LOST), "{stop}: no reason");
+    let ends = |runtime: &mut Runtime<Win>, stop: &str, before: usize| -> Check {
         tap(runtime, stop)?;
         assert_eq!(stops("_yi/child_abort"), before + 1, "{stop}");
         Ok(())
     };
-    asks(&mut runtime, &format!(".spawned.{}.stop", id.as_str()), 0)?;
+    ends(&mut runtime, &format!(".spawned.{}.stop", id.as_str()), 0)?;
     panel(&mut runtime, PaneKind::Agents)?;
     // On a phone a child's row opens its chat, whose Stop is pressed last.
     let before = if app.touch {
         1
     } else {
         tap(&mut runtime, &format!(".row.{}", id.as_str()))?;
-        asks(&mut runtime, &format!(".{}", STOP.0), 1)?;
+        ends(&mut runtime, &format!(".{}", STOP.0), 1)?;
         tap(&mut runtime, &format!(".row.{}", id.as_str()))?;
         2
     };
@@ -309,27 +299,7 @@ pub fn every_stop_of_a_child_asks_once(app: &App) -> Check {
     let mut stop = live.filter(|k| k.starts_with("chat-") && k.ends_with(".stop"));
     let stop = stop.find(|key| !key.contains(".spawned."));
     let stop = stop.ok_or("no Stop over the child's chat")?.to_owned();
-    asks(&mut runtime, &stop, before)
-}
-
-/// Dies with an open menu still asking to stop an agent that ended by itself meanwhile.
-pub fn a_menus_question_goes_with_its_agent(app: &App) -> Check {
-    let (mut runtime, _) = playing(app, CHILD, RUNS)?;
-    let child = {
-        let hub = runtime.state.hub.try_borrow()?;
-        let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
-        child_address(&thread.id, &thread.agents.first().ok_or("no child")?.id)?
-    };
-    menu(&mut runtime, &child);
-    tap(&mut runtime, &row(AGENT_STOP))?;
-    assert!(says(&runtime, context::LOST), "it asks");
-    let rest: Vec<&str> = CHILD.lines().skip(RUNS).collect();
-    let rest = rest.join("\n");
-    play(&mut runtime.state.hub.try_borrow_mut()?.model, &rest)?;
-    settle(&mut runtime);
-    assert!(ending(&runtime, &row(AGENT_STOP))?.disabled, "it ended");
-    assert!(!says(&runtime, context::LOST), "it asks on");
-    Ok(())
+    ends(&mut runtime, &stop, before)
 }
 
 /// With no turn running, Stop is off and says so; a press on it does nothing.
@@ -778,7 +748,7 @@ fn frames(runtime: &mut Runtime<Win>, count: usize) {
     }
 }
 
-/// Where the menu stands in the first frame it is drawn at `at`, asking a question.
+/// Where the menu stands in the first frame it is drawn at `at`, saying why a row did nothing.
 fn open_at(runtime: &mut Runtime<Win>, address: &Address, at: [f32; 2]) -> Result<[f32; 4], Fault> {
     let address = address.clone();
     runtime.update(move |win, _| {
@@ -788,7 +758,8 @@ fn open_at(runtime: &mut Runtime<Win>, address: &Address, at: [f32; 2]) -> Resul
             context::open_in(&mut hub, window, at, thing);
             let menus = hub.panes.get_mut::<context::Menus>(None);
             if let Some(open) = menus.and_then(|menus| menus.0.get_mut(&window)) {
-                open.said = Some(context::LOST.to_owned());
+                open.said =
+                    Some("Nothing in this window could carry that out just now.".to_owned());
             }
         }
     });

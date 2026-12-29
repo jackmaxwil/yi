@@ -269,7 +269,7 @@ fn clear(win: &mut Win, pane: PaneId) {
 
 /// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
 fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
-    if *to == Send::Prompt && (again::submitted(win, pane) || question::unread(win, tx, pane)) {
+    if *to == Send::Prompt && again::submitted(win, pane) {
         return;
     }
     if *to != Send::Prompt || !rewrite::submitted(win, pane) {

@@ -11,11 +11,11 @@ use rune::{
     col, el, row, spacer, text,
 };
 use yd_core::address::attach::AttachMsg;
-use yd_core::address::thing::Thing;
+use yd_core::address::thing::{Thing, lines};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, AGENT_STOP, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE,
-    SELECTION, TOP, items, question, turn_of,
+    self, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE, SELECTION,
+    TOP, items, question, turn_of,
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
@@ -67,10 +67,8 @@ const OVER_ALL: i16 = 8;
 pub struct Open {
     pub at: [f32; 2],
     pub thing: Thing,
-    /// What the last pick came to when nothing carried it out, or what it asks first.
+    /// What the last pick came to when nothing carried it out.
     pub said: Option<String>,
-    /// The row that asked first: picked again, it is done.
-    pub sure: Option<CommandId>,
 }
 
 /// The menu open in each window, and the key it was opened on.
@@ -90,9 +88,6 @@ pub fn pressed_in(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     rest.is_some_and(|rest| rest.starts_with('-'))
 }
 
-/// Why a child agent's Stop asks first, said wherever it can be pressed.
-pub const LOST: &str = "What it has not finished is lost. Press again to stop it.";
-
 /// Opens the menu in `window`; one already open there is replaced.
 pub fn open_in(hub: &mut Hub, window: WindowId, at: [f32; 2], thing: Thing) {
     if let Some(menus) = hub.panes.get_mut::<Menus>(None) {
@@ -103,7 +98,6 @@ pub fn open_in(hub: &mut Hub, window: WindowId, at: [f32; 2], thing: Thing) {
                 at,
                 thing,
                 said: None,
-                sure: None,
             },
         );
     }
@@ -187,11 +181,7 @@ pub fn press(_win: &mut Win, event: PointerEvent, tx: &mut Tx) {
 /// What the header calls the thing: a line of a file by its number, else the thing's label.
 pub fn heading(thing: &Thing) -> String {
     let address = &thing.address;
-    let lines = address.part_text().and_then(|part| {
-        let (first, last) = part.split_once('-').unwrap_or((part, part));
-        Some((first.strip_prefix('L')?, last.strip_prefix('L')?))
-    });
-    match (address.kind(), lines) {
+    match (address.kind(), address.part_text().and_then(lines)) {
         (Kind::Lines, Some((first, last))) => {
             let name = address.id().rsplit('/').next().unwrap_or(address.id());
             if first == last {
@@ -257,7 +247,7 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId) {
         return;
     };
     run(win, tx, command, open);
-    // The key outlives its menu only while the row runs, or while the row asks again.
+    // The key outlives its menu only while the row runs, or while the menu says why it did not.
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(menus) = hub.panes.get_mut::<Menus>(None)
         && !menus.0.contains_key(&window)
@@ -268,8 +258,7 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId) {
 
 /// Carries out a picked row about what its menu was open on.
 fn run(win: &mut Win, tx: &mut Tx, command: CommandId, open: Open) {
-    let Open { thing, sure, .. } = &open;
-    let thing = thing.clone();
+    let thing = open.thing.clone();
     if let Some(pane) = shell(&thing).filter(|_| [COPY_SELECTION, PASTE].contains(&command)) {
         let copied = win
             .hub
@@ -282,11 +271,6 @@ fn run(win: &mut Win, tx: &mut Tx, command: CommandId, open: Open) {
             _ => term::paste_into(win, pane, tx),
         }
         return;
-    }
-    // A chat's own agent is its running turn, which its Stop ends at once.
-    let child = !thing.address.id().starts_with("thread:");
-    if command == AGENT_STOP && child && *sure != Some(command) {
-        return again(win, open, LOST.to_owned(), Some(command));
     }
     // A question carries its thing: it is attached first, and stays when it already was.
     let known = win.hub.try_borrow().is_ok_and(|hub| attached(&hub, &thing));
@@ -307,17 +291,17 @@ fn run(win: &mut Win, tx: &mut Tx, command: CommandId, open: Open) {
         Ran::Unknown => None,
     };
     let title = title.or_else(|| items_titled(command)).unwrap_or(command.0);
-    again(win, open, command_box::refused(title), None);
+    again(win, open, command_box::refused(title));
 }
 
 /// Opens the menu again as it was, with `said` under its rows.
-fn again(win: &mut Win, open: Open, said: String, sure: Option<CommandId>) {
+fn again(win: &mut Win, open: Open, said: String) {
     let window = win.window;
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(menus) = hub.panes.get_mut::<Menus>(None)
     {
         let said = Some(said);
-        menus.0.insert(window, Open { said, sure, ..open });
+        menus.0.insert(window, Open { said, ..open });
     }
 }
 
@@ -563,11 +547,7 @@ impl Drawn<'_> {
             card = card.children((at > 0).then(|| self.rule()));
             card = card.children(group.iter().map(|item| self.item(item)));
         }
-        // A question goes once its row cannot run: the agent it was about ended by itself.
-        let on = Target::Thing(self.open.thing.address.clone());
-        let why = |command| command_box::why(self.hub, self.win.window, command, &on);
-        let moot = self.open.sure.is_some_and(|command| why(command).is_some());
-        let said = self.open.said.as_ref().filter(|_| !moot).map(|said| {
+        let said = self.open.said.as_ref().map(|said| {
             let line = text(said.as_str()).font(META).color(colour(tokens.dim));
             col()
                 .key(format!("{KEY}.said"))

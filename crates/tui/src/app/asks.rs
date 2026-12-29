@@ -133,9 +133,7 @@ impl App {
 
     pub(crate) fn act_on_pick(&mut self, act: Option<crate::pick::Act>) {
         match act {
-            Some(crate::pick::Act::Stop(id)) if id != crate::pick::CLOSE => {
-                self.stop_child(&id);
-            }
+            Some(crate::pick::Act::Stop(id)) => self.stop_child(&id),
             Some(crate::pick::Act::Close) => self.dismiss_finished(),
             Some(crate::pick::Act::Open(id)) => {
                 let asks = self.tasks.get(&id).is_some_and(|state| {
@@ -149,7 +147,7 @@ impl App {
                     crate::focus::set_focus(self, Some(id));
                 }
             }
-            Some(crate::pick::Act::Stop(_)) | None => {}
+            None => {}
         }
         self.scheduler.request();
     }

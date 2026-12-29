@@ -106,7 +106,7 @@ pub struct Chat {
     pub budget: Budget,
     /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
     pub every: bool,
-    /// What has been on screen of the ask and the question over the box.
+    /// The ask and the question drawn over the box.
     pub seen: crate::chat::read::All,
 }
 

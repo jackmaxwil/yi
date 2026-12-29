@@ -53,7 +53,7 @@ pub use process::{
     edit_file, end_group, git_root, group_signal, host_command, host_path, keyless_command,
     person_git, quoted, run_captured, run_captured_until, run_locked, run_told, spill_path,
 };
-pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
+pub use redact::{Redactor, SecretHit, find_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use renames::{Origin, RENAMES_RAW, Renames};
 pub use sandbox::{

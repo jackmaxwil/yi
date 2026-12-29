@@ -135,13 +135,9 @@ impl Repo {
         Ok(commit(&self.root, &asked, &held.run))
     }
 
-    fn push(&self, confirm: Option<&str>) -> Result<CommitResult, String> {
+    fn push(&self) -> Result<CommitResult, String> {
         let held = begin(&self.root, Doing::Push)?;
-        let asked = PushParams {
-            confirm: confirm.map(str::to_owned),
-            ..PushParams::default()
-        };
-        Ok(push(&self.root, &asked, &held.run))
+        Ok(push(&self.root, &PushParams::default(), &held.run))
     }
 
     fn head(&self) -> Result<String, Box<dyn Error>> {
@@ -757,7 +753,7 @@ fn a_repository_inside_this_one_runs_nothing_when_its_changes_are_shown() -> Tes
             "refs/remotes/origin/HEAD",
             "refs/remotes/origin/main",
         ])?;
-        let pushed = repo.push(None)?;
+        let pushed = repo.push()?;
         assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
         quiet("a push");
     }
@@ -865,12 +861,12 @@ fn a_linked_worktree_on_no_branch_commits_its_own() -> TestResult {
     Ok(())
 }
 
-/// Dies when a push goes anywhere but the branch of its own name, reaches the main branch unasked,
-/// or puts itself over commits the remote has.
+/// Dies when a push goes anywhere but the branch of its own name, waits for a second word before
+/// it reaches the main branch, or puts itself over commits the remote has.
 #[test]
-fn a_push_says_where_it_goes_asks_about_main_and_never_forces() -> TestResult {
+fn a_push_goes_where_it_says_to_main_too_and_never_forces() -> TestResult {
     let repo = Repo::with("yi-commit-push", &[("a.txt", "a\n")])?;
-    let none = repo.push(None)?;
+    let none = repo.push()?;
     assert_eq!(
         none.refused.as_deref(),
         Some("This project has no remote to push to.")
@@ -884,28 +880,24 @@ fn a_push_says_where_it_goes_asks_about_main_and_never_forces() -> TestResult {
     let to = repo.look().push.ok_or("nowhere")?;
     assert_eq!((to.remote.as_str(), to.branch.as_str()), ("origin", "work"));
     assert!(to.new && !to.main && to.ahead == 1);
-    assert_eq!(repo.push(None)?.pushed.as_deref(), Some("origin/work"));
+    assert_eq!(repo.push()?.pushed.as_deref(), Some("origin/work"));
     let to = repo.look().push.ok_or("nowhere")?;
     assert!(!to.new && to.ahead == 0);
     assert_eq!(repo.git(&["rev-parse", "work@{u}"])?.trim(), repo.head()?);
 
     repo.git(&["checkout", "-qb", "main"])?;
-    let asked = repo.push(None)?;
+    let pushed = repo.push()?;
     assert_eq!(
-        (asked.confirm.as_deref(), asked.pushed),
-        (Some("main"), None)
+        (pushed.confirm, pushed.pushed.as_deref()),
+        (None, Some("origin/main"))
     );
-    assert_eq!(repo.git(&["ls-remote", "origin", "main"])?, "");
-    assert_eq!(repo.push(Some("work"))?.confirm.as_deref(), Some("main"));
-    assert_eq!(
-        repo.push(Some("main"))?.pushed.as_deref(),
-        Some("origin/main")
-    );
+    let there = repo.git(&["ls-remote", "origin", "main"])?;
+    assert!(there.starts_with(&repo.head()?), "{there}");
 
     repo.git(&["checkout", "-q", "work"])?;
     repo.git(&["commit", "-q", "--amend", "-m", "rewritten"])?;
     let there = repo.git(&["ls-remote", "origin", "work"])?;
-    let refused = repo.push(None)?;
+    let refused = repo.push()?;
     assert_eq!(
         refused.refused.as_deref(),
         Some("origin/work has commits this folder lacks. Nothing was pushed; bring them in first.")
@@ -1116,7 +1108,7 @@ fn a_branch_named_like_a_tag_is_pushed_by_its_own_name() -> TestResult {
     repo.git(&["tag", "v1-日本"])?;
     repo.git(&["checkout", "-q", "-b", "v1-日本"])?;
     assert_eq!(repo.look().branch.as_deref(), Some("v1-日本"));
-    let pushed = repo.push(Some("v1-日本"))?;
+    let pushed = repo.push()?;
     assert_eq!(
         pushed.pushed.as_deref(),
         Some("origin/v1-日本"),
@@ -1476,7 +1468,7 @@ fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
         let look = repo.look();
         assert_eq!(look.push, None);
         let note = look.note.ok_or("nothing is said")?;
-        let refused = repo.push(Some("patch-1"))?.refused;
+        let refused = repo.push()?.refused;
         assert_eq!(refused, Some(format!("{note} Nothing was pushed.")));
         Ok(note)
     };
@@ -1533,7 +1525,7 @@ fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
     let look = repo.look();
     let place = "On patch-1 · pushes to a new branch, origin/patch-1 · 1 commit not pushed";
     assert_eq!((look.place().as_str(), look.note), (place, None));
-    let pushed = repo.push(Some("patch-1"))?;
+    let pushed = repo.push()?;
     assert_eq!(pushed.pushed.as_deref(), Some("origin/patch-1"));
     let heads = repo.git(&["ls-remote", "--heads", origin])?;
     let both = format!(
@@ -1605,7 +1597,6 @@ fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
         if what == "push" || what == "branch" {
             let held = begin(&root, Doing::Push)?;
             let asked = PushParams {
-                confirm: Some("work".to_owned()),
                 branch: Some("work".to_owned()),
                 ..PushParams::default()
             };
@@ -1705,11 +1696,7 @@ fn settings_changed_in_one_folder_leave_a_commit_in_another_alone() -> TestResul
         assert_eq!((made.refused, made.note), (None, None));
         drop(held);
         let held = begin(&root, Doing::Push)?;
-        let asked = PushParams {
-            confirm: Some("work".to_owned()),
-            ..PushParams::default()
-        };
-        let pushed = push(&root, &asked, &held.run);
+        let pushed = push(&root, &PushParams::default(), &held.run);
         assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
         assert_eq!((pushed.refused, pushed.note), (None, None));
         return Ok(());
@@ -1751,13 +1738,13 @@ fn a_push_says_that_what_the_branch_follows_was_not_set() -> TestResult {
     repo.git(&["remote", "add", "origin", "../far"])?;
     let lock = repo.root.join(".git/config.lock");
     std::fs::write(&lock, "")?;
-    let pushed = repo.push(Some("work"))?;
+    let pushed = repo.push()?;
     assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
     let note = pushed.note.ok_or("nothing was said")?;
     let told = "origin/work has the commits, but what work follows was not set; the next push tries again. (error: could not lock config file";
     assert!(note.starts_with(told), "{note}");
     std::fs::remove_file(&lock)?;
-    assert_eq!(repo.push(Some("work"))?.note, None);
+    assert_eq!(repo.push()?.note, None);
     assert_eq!(repo.git(&["rev-parse", "work@{u}"])?.trim(), repo.head()?);
     Ok(())
 }
@@ -1768,7 +1755,7 @@ fn a_failed_push_shows_no_key() -> TestResult {
     let repo = Repo::with("yi-commit-key", &[("a.txt", "a\n")])?;
     let address = "http://me:hunter2@127.0.0.1:1/日本.git?key=hunter2";
     repo.git(&["remote", "add", "origin", address])?;
-    let result = repo.push(Some("work"))?;
+    let result = repo.push()?;
     let said = format!("{:?} {}", result.refused, result.output);
     assert!(
         result.pushed.is_none() && said.contains("127.0.0.1:1/"),
@@ -1794,7 +1781,6 @@ fn a_folder_on_another_branch_than_the_one_shown_is_refused() -> TestResult {
     let push_of = |branch: &str| {
         let held = begin(&repo.root, Doing::Push)?;
         let asked = PushParams {
-            confirm: Some(branch.to_owned()),
             branch: Some(branch.to_owned()),
             ..PushParams::default()
         };
@@ -1823,27 +1809,6 @@ fn a_folder_on_another_branch_than_the_one_shown_is_refused() -> TestResult {
         push_of("experiment")?.pushed.as_deref(),
         Some("origin/experiment")
     );
-    Ok(())
-}
-
-/// Dies when the project's main branch is pushed to unasked because it is not called main, its
-/// remote is not called origin, or the remote never said which branch it is.
-#[test]
-fn a_main_branch_of_any_name_on_any_remote_is_asked_for() -> TestResult {
-    let repo = Repo::with("yi-commit-trunk", &[("a.txt", "a\n")])?;
-    let bare = repo.home.join("far");
-    let bare = bare.to_str().ok_or("path")?;
-    repo.git(&["init", "-q", "--bare", bare])?;
-    repo.git(&["remote", "add", "upstream", bare])?;
-    let asked = |repo: &Repo| Ok::<_, String>(repo.push(None)?.confirm);
-    assert_eq!(asked(&repo)?.as_deref(), Some("work"), "nobody knows");
-    let head = "refs/remotes/upstream/HEAD";
-    repo.git(&["symbolic-ref", head, "refs/remotes/upstream/work"])?;
-    assert_eq!(asked(&repo)?.as_deref(), Some("work"), "it is the main one");
-    repo.git(&["symbolic-ref", head, "refs/remotes/upstream/develop"])?;
-    assert_eq!(repo.push(None)?.pushed.as_deref(), Some("upstream/work"));
-    repo.git(&["checkout", "-qb", "master"])?;
-    assert_eq!(asked(&repo)?.as_deref(), Some("master"));
     Ok(())
 }
 
@@ -2095,7 +2060,7 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
     repo.hook("pre-commit", "git gc -q && git update-server-info")?;
     made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
     assert!(repo.root.join(".git/info/refs").exists());
-    let pushed = repo.push(Some("work"))?;
+    let pushed = repo.push()?;
     assert_eq!(
         (pushed.pushed.as_deref(), pushed.note),
         (Some("origin/work"), None)
@@ -2144,7 +2109,7 @@ fn settings_changed_here_just_before_a_press_stop_it_and_are_named() -> TestResu
     let refused = repo.commit(vec![piece.clone()]).err();
     assert_eq!(refused, Some(nothing(1, "committed")));
     change(2)?;
-    assert_eq!(repo.push(Some("work")).err(), Some(nothing(2, "pushed")));
+    assert_eq!(repo.push().err(), Some(nothing(2, "pushed")));
     // Once the press was taken: git of another folder puts them back, and this one's finds nothing.
     let held = begin(&repo.root, Doing::Commit)?;
     let asked = CommitParams {
@@ -2163,7 +2128,7 @@ fn settings_changed_here_just_before_a_press_stop_it_and_are_named() -> TestResu
     let result = repo.commit(vec![piece])?;
     assert_eq!((made(&result)?.is_empty(), &result.note), (false, &None));
     assert_eq!(repo.git(&["log", "-1", "--format=%ae"])?, "t@t\n");
-    let pushed = repo.push(Some("work"))?;
+    let pushed = repo.push()?;
     assert_eq!(
         (pushed.pushed.as_deref(), pushed.note),
         (Some("origin/work"), None)

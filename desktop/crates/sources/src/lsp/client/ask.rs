@@ -21,7 +21,7 @@ impl Spot {
             return None;
         };
         let part = address.part_text().unwrap_or("L1");
-        let first = part.split('-').next().unwrap_or(part);
+        let first = part.split(['-', ' ']).next().unwrap_or(part);
         let (line, col) = first.split_once(":C").unwrap_or((first, "1"));
         let line = line.strip_prefix('L').and_then(|n| n.parse().ok());
         Some(Spot {

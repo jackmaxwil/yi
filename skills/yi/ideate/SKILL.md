@@ -73,7 +73,7 @@ five readers at once, each from a different angle, none told of the others:
     problem = "Problem, constraints and paths to read go here, with no hint of your own answer."
     async def propose(angle):
         return await rlm.ask(f"{problem}\nPropose two or three designs from one angle only: {angle}. "
-                             "Quote path:line for what exists.", turns=8)
+                             "Quote path:line for what exists.")
     ideas = await rlm.map(propose, over=angles)
 
 ## Converge

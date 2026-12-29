@@ -233,11 +233,6 @@ JUDGED = {
 }
 
 
-# At the worker's own 12 turns, 17 writers in six container runs were cut off while still reading,
-# several before a first edit: a writer reads its files, edits, and retries a patch that was refused.
-WRITER_TURNS = 24
-
-
 async def apart(change: dict, base: rlm.Tree, want: str = "green") -> Any:
     """One worker on one change, in its own copy of ``base``, told the command it is judged by.
     The handle's ``tree`` holds what it wrote."""
@@ -245,11 +240,11 @@ async def apart(change: dict, base: rlm.Tree, want: str = "green") -> Any:
     read = [entry if "://" in entry else addresses(base, [entry])[0] for entry in change.get("read", ()) if isinstance(entry, str) and entry]
     try:
         try:
-            handle = await rlm.run(brief, role="worker", turns=WRITER_TURNS, tree=copy, partition=read)
+            handle = await rlm.run(brief, role="worker", tree=copy, partition=read)
         except RuntimeError as refused:
             if isinstance(refused, rlm.NoRoom) or "partition" not in str(refused):
                 raise
-            handle = await rlm.run(brief, role="worker", turns=WRITER_TURNS, tree=copy, partition=[])
+            handle = await rlm.run(brief, role="worker", tree=copy, partition=[])
     except BaseException:
         await copy.discard()
         raise

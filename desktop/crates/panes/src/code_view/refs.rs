@@ -7,7 +7,8 @@ use rune::{
     spacer, text,
 };
 use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
-use yd_core::address::{thing::Thing, uri::Address};
+use yd_core::address::thing::{Thing, lines};
+use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::command::{by_kind, run::shown_path, tools::lsp};
 use yd_core::feed::{FILES, FeedEvent, FeedStatus, LSP, Table};
@@ -279,9 +280,8 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 
 /// The line of `address` the menu is about, its first when it names a range.
 fn line_of(address: &Address) -> Option<LineNo> {
-    let part = address.part_text().unwrap_or("L1");
-    let number = part.split(['-', ':']).next()?.strip_prefix('L')?;
-    LineNo::try_from(number.parse::<u32>().ok()?).ok()
+    let (first, _) = lines(address.part_text().unwrap_or("L1"))?;
+    LineNo::try_from(first).ok()
 }
 
 /// Why no name of the line `address` names can be looked for: none was under the pointer.

@@ -535,57 +535,17 @@ fn enter_on_any_other_child_opens_it() -> TestResult {
     Ok(())
 }
 
-/// Dies with one stray `x` ending a child's run, which cannot be undone; or with the second
-/// press stopping some other child than the one the cursor is on.
+/// Dies with `x` asked for twice, or stopping some other child than the one the cursor is on.
 #[test]
-fn a_second_x_stops_the_picked_child_and_the_first_stops_nothing() -> TestResult {
+fn one_x_stops_the_picked_child() -> TestResult {
     let mut app = app_with(&[working("scout"), working("writer")]);
     let mut keys = Keys::new();
     open(&mut app, &keys)?;
     keys.press(&mut app, KeyCode::Char('s'));
     keys.press(&mut app, KeyCode::Char('x'));
     let frame = Frame::of(&mut app)?;
-    assert_eq!(keys.sent(&mut app), Vec::<String>::new(), "one press");
-    let line = frame.key_line().unwrap_or_default();
-    assert!(line.contains("X again stops it"), "{:#?}", frame.rows);
-    assert_eq!(frame.lit(), ["Writer"], "the mode stays: {:#?}", frame.rows);
-    keys.press(&mut app, KeyCode::Char('x'));
-    let frame = Frame::of(&mut app)?;
     assert_eq!(keys.sent(&mut app), ["stop sub-writer"]);
     assert_eq!(frame.key_line(), None, "the mode closed: {:#?}", frame.rows);
-    Ok(())
-}
-
-/// Dies with a stop armed on one child carried to another, or still armed on return: `x`, a
-/// look at a neighbour and back, `x` stopped a child whose confirm the reader had walked away from.
-#[test]
-fn moving_the_cursor_disarms_a_stop() -> TestResult {
-    let moves = [
-        [KeyCode::Down, KeyCode::Up],
-        [KeyCode::Right, KeyCode::Left],
-        [KeyCode::Char('s'), KeyCode::Char('a')],
-    ];
-    for there_and_back in moves {
-        let mut app = app_with(&[working("scout"), working("writer")]);
-        let mut keys = Keys::new();
-        open(&mut app, &keys)?;
-        keys.press(&mut app, KeyCode::Char('x'));
-        for key in there_and_back {
-            keys.press(&mut app, key);
-        }
-        let frame = Frame::of(&mut app)?;
-        let line = frame.key_line().unwrap_or_default();
-        assert_eq!(frame.lit(), ["Scout"], "{:#?}", frame.rows);
-        assert!(line.contains("X stops"), "{there_and_back:?}: {line:?}");
-        keys.press(&mut app, KeyCode::Char('x'));
-        let frame = Frame::of(&mut app)?;
-        assert_eq!(
-            keys.sent(&mut app),
-            Vec::<String>::new(),
-            "{there_and_back:?}: the x after a move is a first press"
-        );
-        assert!(frame.key_line().is_some(), "{:#?}", frame.rows);
-    }
     Ok(())
 }
 
@@ -672,10 +632,10 @@ fn a_filter_that_matches_no_name_says_so() -> TestResult {
     Ok(())
 }
 
-/// Dies with `X again stops it` on the key line when no child is under the cursor, and one `x`
-/// closing the mode: nothing was armed, since a filter that found nothing leaves nothing to stop.
+/// Dies with `x` closing the mode when no child is under the cursor: a filter that found nothing
+/// leaves nothing to stop.
 #[test]
-fn nothing_is_armed_while_no_child_is_under_the_cursor() -> TestResult {
+fn x_does_nothing_while_no_child_is_under_the_cursor() -> TestResult {
     let mut app = app_with(&named_family());
     let keys = Keys::new();
     open(&mut app, &keys)?;
@@ -685,7 +645,7 @@ fn nothing_is_armed_while_no_child_is_under_the_cursor() -> TestResult {
     let frame = Frame::of(&mut app)?;
     let line = frame.key_line().unwrap_or_default();
     assert!(frame.has("No agent has that name"), "{:#?}", frame.rows);
-    assert!(line.contains("/zzz") && !line.contains("again"), "{line:?}");
+    assert!(line.contains("/zzz"), "{line:?}");
     keys.press(&mut app, KeyCode::Char('x'));
     let frame = Frame::of(&mut app)?;
     assert!(

@@ -158,20 +158,21 @@ async def verify_quotes(quotes: Any, within: Any = ()) -> list[dict[str, Any]]:
     cites a page that cannot be fetched, or is not on its line is dropped. Give
     ``within`` a reader's partition and a quote citing anything else is dropped
     unread, since the wall that bound the reader is cooperative and the owner
-    fetches with the owner's own reach. A kept quote proves provenance, not that
+    fetches with the owner's own reach. An address of some lines counts as its whole file,
+    whose numbering a reader's lines keep. A kept quote proves provenance, not that
     it supports the answer.
 
         kept = await verify_quotes([{"url": "local://docs/api.md", "line": 12, "text": "rotate(size)"}],
                                    within=["local://docs"])
     """
     pages: dict[str, str | None] = {}
-    kept = []
+    kept, roots = [], [root.partition("#L")[0] for root in within]
     for quote in quotes if isinstance(quotes, list) else []:
         try:
-            url, line, text = quote["url"], int(quote["line"]), quote["text"].strip()
+            url, line, text = quote["url"].partition("#L")[0], int(quote["line"]), quote["text"].strip()
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
-        if within and not any(_inside(url, root) for root in within):
+        if roots and not any(_inside(url, root) for root in roots):
             continue
         if url not in pages:
             try:

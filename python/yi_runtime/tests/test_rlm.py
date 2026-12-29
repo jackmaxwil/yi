@@ -285,6 +285,87 @@ class ResultSignatureTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(reaped, ["sub-1", "sub-1"])
 
+    async def test_an_answers_fields_read_directly_and_the_replys_own_keys_win(self) -> None:
+        """Incident: four readers answered and ``r.get("findings")`` was None for each, so the
+        caller read four failures and asked again."""
+        said = {"findings": "line 3 calls it", "text": "the child's own"}
+        reply = {"name": "q", "text": json.dumps(said), "json": said}
+
+        async def fake_host(kind: str, payload: dict) -> dict:
+            return dict(reply)
+
+        out = io.StringIO()
+        with mock.patch.object(rlm, "host_request", fake_host), contextlib.redirect_stdout(out):
+            r = await rlm.result("q", schema={"type": "object"})
+            await rlm.result("q")
+        self.assertEqual((r["findings"], r.get("findings")), ("line 3 calls it", "line 3 calls it"))
+        self.assertTrue("json" in r and "findings" not in r, "`in` tests the reply's own keys")
+        self.assertEqual((r["json"], r["text"], r.get("missing", 0)), (said, reply["text"], 0))
+        self.assertEqual(json.loads(json.dumps(r)), reply)
+        with self.assertRaisesRegex(KeyError, "the reply has name, text, json; its json has findings, text"):
+            r["finding"]
+        self.assertEqual(
+            out.getvalue(), "[the answer's own 'text' is r['json']['text']; r['text'] is the reply's]\n"
+        )
+
+    async def test_an_answer_with_a_failed_field_is_not_a_failed_item(self) -> None:
+        """Dies with ``in`` reading the child's fields: a good answer read as a failed item."""
+        said = {"failed": ["test_a"], "value": 1}
+
+        async def fake_host(kind: str, payload: dict) -> dict:
+            return {"name": "q", "text": json.dumps(said), "json": said, "value": 1}
+
+        out = io.StringIO()
+        with mock.patch.object(rlm, "host_request", fake_host), contextlib.redirect_stdout(out):
+            r = await rlm.result("q")
+        self.assertEqual(("failed" in r, r["failed"], r.get("failed"), out.getvalue()), (False, ["test_a"], ["test_a"], ""))
+
+    async def test_a_reply_that_is_prose_or_a_bare_list_reads_as_it_did(self) -> None:
+        for reply in ({"name": "q", "text": "prose"}, {"name": "q", "text": "[1]", "json": [1]}):
+            async def fake_host(kind: str, payload: dict, reply=reply) -> dict:
+                return dict(reply)
+
+            with mock.patch.object(rlm, "host_request", fake_host):
+                r = await rlm.result("q")
+            self.assertEqual((r, r.get("findings"), 0 in r), (reply, None, False))
+
+    async def test_an_ask_that_runs_out_of_time_keeps_its_child_and_names_the_call(self) -> None:
+        """Dies with the reap on a timeout: the reader's paid work was deleted as it was about to
+        answer. A child that ended badly, and one whose ask was cancelled, are still reaped."""
+        reaped: list[str] = []
+        ending: BaseException = TimeoutError("child q did not finish within 540.0s")
+
+        async def fake_host(kind: str, payload: dict) -> dict:
+            return {"rlm_child_id": "sub-1", "name": "q", "session_dir": "/tmp/q", "model": "m"}
+
+        async def fake_result(self, *, schema=None, timeout=540.0) -> dict:
+            raise ending
+
+        async def fake_delete(target) -> None:
+            reaped.append(target.rlm_child_id)
+
+        with mock.patch.object(rlm, "host_request", fake_host), mock.patch.object(
+            rlm.RLMSpawnHandle, "result", fake_result
+        ), mock.patch.object(rlm, "delete_subagent", fake_delete):
+            with self.assertRaises(TimeoutError) as late:
+                await rlm.ask("which line?", schema={"type": "object"})
+            self.assertEqual(
+                str(late.exception),
+                "child q did not finish within 540.0s; it is still working: "
+                "await rlm.result('q', schema={'type': 'object'}, timeout=540) reads its answer, "
+                "await rlm.delete_subagent('q') drops it",
+            )
+            self.assertEqual(await rlm.map("which line?", ["local://a"]), [
+                {"failed": "TimeoutError: child q did not finish within 540.0s; it is still working: "
+                 "await rlm.result('q', timeout=540) reads its answer, "
+                 "await rlm.delete_subagent('q') drops it"}
+            ])
+            self.assertEqual(reaped, [])
+            for ending in (RuntimeError("child failed"), asyncio.CancelledError()):
+                with self.assertRaises(type(ending)):
+                    await rlm.ask("which line?")
+        self.assertEqual(reaped, ["sub-1", "sub-1"])
+
     async def test_gathered_readers_over_one_partition_say_how_many_share_it(self) -> None:
         sent: list[dict] = []
 

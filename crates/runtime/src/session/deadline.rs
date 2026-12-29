@@ -48,8 +48,12 @@ impl Deadline {
         self.started.elapsed().saturating_add(margin) >= self.total
     }
 
-    /// No turn starts in the last `STOP_MARGIN`; a short budget keeps three quarters of itself.
+    /// No turn starts in the last `STOP_MARGIN`, or a quarter of a short budget; a child's last
+    /// word cuts a running reply, so it keeps back only that word's time.
     pub(crate) fn winding_down(self) -> bool {
+        if self.child {
+            return self.passed(Self::child_reserve(self.total));
+        }
         self.passed(STOP_MARGIN.min(self.total / 4))
     }
 
@@ -369,6 +373,14 @@ mod tests {
         assert!(!begun(750, 1000).winding_down());
         assert!(begun(761, 1000).winding_down());
         assert!(!begun(761, 1000).passed(Duration::ZERO));
+    }
+
+    /// Incident: a child given 1800 s was told its time was up at 1565 s, four minutes early.
+    #[test]
+    fn a_child_works_until_its_last_word_is_due() {
+        assert!(!begun_child(1690, 1800).winding_down());
+        assert!(begun_child(1701, 1800).winding_down());
+        assert!(!begun_child(92, 120).winding_down() && begun_child(93, 120).winding_down());
     }
 
     /// Dies with the last word started at the deadline itself: `yi ask`'s caller killed the

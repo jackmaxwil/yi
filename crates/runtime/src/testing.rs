@@ -661,7 +661,7 @@ impl Bench {
             } else {
                 String::new()
             },
-            unit.started(&step.command),
+            step.command,
             quoted(&output)
         );
         let flag = Arc::clone(stop);
@@ -729,7 +729,11 @@ impl Bench {
         };
         // Its number may be another program's from here on.
         let _never_begun = std::fs::remove_file(&pid);
-        let _gone_with_the_session = registry().release(job);
+        let gone_with_the_session = registry().release(job).ok();
+        let capture = gone_with_the_session.and_then(|job| job.capture);
+        if let Some(why) = capture.and_then(|capture| capture.kill_error) {
+            self.problem(format!("A program of this run may still be running: {why}"));
+        }
         let code = match ended {
             Some(JobState::Settled(Outcome::Exited { code })) if !stop.load(Ordering::SeqCst) => {
                 code
@@ -814,9 +818,11 @@ impl Bench {
                         places.place(root, name)
                     }
                     Event::Done(done) => places.place(root, &done.name),
-                    Event::Problem(_) | Event::Unbegun(..) | Event::Part | Event::Said(_) => {
-                        Vec::new()
-                    }
+                    Event::Problem(_)
+                    | Event::Unbegun(..)
+                    | Event::Part
+                    | Event::Skipped(_)
+                    | Event::Said(_) => Vec::new(),
                 };
                 (event, at)
             })
@@ -867,6 +873,14 @@ impl Bench {
                 }
                 (Event::Gone(_), Some(at)) => book.gone.add(at.path, at.test.name),
                 (Event::Part, _) => book.part = true,
+                (Event::Skipped(path), _) => {
+                    let unit = std::slice::from_ref(&places.unit);
+                    match resolve(root, unit, "", &path) {
+                        Some(path) => book.skips(&path),
+                        // A folder, whose own `conftest.py` skipped it.
+                        None => book.part = true,
+                    }
+                }
                 (Event::Unbegun(suite, said), _) if !lists => {
                     told |= book.unbegun(places.of(root, &suite), &suite, &said);
                 }
@@ -906,7 +920,8 @@ mod tests {
     #[test]
     fn a_file_ends_at_its_limit_to_the_byte() -> Result<(), Box<dyn std::error::Error>> {
         const LIMIT: u64 = 1 << 20;
-        let dir = super::Folder::new(&std::env::temp_dir())?;
+        let home = crate::scratch::Scratch::new("yi-tests-limit")?;
+        let dir = super::Folder::new(&home)?;
         for asked in [LIMIT, LIMIT + 1, LIMIT * 3] {
             let script = format!("{}exec head -c {asked} /dev/zero", super::capped(LIMIT));
             let at = dir.0.join("held");

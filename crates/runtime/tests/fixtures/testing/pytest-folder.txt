@@ -1,0 +1,27 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pytest.ini
+plugins: xdist-3.9.0
+collecting ... collected 3 items
+
+test_top.py::test_top PASSED                                             [ 33%]
+tests/sub/test_in.py::TestA::test_total FAILED                           [ 66%]
+tests/sub/test_in.py::test_own PASSED                                    [100%]
+
+=================================== FAILURES ===================================
+_______________________________ TestA.test_total _______________________________
+
+self = <test_in.TestA object at 0x106fb1090>
+
+    def test_total(self):
+>       assert 0
+               ^
+E       AssertionError
+
+shared.py:3: AssertionError
+------- generated xml file: @ROOT@/pytest-folder.xml -------
+=========================== short test summary info ============================
+FAILED tests/sub/test_in.py::TestA::test_total - AssertionError
+========================= 1 failed, 2 passed in 0.01s ==========================

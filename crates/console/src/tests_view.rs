@@ -633,7 +633,7 @@ mod tests {
     use super::*;
     use yi_types::testing::{AcpTestsChanged, Test};
 
-    /// Dies with a character of a test's output that moves the cursor or rings the bell in a cell,
+    /// Dies with a character of a test's output or name that moves the cursor or rings the bell,
     /// or with the notice of a cut cut off itself in a narrow pane.
     #[test]
     fn a_narrow_pane_shows_loud_output_and_all_of_its_notice() {
@@ -647,6 +647,10 @@ mod tests {
             run: Some(yi_types::testing::TestRun {
                 id: 1,
                 state: RunState::Done,
+                problems: vec![yi_types::testing::TestProblem {
+                    text: "rang\u{7} once".to_owned(),
+                    at: None,
+                }],
                 log: said,
                 ..Default::default()
             }),
@@ -661,6 +665,10 @@ mod tests {
         let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
         assert_eq!(lines.len(), 30);
         assert!(!lines.iter().any(|line| line.contains(char::is_control)));
+        assert!(
+            lines.iter().any(|line| line.contains("rang once")),
+            "{lines:#?}"
+        );
         let from = lines.iter().position(|line| line.starts_with("─ output ─"));
         let below: Vec<&str> = lines
             .iter()

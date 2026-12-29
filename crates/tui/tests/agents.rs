@@ -86,37 +86,18 @@ fn children_of_one_kernel_cell_are_shown_under_it_once() -> TestResult {
     Ok(())
 }
 
-/// Stopping an agent is not undoable, so it takes two presses — and the window
-/// lapses on its own, so an armed row left alone disarms.
+/// Dies with an agent that a first `x` does not stop, or with another row's stopped for it.
 #[test]
-fn stopping_an_agent_needs_a_second_press() -> TestResult {
-    let mut popup = AgentsPopup::new(
-        vec![
-            row("scout", AgentState::Running, 1, None),
-            row("builder", AgentState::Running, 1, None),
-        ],
-        200_000,
-    );
-    assert!(matches!(
-        popup.handle_key(&key(KeyCodeValue::Char('x'))),
-        PopupResult::Open
-    ));
-    assert!(popup.stop.is_none(), "one press stops nothing");
-    let armed = flat(&popup.lines(100, &theme())).join("\n");
-    assert!(armed.contains("scout x again to stop"), "{armed}");
-
+fn one_press_stops_the_agent_it_is_on() -> TestResult {
+    let rows = ["scout", "builder"].map(|name| row(name, AgentState::Running, 1, None));
+    let mut popup = AgentsPopup::new(rows.to_vec(), 200_000);
+    popup.handle_key(&key(KeyCodeValue::Down));
+    assert!(popup.stop.is_none());
     assert!(matches!(
         popup.handle_key(&key(KeyCodeValue::Char('x'))),
         PopupResult::Close
     ));
-    assert_eq!(popup.stop.as_deref(), Some("scout"));
-
-    // Moving the selection disarms: the confirm belongs to the row, not the key.
-    let mut popup = AgentsPopup::new(vec![row("scout", AgentState::Running, 1, None)], 200_000);
-    popup.handle_key(&key(KeyCodeValue::Char('x')));
-    popup.handle_key(&key(KeyCodeValue::Down));
-    let disarmed = flat(&popup.lines(100, &theme())).join("\n");
-    assert!(!disarmed.contains("again to stop"), "{disarmed}");
+    assert_eq!(popup.stop.as_deref(), Some("builder"));
     Ok(())
 }
 
