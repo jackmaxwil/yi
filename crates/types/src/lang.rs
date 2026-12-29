@@ -588,7 +588,7 @@ impl Help {
                         .as_deref()
                         .unwrap_or("The language server is starting");
                     let seconds = waited.checked_div(1000).unwrap_or_default();
-                    let how = "Restart Language Servers starts it again.";
+                    let how = "Restart starts it again.";
                     self.note = Some(format!("{said}: no answer for {seconds} s. {how}"));
                 }
                 self.again_at(out, now.saturating_add(again));

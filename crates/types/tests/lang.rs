@@ -577,7 +577,7 @@ fn a_server_that_goes_on_starting_is_called_slow_and_asked_less() -> Result<(), 
         }
     }
     assert!(asks < 100, "{asks} questions in ten minutes");
-    let slow = "no answer for 59[0-9] s. Restart Language Servers starts it again.";
+    let slow = "no answer for 59[0-9] s. Restart starts it again.";
     let note = help.note().unwrap_or_default();
     let (head, tail) = slow.split_once("9[0-9]").ok_or("a pattern")?;
     assert!(

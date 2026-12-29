@@ -1114,7 +1114,7 @@ fn a_project_past_the_limit_is_watched_in_part_and_says_so() -> Done {
     service.wrote(&folder.root, &[src.join("y.rs")]);
     until("a last look is over", || told("y.rs") == [json!(1)])?;
     let part = "Only 2 of the 4 files fake reads here are watched for changes (limits: 2 files, \
-                200000 folder entries). Restart Language Servers reads the rest.";
+                200000 folder entries). Restart reads the rest.";
     let [note, row, source] = says()?;
     assert_eq!(note.as_deref(), Some(part));
     assert!(row.is_some_and(|row| row.ends_with(part)));
