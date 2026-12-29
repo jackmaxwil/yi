@@ -49,6 +49,8 @@ pub struct Redactor {
     shapes: &'static [(&'static str, Regex)],
     line: Vec<u8>,
     in_key: bool,
+    /// The key's first line held nothing before it, so its rows may be indented as it was.
+    alone: bool,
 }
 
 impl Redactor {
@@ -58,6 +60,7 @@ impl Redactor {
             shapes: COMPILED.as_deref()?,
             line: Vec::new(),
             in_key: false,
+            alone: false,
         })
     }
 
@@ -86,10 +89,12 @@ impl Redactor {
             key && has(body, b"-----BEGIN"),
             key && has(body, b"-----END"),
         );
-        if self.in_key && !ends && armored(body) {
+        let bare = body.trim_ascii_start();
+        if self.in_key && !ends && armored(if self.alone { bare } else { body }) {
             out.extend_from_slice(&mark("private-key", body.len()));
         } else {
             self.in_key = begins && !ends;
+            self.alone = bare.starts_with(b"-----BEGIN");
             out.extend_from_slice(&redact_line(body, self.shapes));
         }
         out.extend_from_slice(end);
@@ -99,7 +104,7 @@ impl Redactor {
 /// A key block's body: base64 rows and `Name: value` headers. Any other line ends the block, so
 /// a grep hit on a BEGIN line does not redact the rest of the output.
 fn armored(line: &[u8]) -> bool {
-    let line = line.strip_suffix(b"\r").unwrap_or(line).trim_ascii_start();
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
     let base64 = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/=".contains(byte);
     let header = line
         .iter()

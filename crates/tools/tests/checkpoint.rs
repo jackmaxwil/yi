@@ -488,11 +488,13 @@ mod deadline {
             ("diff.mnemonicPrefix", "true"),
             ("color.ui", "always"),
             ("diff.external", "true"),
+            ("diff.words.textconv", "true"),
         ] {
             let (root, store) = (
                 Scratch::new("yi-own-git")?,
                 Scratch::new("yi-own-git-store")?,
             );
+            std::fs::write(root.join(".gitattributes"), "*.txt diff=words\n")?;
             std::fs::write(root.join("notes.txt"), "alpha\n")?;
             let checkpoints = yi_tools::Checkpoints::open(&store, &root)?;
             let first = checkpoints.capture()?;

@@ -302,6 +302,14 @@ async fn no_cut_leaves_half_a_key() -> TestResult {
         assert!(shown.contains(part), "missing {part:?} in {shown}");
         let half = shown.split_once("ghp_").map(|(_, rest)| rest.get(..40));
         assert!(half.is_none(), "{tool}: {half:?}");
+        if tool == "plan" {
+            let url = format!("plan://{}", "ship".repeat(10)).parse()?;
+            let drawn = asking.host.resolver().ok_or("no resolver")?.fetch(&url)?;
+            let kept = drawn.text.get(..16_384).ok_or("a plan under its cap")?;
+            let (_, half) = kept.rsplit_once("ghp_").ok_or("no key before the cap")?;
+            let inside = (1..36).contains(&half.len()) && !half.contains('"');
+            assert!(inside, "move the cap back into a key: {half:?}");
+        }
     }
     Ok(())
 }
