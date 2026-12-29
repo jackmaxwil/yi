@@ -50,7 +50,7 @@ The notice, `result()` and `status()` all end in the same `next:` line. Make tha
 | the connection dropped, or the run just stopped | a follow-up: `'carry on'` is enough, it has read everything it had read. Yi has already tried this once by itself after a dropped connection |
 | you interrupted or cancelled it, or it sent you a `failure` | a follow-up holding your correction |
 | its replies kept reaching the output limit | a follow-up asking for the first part only |
-| no credential, or a quota spent | the same follow-up once that route answers, or a new child on another model |
+| no credential, or a quota spent | the same follow-up once that route answers, or a new child on another model; another provider is the person's call |
 | the provider refused the request itself | a new child: the same request is refused again |
 | its transcript could not be saved | a follow-up: it reads on from what was saved |
 | its deadline or tokens ran out | a follow-up with `deadline_s=` or `tokens=`, drawn from your own |
