@@ -87,9 +87,30 @@
     },
     {
      "t": 14,
-     "type": "click",
-     "x": 600,
-     "y": 143
+     "type": "tap",
+     "key": "code-7.edit"
+    },
+    {
+     "t": 14.2,
+     "type": "key",
+     "name": "Up",
+     "cmd": true
+    },
+    {
+     "t": 14.4,
+     "type": "key",
+     "name": "Down"
+    },
+    {
+     "t": 14.6,
+     "type": "key",
+     "name": "Down"
+    },
+    {
+     "t": 14.8,
+     "type": "key",
+     "name": "Right",
+     "cmd": true
     },
     {
      "t": 15,
