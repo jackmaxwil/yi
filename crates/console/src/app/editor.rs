@@ -271,6 +271,9 @@ impl App {
                 // The person went to a line, and a timeline stands where the text would.
                 open.past = open.past.take().filter(|_| quiet || stay);
             }
+            if let Some(from) = from {
+                self.move_draft(path, &from);
+            }
             self.dirty = true;
             return Ok(());
         }
@@ -654,6 +657,45 @@ pub(super) mod tests {
             let through: Vec<_> = through.filter_map(|id| id.as_str()).collect();
             assert_eq!(through, ["s-b"; 3], "lane: {lane:?}");
         }
+        Ok(())
+    }
+
+    /// Dies with a file opened again from the second chat still the first one's, so its Changes
+    /// are not the ones just read, and with words not saved taken from the chat that keeps them.
+    #[test]
+    fn a_file_opened_again_from_another_chat_is_that_ones() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("yi-console-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("é.rs");
+        std::fs::write(&path, "let é = 1;\n")?;
+        let (mut app, [first, second]) = two_chats(&dir, "")?;
+        let (outbound, sent) = Outbound::capture();
+        let mut through = Vec::new();
+        for (chat, types) in [(first, false), (second, true), (first, false)] {
+            app.focus_pane(chat);
+            app.open_editor(&path.display().to_string(), String::new());
+            let id = editor_of(&mut app)?.draft.id;
+            app.send_drafts(&outbound, Instant::now());
+            let held = yi_types::draft::DraftResult {
+                text: Some("let é = 1;\n".to_owned()),
+                ..Default::default()
+            };
+            app.draft_answered(id, &serde_json::json!({"result": held}));
+            if types {
+                app.editor_key(KeyEvent::from(KeyCode::Char('x')));
+            }
+            let session = editor_of(&mut app)?.draft.session.clone();
+            through.push(session.map(|id| id.0).unwrap_or_default());
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(through, ["s-a", "s-b", "s-b"]);
+        let asks: Vec<serde_json::Value> = sent
+            .try_iter()
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect();
+        let asked: Vec<_> = asks.iter().map(|ask| &ask["params"]["sessionId"]).collect();
+        assert_eq!(asked, ["s-a", "s-b"], "the chat it moved to is asked");
         Ok(())
     }
 }

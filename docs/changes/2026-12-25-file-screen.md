@@ -1,8 +1,8 @@
 ---
 issue: Closes #3220
-growth: +269 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and the sign of a test whose run did not build; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +4, crate console +218, crate types +51
-raise: tests +324
+growth: +344 the words the terminal's menu of a file shares with the apps, Changes for a file, the chat a file was opened from, read before the editor takes the keys, and the sign of a test whose run did not build; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
+raise: comments +6, crate console +293, crate types +51
+raise: tests +376
 shares: #3308 it takes six questions and blocks out in places apart; two small clashes, in the list of names the menu brings in and in one paragraph of the design, settled in whichever lands second
 shares: #3292 its draft adds one line of its own to the list of what the apps carry out
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
@@ -72,7 +72,8 @@ stands dim: Undo with nothing typed since the file opened, Rename with no name y
 clash left to settle. While the project folder is shown its row in the menu is ticked.
 
 Find opens from the row, in a file that is only read too. It says which match of how many, keeps
-the match over the keyboard, and "All files" takes the same words and switches to the search panel.
+the match over the keyboard, and "All files" takes the same words and switches, and nothing else
+the panel was left with, to the search panel.
 A file found there is named by its whole path, over as many lines as that takes.
 The match in view has the text's two colours the other way round, so it is read in every theme, on
 the Mac too. When the find opens or closes the text is at rest in one frame, and a file with no
@@ -100,7 +101,8 @@ History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has
 and no Project folder, and keeps eight rows about the line the cursor is on. It leaves out "Findings,
 trace and logs", which are lists of a chat. Changes there opens the
 changes of the session the file is read through, and is left out without one: of two chats in one
-folder, the one the file was opened from, or the one whose agent showed it. In the
+folder, the one the file was last opened from, or whose agent last showed it; one with words not
+saved stays with the chat that keeps them. In the
 debugger, keys pressed right after enter on "shows more frames" move nothing until the
 list is drawn, so they no longer take off a breakpoint that was never seen picked. The Mac loses the line at the foot
 of Files, Changes and Code, the Restart button and the clock over a file, and has the three dots. A

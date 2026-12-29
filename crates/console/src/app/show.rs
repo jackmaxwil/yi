@@ -664,13 +664,22 @@ mod tests {
     }
 
     /// Dies with a file the second chat's agent points at asked about through the chat in use,
-    /// whose folder holds it too.
+    /// whose folder holds it too, be it open from that one already.
     #[test]
     fn a_file_an_agent_points_at_is_its_own_chats() -> TestResult {
-        for strength in [AcpShowStrength::Front, AcpShowStrength::Tab] {
+        for (strength, open) in [
+            (AcpShowStrength::Front, false),
+            (AcpShowStrength::Tab, false),
+            (AcpShowStrength::Front, true),
+            (AcpShowStrength::Tab, true),
+        ] {
             let (mut app, [first, _]) =
                 super::super::editor::tests::two_chats(Path::new(HERE), "")?;
             app.focus_pane(first);
+            if open {
+                app.open_editor(&format!("{HERE}/src/lib.rs"), String::new());
+                app.focus_pane(first);
+            }
             let mut shows = ask("src/lib.rs", strength.clone());
             shows.session_id = "s-b".to_owned();
             assert_ne!(app.shown(&shows).outcome, AcpShowOutcome::Refused);
@@ -683,7 +692,11 @@ mod tests {
                     _ => None,
                 });
             let asks = files.next().and_then(|file| file.draft.session.clone());
-            assert_eq!(asks, Some(SessionId("s-b".to_owned())), "{strength:?}");
+            assert_eq!(
+                asks,
+                Some(SessionId("s-b".to_owned())),
+                "{strength:?} {open}"
+            );
         }
         Ok(())
     }
