@@ -437,6 +437,27 @@ fn a_pick_names_only_its_tests() -> TestResult {
     Ok(())
 }
 
+/// Dies with a file named `pytest` in the tests' folder debugged in place of the pytest on PATH.
+#[test]
+fn a_test_to_debug_is_held_in_the_pytest_on_path() -> TestResult {
+    // PATH is the whole process's.
+    let own = "testing::a_test_to_debug_is_held_in_the_pytest_on_path";
+    if crate::commit::alone(own)? {
+        return Ok(());
+    }
+    let mut desk = Desk::new(&["py"])?;
+    std::fs::remove_dir_all(desk.play.root.join("py/.venv"))?;
+    write(&desk.play.root.join("py/pytest"), "notes\n")?;
+    let pytest = desk.play.bin.join("pytest");
+    desk.play.stand_in(&pytest, "exit 0")?;
+    let path = std::env::var("PATH")?;
+    // SAFETY: `alone` left this test the only one of its process, and nothing has read it yet.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", desk.play.bin.display())) };
+    let (words, _) = desk.debug("py/tests/test_calc.py", "TestGroup::test_inside")?;
+    assert_eq!(words.first(), Some(&pytest.display().to_string()));
+    Ok(())
+}
+
 /// Dies with a test debugged beside others, through a wrapper no debugger follows, ended by its
 /// runner's clock while a person looks at it, or held as its file is read and not in the test.
 #[test]

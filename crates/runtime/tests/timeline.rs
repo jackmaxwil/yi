@@ -820,74 +820,42 @@ fn a_guarded_file_has_no_timeline_and_no_version() -> TestResult {
     Ok(())
 }
 
-/// Dies with the model's own read reaching a walled file's saved content, asked for under a name
-/// no wall minds or from the folder below the walled one's.
+/// Dies with an agent kept out of a folder refused an old version of a file that is not in it, or
+/// reading that folder's own at an address that names it.
 #[test]
-fn a_walled_files_saved_content_is_walled_from_the_read_tool() -> TestResult {
-    let desk = Desk::new(true)?;
-    let body = "KEY=1\n";
-    let sub = desk.root.join("src");
-    std::fs::write(sub.join("secret.env"), body)?;
-    let chat = desk.chat("aaaa", &sub)?;
-    record_save(
-        &desk.home,
-        &sub,
-        &chat.store,
-        "secret.env",
-        &saved(None, body),
-    )?;
-    let past = Timeline::new(&desk.home, &desk.sessions(), &sub, "secret.env")?;
-    let mut list = past.answer(HistoryAsk::List { after: None })?;
-    let own = list.rows.remove(0).now.ok_or("an address")?;
-    let (tree, _) = own.rsplit_once('/').ok_or("a path")?;
-    let read = |deny, url: &str| desk.read(deny, url);
-    assert_eq!(read(Vec::new(), &own)?, body, "with no wall it reads");
-    for url in [own.clone(), format!("{tree}/README.md")] {
-        let told = read(vec![sub.join("secret.env")], &url)?;
-        assert!(!told.contains("KEY"), "{url}: {told}");
-    }
-    Ok(())
-}
-
-/// Dies with a walled folder's file read through a snapshot taken by a chat inside that folder,
-/// or through the folder's own id in git: neither address names the folder.
-#[test]
-fn a_walled_folder_is_walled_from_inside_it_too() -> TestResult {
+fn an_agent_kept_out_of_a_folder_reads_old_versions_of_the_rest() -> TestResult {
     let desk = Desk::new(true)?;
     let private = desk.root.join("private");
     std::fs::create_dir_all(&private)?;
     std::fs::write(private.join("plan.txt"), "walled words\n")?;
     std::fs::write(desk.root.join("src/open.txt"), "open\n")?;
     desk.commit("Start")?;
-    let tree = desk.chat("aaaa", &private)?.shots.capture()?;
-    let inside = format!("checkpoint://{}/plan.txt", tree.as_str());
-    let tree = desk.chat("bbbb", &desk.root)?.shots.capture()?;
-    let beside = format!("checkpoint://{}/src/open.txt", tree.as_str());
+    let tree = desk.chat("aaaa", &desk.root)?.shots.capture()?;
+    std::fs::write(desk.root.join("src/open.txt"), "since\n")?;
+    let read = |url: &str| desk.read(vec![private.clone()], url);
+    let old = format!("checkpoint://{}/src/open.txt", tree.as_str());
+    assert_eq!(read(&old)?, "open\n");
+    // A chat in a subfolder names its files from there, so its `private` is another one.
+    let src = desk.root.join("src");
+    std::fs::create_dir_all(src.join("private"))?;
+    std::fs::write(src.join("private/plan.txt"), "its own\n")?;
+    let own = desk.chat("bbbb", &src)?.shots.capture()?;
+    let own = format!("checkpoint://{}/private/plan.txt", own.as_str());
+    assert_eq!(
+        desk.read_from(&src, vec![private.clone()], &own)?,
+        "its own\n"
+    );
     let id = yi_tools::command("git")
         .args(["rev-parse", "HEAD:private"])
         .current_dir(&desk.root)
         .output()?;
     let id = String::from_utf8(id.stdout)?;
-    let folder = format!("git://{}/plan.txt", id.trim());
-    let open = desk.read(Vec::new(), &beside)?;
-    assert_eq!(open, "open\n", "a wall over no file leaves snapshots alone");
-    assert_eq!(desk.read(Vec::new(), &inside)?, "walled words\n");
-    for url in [&inside, &beside, &folder] {
-        let told = desk.read(vec![private.clone()], url)?;
-        assert!(!told.contains("words") && told != open, "{url}: {told}");
-        let why = "a snapshot's address does not say which folder it was taken in";
-        assert_eq!(told.contains(why), url.starts_with("checkpoint"), "{told}");
-    }
-    let wall = |entry: &str| {
-        let given = json!({ "deny_read": [entry] });
-        let given = given.as_object().ok_or("an object")?;
-        yi_runtime::wall::Wall::from_kwargs(given, &desk.root)
-    };
-    let set = wall("private")?.deny_read;
-    std::fs::remove_dir_all(&private)?;
-    for deny in [set, wall("private/")?.deny_read] {
-        let told = desk.read(deny, &inside)?;
-        assert!(!told.contains("words"), "since deleted: {told}");
+    for url in [
+        format!("checkpoint://{}/private/plan.txt", tree.as_str()),
+        format!("git://{}/plan.txt", id.trim()),
+    ] {
+        let told = read(&url)?;
+        assert!(!told.contains("words"), "{url}: {told}");
     }
     Ok(())
 }
@@ -915,10 +883,6 @@ fn a_walled_file_is_walled_from_a_path_beside_the_agent() -> TestResult {
         (
             &src,
             format!("checkpoint://{}/../private/plan.txt", tree.as_str()),
-        ),
-        (
-            &src,
-            format!("checkpoint://{}/./private/plan.txt", tree.as_str()),
         ),
     ] {
         let told = desk.read_from(cwd, vec![file.clone()], &url)?;

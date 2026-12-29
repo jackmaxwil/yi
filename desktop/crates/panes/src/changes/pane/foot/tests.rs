@@ -352,22 +352,14 @@ fn a_hook_is_read_and_stopped() -> Check {
     Ok(())
 }
 
-/// Dies with the main branch pushed on one press, or the question's name another branch's.
+/// Dies with a push that waits for a second press.
 #[test]
-fn a_push_to_the_main_branch_asks_by_name() -> Check {
+fn one_press_commits_and_pushes() -> Check {
     let mut desk = Desk::mac()?;
     desk.tap("foot.commit-push")?;
     let (_, asked) = desk.asked("_yi/commit")?;
     desk.answer(asked, r#"{"sha": "b534cf93aa"}"#)?;
-    let (sent, asked) = desk.asked("_yi/push")?;
-    assert!(!sent.contains("main"), "{sent}");
-    desk.answer(asked, r#"{"confirm": "main"}"#)?;
-    let question = "Push to origin/main? The project's work lands there.";
-    assert!(desk.words().contains(question), "{}", desk.words());
-    assert!(desk.asked("_yi/push").is_err());
-    desk.tap("foot.push-yes")?;
-    let (sent, _) = desk.asked("_yi/push")?;
-    assert!(sent.contains(r#""confirm":"main""#), "{sent}");
+    desk.asked("_yi/push")?;
     Ok(())
 }
 

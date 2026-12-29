@@ -13,7 +13,7 @@ use rune::{
 use yd_core::ids::{Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::commits::{CommitAct, Doing, PushTo, Tick, Uncommitted};
+use yd_core::reduce::commits::{CommitAct, Doing, Tick, Uncommitted};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::grid_view::view::narrow;
@@ -220,8 +220,7 @@ impl Foot<'_> {
             .children(whose)
     }
 
-    /// The commit or push running with its hook's words and Stop, or how the last one ended, or the
-    /// question a push to the main branch waits on.
+    /// The commit or push running with its hook's words and Stop, or how the last one ended.
     fn standing(&self) -> Vec<El> {
         let (tokens, commit) = (self.tokens(), self.commit);
         let said = |words: &str, ink| {
@@ -265,27 +264,6 @@ impl Foot<'_> {
                 .scroll(ScrollSpec { stick_bottom: true })
                 .child(lines.min_w(0.0));
             rows.extend((!printed.is_empty()).then_some(shown));
-        }
-        if let (Some(branch), Some(to)) = (&commit.confirm, commit.to()) {
-            // The host may ask for another branch than the last look showed.
-            let asked = PushTo {
-                branch: branch.clone(),
-                ..to.clone()
-            };
-            let words = asked.question();
-            let yes = format!("Push to {branch}");
-            let line = row().w_full().flex_wrap().gaps(6.0, 8.0).center_y();
-            let line = line.child(said(&words, tokens.fg));
-            rows.push(
-                line.key(format!("{}.confirm", self.key))
-                    .child(self.press("push-yes", Button::Primary, &yes, CommitAct::Confirm(true)))
-                    .child(self.press(
-                        "push-no",
-                        Button::Ghost,
-                        "Not now",
-                        CommitAct::Confirm(false),
-                    )),
-            );
         }
         rows
     }
@@ -351,7 +329,7 @@ impl Foot<'_> {
     /// The push alone, once all that is ticked is committed.
     fn push_only(&self) -> Option<El> {
         let ahead = self.commit.to().is_some_and(|to| to.ahead > 0);
-        let free = self.commit.run.is_none() && self.commit.confirm.is_none();
+        let free = self.commit.run.is_none();
         (self.none() && ahead && free).then(|| {
             self.press(
                 "push",

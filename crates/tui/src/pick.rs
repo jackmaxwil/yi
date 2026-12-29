@@ -1,9 +1,6 @@
-use std::time::Instant;
-
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::agents::CONFIRM;
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey};
 use crate::popup::{BottomView, PopupResult};
@@ -26,7 +23,6 @@ pub struct AgentPick {
     order: Vec<String>,
     rows: usize,
     picked: Option<String>,
-    armed: Option<(String, Instant)>,
     filter: String,
     typing: bool,
     close: bool,
@@ -80,11 +76,6 @@ impl AgentPick {
             .cloned()
     }
 
-    fn armed(&self) -> bool {
-        let live = self.armed.as_ref().filter(|(_, at)| at.elapsed() < CONFIRM);
-        self.picked.is_some() && live.map(|(id, _)| id) == self.picked.as_ref()
-    }
-
     /// No child is left to pick and no filter hides one: the mode has nothing to do.
     pub fn spent(&self) -> bool {
         self.order.is_empty() && self.filter.is_empty() && !self.typing
@@ -98,7 +89,6 @@ impl AgentPick {
             self.index().saturating_sub(1)
         };
         self.picked = self.order.get(at).cloned();
-        self.armed = None;
     }
 
     /// A row's letter lands on its child; the letter after the last row lands on the first dot.
@@ -111,7 +101,6 @@ impl AgentPick {
             .and_then(|at| self.order.get(at.saturating_add(usize::from(self.close))))
         {
             self.picked = Some(id.clone());
-            self.armed = None;
         }
     }
 
@@ -141,8 +130,6 @@ impl BottomView for AgentPick {
             .add_modifier(Modifier::BOLD);
         let words = if self.typing {
             format!("  ·  /{}▏  ·  Enter keeps  ·  Esc clears", self.filter)
-        } else if self.armed() {
-            "  ·  X again stops it  ·  Esc back".to_owned()
         } else if self.picked.as_deref() == Some(CLOSE) {
             "  ·  Enter closes finished rows  ·  ↑↓ moves  ·  Esc back".to_owned()
         } else {
@@ -182,15 +169,10 @@ impl BottomView for AgentPick {
                 self.filter.clear();
                 self.typing = true;
             }
-            KeyCodeValue::Char('x' | 'X') if self.armed() => {
-                if self.picked.as_deref() != Some(CLOSE) {
-                    self.act = self.picked.clone().map(Act::Stop);
-                }
-                return PopupResult::Close;
-            }
             KeyCodeValue::Char('x' | 'X') => {
-                if self.picked.as_deref() != Some(CLOSE) {
-                    self.armed = self.picked.clone().map(|id| (id, Instant::now()));
+                if let Some(id) = self.picked() {
+                    self.act = Some(Act::Stop(id));
+                    return PopupResult::Close;
                 }
             }
             KeyCodeValue::Char(letter) => self.jump(letter),

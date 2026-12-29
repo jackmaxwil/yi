@@ -1,8 +1,6 @@
 //! What the model reads at `debug://`: what a person's debugger shows, as text. It asks the program
 //! for nothing: a variable nobody opened is not opened here, since reading one can run its code.
 
-use std::collections::HashSet;
-
 use yi_types::debug::{
     DebugAsk, DebugState, DebugStatus, DebugVariable, DebugView, DebugWatch, more,
 };
@@ -17,8 +15,8 @@ impl Debug {
     pub fn page(&self, id: &str) -> Result<String, String> {
         let mut view = DebugView::default();
         view.take(self.ask(DebugAsk::Look)?);
-        let text = if id.is_empty() {
-            whole(&view)
+        if id.is_empty() {
+            Ok(whole(&view))
         } else {
             let held = &view.state.variables;
             let under = format!("{id}.");
@@ -31,80 +29,11 @@ impl Debug {
                     "no variable {id} in the paused frame; read debug:// for those it has"
                 ));
             }
-            variables(&under).join("\n")
-        };
-        let mut redactor =
-            yi_tools::Redactor::new().ok_or("not shown: what hides its secrets could not build")?;
-        // A value hidden for its name's sake may stand alone in the output, where it has none.
-        let named = view.state.variables.iter();
-        let named = named.map(|v| (row(v), &v.id, &v.value));
-        let watches = view.state.watches.iter();
-        let watches = watches.map(|w| (watched(w), &w.expression, &w.value));
-        let (mut text, mut open, mut alone) = (text, HashSet::new(), Vec::new());
-        for (row, name, value) in named.chain(watches) {
-            let secrets = secrets(name, value);
-            if secrets.is_empty() {
-                open.insert(row);
-                continue;
-            }
-            let mut own = row.clone();
-            for hit in yi_tools::quoted_secrets(&row).into_iter().rev() {
-                own.replace_range(hit, HIDDEN);
-            }
-            text = text.replace(&row, &own);
-            alone.extend(secrets.into_iter().filter(|s| s.chars().count() >= ALONE));
+            Ok(variables(&under).join("\n"))
         }
-        // Only now: a row is found by all of its text, another's secret in it too.
-        for secret in alone {
-            text = text.replace(&secret, HIDDEN);
-        }
-        let mut clean = Vec::new();
-        redactor.push(text.as_bytes(), &mut clean);
-        redactor.finish(&mut clean);
-        let clean = String::from_utf8_lossy(&clean);
-        // A pointer and a number are no secret, whatever the variable that holds one is called.
-        let rows = text.lines().zip(clean.lines()).map(|(was, clean)| {
-            let known = open.contains(was.strip_suffix(CLOSED).unwrap_or(was));
-            if known { was } else { clean }
-        });
-        Ok(rows.collect::<Vec<_>>().join("\n"))
     }
 }
 
-const HIDDEN: &str = "[redacted]";
-/// The characters a secret needs to be hidden where no name is beside it: a shorter one is a word
-/// the output has for other reasons.
-const ALONE: usize = 6;
-
-/// What stands after the row of a variable nobody opened.
-const CLOSED: &str = " …";
-
-/// The secrets in `value` once `name` is before it: not the pointer a string of C comes with, and
-/// not a number.
-fn secrets(name: &str, value: &str) -> Vec<String> {
-    let pointer = value.strip_prefix("0x");
-    let value = pointer.map_or(value, |at| at.split_once(' ').map_or("", |(_, past)| past));
-    // A string of bytes has a letter before its quote.
-    let quote = value.find(['"', '\'']).filter(|at| *at == 1);
-    let value = value.get(quote.unwrap_or(0)..).unwrap_or_default();
-    if value.parse::<f64>().is_ok() {
-        return Vec::new();
-    }
-    let said = format!("{name} = {value}");
-    let secret = |hit: yi_tools::SecretHit| {
-        let held = said.get(hit.start..hit.end)?;
-        // As the redactor has it: a word with no digit is a name more often than a secret.
-        let word = hit.kind == "assigned-secret" && !held.bytes().any(|b| b.is_ascii_digit());
-        (!word).then(|| held.to_owned())
-    };
-    let quoted = yi_tools::quoted_secrets(&said).into_iter();
-    let quoted = quoted.filter_map(|hit| said.get(hit).map(str::to_owned));
-    let hits = yi_tools::find_secrets(&said);
-    let hits = hits.into_iter().filter_map(secret);
-    hits.chain(quoted).collect()
-}
-
-/// The value right after the name, which is how a secret is known by its name.
 fn row(v: &DebugVariable) -> String {
     let kind = match v.kind.as_str() {
         "" => String::new(),
@@ -127,7 +56,7 @@ fn variables(held: &[DebugVariable]) -> Vec<String> {
     for v in held {
         let shut = v.expandable && shown(&v.id) == 0;
         closed = closed.saturating_add(usize::from(shut));
-        rows.push(format!("{}{}", row(v), if shut { CLOSED } else { "" }));
+        rows.push(format!("{}{}", row(v), if shut { " …" } else { "" }));
         let children = format!("children of {}", v.id);
         cut.extend(more(shown(&v.id), v.total, &children, NEXT));
     }

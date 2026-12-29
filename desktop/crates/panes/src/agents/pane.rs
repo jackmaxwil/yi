@@ -24,7 +24,6 @@ use yd_ui::kit::meter::meter;
 use yd_ui::kit::status::badge;
 use yd_ui::list::row;
 use yd_ui::list::view::worded;
-use yd_ui::menu::context::LOST;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{LABEL, META, colour};
@@ -34,7 +33,6 @@ use super::desc::{COMMANDS, DESC, OPEN_THREAD, RUN_COMMAND, STOP};
 use fold::{DASH, Summary, count, summarise};
 
 use super::states::WORDS;
-use crate::chat::pane::child::{Child, ending, stop};
 use crate::copy::empty::{SERVER, down, threadless};
 
 mod fold;
@@ -68,22 +66,13 @@ pub const DEF: PaneDef = PaneDef {
 /// The rows to draw: what the feed holds, else the shown thread's agents folded.
 fn rows<'a>(hub: &'a Hub, thread: Option<&'a Thread>) -> Cow<'a, Table> {
     let fed = hub.model.tables.get(FEED).filter(|table| !table.is_empty());
-    let rows = fed.map_or_else(
+    fed.map_or_else(
         || {
             let folded = thread.map(|thread| fold::rows(&hub.model, thread));
             Cow::Owned(fold::table(folded.unwrap_or_default()))
         },
         Cow::Borrowed,
-    );
-    let ending = ending(hub).filter(|child| thread.is_some_and(|t| t.id == child.thread));
-    let Some(child) = ending else {
-        return rows;
-    };
-    Cow::Owned(rows.kept(|row| {
-        let row = row.clone();
-        let asked = row.id.as_str() == child.agent.as_str();
-        Some(if asked { row.text("note", LOST) } else { row })
-    }))
+    )
 }
 
 /// Whether the pane has more to show than the session's own agent: a child, or fed rows.
@@ -103,8 +92,6 @@ fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
 enum Does {
     Wire(CommandId, Target),
     Show(ThreadId),
-    /// A child's Stop, which asks before it ends it.
-    Stop(Child),
     /// The turn that started it, which draws its steps, open at it.
     Trace(ThreadId, AgentId),
 }
@@ -168,12 +155,7 @@ pub fn carry(
         }
         let (thread, agent) = child(&hub, win.window, address)?;
         match command {
-            // The menu's row asked already; this button asks here.
-            STOP => Some(Does::Stop(Child {
-                thread: thread.id.clone(),
-                agent: agent.id.clone(),
-            })),
-            AGENT_STOP => {
+            _ if stops => {
                 let at = child_address(&thread.id, &agent.id).ok()?;
                 Some(Does::Wire(CHILD_STOP, Target::Thing(at)))
             }
@@ -198,7 +180,6 @@ pub fn carry(
             crate::acts::show_of(win, tx, &session, PaneKind::Trace, show);
         }
         Some(Does::Show(session)) => yd_ui::shown::show(win, session),
-        Some(Does::Stop(child)) => stop(win, &child),
         Some(Does::Trace(thread, agent)) => {
             crate::acts::show_of(win, tx, &thread, PaneKind::Trace, show);
             crate::trace::pane::of_child(win, &thread, &agent);

@@ -38,7 +38,7 @@ const MAX_FILE: usize = 1 << 20;
 const NAME_MAX: usize = 48;
 
 /// The two programs a box needs: `boxlite`, and `ssh` for a box on another host. A path of
-/// `None` is looked up on the host's PATH, outside any tree a contained process can write.
+/// `None` is looked up on the host's PATH.
 #[derive(Clone, Default)]
 pub(crate) struct Program {
     boxlite: Option<PathBuf>,

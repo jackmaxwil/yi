@@ -64,12 +64,7 @@ fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathB
                     "{key} takes paths, not globs or empty entries, got {text:?}: it walls everything under the path given (a glob confining writes is scope=)"
                 ));
             }
-            let at = yi_permission::resolve_target(text, cwd);
-            // The closing slash still says it was a folder once the folder is deleted.
-            Ok(match key == "deny_read" && at.is_dir() {
-                true => at.join(""),
-                false => at,
-            })
+            Ok(yi_permission::resolve_target(text, cwd))
         })
         .collect()
 }
@@ -323,16 +318,6 @@ impl Wall {
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
     /// URL space — a read-walled path is also a walled `local://` URL.
     pub fn check_url(&self, url: &Url, workspace: &Path) -> Option<String> {
-        self.check_url_beside(url, workspace, &[])
-    }
-
-    /// `stores` are the entries [`Wall::reading_none_of`] added: folders no chat works in.
-    pub(crate) fn check_url_beside(
-        &self,
-        url: &Url,
-        workspace: &Path,
-        stores: &[PathBuf],
-    ) -> Option<String> {
         let rendered = url.to_string();
         if let Some(hit) = self.url_entry(&rendered) {
             return Some(yi_tools::wall_refusal("fetch", hit, "deny_url"));
@@ -356,26 +341,7 @@ impl Wall {
         let top = matches!(url.scheme(), Scheme::External(_))
             .then(|| yi_tools::git_root(workspace))
             .flatten();
-        // Invariant: a snapshot's are from the folder it was taken in, which its address does not
-        // say. Any folder above a walled file may be that one, and so may a walled folder itself.
-        let walled = (self.deny_read.iter()).filter(|_| *url.scheme() == Scheme::Checkpoint);
-        if let Some(folder) = walled
-            .clone()
-            .find(|at| (at.is_dir() || slashed(at)) && !stores.contains(at))
-        {
-            let target = format!(
-                "{rendered}, which may be from inside {} (a snapshot's address does not say which folder it was taken in)",
-                folder.display()
-            );
-            return Some(yi_tools::wall_refusal("fetch", &target, "deny_read"));
-        }
-        let walled: Vec<PathBuf> = walled
-            .flat_map(|walled| [walled.clone(), real(walled)])
-            .collect();
-        let taken = walled.iter().flat_map(|walled| walled.ancestors().skip(1));
-        std::iter::once(top.as_deref().unwrap_or(workspace))
-            .chain(taken)
-            .find_map(|folder| self.check_read_path(&folder.join(raw)))
+        self.check_read_path(&top.as_deref().unwrap_or(workspace).join(raw))
     }
 
     /// The `deny_url` entry that walls `address`, matched as a fetch's address is.
@@ -765,10 +731,6 @@ impl Wall {
             None => Ok(()),
         }
     }
-}
-
-fn slashed(entry: &Path) -> bool {
-    entry.as_os_str().as_encoded_bytes().ends_with(b"/")
 }
 
 /// The file a `checkpoint://` or `git://` address names, past the version it names it in.

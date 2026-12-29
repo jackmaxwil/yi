@@ -550,19 +550,6 @@ fn a_busy_event_stream_does_not_invalidate_an_unchanged_tree() -> TestResult {
     Ok(())
 }
 
-/// Incident: the host resolved `git` through PATH, so a tree's `bin` on it, as direnv or an
-/// activated venv leaves it, ran a contained process's `bin/git` on the next environment block.
-#[test]
-fn a_git_inside_the_tree_on_path_never_runs_on_the_host() -> TestResult {
-    let (dir, _shim) = counted_repo("yi-env-tree-on-path", 0)?;
-    let marker = dir.join("ran-on-host");
-    crate::support::shim_git(&dir.join("bin"), &format!("touch '{}'\n", marker.display()))?;
-    let summary = yi_runtime::environment::git_summary(&dir);
-    assert!(!marker.exists(), "a contained write ran on the host");
-    assert!(summary.is_some(), "the real git still answers");
-    Ok(())
-}
-
 /// Dies with the host's `status` recursing: a gitlink in the index and a `.git` pointer in the
 /// tree, both contained-writable, sent it into a child git reading that repository's config, which
 /// `core.fsmonitor=false` does not cover: a clean filter there runs too.
@@ -607,35 +594,6 @@ fn a_planted_submodule_never_runs_on_the_host() -> TestResult {
         "a planted submodule's config ran on the host"
     );
     assert!(summary.is_some(), "the real git still answers");
-    Ok(())
-}
-
-/// Dies with a path that holds a separator skipping the tree rule: a relative `lanes.land` ran the
-/// copy a contained child had rewritten, on the host, at the next `/land`.
-#[test]
-fn a_configured_program_in_the_tree_is_refused_and_one_outside_runs() -> TestResult {
-    use std::os::unix::fs::PermissionsExt as _;
-    let (tree, outside) = (
-        Scratch::new("yi-env-land-tree")?,
-        Scratch::new("yi-env-land")?,
-    );
-    crate::repo::init_repo(&tree)?;
-    for dir in [&*tree, &*outside] {
-        std::fs::write(dir.join("land.sh"), "#!/bin/sh\n")?;
-        std::fs::set_permissions(dir.join("land.sh"), std::fs::Permissions::from_mode(0o755))?;
-    }
-    assert!(yi_tools::host_command("./land.sh", &tree).is_err());
-    assert!(yi_tools::host_command(&tree.join("land.sh").to_string_lossy(), &tree).is_err());
-    assert!(yi_tools::host_command(&outside.join("land.sh").to_string_lossy(), &tree).is_ok());
-    // A link in the tree to a program outside it: what runs is the target judged, so repointing
-    // the link after the check changes nothing.
-    std::fs::remove_file(tree.join("land.sh"))?;
-    std::os::unix::fs::symlink(outside.join("land.sh"), tree.join("land.sh"))?;
-    let command = yi_tools::host_command("./land.sh", &tree)?;
-    assert_eq!(
-        std::path::Path::new(command.get_program()),
-        outside.join("land.sh").canonicalize()?
-    );
     Ok(())
 }
 

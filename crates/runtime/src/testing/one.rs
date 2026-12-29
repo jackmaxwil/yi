@@ -33,10 +33,7 @@ pub(super) fn launch(
     built: Option<(String, String)>,
     stop: u64,
 ) -> Result<Launch, String> {
-    let mut words = unit.program.clone()?;
-    if let (Some(first), Some(found)) = (words.first_mut(), &unit.found) {
-        first.clone_from(found);
-    }
+    let words = unit.program.clone()?;
     let mut argv = Vec::new();
     let mut folder = unit.dir.clone();
     let file = under(&unit.dir, &pick.path).to_owned();
@@ -61,7 +58,11 @@ pub(super) fn launch(
             folder = marks.package(&pick.path).map_or(folder, |(dir, _)| dir);
         }
         Kind::Pytest => {
-            say(&words.iter().map(String::as_str).collect::<Vec<_>>());
+            // Whole, as the debugger takes a file of that name in the folder before one on PATH.
+            let (program, rest) = words.split_first().ok_or("no pytest")?;
+            let whole = yi_tools::host_path(program, marks.root);
+            say(&[&whole.map_or_else(|| program.clone(), |whole| text(&whole))]);
+            say(&rest.iter().map(String::as_str).collect::<Vec<_>>());
             say(&["-s", &[&file, "::", &pick.name].concat()]);
         }
         Kind::Vitest | Kind::Jest => {
