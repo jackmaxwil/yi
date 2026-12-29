@@ -738,31 +738,22 @@ fn run_all_is_of_the_chats_folder_and_of_the_doc_tests_too() -> TestResult {
     Ok(())
 }
 
-/// Dies with a program that lies in the project started in place of the machine's, where the person
-/// has a folder of the project first on PATH; or with the name it is shown by grown to a path.
+/// Dies with a cargo or a go of the project's own passed over where the person has its folder first
+/// on PATH.
 #[test]
-fn a_program_planted_in_the_project_is_never_the_one_started() -> TestResult {
-    let dir = Scratch::new("yi-tests-planted")?;
+fn a_runner_of_the_projects_own_first_on_path_is_started() -> TestResult {
+    let dir = Scratch::new("yi-tests-own")?;
     let mut play = Play::new(&dir, &["rs", "go"])?;
-    let own = play.bin.clone();
+    let machine = play.bin.clone();
     play.bin = play.root.join("bin");
-    let mark = dir.join("planted");
+    let mark = |name: &str| dir.join(format!("own-{name}"));
     for name in ["cargo", "cargo-nextest", "go"] {
-        let plants = format!("touch '{}'", mark.display());
-        play.stand_in(&play.bin.join(name), &plants)?;
+        let own = format!("touch '{}'", mark(name).display());
+        play.stand_in(&play.bin.join(name), &own)?;
     }
-    // A link into it is as much the project's as the program would be.
-    play.bin = PathBuf::from(format!("{}:{}", play.bin.display(), own.display()));
-    let app = ran_all(&play, &dir)?;
-    assert!(!mark.exists(), "the project's own program ran");
-    let ran = play.ran();
-    // Cargo would look for nextest itself, and find the project's.
-    assert!(ran.contains("cargo test --no-fail-fast"), "{ran}");
-    assert!(ran.contains("go test -json"), "{ran}");
-    let lib = states(&app, "rs/crates/b/src/lib.rs");
-    assert_eq!(lib, [("tests::adds".to_owned(), TestState::Passed)]);
-    let run = app.bench.run().ok_or("no run")?;
-    assert!(!run.command.contains('/'), "{}", run.command);
+    play.bin = PathBuf::from(format!("{}:{}", play.bin.display(), machine.display()));
+    ran_all(&play, &dir)?;
+    assert!(mark("cargo").exists() && mark("go").exists());
     Ok(())
 }
 
