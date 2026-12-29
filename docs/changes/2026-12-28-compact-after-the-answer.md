@@ -1,4 +1,6 @@
 ---
+version: 0.1655.0
+decisions: D981, D982
 issue: Closes #3309, Closes #3310, Refs #1764
 growth: +635 the carried files and pins are 390 of it, a read back through the session's own `read` with ranges, tags and a named cut, and the rest is the second limit and the check that nothing is still going; deleted `should_compact`, `reserve_compaction` and `CompactionRun`, and `/compact` now shares the path an answer takes
 raise: comments +43
