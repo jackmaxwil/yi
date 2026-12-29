@@ -688,8 +688,10 @@ fn an_older_commit_pulled_in_is_not_this_works_change() -> TestResult {
     git(&project, &["checkout", "-q", "-b", "other"])?;
     rig.write("a.lock", "2\n")?;
     git(&project, &["add", "-A"])?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
     let old = yi_tools::command("git")
         .current_dir(&project)
+        .args(who)
         .args(["commit", "-q", "-m", "older"])
         .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
         .status()?;
