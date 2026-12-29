@@ -1,4 +1,6 @@
 ---
+version: 0.1654.0
+decisions: D980
 issue: Closes #3210
 shares: #3284 its start pack adds a module line to the two lists and its own paragraph of the design
 shares: #3292 a draft for another tool of the agent; both add their own line to the lists of tools, settings and modules
