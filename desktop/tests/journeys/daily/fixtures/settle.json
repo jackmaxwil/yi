@@ -36,8 +36,8 @@
     }
    ],
    "expect": {
-    "contains": [
-     "Unsaved · kept safe"
+    "keys": [
+     "code-7.save"
     ],
     "holds": {
      "README": "seed\n"

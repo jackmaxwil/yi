@@ -49,7 +49,7 @@ pub fn act(win: &mut Win, pane: PaneId, act: CommitAct, tx: &mut Tx) {
 }
 
 /// The Changes panes in front in this window, the filling one alone where one fills it.
-fn panes(win: &Win) -> Vec<PaneId> {
+pub(super) fn panes(win: &Win) -> Vec<PaneId> {
     let Ok(hub) = win.hub.try_borrow() else {
         return Vec::new();
     };
@@ -521,6 +521,12 @@ impl Foot<'_> {
 fn shut(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     tx.blur();
     change(win, pane, |state| state.sheet = None);
+}
+
+/// Whether the commit sheet of `pane` is up.
+pub(crate) fn up(hub: &Hub, pane: PaneId) -> bool {
+    let state = hub.panes.get::<State>(Some(pane));
+    state.is_some_and(|state| state.sheet.is_some())
 }
 
 /// The commit sheet over a narrow window's Changes pane and the shade that closes it, or nothing.

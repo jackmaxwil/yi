@@ -24,6 +24,7 @@ use yd_core::row::{Rows, Value};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 
+use crate::grid_view::view::narrow;
 use crate::term::view::state::Shells;
 use crate::win::{Hub, Win, dispatch, field};
 
@@ -311,8 +312,11 @@ pub fn of_pane(hub: &Hub, pane: PaneId) -> Option<&Thread> {
 /// Picks the thread `window` shows. The wire and the sources hear of it on the next [`sync`];
 /// a handler calls [`show`], which does both.
 pub fn pick(hub: &mut Hub, window: WindowId, id: ThreadId) {
-    if let Some(shown) = hub.panes.get_mut::<Shown>(None) {
-        shown.picked.insert(window, id);
+    let Some(shown) = hub.panes.get_mut::<Shown>(None) else {
+        return;
+    };
+    if shown.picked.insert(window, id.clone()) != Some(id) {
+        narrow::repicked(hub, window);
     }
 }
 

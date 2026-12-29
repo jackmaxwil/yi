@@ -522,7 +522,7 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
             .filter(|key| key.starts_with("code-") && key.ends_with(".L2"))
     };
     let line = runtime.elements().iter().find_map(line).ok_or("no line")?;
-    tap(&mut runtime, if app.touch { ".begin" } else { &line })?;
+    tap(&mut runtime, &line)?;
     press(&mut runtime, Key::Enter);
     write(&mut runtime, "x");
     serve(&mut runtime)?;

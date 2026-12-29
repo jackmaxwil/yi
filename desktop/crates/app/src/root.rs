@@ -82,7 +82,7 @@ pub fn init() -> Win {
             started.0 = here.filter(|dir| dir != "/");
         }
         command_box::install(&mut hub, shell::view::WINDOWED, shell::view::carry);
-        command_box::limit(&mut hub, &[], shell::view::why);
+        command_box::limit(&mut hub, &[], shell::view::why, yd_panes::acts::over);
         // The grid draws nothing for a window it does not hold.
         let show = GridMsg::Show {
             window: MAIN,
@@ -133,7 +133,7 @@ pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: 
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .preserve_focus_on_press(true)
-        .on_paste(yd_ui::term::view::paste)
+        .on_paste(yd_panes::code_view::begin::pasted)
         .on_drop_files(dropped)
         .accepts_files(Path::is_dir)
         .on_secondary_press_local(context::press)
@@ -269,11 +269,15 @@ fn dropped(win: &mut Win, paths: &[PathBuf], tx: &mut Tx) {
 /// command box's matcher closes a menu or runs the command the shortcut map gives the key.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     yd_core::spans::key();
+    if yd_panes::code_view::begin::follows(win, event, tx) {
+        return true;
+    }
     let leaves = event.key == Key::Escape
         && (yd_panes::notifications::view::key(win, event) || yd_ui::shown::leave(win));
     // ⌘+ is ⌘= with Shift on most layouts: the map holds ⌘=, and both zoom in.
     let plus = event.mods.cmd && matches!(&event.key, Key::Text(typed) if typed == "+");
-    leaves || (plus && zoom_to(win, ZOOM_IN)) || command_box::keys(win, event, tx)
+    let ours = leaves || (plus && zoom_to(win, ZOOM_IN)) || command_box::keys(win, event, tx);
+    ours || yd_panes::code_view::begin::types(win, event, tx)
 }
 
 /// The window as `spikes/glass` proved it: titled, see-through, its content under the title

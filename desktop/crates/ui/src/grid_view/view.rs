@@ -1,8 +1,8 @@
 //! Places every pane of a window's layout and glides it on a layout change.
 
 use rune::{
-    Curve, Cx, Easing, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Spring, Tx, WheelEvent, col,
-    el,
+    Curve, Cx, Easing, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Picked, PointerButton,
+    PointerEvent, Spring, Tx, WheelEvent, col, el,
 };
 use yd_core::address::uri::Address;
 use yd_core::command::run::PREVIEW;
@@ -22,6 +22,8 @@ use crate::chrome::tabs::{self, Bar, Tab, Tabs, Turn};
 use crate::grid_view::drag::{At, GLIDE, Gesture, HELD, LIFT, LOOSE, preview};
 use crate::grid_view::{beside, carried, picker, resize};
 use crate::menu::command_box;
+use crate::menu::context;
+use crate::overlay::boxes::LAYER_BOXES;
 use crate::pane::{PaneCx, SCENE_PANE, Scene, Stage, TabAsk};
 use crate::theme::look::colour;
 use crate::theme::scale::LINE_BAR;
@@ -48,6 +50,9 @@ const DIMMED: f32 = 0.7;
 pub struct Grip {
     /// The pane the user clicked into last; chat, or the first pane, until they do.
     pub focus: Option<PaneId>,
+    /// The pane of the last press or step, or the one the keyboard went to since: none when that
+    /// was in no pane. A letter with no field to go to is for this one alone.
+    pub went: Option<PaneId>,
     pub gesture: Gesture,
     /// Whether the Panes panel is open, and what it is asking a name for.
     pub picking: bool,
@@ -58,6 +63,13 @@ pub struct Grip {
     pub swipe: f32,
     /// The pane whose bar the swipe under way began on.
     pub swiping: Option<PaneId>,
+}
+
+impl Grip {
+    /// The person went to `pane`.
+    pub fn go(&mut self, pane: PaneId) {
+        (self.focus, self.went) = (Some(pane), Some(pane));
+    }
 }
 
 /// Every window's grip. It lives in the hub so that a scene can pose one; a window reads
@@ -117,6 +129,82 @@ pub fn focused(hub: &Hub, window: WindowId) -> Option<PaneId> {
     kept.filter(drawn)
         .or(chat)
         .or_else(|| layout.docked().next().map(|(pane, _)| pane))
+}
+
+/// What had the keyboard when a window was last looked at, or its person last went to a pane.
+#[derive(Default)]
+struct Held(Option<String>);
+
+/// Whether the keyboard went to another holder than the last one seen, which `holds` is now. One
+/// that keeps it while the person goes to a pane is not gone to again.
+pub fn moved(win: &mut Win, holds: Option<&str>) -> bool {
+    let held = win.local.get_mut::<Held>(None);
+    held.is_some_and(|held| {
+        let moved = held.0.as_deref() != holds;
+        if moved {
+            held.0 = holds.map(str::to_owned);
+        }
+        moved
+    })
+}
+
+/// The person goes to `pane`. Incident: a file opened from a phone's list was left again at once,
+/// because the list's row had taken the keyboard in the same frame.
+pub(super) fn go(win: &mut Win, tx: &Tx, pane: PaneId) {
+    moved(win, tx.focused());
+    grip(win, |grip| grip.go(pane));
+}
+
+/// Where the person is now, as [`Grip::went`] says it.
+pub fn went(win: &Win) -> Option<PaneId> {
+    read(win).went
+}
+
+/// The person is in `pane` now, or in none.
+pub fn goes(win: &mut Win, pane: Option<PaneId>) {
+    if went(win) != pane {
+        grip(win, |grip| grip.went = pane);
+    }
+}
+
+/// Whether what a person sees on top of `over` is in the element `key`. What lies over the whole
+/// window is looked through: its boxes take no input, and a menu's ground only closes the menu.
+pub fn on_top(over: &[Picked], key: &str) -> bool {
+    top_part(over, |part| part == key)
+}
+
+/// Whether `is` holds of a part of the path of what [`on_top`] looks at.
+fn top_part(over: &[Picked], is: impl Fn(&str) -> bool) -> bool {
+    let whole = |part: &str| [LAYER_BOXES, context::SCRIM].contains(&part);
+    let top = (over.iter()).find(|over| !over.path().split('/').any(whole));
+    top.is_some_and(|top| top.path().split('/').any(is))
+}
+
+/// A press anywhere in the window. Most of what is pressed takes no keyboard, so nothing else
+/// tells which pane it was in; a menu is of what it was opened from, and a line is of no pane.
+fn pressed(_: &mut Win, _: PointerButton, at: PointerEvent, tx: &mut Tx) {
+    let goes = |win: &mut Win, over: Vec<Picked>, _: &mut Tx| {
+        let line = |part: &str| part.starts_with(resize::LINE) || part == resize::SIDE;
+        if on_top(&over, context::KEY) || top_part(&over, line) {
+            return;
+        }
+        let pane = win.hub.try_borrow().ok().and_then(|hub| {
+            let grid = &hub.model.grid;
+            let mut docked = grid.window(win.window)?.layout.docked();
+            let hit = |pane: &PaneId| {
+                let kind = grid.kind(*pane);
+                kind.is_some_and(|kind| on_top(&over, &frame_key(kind, *pane)))
+            };
+            docked.find_map(|(pane, _)| hit(&pane).then_some(pane))
+        });
+        goes(win, pane);
+    };
+    tx.elements_at(at.window_x, at.window_y, goes);
+}
+
+/// The key of what a pane is drawn in, its bar and all.
+fn frame_key(kind: PaneKind, pane: PaneId) -> String {
+    format!("{}-{}.pane-frame", kind.slug(), pane.0)
 }
 
 /// Everything a hand or a key does to the grid that is not a drag.
@@ -310,7 +398,7 @@ fn stacked(win: &mut Win, tx: &mut Tx, act_on: Act) -> bool {
         return true;
     }
     dispatch(win, Msg::Grid(GridMsg::Front(pane)));
-    grip(win, |grip| grip.focus = Some(pane));
+    go(win, tx, pane);
     if matches!(act_on, Act::TearOut(..)) {
         dispatch(win, Msg::Grid(GridMsg::Leave(pane)));
     }
@@ -391,13 +479,14 @@ fn open_as(win: &mut Win, tx: &mut Tx, file: Address, text: Option<String>) {
 }
 
 fn in_viewer(win: &mut Win, tx: &mut Tx, file: Address, text: Option<String>) {
+    narrow::onto(win, file.id());
     let run = Run {
         text,
         ..Run::new(OPEN_FILE).on(Target::Thing(file))
     };
     dispatch(win, Msg::Command(Route::Model, run));
     // Incident: a layout with no Code pane took the press and showed nothing; it opens one.
-    show_pane(win, tx, PaneKind::Code);
+    bring(win, tx, PaneKind::Code);
 }
 
 fn with_tabs<T>(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Tabs) -> T) -> Option<T> {
@@ -525,7 +614,7 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
     match act_on {
         Act::Focus(pane) => {
             tx.color_motion(FOCUS);
-            grip(win, |grip| grip.focus = Some(pane));
+            go(win, tx, pane);
             narrow::follow(win, pane);
         }
         Act::Tab(pane, tab) => {
@@ -611,13 +700,17 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
             let window = win.window;
             dispatch(win, Msg::Grid(GridMsg::Show { window, saved }));
             // A layout with chat in it focuses chat: no kept focus means chat first.
-            grip(win, |grip| (grip.focus, grip.picking) = (None, false));
+            grip(win, |grip| {
+                (grip.focus, grip.went, grip.picking) = (None, None, false)
+            });
         }
         Act::Wear(own) => {
             tx.motion_curve(GLIDE);
             let window = win.window;
             dispatch(win, Msg::Grid(GridMsg::Wear { window, own }));
-            grip(win, |grip| (grip.focus, grip.picking) = (None, false));
+            grip(win, |grip| {
+                (grip.focus, grip.went, grip.picking) = (None, None, false)
+            });
         }
         Act::FlipChat => {
             tx.motion_curve(GLIDE);
@@ -641,9 +734,20 @@ pub(super) fn plain(win: &Win, kind: PaneKind) -> Option<PaneId> {
     })
 }
 
+/// [`bring`] for a press: on a phone, what the pane opens over is its back. A chat has a back of
+/// its own.
+pub fn show_pane(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
+    if kind != PaneKind::Chat {
+        narrow::under(win);
+    }
+    let shown = bring(win, tx, kind);
+    narrow::arrived(win);
+    shown
+}
+
 /// Puts a pane of `kind` in front in this window, opening one beside the largest pane when
 /// the window draws none. None when the grid cannot make room for it.
-pub fn show_pane(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
+pub fn bring(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
     let window = win.window;
     let pane = match plain(win, kind) {
         // Out from behind a pane that fills the window.
@@ -800,7 +904,7 @@ fn pane(frame: &Frame<'_>, cx: &mut Cx<Win>, id: PaneId, kind: PaneKind, rect: R
             look,
         },
     )
-    .key(format!("{key}.pane-frame"))
+    .key(frame_key(kind, id))
     .absolute(rect.x, rect.y)
     .size(rect.w, rect.h)
     .opacity_motion(FADE)
@@ -964,6 +1068,7 @@ pub fn grid(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .focusable(true)
         .no_focus_ring()
         .on_key(keys)
+        .on_any_press(pressed)
         .children(panes)
         .children(lines)
         .children(zone.map(|zone| preview(&model.tokens, zone)))

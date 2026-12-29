@@ -8,7 +8,7 @@ use rune::{
 
 use yd_core::command::table::Run;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, ThreadId, WindowId};
+use yd_core::ids::{PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -18,8 +18,8 @@ use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::{X, icon_of};
 use yd_ui::grid_view::picker;
-use yd_ui::grid_view::view::narrow::{self, From, One, Screen};
-use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
+use yd_ui::grid_view::view::narrow::{self, One, Screen, leaving, read};
+use yd_ui::grid_view::view::{Act, act, bare, bring, focused, tabs_of};
 use yd_ui::kit::icons::{DOWN, SEARCH, glyph};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
@@ -33,6 +33,11 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::copy::empty::{SERVER, said};
 use crate::{changes, has, thread_list};
+
+mod top;
+mod up;
+
+use up::{Up, back, parent};
 
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
 static ALL: Icon = line_icon!(
@@ -157,7 +162,7 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
             act(win, tx, Act::Focus(pane));
         }
         None => {
-            show_pane(win, tx, kind);
+            bring(win, tx, kind);
         }
     }
     screen(win, Screen::Pane);
@@ -173,22 +178,6 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
         for pane in terminals.map(|entry| entry.pane).collect::<Vec<_>>() {
             crate::terminal::pane::revive(win, pane);
         }
-    }
-}
-
-/// The session whose chat `window` draws, none under All, the list or another panel.
-fn read(hub: &Hub, window: WindowId) -> Option<ThreadId> {
-    narrow::of(hub, window).filter(|one| one.screen == Screen::Pane)?;
-    let front = hub.model.grid.kind(hub.model.grid.fills(window)?);
-    let shown = shown::thread(hub, window).map(|thread| thread.id.clone());
-    shown.filter(|_| front == Some(PaneKind::Chat))
-}
-
-/// Keeps which session's chat goes off the screen, if one does.
-fn leaving(win: &mut Win) {
-    let left = (win.hub.try_borrow().ok()).and_then(|hub| read(&hub, win.window));
-    if left.is_some() {
-        narrow::change(win, |one| one.left = left);
     }
 }
 
@@ -219,71 +208,38 @@ fn screen(win: &mut Win, to: Screen) {
     });
 }
 
-/// Fills the window with the panel of `kind`, whose back is what it was opened `from`.
-pub(crate) fn open(win: &mut Win, tx: &mut Tx, kind: PaneKind, from: From) {
+/// Fills the window with the panel of `kind`, whose back is All or none.
+fn open(win: &mut Win, tx: &mut Tx, kind: PaneKind, from_all: bool) {
     go(win, tx, kind);
-    narrow::change(win, |one| one.from = from);
+    narrow::change(win, |one| {
+        (one.from_all, one.trail) = (from_all, Vec::new())
+    });
 }
 
-/// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
+/// Brings `kind` to the front for a press inside a panel, which becomes its back. A chat's is
+/// the list, whatever it was opened from.
 pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    tab(win, tx, kind);
+    if kind == PaneKind::Chat {
+        return tab(win, tx, kind);
+    }
+    narrow::under(win);
+    go(win, tx, kind);
+    narrow::arrived(win);
 }
 
 /// A bar tab: a top level, with no back.
 fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    open(win, tx, kind, From::Bar);
+    open(win, tx, kind, false);
 }
 
-/// Where a screen's back goes: its fixed parent, as an iPhone's does, never where the reader
-/// was before. Tabs are not moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Up {
-    /// A chat's: the session list.
-    List,
-    /// A panel opened from All.
-    All,
-    /// A child agent's conversation: its parent's chat. An answer's trace: the chat it is in.
-    Chat,
-    /// An open Settings group: its list.
-    Group,
-}
-
-/// The parent of what `window` shows; none for a top level: the list, All and the bar's tabs.
-fn parent(hub: &Hub, window: WindowId) -> Option<Up> {
-    if crate::settings::pane::open_group(hub, window).is_some() {
-        return Some(Up::Group);
-    }
-    let one = narrow::of(hub, window)?;
-    let grid = &hub.model.grid;
-    let pane = grid.fills(window).filter(|_| one.screen == Screen::Pane)?;
-    match grid.kind(pane)? {
-        PaneKind::Chat if of_child(hub, pane) => Some(Up::Chat),
-        PaneKind::Chat => Some(Up::List),
-        _ => match one.from {
-            From::Bar => None,
-            From::All => Some(Up::All),
-            From::Chat => Some(Up::Chat),
-        },
-    }
-}
-
-/// Goes to the parent of what the window shows, if it has one.
-fn back(win: &mut Win, tx: &mut Tx) {
-    let up = win
-        .hub
-        .try_borrow()
-        .ok()
-        .and_then(|hub| parent(&hub, win.window));
-    match up {
-        Some(Up::Group) => {
-            crate::settings::pane::close_group(win);
-        }
-        Some(Up::List) => screen(win, Screen::Threads),
-        Some(Up::All) => screen(win, Screen::All),
-        Some(Up::Chat) => go(win, tx, PaneKind::Chat),
-        None => {}
-    }
+/// Whether a button of the phone's own rows, over or under the panel, has the keyboard: it keeps
+/// it once pressed, and has no use for a letter.
+pub fn pressed(tx: &Tx) -> bool {
+    let ours = |key: &str| {
+        key.strip_prefix(KEY)
+            .is_some_and(|key| key.starts_with('.'))
+    };
+    !tx.text_focused() && tx.focused().is_some_and(ours)
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.
@@ -386,126 +342,6 @@ fn foot(look: &Look<'_>, under: f32, typing: bool) -> El {
         return el().w_full().h(under);
     }
     bar(look, under)
-}
-
-/// What the top row calls the screen: the session, the child agent whose chat is drawn, or a
-/// panel about the Mac or the app.
-fn title(look: &Look<'_>) -> String {
-    if let Some(kind) = look.drawn().filter(|kind| kind.wide()) {
-        return kind.title().to_owned();
-    }
-    let own = look.thread.map(|thread| look.hub.model.wire.name(thread));
-    let child = look
-        .pane
-        .filter(|_| look.child() && look.kept.screen == Screen::Pane);
-    let named = child.and_then(|(pane, kind)| {
-        let context = PaneCx {
-            hub: look.hub,
-            pane,
-            focused: false,
-            edits: None,
-        };
-        tabs_of(&context, kind)
-            .active()
-            .map(|tab| tab.title.clone())
-    });
-    named.or(own).unwrap_or_else(|| "Yi".to_owned())
-}
-
-/// The session's state in a word, for the right of the top row. Idle says nothing.
-fn state(dot: Dot) -> &'static str {
-    match dot {
-        Dot::Need | Dot::Ask => "Waits on you",
-        Dot::Work | Dot::Run => "Working",
-        Dot::Fail => "Failed",
-        Dot::Done => "Done",
-        Dot::Pause | Dot::Stop => "Stopped",
-        Dot::Idle => "",
-    }
-}
-
-/// The top row: back to the screen's parent where it has one ([`parent`]), what is shown, and
-/// the session's state.
-fn top(look: &Look<'_>) -> El {
-    let tokens = look.tokens;
-    let up = parent(look.hub, look.window);
-    let does = match up {
-        Some(Up::List) => "All sessions",
-        Some(Up::All) => "Back to All",
-        Some(Up::Chat) => "Back to the chat",
-        Some(Up::Group) | None => "All settings",
-    };
-    let back = up.map(|_| {
-        row()
-            .key(format!("{KEY}.back"))
-            .role("button")
-            .label(does)
-            .size(tokens.row, tokens.row)
-            .center()
-            .cursor(Cursor::Pointer)
-            .press(colour(PRESS.of(tokens)))
-            .child(glyph(&BACK, 14.0, tokens.dim))
-            .on_press(self::back)
-    });
-    let dot = look.dot();
-    let said = state(dot);
-    let ink = if matches!(dot, Dot::Need | Dot::Ask) {
-        tokens.need
-    } else {
-        tokens.dim
-    };
-    let standing = row()
-        .key(format!("{KEY}.state"))
-        .gap(5.0)
-        .center_y()
-        .child(thread_dot(tokens, dot, 6.0, false))
-        .children((!said.is_empty()).then(|| text(said).font(META).color(colour(ink))));
-    // A top level has no back: its name starts where the list's heading does.
-    let lead = if back.is_none() {
-        tokens.gutter + 4.0
-    } else {
-        0.0
-    };
-    let top = row()
-        .key(format!("{KEY}.top"))
-        .w_full()
-        .h(tokens.row)
-        .pl(lead)
-        .pr(tokens.gutter + 4.0)
-        .gap(2.0)
-        .center_y()
-        .children(back)
-        .child(named_row(look))
-        .child(standing);
-    match look.edged() {
-        true => top.border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens))),
-        false => top,
-    }
-}
-
-/// The top row's name; where it names the session, the way to switch to another.
-fn named_row(look: &Look<'_>) -> El {
-    let tokens = look.tokens;
-    let title = title(look);
-    let words = text(title.clone())
-        .key(format!("{KEY}.title"))
-        .font(TITLE)
-        .color(colour(tokens.fg))
-        .truncate()
-        .shrink()
-        .min_w(0.0);
-    let held = row().grow(1.0).min_w(0.0).h(tokens.row).gap(4.0).center_y();
-    let held = held.child(words);
-    if !look.sessioned() {
-        return held;
-    }
-    let open = look.kept.switching;
-    held.key(format!("{KEY}.session"))
-        .role("button")
-        .label(format!("{title}, switch session"))
-        .cursor(Cursor::Pointer)
-        .child(glyph(&DOWN, 12.0, tokens.dim))
-        .on_press(move |win: &mut Win| narrow::change(win, |one| one.switching = !open))
 }
 
 /// The sessions worked in last, under the top row: a press shows one in place, and the panel
@@ -644,7 +480,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, kind, From::All))
+        .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, kind, true))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -874,15 +710,23 @@ pub fn shell(
     let k = zoom(tokens);
     cx.zoom(k);
     let kept = narrow::of(hub, win.window).cloned().unwrap_or_default();
+    let grid = &hub.model.grid;
+    let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
+    let pane = pane.and_then(|pane| Some((pane, grid.kind(pane)?)));
+    // A file with no caret has done with the keyboard. Incident: its text went along with the
+    // keyboard on its way down, and a tap meant for one line went to another.
+    let read = pane.is_some_and(|(pane, kind)| {
+        let mut own = win.edits.iter().filter(|(field, _)| field.0 == Some(pane));
+        kind == PaneKind::Code && !own.any(|(_, edit)| edit.focused)
+    });
+    let keyboard = cx.keyboard_inset();
+    let keyboard = if read { 0.0 } else { keyboard };
     // The host's insets are the window's points; a scene poses its own for a picture.
-    let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
+    let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), keyboard));
     let [over, _, under, _] = safe.map(|inset| inset / k);
     let typing = keyboard > 0.0;
     let under = under.max(keyboard / k);
     let room = cx.window_height() - over - under;
-    let grid = &hub.model.grid;
-    let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
-    let pane = pane.and_then(|pane| Some((pane, grid.kind(pane)?)));
     let look = Look {
         hub,
         tokens,
@@ -960,7 +804,7 @@ pub fn shell(
             swipe(win, drag, tx, &right, at, false);
         },
     )
-    .child(top(&look).children(host))
+    .child(top::view(&look, cx, host))
     .children(switcher(&look))
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(filled))

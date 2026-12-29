@@ -1,7 +1,9 @@
 //! The Search pane's key in the window the app runs.
 
+use yd_core::command::by_kind::TIMELINE;
 use yd_core::ids::PaneId;
 use yd_core::pane::PaneKind;
+use yd_ui::menu::context;
 
 use super::*;
 
@@ -45,12 +47,15 @@ fn going_to_a_found_line_puts_the_text_back_over_the_timeline() -> Check {
     };
     look(&mut runtime);
     let shown = runtime.elements();
-    let clock = keys(&shown)
-        .into_iter()
-        .find(|key| key.ends_with(".timeline") && key.starts_with("code-"));
-    let clock = clock.ok_or("no file with a timeline")?.to_owned();
-    let past = clock.replace(".timeline", ".past");
-    tap(&mut runtime, &clock)?;
+    let mut dots = keys(&shown).into_iter();
+    let dots = dots.find(|key| key.starts_with("code-") && key.ends_with(".menu"));
+    let dots = dots.ok_or("no file with a menu")?.to_owned();
+    let past = dots.replace(".menu", ".past");
+    tap(&mut runtime, &dots)?;
+    tap(
+        &mut runtime,
+        &format!("{}.row.{}", context::KEY, TIMELINE.0),
+    )?;
     rest(&mut runtime);
     assert!(live(&runtime, &past), "the timeline shows");
     look(&mut runtime);

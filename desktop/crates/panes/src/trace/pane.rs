@@ -21,7 +21,6 @@ use yd_core::reduce::turns::Turn;
 use yd_core::row::{Row, Rows, Tone};
 use yd_core::trace::{Header, Trace};
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::grid_view::view::narrow::From;
 use yd_ui::kit::bars::{header, lead};
 use yd_ui::list::row::{id_of, thing};
 use yd_ui::list::state::Lists;
@@ -38,6 +37,7 @@ use yd_ui::states::status::Status;
 
 use super::states::WORDS;
 use crate::acts::Show;
+use crate::compact;
 use crate::copy::empty::threadless;
 
 /// The rows of a turn a scene or a source puts in the model; without any, the pane derives
@@ -86,7 +86,7 @@ fn picked(hub: &Hub, pane: PaneId, thread: &Thread) -> Option<u32> {
 
 /// Opens this window's Trace on the turn the message at `at` of `thread` is in.
 pub(crate) fn of_message(win: &mut Win, tx: &mut Tx, thread: ThreadId, at: usize) {
-    crate::compact::open(win, tx, PaneKind::Trace, From::Chat);
+    compact::show(win, tx, PaneKind::Trace);
     turn(win, &thread, |turn| turn.first <= at, None);
 }
 

@@ -39,6 +39,7 @@ pub enum Icon {
     Out,
     X,
     Pin,
+    Clock,
     Up,
     Down,
 }
@@ -53,7 +54,8 @@ pub enum Hint {
     Said(&'static str),
     /// The turn of the shown thread that wrote the thing.
     Turn,
-    /// A tick while the item's word on its pane opening by itself is the one in force.
+    /// A tick while what the item says is so: its word on its pane is the one in force, or the
+    /// view it opens shows, and picking it again shuts it.
     Chosen,
 }
 
@@ -90,6 +92,7 @@ ids! {
     COPY_ADDRESS "thing.copy-address", COPY_SELECTION "selection.copy", PASTE "selection.paste",
     REFERENCES "lines.references", WHICH_TURN "lines.which-turn", PUT_BACK "lines.put-back",
     BREAK_HERE "lines.break", REVEAL "file.reveal", FILE_CHANGES "file.changes",
+    FIND "code.find", PROJECT_FOLDER "file.project-folder", COPY_PATH "file.copy-path",
     TIMELINE "file.timeline",
     THREAD_FORK "thread.fork-end", THREAD_STOP "thread.stop",
     THREAD_TRACE "thread.trace", AGENT_STOP "agent.stop", AGENT_TRACE "agent.trace",
@@ -216,6 +219,31 @@ pub const ENDS: &[&[Item]] = &[
         Hint::Key,
     )],
 ];
+
+/// Every row of a file's menu, a rule between the groups. They are the whole menu: what the
+/// others open and end with would make it twice as long as a phone shows.
+const FILE: &[&[Item]] = &[
+    &[
+        plain(ATTACH, "Attach to chat", Icon::Plus),
+        item(FIND, "Find", Icon::Search, Hint::Key),
+        item(TIMELINE, "History", Icon::Clock, Hint::Chosen),
+        plain(FILE_CHANGES, "Changes", Icon::Diff),
+        plain(lsp::OUTLINE, "Outline", Icon::Panel),
+        plain(lsp::PROBLEMS, "Problems", Icon::Shield),
+        plain(lsp::SYMBOLS, "Go to symbol", Icon::Target),
+    ],
+    &[
+        item(PROJECT_FOLDER, "Project folder", Icon::Folder, Hint::Chosen),
+        plain(lsp::RESTART, "Restart", Icon::Reload),
+    ],
+    &[plain(COPY_PATH, "Copy path", Icon::File)],
+];
+
+/// The groups of the menu of a kind that has one whole of its own, without [`ASKS`], [`TOP`]
+/// and [`ENDS`].
+pub fn whole(kind: Kind) -> Option<&'static [&'static [Item]]> {
+    (kind == Kind::File).then_some(FILE)
+}
 
 /// The line under the items.
 pub const FOOTER: &str = "Same menu on anything. Hold ⌥ for the system menu.";
@@ -462,9 +490,9 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 ]
             }
         }
-        Kind::File => const { &[plain(TIMELINE, "Timeline", Icon::Branch)] },
-        // A command and an approval are answered on their card.
-        Kind::Command
+        // A file's menu is [`whole`]. A command and an approval are answered on their card.
+        Kind::File
+        | Kind::Command
         | Kind::Approval
         | Kind::Comment
         | Kind::Step
@@ -551,9 +579,11 @@ pub const COMMANDS: &[Command] = &[
     aimed(WHICH_TURN, "Which Turn Wrote This", &[Kind::Lines]),
     aimed(PUT_BACK, "Put These Lines Back", &[Kind::Lines]),
     aimed(BREAK_HERE, "Stop Here in the Debugger", &[Kind::Lines]),
-    aimed(TIMELINE, "Timeline", &[Kind::File]),
+    aimed(TIMELINE, "File History", &[Kind::File]),
     aimed(REVEAL, "Show in the File Tree", &[Kind::File]),
     aimed(FILE_CHANGES, "What This Thread Changed", &[Kind::File]),
+    aimed(PROJECT_FOLDER, "Project Folder", &[Kind::File]),
+    aimed(COPY_PATH, "Copy Path", &[Kind::File]),
     aimed(PROJECT_UP, "Move Project Up", &[Kind::Place]),
     aimed(PROJECT_DOWN, "Move Project Down", &[Kind::Place]),
     aimed(THREAD_FORK, "Fork Thread", &[Kind::Thread]),
@@ -682,8 +712,13 @@ mod tests {
         let table = Commands::new(declared());
         let fixed = TOP.iter().chain(ENDS.iter().copied().flatten());
         let middle = Kind::ALL.iter().flat_map(|kind| items(*kind));
+        // Find, and what language help and a wire command do, are declared by the Code panel.
+        let own = [FIND, lsp::OUTLINE, lsp::PROBLEMS, lsp::SYMBOLS];
+        let files = FILE.iter().copied().flatten();
+        let files = files.filter(|item| !own.contains(&item.command));
         let missing: Vec<&str> = fixed
             .chain(middle)
+            .chain(files)
             .filter(|item| table.find(item.command).is_none())
             .map(|item| item.label)
             .collect();

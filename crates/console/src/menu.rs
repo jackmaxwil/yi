@@ -42,6 +42,7 @@ pub enum Verb {
     Inspect,
     OpenWith(usize),
     Act(Action),
+    CopyPath,
     Open,
     OpenBeside,
     Pin,
@@ -110,6 +111,8 @@ pub struct Facts {
     pub last_pane: bool,
     /// The pane is a file's.
     pub file: bool,
+    /// The file is read through a session, whose changes there are to show.
+    pub owned: bool,
     pub zoomed: bool,
     pub pinned: bool,
     /// A language server helps with the file in the pane.
@@ -123,11 +126,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
         Target::Pane(_) => {
-            let code = facts.code.then(|| code_items(facts.cmd));
-            let file = [
-                act("Timeline", Action::Timeline),
-                act("Who wrote this line", Action::WhoWrote),
-            ];
+            let file = facts.file.then(|| file_items(facts)).into_iter().flatten();
             let review = facts
                 .review
                 .then(|| act("Comment on a line", Action::Comment));
@@ -140,12 +139,10 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
                 act("New session in…", Action::NewElsewhere),
-                act("Findings, trace and logs", Action::Records),
             ];
-            let file = file.into_iter().filter(|_| facts.file);
-            let code = code.into_iter().flatten();
-            // A folder's question comes first: its line says ⌥c answers it.
-            code.chain(file).chain(review).chain(pane).collect()
+            // Over a file they only ask for a chat to be opened first.
+            let lists = (!facts.file).then(|| act("Findings, trace and logs", Action::Records));
+            file.chain(review).chain(pane).chain(lists).collect()
         }
         Target::NewSession(roots) => roots
             .iter()
@@ -166,25 +163,41 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     }
 }
 
-fn code_items(cmd: bool) -> Vec<Item> {
-    let act = |(label, ask)| {
-        let action = Action::Code(ask);
-        item(label, Verb::Act(action), chord_for(action, cmd))
+fn file_items(facts: &Facts) -> Vec<Item> {
+    let act = |(label, action): &(&str, Action)| {
+        item(label, Verb::Act(*action), chord_for(*action, facts.cmd))
     };
-    let help = [
-        ("Show completions", Code::Complete),
-        ("Show what it is", Code::Explain),
-        ("Go to definition", Code::Definition),
-        ("Find references", Code::References),
-        ("Rename…", Code::Rename),
-        ("Quick fix…", Code::Fixes),
-        ("Problems", Code::Problems),
-        ("Outline", Code::Outline),
-        ("Go to symbol…", Code::Symbols),
-        ("Format", Code::Format),
-        ("Restart language servers", Code::Restart),
+    let file = [
+        ("Find", Action::Find),
+        ("History", Action::Timeline),
+        ("Changes", Action::ToggleDiff),
     ];
-    help.into_iter().map(act).collect()
+    let help = [
+        ("Outline", Action::Code(Code::Outline)),
+        ("Problems", Action::Code(Code::Problems)),
+        ("Go to symbol", Action::Code(Code::Symbols)),
+        ("Restart", Action::Code(Code::Restart)),
+    ];
+    let line = [
+        ("Show completions", Action::Code(Code::Complete)),
+        ("Show what it is", Action::Code(Code::Explain)),
+        ("Go to definition", Action::Code(Code::Definition)),
+        ("Find references", Action::Code(Code::References)),
+        ("Rename…", Action::Code(Code::Rename)),
+        ("Quick fix…", Action::Code(Code::Fixes)),
+        ("Format", Action::Code(Code::Format)),
+    ];
+    let helped = |_: &&(&str, Action)| facts.code;
+    let owned = |row: &&(&str, Action)| facts.owned || row.1 != Action::ToggleDiff;
+    let own = file
+        .iter()
+        .filter(owned)
+        .chain(help.iter().filter(helped))
+        .map(act);
+    let copy = item("Copy path", Verb::CopyPath, "");
+    let line = line.iter().filter(helped).map(act);
+    let who = act(&("Who wrote this line", Action::WhoWrote));
+    own.chain([copy]).chain(line).chain([who]).collect()
 }
 
 fn parent(label: &str, children: Vec<Item>) -> Item {
@@ -440,11 +453,58 @@ mod tests {
             open: Vec::new(),
             last_pane: false,
             file: false,
+            owned: true,
             zoomed: false,
             pinned: false,
             code: false,
             review: false,
         }
+    }
+
+    /// Dies with a file's menu that has other words here than on the Mac and the phone, a row that
+    /// asks a language server where none reads the file, or a file's row on a chat's pane.
+    #[test]
+    fn a_files_menu_has_the_words_the_other_apps_have() {
+        let pane = crate::layout::PaneIds::default().allocate();
+        let rows = |file, code| {
+            let facts = Facts {
+                file,
+                code,
+                ..facts()
+            };
+            let items = items(&Target::Pane(pane), &facts).into_iter();
+            items.map(|item| item.label).collect::<Vec<_>>()
+        };
+        let none = ["Find", "History", "Changes", "Copy path"];
+        assert_eq!(
+            rows(true, false).get(..4),
+            Some(&none.map(str::to_owned)[..])
+        );
+        let helped = [
+            "Find",
+            "History",
+            "Changes",
+            "Outline",
+            "Problems",
+            "Go to symbol",
+            "Restart",
+            "Copy path",
+        ];
+        assert_eq!(
+            rows(true, true).get(..8),
+            Some(&helped.map(str::to_owned)[..])
+        );
+        assert_eq!(
+            rows(false, false).first().map(String::as_str),
+            Some("Close pane")
+        );
+        let lone = Facts {
+            file: true,
+            owned: false,
+            ..facts()
+        };
+        let lone = items(&Target::Pane(pane), &lone);
+        assert!(lone.iter().all(|item| item.label != "Changes"));
     }
 
     /// Dies with the cursor on a row nobody sees, rows cut with no word of them, or a press that
@@ -463,6 +523,11 @@ mod tests {
             .flat_map(|level| level.items.iter().map(|item| item.label.clone()))
             .collect();
         let count = labels.len();
+        let wide = labels.iter().map(|label| label.chars().count()).max();
+        let is_whole = |row: &String, label: &str| {
+            let cells = row.chars().skip(6).take(wide.unwrap_or(0));
+            cells.collect::<String>().trim_end() == label
+        };
         let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
         for height in [20_u16, 16, 8] {
             let mut terminal =
@@ -480,14 +545,14 @@ mod tests {
                     .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
                     .collect();
                 let on = menu.current().ok_or("no row")?.label.clone();
-                let y = (rows.iter().position(|row| row.contains(&on)))
+                let y = (rows.iter().position(|row| is_whole(row, &on)))
                     .ok_or_else(|| format!("{turn}: {on} is not shown in {rows:#?}"))?;
                 let cell = (10, u16::try_from(y)?);
                 assert!(buffer[cell].modifier.contains(Modifier::REVERSED), "{on}");
                 let hit = hit(&menu, &boxes, 10, cell.1);
                 let cursor = labels.iter().position(|label| *label == on);
                 assert_eq!(hit, Some((0, cursor)), "{on}");
-                let seen = |label: &&String| rows.iter().any(|row| row.contains(label.as_str()));
+                let seen = |label: &&String| rows.iter().any(|row| is_whole(row, label));
                 let shown = labels.iter().filter(seen).count();
                 let said = |arrow: &str| -> usize {
                     let row = rows.iter().find_map(|row| row.split_once(arrow));

@@ -252,6 +252,11 @@ fn a_rename_starts_from_the_name_and_is_one_step_to_undo() -> Check {
         .get(&field)
         .map(|edit| edit.text.clone());
     assert_eq!(words.as_deref(), Some("é"), "{:?}", desk.host.code_asks);
+    assert_eq!(desk.off("code-0.help.rename"), None);
+    press(&mut desk.rt, Key::Backspace, false);
+    desk.pass(50)?;
+    let off = "Rename: Type a new name first";
+    assert_eq!(desk.off("code-0.help.rename").as_deref(), Some(off));
     desk.typed("total");
     let words = desk.rt.state.edits.get(&field).map(|edit| &*edit.text);
     assert_eq!(
@@ -514,7 +519,7 @@ fn a_phone_offers_the_words_over_its_keyboard() -> Check {
                 hub.model.tokens = tokens;
                 host.find("diagnostics", "[]");
             })?;
-            desk.tap("code-0.begin")?;
+            desk.finger_line(1)?;
             desk.press_at(200.0 / k, 300.0 / k)?;
             assert!(desk.rect("code-0.keys.tab").is_some());
             let edit = desk.rt.state.edits.get(&super::super::text_of(SCENE_PANE));

@@ -248,7 +248,7 @@ pub(crate) fn file_line(tokens: &Tokens, finder: &Finder, file: &SearchFile, tic
     let name = text(file.path.as_str())
         .font(CODE_LINE)
         .color(colour(tokens.fg))
-        .truncate()
+        .wrap()
         .min_w(0.0)
         .shrink();
     let line = row()

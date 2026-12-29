@@ -245,7 +245,7 @@ fn a_problem_is_a_squiggle_and_resting_on_its_name_asks_for_and_shows_the_card()
     let wave = painted(&runtime, KIND_SEGMENT, &line)?;
     assert!(!wave.is_empty(), "the warning is drawn under line 20");
     let head = row_text(&runtime.elements(), &format!("{pane}.breadcrumb"))?;
-    assert!(head.ends_with("rust-analyzer"), "the file's server: {head}");
+    assert!(!head.contains("rust-analyzer"), "it is well: {head}");
 
     let on_name = glyph(&runtime, 20, 17)?;
     runtime.pointer_move(on_name.0, on_name.1);

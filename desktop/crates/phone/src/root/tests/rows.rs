@@ -19,7 +19,7 @@ mod arrive;
 mod beside;
 
 use rune::{Runtime, TouchPhase};
-use walk::{Root, all_carried, buttons, entries, menus, promises};
+use walk::{Root, all_carried, buttons, controls, entries, menus, promises};
 use yd_core::command::by_kind::items;
 use yd_core::command::table::FLIP_CHAT;
 use yd_core::kind::Kind;
@@ -55,6 +55,11 @@ fn every_row_of_every_menu_does_something_on_a_phone() -> Check {
 #[test]
 fn every_button_of_every_pane_does_something_on_a_phone() -> Check {
     all_carried(&buttons(&ROOT)?)
+}
+
+#[test]
+fn every_button_over_a_file_does_something_on_a_phone() -> Check {
+    all_carried(&controls(&ROOT)?)
 }
 
 #[test]

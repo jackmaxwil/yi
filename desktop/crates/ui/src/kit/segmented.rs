@@ -49,6 +49,7 @@ fn track<S: 'static>(
             .key(format!("{key}.{index}"))
             .role("button")
             .label(*words)
+            .focus_selected(on)
             .min_h(17.0)
             .px(7.0)
             .center()

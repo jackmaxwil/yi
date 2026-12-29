@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use yi_types::debug::DebugLaunch;
 use yi_types::draft::hash;
 use yi_types::settle::{SettleResult, id_of};
-use yi_types::testing::{AcpTestsChanged, Bench, RunState, TestRun, TestState, TestsAsk, TestsOf};
+use yi_types::testing::{
+    AcpTestsChanged, Bench, Found, RunState, TestRun, TestState, TestsAsk, TestsOf,
+};
 
 use crate::daemon::spawn_daemon_from;
 use crate::play::{Play, alive, write};
@@ -833,6 +835,27 @@ fn a_build_that_fails_is_the_result_with_its_lines() -> TestResult {
         ),
     ];
     assert_eq!(at, wanted, "{:#?}", run.problems);
+
+    // One test pressed beside its line: the sign there says what came of it.
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut app = App::new(&socket, &play.root)?;
+    app.until(Bench::synced)?;
+    let (path, name) = ("rs/crates/a/src/lib.rs", "tests::adds");
+    let sign = |bench: &Bench| {
+        let found = Found {
+            name: name.to_owned(),
+            line: 1,
+        };
+        let mut marks = bench.marks(path, vec![found], false).into_iter();
+        marks.next().map(|mark| mark.state)
+    };
+    assert_eq!(sign(&app.bench), Some(TestState::Idle));
+    app.press(TestsAsk::Run(TestsOf::One {
+        path: path.to_owned(),
+        name: name.to_owned(),
+    }))?;
+    app.until(|bench| bench.run().is_some() && !bench.going())?;
+    assert_eq!(sign(&app.bench), Some(TestState::Failed));
     Ok(())
 }
 

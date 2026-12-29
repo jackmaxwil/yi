@@ -58,7 +58,7 @@ fn kept(path: &str) -> bool {
 }
 
 /// How a file comes on screen.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Show {
     /// A tab that waits, the keys left alone.
     pub quiet: bool,
@@ -66,6 +66,8 @@ pub(super) struct Show {
     pub stay: bool,
     /// The file is known to be gone and opens empty, for its timeline.
     pub gone: bool,
+    /// The session that asked for it, where that is not the one in use.
+    pub session: Option<crate::model::SessionId>,
 }
 
 fn moves(code: KeyCode) -> bool {
@@ -239,13 +241,20 @@ impl App {
         path: &str,
         workdir: String,
         line: Option<usize>,
-        Show { quiet, stay, gone }: Show,
+        Show {
+            quiet,
+            stay,
+            gone,
+            session,
+        }: Show,
     ) -> Result<(), String> {
         if !quiet {
             self.state.zone = crate::model::Zone::Panes;
         }
         let row = line.map(|line| line.saturating_sub(1));
         let home = self.state.focused_pane_id();
+        // Read before the editor takes the keys: two chats in one folder both hold the file.
+        let from = session.or_else(|| self.session_here());
         let group = if quiet {
             self.editor_panel()
         } else {
@@ -270,7 +279,7 @@ impl App {
             None if gone || kept(path) => Editor::new(path, "", workdir),
             None => load(path, workdir)?,
         };
-        self.home_draft(&mut file);
+        self.home_draft(&mut file, from);
         if let Some(row) = row {
             file.jump(row, 0);
         }
@@ -462,7 +471,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn file(rows: usize) -> Editor {
@@ -568,6 +577,83 @@ mod tests {
             Some("sentinel"),
             "a frame after an edit kept the rows drawn from the text before it"
         );
+        Ok(())
+    }
+
+    /// Two chats side by side, `s-a` in `dir` and `s-b` in `lane` of it, and their panes.
+    pub(in crate::app) fn two_chats(
+        dir: &Path,
+        lane: &str,
+    ) -> Result<(App, [PaneId; 2]), Box<dyn std::error::Error>> {
+        use crate::model::{SessionId, SessionRow, SessionStatus};
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new(dir.display().to_string(), theme);
+        app.state.link = crate::model::Link::Connected;
+        app.state
+            .split_focused(ratatui::layout::Direction::Horizontal);
+        let panes: Vec<PaneId> = app.state.panes.keys().copied().collect();
+        let panes: [PaneId; 2] = panes.try_into().map_err(|_| "two panes")?;
+        for (pane, (id, root)) in panes
+            .iter()
+            .zip([("s-a", dir.to_path_buf()), ("s-b", dir.join(lane))])
+        {
+            let id = SessionId(id.to_owned());
+            app.state.upsert_row(SessionRow {
+                id: id.clone(),
+                root: root.display().to_string(),
+                status: SessionStatus::Idle,
+                attached: false,
+                name: None,
+                created_ms: 0,
+                last_ms: 0,
+                pinned: None,
+            });
+            app.state.panes.get_mut(pane).ok_or("a pane")?.content = PaneContent::Session {
+                session: Some(id),
+                chat: None,
+            };
+        }
+        Ok((app, panes))
+    }
+
+    /// Dies with the second file opened from a chat asked about through another chat whose folder
+    /// holds it too, so its Changes and its edits are that chat's.
+    #[test]
+    fn a_file_is_asked_about_through_the_chat_it_was_opened_from()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for lane in ["", "lané"] {
+            let tag = format!("yi-console-asks-{lane}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(tag);
+            std::fs::create_dir_all(dir.join(lane))?;
+            let (mut app, [_, chat]) = two_chats(&dir, lane)?;
+            let (outbound, sent) = Outbound::capture();
+            // The last is opened from the file before it and not from the chat.
+            for (file, from_chat) in [("a.rs", true), ("é.rs", true), ("c.rs", false)] {
+                let path = dir.join(lane).join(file);
+                std::fs::write(&path, "let é = 1;\n")?;
+                if from_chat {
+                    app.focus_pane(chat);
+                }
+                app.open_editor(&path.display().to_string(), String::new());
+                app.send_drafts(&outbound, Instant::now());
+            }
+            // It stays the chat's it was opened from though another's folder is nearer to it, until
+            // that chat refuses.
+            let near = dir.join(lane).join("é.rs").display().to_string();
+            let first = crate::model::SessionId("s-a".to_owned());
+            let own = app.draft_session(&near, &[], Some(&first));
+            assert_eq!(own.as_ref(), Some(&first), "lane: {lane:?}");
+            let next = app.draft_session(&near, &[first], None);
+            assert_eq!(next.map(|id| id.0).as_deref(), Some("s-b"));
+            std::fs::remove_dir_all(&dir)?;
+            let asks: Vec<serde_json::Value> = sent
+                .try_iter()
+                .filter_map(|line| serde_json::from_str(&line).ok())
+                .collect();
+            let through = asks.iter().map(|ask| &ask["params"]["sessionId"]);
+            let through: Vec<_> = through.filter_map(|id| id.as_str()).collect();
+            assert_eq!(through, ["s-b"; 3], "lane: {lane:?}");
+        }
         Ok(())
     }
 }

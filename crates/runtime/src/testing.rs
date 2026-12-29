@@ -19,7 +19,7 @@ use crate::draft::{Stamps, kept, stamps, unsaved_under};
 use yi_tools::jobs::{JobOwner, JobState, Outcome, registry, spawn_job};
 use yi_types::testing::{
     AcpTestsChanged, RunState, TEST_DETAILS, TestPlace, TestProblem, TestRun, TestState, TestsAsk,
-    TestsOf, outline,
+    TestsOf, UNBUILT, outline,
 };
 
 pub use book::orphaned;
@@ -592,7 +592,7 @@ impl Bench {
             };
             run.ms = u64::try_from(begun.at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let own = || match (lists, unbuilt) {
-                (_, true) => "The tests did not build".to_owned(),
+                (_, true) => UNBUILT.to_owned(),
                 (true, false) => "No runner gave a list".to_owned(),
                 (false, false) => "No test ran".to_owned(),
             };

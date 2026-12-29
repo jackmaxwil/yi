@@ -7,9 +7,11 @@ use std::rc::Rc;
 use rune::{Cx, El, Env, Runtime, col};
 use yd_core::address::attach::{MAX_ATTACHED, blocks};
 use yd_core::address::thing::{Thing, lines};
+use yd_core::address::uri::Address;
 use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{Millis, ThreadId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
@@ -20,10 +22,10 @@ use yd_core::reduce::benches::{
 use yd_core::reduce::langs::{Ask, LangAct, LangMsg};
 use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
-use yd_ui::grid_view::view::alone;
+use yd_ui::grid_view::view::{alone, open_here};
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
 use yd_ui::shown;
-use yd_ui::theme::scale::{phone, zoom};
+use yd_ui::theme::scale::{phone, wide, zoom};
 use yd_ui::win::{Hub, Win};
 
 use super::DEF;
@@ -510,6 +512,104 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
     let [run, help] = ["code-0.unrun", "code-0.help.note"].map(|key| desk.rect(key));
     let (run, help) = (run.ok_or("no bar")?, help.ok_or("no note")?);
     assert!(help[1] + help[3] <= run[1], "{help:?} over {run:?}");
+    // It is of the file it was pressed in: another one in the same pane says nothing of it.
+    let other = Address::new(Kind::File, "src/été.rs")?;
+    desk.rt.update(|win, tx| open_here(win, tx, other));
+    desk.settle()?;
+    let shown = shown_path(&desk.rt.state.hub.try_borrow()?.model, SCENE_PANE).map(str::to_owned);
+    assert_eq!(shown.as_deref(), Some("src/été.rs"));
+    assert!(!desk.says("Not connected, so nothing was run."));
+    Ok(())
+}
+
+/// Dies with a sign beside a line that stands still when it is pressed, or that goes back to what
+/// it was when the tests did not build: read or typed into, on each device.
+#[test]
+fn a_press_whose_tests_do_not_build_is_told_beside_the_line_alone() -> Check {
+    type Fit = fn(&mut Hub);
+    let devices: [((f32, f32), Fit); 3] = [
+        ((700.0, 620.0), |_| ()),
+        ((393.0, 700.0), |hub| {
+            hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+        }),
+        ((1000.0, 700.0), |hub| {
+            hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+        }),
+    ];
+    // One that has never run, and one that failed in the run before.
+    for ((size, fit), name, line) in devices
+        .into_iter()
+        .flat_map(|device| [(device, "refills", 22), (device, "refuses_past_it", 17)])
+    {
+        let mut desk = Desk::sized(PaneKind::Code, size, |hub| {
+            let (_, bench) = signed(hub);
+            fit(hub);
+            if let Some(editor) = hub
+                .panes
+                .get_mut::<code_view::edit::Editor>(Some(SCENE_PANE))
+            {
+                *editor = code_view::edit::Editor::default();
+            }
+            bench
+        })?;
+        let at = format!("{size:?}, {name}");
+        let path = desk.host.list.files.first().ok_or("no file")?.path.clone();
+        let (key, name) = (format!("L{line}.test"), format!("tests::{name}"));
+        let all = desk.rt.elements();
+        let keys = all.iter().filter(|e| !e.exiting);
+        let mut keys = keys.filter_map(|e| e.key.clone());
+        let key = keys.find(|k| k.ends_with(&key)).ok_or("no sign")?;
+        let reads = |desk: &Desk| {
+            let all = desk.rt.elements();
+            let sign = (all.iter()).find(|e| !e.exiting && e.key.as_ref() == Some(&key));
+            sign.and_then(|sign| sign.label.clone()).unwrap_or_default()
+        };
+        // Before the host has said a word.
+        tap(&mut desk.rt, &key, |rt| _ = rt.frame(0.016))?;
+        desk.rt.frame(0.016);
+        assert_eq!(reads(&desk), "Run this test, queued", "{at}");
+        desk.settle()?;
+        let held = desk.host.list.files.first().ok_or("no file")?.tests.iter();
+        let was = held.clone().find(|test| test.name == name);
+        let was = was.ok_or("no such test")?.clone();
+        let run = |state, why: Option<&str>| TestRun {
+            id: 2,
+            what: name.clone(),
+            state,
+            why: why.map(str::to_owned),
+            ..TestRun::default()
+        };
+        let goes = Test {
+            state: TestState::Queued,
+            run: 2,
+            ..was.clone()
+        };
+        // As the host leaves it: a result stands as it did, of an earlier run now.
+        let ended = match was.state.finished() {
+            true => Test {
+                old: true,
+                missed: true,
+                ..was
+            },
+            false => Test { run: 2, ..was },
+        };
+        for (test, run, sign) in [
+            (goes, run(RunState::Running, None), "queued"),
+            (
+                ended,
+                run(RunState::Done, Some("The tests did not build")),
+                "failed",
+            ),
+        ] {
+            let news = AcpTestsChanged {
+                run: Some(run),
+                ..moved(&path, vec![test])
+            };
+            desk.told(|host, hub| host.tell(&mut hub.model, news))?;
+            assert_eq!(reads(&desk), format!("Run this test, {sign}"), "{at}");
+            assert!(!desk.says("The tests did not build"), "{at}");
+        }
+    }
     Ok(())
 }
 

@@ -126,7 +126,7 @@ fn the_open_file_shows_with_its_tabs_its_path_and_its_facts() -> Check {
     );
     assert_eq!(
         words(&rt, "code-0.breadcrumb")?,
-        ["src / middleware / ", "rate_limit.rs"]
+        ["src/middleware/rate_limit.rs"]
     );
     assert_eq!(
         words(&rt, "code-0.L7")?,
@@ -139,7 +139,9 @@ fn the_open_file_shows_with_its_tabs_its_path_and_its_facts() -> Check {
         0.0,
         "a new line has a bar, not a fill"
     );
-    assert!(element(&rt, "code-0.L23").is_ok() && element(&rt, "code-0.L24").is_err());
+    // The line past the last line end is there to type on, and nobody added it.
+    assert_eq!(words(&rt, "code-0.L24")?, ["24"]);
+    assert!(element(&rt, "code-0.L25").is_err());
     Ok(())
 }
 
@@ -217,10 +219,7 @@ fn pressing_a_tab_shows_that_file_and_asks_the_files_source_for_its_text() -> Ch
         [Effect::Source(FILES, SourceCmd::Read(UPLOAD.into()))],
         "one read is asked for"
     );
-    assert_eq!(
-        words(&rt, "code-0.breadcrumb")?,
-        ["src / routes / ", "upload.rs"]
-    );
+    assert_eq!(words(&rt, "code-0.breadcrumb")?, ["src/routes/upload.rs"]);
     assert!(
         element(&rt, "code-0.L1").is_err(),
         "no line shows until the file is read"
@@ -355,28 +354,5 @@ fn marks_and_a_panel_others_put_on_the_file_draw_on_its_lines() -> Check {
         "the panel is as tall as its six references: {}",
         panel[3]
     );
-    Ok(())
-}
-
-#[test]
-fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check {
-    let (mut rt, _) = scene("code/mockup")?;
-    let why = "error · exited with code 1: error: Unknown binary 'rust-analyzer' in official toolchain 'stable-aarch64-apple-darwin'.";
-    let server = Row::new("server:rust-analyzer")
-        .cell("state", Value::Dot(yd_core::row::Dot::Fail))
-        .text("server", "rust-analyzer")
-        .text("language", "Rust")
-        .text("status", why);
-    rt.update(move |win, _| {
-        if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            let feed = Msg::Feed(yd_core::feed::LSP, FeedEvent::Upsert(server.clone()));
-            step(&mut hub.model, feed);
-        }
-    });
-    run(&mut rt, 0.2);
-    let crumb = words(&rt, "code-0.breadcrumb")?;
-    assert_eq!(crumb.last().map(String::as_str), Some(why), "{crumb:?}");
-    let dot = element(&rt, "code-0.breadcrumb.server")?;
-    assert_eq!(dot.help.as_deref(), Some(why), "the dot's tooltip");
     Ok(())
 }

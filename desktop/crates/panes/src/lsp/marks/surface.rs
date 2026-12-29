@@ -6,20 +6,18 @@ use rune::{Cx, El, Tx, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::ASK;
 use yd_core::command::table::{Run, Target};
-use yd_core::command::tools::lsp::RESTART;
 use yd_core::feed::LSP;
 use yd_core::ids::RowId;
 use yd_core::kind::Kind;
-use yd_core::row::{Dot, Value};
-use yd_ui::code::doc::{Lang, LineNo};
+use yd_ui::code::doc::LineNo;
 use yd_ui::code::hover::{self, Card, Link, Press};
 use yd_ui::code::state;
 use yd_ui::grid_view::view::open_here;
 use yd_ui::kit::button::{Button, button};
-use yd_ui::kit::status::{badge, dot};
+use yd_ui::kit::status::badge;
 use yd_ui::menu::command_box;
 use yd_ui::theme::look::{LABEL, colour};
-use yd_ui::theme::scale::{CARD, RADIUS_CARD, touch};
+use yd_ui::theme::scale::{CARD, RADIUS_CARD};
 use yd_ui::win::{Hub, Win};
 
 use super::{
@@ -181,43 +179,6 @@ pub fn origin_of(said: &str) -> (Option<String>, String) {
         }
         _ => (None, said.to_owned()),
     }
-}
-
-/// The server that reads the file at `path`, as its row's dot and name (record 6.4.2); none
-/// while no server of the file's language has a row. A row that is `short` of room has the dot.
-pub fn server(hub: &Hub, key: &str, path: &str, short: bool) -> Vec<El> {
-    let tokens = &hub.model.tokens;
-    let language = Lang::for_path(path).title();
-    let all = hub.model.tables.get(LSP).into_iter().flat_map(rows);
-    let mut servers = all.filter(|row| row.id.as_str().starts_with("server:"));
-    let Some(server) = servers.find(|row| row.words("language") == Some(language)) else {
-        return Vec::new();
-    };
-    let status = server.words("status").unwrap_or_default();
-    let (state, running) = match server.get("state") {
-        Some(Value::Dot(state)) => (Some(dot(tokens, *state)), *state == Dot::Run),
-        _ => (None, false),
-    };
-    let state = state.map(|dot| dot.key(format!("{key}.breadcrumb.server")).help(status));
-    if short {
-        return state.into_iter().collect();
-    }
-    let name = server.words("server").unwrap_or_default();
-    let name = text(name).font(LABEL).color(colour(tokens.dim));
-    let name = name.truncate().min_w(0.0).shrink();
-    // A server that is not running says why on the line, not only in its tooltip.
-    let why = text(status).font(LABEL).color(colour(tokens.faint));
-    let why = (!running).then(|| why.truncate().grow(1.0).min_w(0.0));
-    // A finger has no menu for it here; elsewhere the menus have it.
-    let again = Address::new(Kind::LanguageServer, server.id.as_str()).ok();
-    let again = again.filter(|_| touch(tokens)).map(|at| {
-        button(tokens, Button::Ghost, "Restart", None)
-            .key(format!("{key}.breadcrumb.restart"))
-            .label("Restart the language server")
-            .on_press(move |win: &mut Win, _: &mut Tx| ask(win, RESTART, at.clone()))
-    });
-    let shown = state.into_iter().chain([name]).chain(why);
-    shown.chain(again).collect()
 }
 
 /// The first line of `path` with a problem that has a fix: where the bar goes.

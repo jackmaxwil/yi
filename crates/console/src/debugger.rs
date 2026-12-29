@@ -462,10 +462,12 @@ impl Debugger {
         std::mem::replace(&mut self.at, at) == at
     }
 
-    /// Opens the rest of the frames from the row that says so, or puts them away. The frames are
-    /// the first rows, so the first one opened comes where that row was.
+    /// Opens the rest of the frames, or puts them away. The first one opened comes where the row
+    /// that says so was; the rows under it move, so none can be picked before the next draw.
     pub(crate) fn unfold(&mut self) {
         self.deep = !self.deep;
+        self.picks.truncate(self.at.saturating_add(1));
+        self.wrote = 0;
         if let Some(row) = self.picks.get_mut(self.at).filter(|_| self.deep) {
             *row = At::Frame(self.at);
         }

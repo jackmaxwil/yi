@@ -7,7 +7,6 @@ use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
-use yd_ui::theme::look::META;
 use yd_ui::theme::scale::{phone, zoom};
 
 use super::super::super::edit::tests::Desk;
@@ -17,8 +16,13 @@ const DOCS: &str = "```rust\\npub const LIMIT: u32 = 20\\n```\\n\\n---\\n\\nWhat
 
 /// A phone on the file, its server up, whose answers are all of `WORD` on line `LINE`.
 fn held() -> Result<Desk, Box<dyn std::error::Error>> {
+    tall(780.0)
+}
+
+/// The same, `high` points tall.
+fn tall(high: f32) -> Result<Desk, Box<dyn std::error::Error>> {
     let k = zoom(&phone(yd_core::tokens::Tokens::default(), 1.0));
-    let mut desk = Desk::sized((402.0 / k, 780.0 / k), |hub, host| {
+    let mut desk = Desk::sized((402.0 / k, high / k), |hub, host| {
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
         let server =
             r#"{"text":"rust-analyzer","detail":"Rust","kind":"failed","docs":"é it ended"}"#;
@@ -97,6 +101,108 @@ fn a_card_opened_from_the_menu_goes_with_a_touch_outside_it() -> Check {
     Ok(())
 }
 
+/// Incident: a swipe up a file too short to scroll opened the card of the name the finger left.
+#[test]
+fn a_drag_that_ends_on_a_name_opens_nothing() -> Check {
+    for (high, typed) in [(780.0, false), (780.0, true), (300.0, false), (300.0, true)] {
+        let mut desk = tall(high)?;
+        let [x, y, _, h] = desk.rect("code-0.row.L3").ok_or("no line")?;
+        if typed {
+            desk.finger_line(1)?;
+            desk.typed("é");
+            desk.pass(300)?;
+            desk.rt.update(|_, tx| tx.blur());
+            desk.pass(300)?;
+        }
+        // Over `LIMIT`, and where the text goes along with the finger, over `tokens`.
+        let x = x + 7.5 * rune::text::advance("m", yd_ui::theme::look::CODE_LINE);
+        let from = y + 5.5 * h;
+        desk.finger(TouchPhase::Started, x, from)?;
+        for step in [0.3, 0.6, 1.0] {
+            desk.finger(TouchPhase::Moved, x, from - 5.0 * h * step)?;
+        }
+        desk.finger(TouchPhase::Ended, x, y + h / 2.0)?;
+        desk.pass(1500)?;
+        let at = format!("{high}, typed into: {typed}");
+        assert!(desk.rect("code-0.hover").is_none(), "a card, {at}");
+        assert_eq!(desk.asked("hover"), 0, "{at}");
+        assert_eq!(desk.rt.state.edits.is_empty(), !typed, "{at}");
+    }
+    Ok(())
+}
+
+/// Incident: with nothing to scroll no part of the page took the drag, so it selected lines, and
+/// the tap after it neither let go of them nor began typing.
+#[test]
+fn a_drag_selects_nothing_in_a_file_that_fits_the_screen() -> Check {
+    for (dx, dy) in [(0.0, -5.0), (0.0, 5.0), (60.0, 0.5), (-60.0, -3.0)] {
+        let mut desk = tall(1400.0)?;
+        let [x, y, _, h] = desk.rect("code-0.row.L9").ok_or("no line")?;
+        let (x, y) = (x + 120.0, y + h / 2.0);
+        desk.finger(TouchPhase::Started, x, y)?;
+        for step in [0.3, 0.6, 1.0] {
+            desk.finger(TouchPhase::Moved, x + dx * step, y + h * dy * step)?;
+        }
+        desk.finger(TouchPhase::Ended, x + dx, y + h * dy)?;
+        desk.pass(500)?;
+        let at = format!("{dx} {dy}");
+        assert!(desk.rt.touch_selection_snapshot().is_none(), "{at}");
+        assert!(desk.rt.state.edits.is_empty(), "{at}");
+        desk.finger_line(4)?;
+        assert!(!desk.rt.state.edits.is_empty(), "{at}: the tap types");
+    }
+    Ok(())
+}
+
+/// Incident: letters that came before the finger had lifted went in at the file's first letter.
+#[test]
+fn letters_that_come_with_a_tap_go_in_where_it_lands() -> Check {
+    for (found, early) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut desk = tall(780.0)?;
+        desk.rt.on_key = Some(super::super::super::begin::types);
+        if found {
+            desk.tap("code-0.finds")?;
+            desk.typed("Bucket");
+            desk.pass(100)?;
+            desk.tap("code-0.find.close")?;
+        }
+        let [_, y, _, h] = desk.rect("code-0.row.L4").ok_or("no line")?;
+        let [x, _, w, _] = desk.rect("code-0.code").ok_or("no text")?;
+        let (x, y) = (x + w - 5.0, y + h / 2.0);
+        if early {
+            desk.typed("é");
+        }
+        desk.finger(TouchPhase::Started, x, y)?;
+        if !early {
+            desk.typed("é");
+        }
+        desk.finger(TouchPhase::Ended, x, y)?;
+        desk.typed(" t");
+        desk.pass(500)?;
+        let line = desk.text().lines().nth(3).unwrap_or_default();
+        let at = format!("after a find: {found}, before the tap: {early}");
+        assert!(line.ends_with(";é t"), "{at}: {line}");
+    }
+    Ok(())
+}
+
+/// Dies with letters typed after a find that go to the file's start, or over the match it left.
+#[test]
+fn letters_after_a_find_go_in_behind_the_match_it_showed() -> Check {
+    let mut desk = tall(780.0)?;
+    desk.rt.on_key = Some(super::super::super::begin::types);
+    desk.tap("code-0.finds")?;
+    desk.typed("LIMIT");
+    desk.pass(100)?;
+    desk.tap("code-0.find.close")?;
+    desk.pass(500)?;
+    desk.typed("é");
+    desk.pass(500)?;
+    let line = desk.text().lines().nth(2).unwrap_or_default();
+    assert!(line.contains("LIMITé"), "{line}");
+    Ok(())
+}
+
 /// Dies with a list or a field opened from a menu over a file that is only read, with no way out.
 #[test]
 fn what_the_menu_opens_over_a_read_file_closes_again() -> Check {
@@ -134,30 +240,24 @@ fn the_words_of_a_card_stand_right_under_its_signature() -> Check {
     Ok(())
 }
 
-/// Dies with "Unsaved" cut off beside a server's name on a phone, or with the server's state
-/// gone once the words are saved.
+/// Dies with a phone's row that says "Unsaved" beside the Save that says it.
 #[test]
-fn a_phone_says_unsaved_in_full_beside_a_server() -> Check {
+fn a_phones_row_has_only_the_path_and_save() -> Check {
     let mut desk = held()?;
-    assert!(desk.says("rust-analyzer"));
-    desk.tap("code-0.begin")?;
+    desk.finger_line(1)?;
+    assert!(desk.rect("code-0.finds").is_some());
     desk.typed("é");
     desk.pass(500)?;
+    assert!(desk.rect("code-0.finds").is_none(), "Save has its place");
+    let [x, y, w, h] = desk.rect("code-0.breadcrumb").ok_or("no row")?;
     let all = desk.rt.elements();
-    let said = all
-        .iter()
-        .find(|e| e.key.as_deref() == Some("code-0.standing"));
-    let words = said.and_then(|e| e.text.as_deref()).ok_or("not said")?;
-    let wide = desk.rect("code-0.standing").ok_or("not shown")?[2];
-    assert!(words.starts_with("Unsaved · kept safe"), "{words}");
-    assert!(
-        wide + 0.5 >= rune::text::advance(words, META),
-        "{words}: {wide}"
-    );
-    assert!(desk.rect("code-0.breadcrumb.server").is_some(), "its dot");
-    desk.tap("code-0.save")?;
-    desk.pass(500)?;
-    assert!(desk.says("rust-analyzer"));
+    let within = all.iter().filter(|e| {
+        let [ex, ey, ..] = e.rect;
+        !e.exiting && ex >= x && ex < x + w && ey >= y && ey < y + h
+    });
+    let said: Vec<&str> = within.filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(said, [FILE, "Save"]);
+    assert!(!desk.says("Unsaved"));
     Ok(())
 }
 
@@ -169,10 +269,7 @@ fn a_narrow_pane_keeps_undo_clear_of_the_files_name() -> Check {
     desk.press_at(150.0, y + h / 2.0)?;
     desk.typed("é");
     desk.pass(500)?;
-    let all = desk.rt.elements();
-    let name = FILE.rsplit('/').next();
-    let name = all.iter().find(|e| e.text.as_deref() == name);
-    let [x, _, w, _] = name.ok_or("no name")?.rect;
+    let [x, _, w, _] = desk.rect("code-0.path").ok_or("no path")?;
     let [undo, _, _, _] = desk.rect("code-0.undo").ok_or("no Undo")?;
     assert!(
         undo >= x + w,

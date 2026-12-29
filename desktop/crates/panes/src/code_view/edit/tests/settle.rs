@@ -18,7 +18,7 @@ fn clashing(size: (f32, f32), touch: bool) -> Result<Desk, Box<dyn Error>> {
     })?;
     let disk = desk.host.disk.clone();
     if touch {
-        desk.tap("code-0.begin")?;
+        desk.finger_line(1)?;
     } else {
         desk.press_line(1)?;
     }
@@ -55,6 +55,8 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
         Ok(why(&*win.hub.try_borrow()?, win.window, SAVE))
     };
     assert_eq!(off(&desk)?, Some("Settle every clash first"));
+    let shown = desk.off("code-0.save");
+    assert_eq!(shown.as_deref(), Some("Save: Settle every clash first"));
     desk.rt.update(|win, tx| {
         _ = carry(win, tx, SAVE, &Target::App);
     });
@@ -132,7 +134,7 @@ fn the_clashes_are_put_away_and_begun_again() -> Check {
     key(&mut desk, "2")?;
     press(&mut desk.rt, Key::Escape, false);
     desk.pass(100)?;
-    assert!(desk.rect("code-0.settle").is_none() && desk.says("Unsaved"));
+    assert!(desk.rect("code-0.settle").is_none() && desk.rect("code-0.save").is_some());
     desk.rt.update(|win, tx| settle::open(win, SCENE_PANE, tx));
     desk.pass(100)?;
     assert!(desk.says("1 of 2 settled"), "the answer is still there");
@@ -151,19 +153,19 @@ fn the_timeline_shows_over_the_clashes_and_changes_none() -> Check {
     desk.tap("code-0.compare")?;
     key(&mut desk, "1")?;
     let held = desk.host.text.clone();
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     assert!(desk.rect("code-0.past.rows").is_some() && desk.rect("code-0.settle").is_none());
     assert!(desk.rect("code-0.settle-close").is_none());
     let first = past::row(&desk, "Limit the rate")?;
     desk.tap(&first)?;
     desk.tap("code-0.past.restore")?;
     assert!(desk.says("Settle that first, then go back to a version."));
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     desk.pass(600)?;
     assert!(desk.says("1 of 2 settled") && desk.says("yours kept"));
     assert_eq!(desk.host.text, held);
     // The clashes asked for from elsewhere, as Changes does, come out from under it.
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     desk.rt.update(|win, tx| settle::open(win, SCENE_PANE, tx));
     desk.pass(100)?;
     assert!(desk.rect("code-0.past").is_none() && desk.rect("code-0.settle").is_some());

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use rune::el::{InputPress, PointerEvent};
 use rune::{
-    Autocapitalize, El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem,
+    Autocapitalize, Color, El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem,
     PopupMenu, ScrollSpec, TextDecoration, TextEdit, TextHighlight, TextHit, Tx, col, text_input,
 };
 use rune_kit::{
@@ -13,11 +13,11 @@ use rune_kit::{
 };
 use yd_core::ids::PaneId;
 use yd_core::row::Tone;
-use yd_core::tokens::Tokens;
+use yd_core::tokens::{Rgba, Tokens};
 
 use super::doc::{Lang, LineNo};
 use super::marks::{Beside, GutterMark, PROBLEM, rank};
-use super::view::{INSET, Look, narrow};
+use super::view::{INSET, Look, narrow, room};
 use crate::kit::signs::Sign;
 use crate::theme::look::{CODE_LINE, NONE, colour, kit};
 use crate::theme::scale::{code_line, touch};
@@ -107,6 +107,16 @@ pub fn code_input(edit: &TextEdit) -> El {
         .autocorrect(false)
 }
 
+/// The match in view, its fill and its letters: the text's own two colours, the other way round.
+/// Incident: a theme's code colours over a tint of `need` were green on near white.
+fn found_inks(tokens: &Tokens) -> [Color; 2] {
+    let window = Rgba {
+        a: 1.0,
+        ..tokens.window
+    };
+    [colour(tokens.fg), colour(window)]
+}
+
 /// `edit` as code, keyed `key`, in a viewport keyed `<key>.code` as the viewer's is, so a file
 /// stays where it was scrolled to.
 pub fn editor(
@@ -123,10 +133,13 @@ pub fn editor(
         let last = lines.end.saturating_sub(1).max(lines.start);
         GutterLineFill::new(lines.start, last).left_bar(BAR, look.accent)
     };
+    let [match_fill, match_ink] = found_inks(tokens);
     let shown = |(n, bytes): (usize, Range<usize>)| {
         match n == over.at {
-            true => TextHighlight::new(bytes, look.need.alpha(0.6)).key(FOUND),
-            false => TextHighlight::new(bytes, look.need.alpha(0.22)),
+            true => TextHighlight::new(bytes, match_fill)
+                .color(match_ink)
+                .key(FOUND),
+            false => TextHighlight::new(bytes, look.need.alpha(0.22)).color(look.fg),
         }
         .pad(0.0)
     };
@@ -242,6 +255,7 @@ pub fn editor(
         // ⌘ follows a name, as it does where the file is only read; ⌥ adds a caret.
         .multi_caret_click(MultiCaretClick::Alt)
         .on_input_press(move |win: &mut Win, press: &InputPress, tx: &mut Tx| {
+            crate::menu::shut(win);
             let at = press.glyph_offset().filter(|_| press.mods().cmd);
             at.is_some_and(|at| (hears.follow)(win, pane, at, tx))
         })
@@ -262,6 +276,10 @@ pub fn editor(
     // The text's own handler would have to know where it is scrolled to.
     let over = move |_: &mut Win, at: PointerEvent, tx: &mut Tx| {
         tx.live_only();
+        // A finger drags over the text and rests on nothing.
+        if at.touch() {
+            return;
+        }
         let find = move |win: &mut Win, at: Option<TextHit>, tx: &mut Tx| {
             tx.live_only();
             // The line numbers are text of the editor too.
@@ -276,6 +294,14 @@ pub fn editor(
             (hears.point)(win, pane, None, tx);
         }
     };
+    let own = key.to_owned();
+    let below = move |win: &mut Win, tx: &mut Tx| {
+        crate::menu::shut(win);
+        if let Some(edit) = win.edits.get_mut(&field) {
+            edit.set_caret(edit.text.len());
+            focus(tx, &own);
+        }
+    };
     col()
         .key(format!("{key}.code"))
         .w_full()
@@ -288,6 +314,7 @@ pub fn editor(
         .on_pointer_move_local(over)
         .on_hover_change(gone)
         .child(text)
+        .child(room(key, below))
 }
 
 /// Brings the match shown into the middle of the viewport of the editor keyed `key`.

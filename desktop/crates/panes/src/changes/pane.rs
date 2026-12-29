@@ -367,11 +367,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let words = faint(pane.tokens(), words).wrap().min_w(0.0);
         row().w_full().px(8.0).py(4.0).child(words.shrink())
     });
-    let body = match older {
+    match older {
         Some(older) => col().w_full().h_full().child(older).child(body),
         None => body,
-    };
-    crate::files::pane::copy::under(pane, &key, body)
+    }
 }
 
 /// The pane once the host tells what is uncommitted: the three scopes, and the one picked.
@@ -602,7 +601,6 @@ fn file_chip(
     let count = |sign: &str, n: &str, ink| {
         (n != "0").then(|| text([sign, n].concat()).font(CODE_LINE).color(colour(ink)))
     };
-    let header = format!("{key}.row.{named}");
     row()
         .key(format!("{key}.chip.{named}"))
         .h(line_hit(tokens).max(18.0))
@@ -615,10 +613,32 @@ fn file_chip(
         .child(text(name).font(CODE_LINE).color(colour(ink)))
         .children(count("+", &file.added, tokens.ok))
         .children(count("−", &file.removed, tokens.bad))
-        .on_press(move |win: &mut Win, tx: &mut Tx| {
-            change(win, pane, |s| s.file = Some(named.clone()));
-            tx.scroll_key_to(header.clone(), 0.0);
-        })
+        .on_press(move |win: &mut Win, tx: &mut Tx| look(win, tx, pane, &named))
+}
+
+/// Brings the file on `row`, as [`lines::row_of`] names it, to the top of what `pane` lists.
+fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, row: &str) {
+    change(win, pane, |s| s.file = Some(row.to_owned()));
+    let key = format!("{}-{}", PaneKind::Changes.slug(), pane.0);
+    tx.scroll_key_to(format!("{key}.row.{row}"), 0.0);
+}
+
+/// Brings the file at `path` to the top of this window's Changes: where the folder's files are
+/// listed, else among the chat's own edits, which a commit leaves there alone.
+pub fn find(win: &mut Win, tx: &mut Tx, path: &str) {
+    let Some(pane) = foot::panes(win).first().copied() else {
+        return;
+    };
+    let own = win.hub.try_borrow().ok().and_then(|hub| {
+        let here = |files: &Files| files.iter().position(|file| file.path == path);
+        if here(&files(hub.model.tables.get(FEED))).is_some() {
+            return None;
+        }
+        let ours = edits::edits(yd_ui::shown::of_pane(&hub, pane)?);
+        let at = here(&ours)?;
+        Some(lines::row_of(&ours, at, (ours.len(), ours.len(), "")))
+    });
+    look(win, tx, pane, own.as_deref().unwrap_or(path));
 }
 
 /// What a list of files is drawn from beside the pane: a [`Draw`] without what every list shares.

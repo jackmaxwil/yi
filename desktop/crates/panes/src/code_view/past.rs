@@ -9,7 +9,6 @@ use yd_core::ids::{CommandId, Millis, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::drafts::DraftId;
 use yd_core::reduce::past::{Against, HistoryKind, HistoryRow, PastAct, Timeline};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
@@ -20,8 +19,8 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::kit::segmented::segmented;
 use yd_ui::line_icon;
 use yd_ui::menu::context::{pressed, pressed_in};
+use yd_ui::menu::file;
 use yd_ui::pane::PaneCx;
-use yd_ui::shown;
 use yd_ui::theme::look::{CODE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{FILE_HEAD, HIT, LINE_PICKED, touch};
 use yd_ui::win::{Hub, Win, dispatch};
@@ -32,10 +31,6 @@ use crate::chat_doc::view::ago;
 
 pub(super) mod scenes;
 
-pub static CLOCK: Icon = line_icon!(
-    "clock",
-    r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#
-);
 static BACK: Icon = line_icon!("back", r#"<path d="m15 6-6 6 6 6"/>"#);
 
 /// The list and the change fit side by side from this width.
@@ -83,22 +78,9 @@ pub(crate) fn leave(win: &mut Win, pane: PaneId) {
     }
 }
 
-/// The file at `path` as the thread shown in `window` edits it.
-fn named(hub: &Hub, window: WindowId, path: &str) -> Option<DraftId> {
-    let thread = shown::thread(hub, window)?;
-    let path = match path.starts_with('/') {
-        true => path.to_owned(),
-        false => format!("{}/{path}", shown::panes_in(hub, thread)),
-    };
-    path.starts_with('/').then(|| DraftId {
-        thread: thread.id.clone(),
-        path,
-    })
-}
-
 /// The code pane of `window` that shows the file of a line asked about.
 fn pane_of(hub: &Hub, window: WindowId, path: &str) -> Option<PaneId> {
-    let id = named(hub, window, path)?;
+    let id = file::named(hub, window, path)?;
     let mut panes = edit::panes_in(hub, window).into_iter();
     panes.find(|pane| id_of(hub, *pane).as_ref() == Some(&id))
 }
@@ -112,7 +94,7 @@ pub(crate) fn tells(hub: &Hub, window: WindowId, lines: &Address) -> bool {
 
 /// Why no timeline opens for a file of `window`.
 pub(crate) fn why(hub: &Hub, window: WindowId, file: &Address) -> Option<&'static str> {
-    let named = named(hub, window, file.id());
+    let named = file::named(hub, window, file.id());
     named.is_none().then_some("No chat here knows its folder")
 }
 
@@ -131,7 +113,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         return false;
     };
     let id = win.hub.try_borrow().ok();
-    let id = id.and_then(|hub| named(&hub, win.window, thing.id()));
+    let id = id.and_then(|hub| file::named(&hub, win.window, thing.id()));
     let Some(id) = id else {
         return false;
     };
@@ -140,7 +122,14 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
             return false;
         };
         open_file(win, tx, file);
-        dispatch(win, Msg::Past(id, PastAct::Open));
+        // The menu's row is ticked while the timeline shows, and a second press puts it away.
+        let hub = win.hub.try_borrow().ok();
+        let open = hub.is_some_and(|hub| hub.model.wire.pasts.get(&id).is_some());
+        for pane in edit::panes(win) {
+            with(win, pane, |editor| editor.look = false);
+        }
+        let act = if open { PastAct::Close } else { PastAct::Open };
+        dispatch(win, Msg::Past(id, act));
         return true;
     }
     let shown = win.hub.try_borrow();
@@ -153,30 +142,6 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         dispatch(win, Msg::Past(id, PastAct::Who(line.saturating_sub(1))));
     }
     line.is_some()
-}
-
-/// The press that opens the timeline from the file, and closes it again.
-pub(super) fn opens(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let (tokens, id) = (pane.tokens(), pane.pane);
-    id_of(pane.hub, id)?;
-    let on = shows(pane);
-    let ink = if on { tokens.accent } else { tokens.dim };
-    let shown = row()
-        .key(format!("{key}.timeline"))
-        .role("button")
-        .label("Timeline")
-        .help("Timeline")
-        .h(18.0)
-        .px(4.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .child(glyph(&CLOCK, 12.0, ink))
-        .on_press(move |win: &mut Win| {
-            with(win, id, |editor| editor.look = false);
-            act(win, id, if on { PastAct::Close } else { PastAct::Open });
-        });
-    Some(finger(shown, tokens))
 }
 
 /// Who wrote the line asked about, over the file until it is typed into or dismissed.

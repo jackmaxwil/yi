@@ -164,3 +164,64 @@ fn back_from_an_answers_trace_is_the_chat_where_it_was_left() -> Check {
     }
     Ok(())
 }
+
+/// Dies with a file opened from a chat whose back is the chat's newest line, not the answer the
+/// file was named in.
+#[test]
+fn back_from_a_file_opened_in_a_chat_is_where_the_chat_was_read() -> Check {
+    let low = (SIZE.0, 420.0);
+    let mut runtime = shows(long_answers()?, low)?;
+    let [x, y, w, h] = place(&runtime, ".conversation")?;
+    let newest = offset(&runtime)?;
+    runtime.wheel(x + w / 2.0, y + h / 2.0, newest / 2.0);
+    frames(&mut runtime, low);
+    let left = offset(&runtime)?;
+    let file = yd_core::address::uri::Address::new(Kind::File, "src/é.rs")?;
+    runtime.update(move |win, tx| yd_ui::grid_view::view::open_here(win, tx, file));
+    for _ in 0..20 {
+        frames(&mut runtime, low);
+    }
+    assert!(offset(&runtime).is_err(), "the file is over the chat");
+    press(&mut runtime, "narrow.back")?;
+    for _ in 0..20 {
+        frames(&mut runtime, low);
+    }
+    let back = offset(&runtime)?;
+    assert!((back - left).abs() < 1.0, "{back} where {left} was read");
+    Ok(())
+}
+
+/// Dies with a Trace that has no back once another chat is picked over it: the window's chat is
+/// that one now.
+#[test]
+fn a_trace_goes_back_to_the_chat_that_was_picked_over_it() -> Check {
+    let mut runtime = played(SIZE, ALL)?;
+    asks(&mut runtime, SIZE)?;
+    let other = ThreadId::new("another");
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        let threads = &mut hub.model.wire.threads;
+        let mut thread = threads.values().next().ok_or("no thread")?.clone();
+        thread.id = other.clone();
+        threads.insert(other.clone(), thread);
+    }
+    let front = |runtime: &Runtime<Win>| -> Result<_, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        let front = yd_ui::grid_view::view::focused(&hub, MAIN);
+        let front = front.and_then(|pane| hub.model.grid.kind(pane));
+        let shows = shown::thread(&hub, MAIN).map(|thread| thread.id.clone());
+        Ok((front, shows))
+    };
+    press(&mut runtime, "narrow.session")?;
+    frames(&mut runtime, SIZE);
+    press(&mut runtime, "narrow.sessions.another")?;
+    frames(&mut runtime, SIZE);
+    assert_eq!(
+        front(&runtime)?,
+        (Some(PaneKind::Trace), Some(other.clone()))
+    );
+    press(&mut runtime, "narrow.back")?;
+    frames(&mut runtime, SIZE);
+    assert_eq!(front(&runtime)?, (Some(PaneKind::Chat), Some(other)));
+    Ok(())
+}

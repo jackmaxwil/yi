@@ -3,10 +3,15 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{TextEdit, Tx};
+use rune::{Curve, Easing, TextEdit, Tx};
+use yd_core::command::table::Run;
 use yd_core::ids::PaneId;
+use yd_core::pane::PaneKind;
 use yd_ui::code::edit::reveal;
+use yd_ui::grid_view::picker;
+use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
+use yd_ui::theme::scale::touch;
 use yd_ui::win::{Field, Win, field};
 
 use super::bars::key_of;
@@ -154,6 +159,10 @@ fn now(win: &Win, pane: PaneId) -> Vec<Range<usize>> {
     }
 }
 
+/// The text goes to its new place in one frame as the bar comes or goes. Incident: it slid there
+/// for a third of a second, and a tap meant for one line went to the one under the finger then.
+const AT_ONCE: Curve = Curve::tween(0.0, Easing::Linear);
+
 /// Opens the bar on the file `pane` shows, looking for what is selected in it.
 pub(super) fn open(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     if !start(win, pane, None, true, tx) {
@@ -174,6 +183,7 @@ pub(super) fn open(win: &mut Win, pane: PaneId, tx: &mut Tx) {
         editor.asked = false;
     });
     tx.focus_when_shown(format!("{}.find.query", key_of(pane)), false);
+    tx.motion_curve(AT_ONCE);
     near(win, pane, tx);
 }
 
@@ -185,17 +195,47 @@ pub(super) fn close(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    let writable = win
-        .hub
-        .try_borrow()
-        .ok()
-        .is_some_and(|hub| draft_of(&hub, pane).is_some_and(|draft| draft.writable()));
-    if writable {
+    tx.motion_curve(AT_ONCE);
+    // A field no longer drawn never hears that the keyboard left it.
+    for field in [query_of(pane), swap_of(pane)] {
+        if let Some(edit) = win.edits.get_mut(&field) {
+            edit.focused = false;
+        }
+    }
+    // A phone goes back to reading: its keyboard comes up for a tap on the text alone.
+    let typed = win.hub.try_borrow().ok().is_some_and(|hub| {
+        let writable = draft_of(&hub, pane).is_some_and(|draft| draft.writable());
+        writable && !touch(&hub.model.tokens)
+    });
+    if typed {
         yd_ui::code::edit::focus(tx, &key_of(pane));
     } else {
         stop(win, pane, tx);
     }
     true
+}
+
+/// Looks for the same words by the same switches in every file: Search, whose back is this file.
+pub(super) fn everywhere(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let find = with(win, pane, |editor| editor.find).flatten();
+    let words = win.edits.get(&query_of(pane)).map(|edit| edit.text.clone());
+    let (Some(find), Some(search)) = (find, picker::show(PaneKind::Search)) else {
+        return;
+    };
+    command_box::run(win, tx, Run::new(search));
+    crate::search::pane::seek(win, words.unwrap_or_default(), find.case, find.word);
+}
+
+/// Keeps the match shown in view when the text's room changes: a keyboard comes up over it.
+pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let less = with(win, pane, |editor| {
+        let tall = editor.tall.get();
+        let was = std::mem::replace(&mut editor.shown_in, tall);
+        editor.find.is_some() && tall < was
+    });
+    if less == Some(true) {
+        reveal(tx, &key_of(pane));
+    }
 }
 
 /// Drops what was typed over the file shown before: a new name is for one place in it, and words

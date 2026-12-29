@@ -11,7 +11,7 @@ use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::langs::LangMsg;
 use yd_core::reduce::state::Link;
-use yd_core::row::Row;
+use yd_core::row::{Dot, Row, Value};
 use yd_ui::grid_view::view::alone;
 use yd_ui::pane::PaneDef;
 use yd_ui::win::{Hub, Win, dispatch};
@@ -308,5 +308,32 @@ fn a_card_for_a_token_far_along_its_line_stays_inside_a_narrow_pane() -> Check {
         "the card reaches {}",
         card[0] + card[2]
     );
+    Ok(())
+}
+
+/// Dies with the reason a server failed cut, or not there to copy, on the page that has it whole.
+#[test]
+fn an_opened_server_has_all_of_why_it_failed_to_copy() -> Check {
+    let (mut rt, _) = draw("lsp/mockup")?;
+    let why = "exited with code 1: é: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.";
+    let server = Row::new("server:rust-analyzer").text("server", "rust-analyzer");
+    let server = server.cell("state", Value::Dot(Dot::Fail));
+    let feed = Msg::Feed(FEED, FeedEvent::Upsert(server.text("status", why)));
+    rt.update(move |win, _| dispatch(win, feed));
+    rt.frame(0.016);
+    let shown = rt.elements();
+    let said = shown.iter().find(|e| e.text.as_deref() == Some(why));
+    let [x, y, w, h] = said.ok_or("it is not all there")?.rect;
+    assert!(h > 20.0, "on as many lines as it needs: {h}");
+    rt.pointer_move(x + 1.0, y + 2.0);
+    rt.pointer_down(x + 1.0, y + 2.0);
+    rt.frame(0.016);
+    rt.pointer_move(x + w - 1.0, y + h - 2.0);
+    rt.frame(0.016);
+    rt.pointer_up(x + w - 1.0, y + h - 2.0);
+    rt.frame(0.016);
+    let mut copied = None;
+    rt.update(|_, tx| copied = tx.text_selection().map(|picked| picked.text().to_owned()));
+    assert_eq!(copied.as_deref(), Some(why));
     Ok(())
 }

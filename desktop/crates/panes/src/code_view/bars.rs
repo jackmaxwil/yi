@@ -1,14 +1,13 @@
 //! What stands over a file that is typed into: how safe its words are, the file having changed
 //! under them, both texts side by side, the find bar and a phone's row of keys.
 
-use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
-use yd_core::ids::{CommandId, Millis};
+use yd_core::ids::CommandId;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
 use yd_core::reduce::langs::Help;
-use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::code::edit::{self, code_input};
@@ -17,10 +16,10 @@ use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
-use yd_ui::theme::scale::{PRESS, RADIUS_CHIP, touch};
+use yd_ui::theme::scale::{HIT, PRESS, RADIUS_CHIP, touch};
 use yd_ui::win::{Field, Win};
 
-use super::edit::{Editor, act, begin, covering, draft_of, editing, insert, typing, undo, with};
+use super::edit::{Editor, act, covering, draft_of, editing, insert, typing, undo, with};
 use super::find::{self, Find, MOST, query_of, swap_of};
 use super::help::{self, help_of};
 use super::settle;
@@ -60,90 +59,6 @@ const HELPS: [(&str, &str, &str, CommandId); 7] = [
         lsp::PROBLEMS,
     ),
 ];
-
-/// `2 s ago`, and by the minute once it is that old.
-fn ago(then: Millis, now: Millis) -> String {
-    match now.0.saturating_sub(then.0) / 1000 {
-        0 => "just now".to_owned(),
-        seconds @ 1..60 => format!("{seconds} s ago"),
-        seconds => format!("{} min ago", seconds / 60),
-    }
-}
-
-/// How the person's words stand, for the row over the file; nothing for a file at rest. `up` is
-/// whether the server is there to keep them.
-fn standing(now: Millis, draft: &Draft, up: bool, small: bool) -> Option<String> {
-    if !draft.dirty() {
-        return None;
-    }
-    if let Some(why) = &draft.refused {
-        return Some(format!("Not saved: {why}"));
-    }
-    Some(match draft.kept.filter(|_| draft.safe() && !small) {
-        Some(at) => format!("Unsaved · kept safe {}", ago(at, now)),
-        // A phone has no room for how long ago, and what was kept before this app looked has none.
-        None if draft.safe() => "Unsaved · kept safe".to_owned(),
-        None if up => "Unsaved".to_owned(),
-        None => "Unsaved · not kept, no connection".to_owned(),
-    })
-}
-
-/// The right of the row over the file: how safe the words are, Undo and Save. A touch screen
-/// begins with Edit.
-pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
-    let (tokens, id) = (pane.tokens(), pane.pane);
-    let Some(draft) = draft_of(pane.hub, id) else {
-        return Vec::new();
-    };
-    if settle::shows(pane) {
-        return settle::standing_part(pane, key, draft);
-    }
-    let now = pane
-        .state::<Editor>()
-        .map_or(Millis(0), |editor| editor.now);
-    let mut part = Vec::new();
-    let ink = match draft.refused {
-        Some(_) => tokens.warn,
-        None => tokens.faint,
-    };
-    let up = matches!(pane.model().wire.link, Link::Up { .. });
-    part.extend(standing(now, draft, up, touch(tokens)).map(|said| {
-        text(said)
-            .key(format!("{key}.standing"))
-            .font(META)
-            .color(colour(ink))
-            .truncate()
-            .min_w(0.0)
-            .shrink()
-    }));
-    if draft.dirty() {
-        if !touch(tokens) {
-            part.push(
-                button(tokens, Button::Plain, "Undo", None)
-                    .key(format!("{key}.undo"))
-                    .preserve_focus_on_press(true)
-                    .on_press(move |win: &mut Win, tx: &mut Tx| undo(win, id, false, tx)),
-            );
-        }
-        let kind = match draft.clash() {
-            None => Button::Primary,
-            Some(_) => Button::Plain,
-        };
-        part.push(
-            button(tokens, kind, "Save", (!touch(tokens)).then_some("⌘S"))
-                .key(format!("{key}.save"))
-                .preserve_focus_on_press(true)
-                .on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx)),
-        );
-    } else if touch(tokens) && draft.writable() && !editing(pane) && !super::past::shows(pane) {
-        part.push(
-            button(tokens, Button::Plain, "Edit", None)
-                .key(format!("{key}.begin"))
-                .on_press(move |win: &mut Win, tx: &mut Tx| begin(win, id, None, tx)),
-        );
-    }
-    part
-}
 
 pub(super) fn bar(tokens: &Tokens, key: String) -> El {
     row()
@@ -201,11 +116,9 @@ fn saying(tokens: &Tokens, key: String, said: &str) -> El {
 /// What stands over the text or its clashes: a file that moved, what an ask came to, or why the
 /// file only shows.
 pub(super) fn over(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let tokens = pane.tokens();
     let said = || {
-        let said = text(draft_of(pane.hub, pane.pane)?.said.as_deref()?);
-        let said = said.font(LABEL).color(colour(tokens.fg)).wrap();
-        Some(bar(tokens, format!("{key}.said")).child(said.min_w(0.0).shrink()))
+        let said = draft_of(pane.hub, pane.pane)?.said.as_deref()?;
+        Some(saying(pane.tokens(), format!("{key}.said"), said))
     };
     clash(pane, key)
         .filter(|_| !settle::shows(pane))
@@ -298,20 +211,24 @@ fn press(tokens: &Tokens, key: String, name: &'static str, on: bool, shown: El) 
     } else {
         yd_ui::theme::look::NONE
     };
-    let shown = row()
-        .key(key)
-        .role("button")
-        .label(name)
+    let chip = row()
         .h(18.0)
         .min_w(18.0)
         .px(4.0)
         .center()
         .radius(RADIUS_CHIP.of(tokens))
         .fill(colour(fill))
+        .child(shown);
+    let shown = row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .center()
+        .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .press(colour(PRESS.of(tokens)))
         .preserve_focus_on_press(true)
-        .child(shown);
+        .child(chip);
     finger(shown, tokens)
 }
 
@@ -333,7 +250,8 @@ pub(super) fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'
         .on_edit(move |win: &mut Win| win.edits.entry(field).or_default())
 }
 
-/// The find bar, and its second row once Replace is pressed.
+/// The find bar: the words and the ways through the matches, where and how to look under them,
+/// and what replaces them once Replace is pressed.
 pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let editor = pane.state::<Editor>().filter(|_| editing(pane))?;
@@ -400,18 +318,33 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         format!("{key}.find.swap"),
         "Replace in this file",
         find.swap,
-        label("Replace…", find.swap),
+        label("Replace", find.swap),
     )
-    .on_press(move |win: &mut Win| {
+    .on_press(move |win: &mut Win, tx: &mut Tx| {
         with(win, id, |editor| {
             editor.find.as_mut().map(|find| find.swap = !find.swap)
         });
+        tx.scroll_into_view(format!("{}.find.one", key_of(id)));
     });
-    let first = row()
-        .w_full()
-        .gap(4.0)
-        .center_y()
-        .wrap()
+    let here = press(
+        tokens,
+        format!("{key}.find.here"),
+        "Find in this file",
+        true,
+        label("This file", true),
+    )
+    .on_press(move |win: &mut Win, tx: &mut Tx| find::near(win, id, tx));
+    let everywhere = press(
+        tokens,
+        format!("{key}.find.everywhere"),
+        "Find in all files",
+        false,
+        label("All files", false),
+    )
+    .on_press(move |win: &mut Win, tx: &mut Tx| find::everywhere(win, id, tx));
+    // Large text takes more lines, so that no press is past the edge of the screen.
+    let line = || row().w_full().min_w(0.0).gap(4.0).center_y().flex_wrap();
+    let first = line()
         .child(glyph(&SEARCH, 11.0, tokens.faint))
         .child(query)
         .child(
@@ -422,14 +355,18 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         )
         .child(turn("Previous match", "back", &BACK, true))
         .child(turn("Next match", "next", &NEXT, false))
+        .child(shut);
+    let how = line()
+        .child(here)
+        .child(everywhere)
+        .child(spacer())
         .child(switch("Match case", "Aa", find.case, |find| {
             find.case = !find.case
         }))
         .child(switch("Whole words", "Word", find.word, |find| {
             find.word = !find.word
         }))
-        .children(writable.then_some(swap))
-        .child(shut);
+        .children(writable.then_some(swap));
     let second = (find.swap && writable).then(|| {
         let with_words = words_field(
             pane,
@@ -453,25 +390,26 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
                 .preserve_focus_on_press(true)
                 .on_press(move |win: &mut Win, tx: &mut Tx| find::swap(win, id, every, tx))
         };
-        row()
-            .w_full()
+        line()
             .pl(15.0)
             .gap(6.0)
-            .center_y()
             .child(with_words)
             .child(does("one", "Replace", false))
             .child(does("all", "Replace all", true))
     });
+    let lines = col().w_full().px(tokens.gutter).py(3.0).gap(3.0);
+    // Over a keyboard with large text the lines scroll, so that some of the file stays in sight.
     Some(
         col()
             .key(format!("{key}.find"))
             .w_full()
-            .px(tokens.gutter)
-            .py(3.0)
-            .gap(3.0)
+            .shrink()
+            .min_h(HIT.of(tokens).max(24.0))
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
             .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
-            .child(first)
-            .children(second),
+            .child(lines.child(first).child(how).children(second)),
     )
 }
 

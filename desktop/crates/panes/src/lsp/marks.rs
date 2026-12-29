@@ -15,7 +15,7 @@ use yd_ui::code::pointer::{CodeEvent, Token};
 use yd_ui::theme::look::CODE_LINE;
 use yd_ui::win::{Win, dispatch};
 
-pub use surface::{bar, bar_line, card, origin_of, server};
+pub use surface::{bar, bar_line, card, origin_of};
 pub use yd_core::command::tools::lsp::{APPLY_FIX, DEFINITION, FIXES, HOVER, REFERENCES};
 
 mod surface;
@@ -208,7 +208,7 @@ fn kept<R>(win: &Win, change: impl FnOnce(&mut Kept) -> R) -> Option<R> {
     hub.panes.get_mut::<Kept>(None).map(change)
 }
 
-pub(super) fn ask(win: &mut Win, command: CommandId, at: Address) {
+pub(crate) fn ask(win: &mut Win, command: CommandId, at: Address) {
     let run = Run::new(command).on(Target::Thing(at));
     dispatch(win, Msg::Command(Route::Wire, run));
 }

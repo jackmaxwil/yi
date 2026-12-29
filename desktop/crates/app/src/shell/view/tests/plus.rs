@@ -29,12 +29,6 @@ fn composer() -> Result<Runtime<Win>, Box<dyn Error>> {
     Ok(runtime)
 }
 
-fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
-    let shown = runtime.elements();
-    let found = by_key(&shown, key).ok_or_else(|| format!("no element {key}"))?;
-    Ok(found.rect)
-}
-
 /// Opens the plus menu in `pane`'s composer and picks `id` from it, through its setting's own
 /// list when it has one (`view=reasoning` under `go.view`).
 fn pick(runtime: &mut Runtime<Win>, pane: &str, id: &str) -> Check {

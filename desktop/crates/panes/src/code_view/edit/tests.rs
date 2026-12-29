@@ -4,31 +4,39 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 
-use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, col};
+use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx, col};
+use yd_core::address::uri::Address;
+use yd_core::command::by_kind::TIMELINE;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::Target;
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{Millis, WindowId};
-use yd_core::msg::Effect;
+use yd_core::kind::Kind;
+use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{DebugAsk, stand_in as debugs};
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::past::stand_in::{self, answers};
 use yd_core::reduce::state::Link;
-use yd_core::row::Rows;
+use yd_core::row::{Row, Rows};
 use yd_ui::grid_view::view::alone;
+use yd_ui::menu::command_box;
+use yd_ui::overlay::boxes;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
-use yd_ui::theme::scale::{phone, wide, zoom};
+use yd_ui::theme::scale::{code_line, phone, wide, zoom};
 use yd_ui::win::{Hub, Win};
 
 use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
+use super::super::pane::scenes::FILE;
 use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of, undo, why};
 use crate::dice::Dice;
 use crate::test_support::{press, tap};
 
+mod begin;
 mod breakpoints;
+mod menu;
 mod past;
 mod settle;
 
@@ -40,7 +48,9 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
     let Ok(hub) = win.hub.try_borrow() else {
         return col();
     };
-    alone(win, &hub, cx, PaneKind::Code)
+    // Both apps lay their boxes over the panes.
+    let base = boxes::over(alone(win, &hub, cx, PaneKind::Code), &hub, cx);
+    rune_kit::root(base, command_box::layer(win, &hub, cx))
 }
 
 /// A window on the file, the server that answers it, and the clock its poll reads.
@@ -53,6 +63,8 @@ pub(in crate::code_view) struct Desk {
     debug: Vec<DebugAsk>,
     /// What was asked of the server but for the debugger, in order.
     did: Vec<String>,
+    /// The server is slow: what is asked waits until this is false again.
+    late: bool,
 }
 
 impl Desk {
@@ -84,6 +96,7 @@ impl Desk {
             now: 10_000,
             debug: Vec::new(),
             did: Vec::new(),
+            late: false,
         };
         desk.pass(300)?;
         Ok(desk)
@@ -97,9 +110,13 @@ impl Desk {
             self.rt.update(move |win, tx| {
                 yd_ui::code::state::tick(win, tx);
                 crate::lsp::marks::follow(win, tx);
+                super::super::refs::follow(win, tx);
                 follow(win, tx, now);
             });
             self.rt.frame(0.016);
+            if self.late {
+                continue;
+            }
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
             for ask in &asked {
                 if let Effect::Wire(request) = ask
@@ -147,6 +164,13 @@ impl Desk {
         Some(live.find(|e| e.key.as_deref() == Some(key))?.rect)
     }
 
+    /// What the button at `key` says of why it cannot be pressed now.
+    pub fn off(&self, key: &str) -> Option<String> {
+        let mut all = self.rt.elements().into_iter().filter(|e| !e.exiting);
+        let button = all.find(|e| e.key.as_deref() == Some(key))?;
+        button.label.filter(|_| button.disabled)
+    }
+
     pub fn says(&self, words: &str) -> bool {
         let all = self.rt.elements();
         let mut live = all.iter().filter(|e| !e.exiting);
@@ -162,6 +186,31 @@ impl Desk {
     pub fn press_line(&mut self, n: u32) -> Check {
         let [x, y, w, h] = self.rect(&format!("code-0.L{n}")).ok_or("no line")?;
         self.press_at(x + w.min(600.0) - 5.0, y + h / 2.0)
+    }
+
+    /// A finger taps at `x` along line `n`, moving no pointer there first.
+    pub fn finger_at(&mut self, n: u32, x: f32) -> Check {
+        let [_, y, _, h] = self.rect(&format!("code-0.L{n}")).ok_or("no line")?;
+        let (y, at) = (y + h / 2.0, self.rt.clock());
+        self.rt.touch(1, TouchPhase::Started, x, y, at);
+        self.rt.touch(1, TouchPhase::Ended, x, y, at + 0.05);
+        self.pass(100)
+    }
+
+    /// A finger taps past the end of line `n`.
+    pub fn finger_line(&mut self, n: u32) -> Check {
+        let [x, _, w, _] = self.rect("code-0.code").ok_or("no text")?;
+        self.finger_at(n, x + w - 5.0)
+    }
+
+    /// Opens the file's timeline, or closes it, as the row of its menu does.
+    pub fn history(&mut self) -> Check {
+        let file = Address::new(Kind::File, FILE)?;
+        let run = move |win: &mut Win, tx: &mut Tx| {
+            _ = super::past::carry(win, tx, TIMELINE, &Target::Thing(file));
+        };
+        self.rt.update(run);
+        self.pass(100)
     }
 
     /// Another app of the person's makes the server's text `text`.
@@ -198,7 +247,7 @@ fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     desk.pass(500)?;
     assert_eq!(desk.host.text, typed, "the server holds the words");
     assert_eq!(desk.host.disk, disk, "and the file does not");
-    assert!(desk.says("Unsaved · kept safe"));
+    assert!(desk.rect("code-0.save").is_some());
     press(&mut desk.rt, Key::Enter, false);
     desk.pass(500)?;
     assert_ne!(desk.host.text, typed);
@@ -210,7 +259,7 @@ fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     });
     desk.pass(500)?;
     assert_eq!(desk.host.disk, desk.text());
-    assert!(!desk.says("Unsaved"));
+    assert!(desk.rect("code-0.save").is_none());
     Ok(())
 }
 
@@ -288,6 +337,7 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     assert_eq!((desk.text(), &*desk.host.text), (&*theirs, &*theirs));
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), theirs, "nothing of this app's is left");
+    assert!(desk.off("code-0.undo").is_some(), "and the button says so");
     let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
     let edit = edit.ok_or("no editor")?;
     edit.set_caret(0);
@@ -382,7 +432,7 @@ fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> Check {
 
         let mut desk = open()?;
         if small {
-            desk.tap("code-0.begin")?;
+            desk.finger_line(1)?;
         } else {
             desk.press_line(1)?;
         }
@@ -532,13 +582,20 @@ fn undo_leaves_exactly_the_other_apps_text() {
 #[test]
 fn a_file_that_only_shows_says_why() -> Check {
     let why = "it is not text";
-    let mut desk = Desk::open(|hub, host| {
-        host.read_only = Some(why.to_owned());
-        host.yi_writes(&mut hub.model, "changed\n");
-    })?;
-    desk.press_line(1)?;
-    assert!(desk.says(&format!("This file only shows here: {why}")));
-    assert_eq!(desk.text(), "", "no editor began");
+    for under in [false, true] {
+        let mut desk = Desk::open(|hub, host| {
+            host.read_only = Some(why.to_owned());
+            host.yi_writes(&mut hub.model, "changed\n");
+        })?;
+        if under {
+            let [x, y, _, h] = desk.rect("code-0.code").ok_or("no text")?;
+            desk.press_at(x + 90.0, y + h - 6.0)?;
+        } else {
+            desk.press_line(1)?;
+        }
+        assert!(desk.says(&format!("This file only shows here: {why}")));
+        assert_eq!(desk.text(), "", "no editor began");
+    }
     Ok(())
 }
 
@@ -599,18 +656,34 @@ fn a_search_knows_words_case_and_other_scripts() {
     }
 }
 
-/// Dies with a finger that reads raising the keyboard, no way to begin, or a phone without the
-/// keys code needs.
+/// Dies with a tap that does not begin typing at the letter it is on, as one a finger's press
+/// told nothing of did, or with a phone without the keys code needs.
 #[test]
-fn a_touch_screen_begins_with_edit_and_has_its_own_keys() -> Check {
+fn a_tap_begins_typing_at_the_letter_under_the_finger() -> Check {
     let mut desk = Desk::open(|hub, _| {
         hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
     })?;
-    desk.press_line(3)?;
-    assert_eq!(desk.text(), "", "a touch reads");
     assert!(desk.rect("code-0.keys").is_none());
-    desk.tap("code-0.begin")?;
-    desk.press_at(300.0, 200.0)?;
+    let words = "// naïve 日本 café\nfn left() {}\n";
+    desk.yi_writes(words)?;
+    let read = Row::new(format!("file:{FILE}")).text("text", words);
+    let read = Msg::Feed(FILES, FeedEvent::Upsert(read));
+    step(&mut desk.rt.state.hub.try_borrow_mut()?.model, read);
+    desk.pass(100)?;
+    let before = "// naïve 日本 ca";
+    let [x, ..] = desk.rect("code-0.row.L1").ok_or("no line")?;
+    let face = code_line(&desk.rt.state.hub.try_borrow()?.model.tokens);
+    let at = x + rune::text::advance(before, face) + 1.0;
+    desk.finger_at(1, at)?;
+    let edit = desk.rt.state.edits.get(&text_of(SCENE_PANE));
+    let edit = edit.ok_or("typing did not begin")?;
+    assert_eq!((edit.focus, edit.focused), (before.len(), true));
+    desk.typed("ñ");
+    assert!(
+        desk.text().starts_with("// naïve 日本 cañfé\n"),
+        "{}",
+        desk.text()
+    );
     assert!(desk.rect("code-0.keys").is_some());
     let before = desk.text().len();
     desk.tap("code-0.keys.open")?;
@@ -627,6 +700,90 @@ fn a_touch_screen_begins_with_edit_and_has_its_own_keys() -> Check {
     Ok(())
 }
 
+/// Dies with a last line that shows up, and a file that grows, once typing begins.
+#[test]
+fn a_file_has_as_many_lines_before_the_first_tap_as_after_it() -> Check {
+    let mut desk = Desk::sized((402.0, 1400.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    let last = desk.host.disk.matches('\n').count() + 1;
+    let tall = |desk: &Desk| Some(desk.rect("code-0.code.lines")?[3]);
+    assert!(desk.host.disk.ends_with('\n'));
+    assert!(desk.rect(&format!("code-0.L{last}")).is_some());
+    assert!(desk.rect(&format!("code-0.L{}", last + 1)).is_none());
+    let was = tall(&desk).ok_or("no text")?;
+    desk.finger_line(3)?;
+    let edit = desk.rect("code-0.edit").ok_or("typing did not begin")?;
+    assert!((edit[3] - was).abs() < 1.0, "{was} became {}", edit[3]);
+    Ok(())
+}
+
+/// Dies with a finger that only reads on raising the keyboard.
+#[test]
+fn a_drag_over_the_text_scrolls_and_types_nothing() -> Check {
+    let mut desk = Desk::sized((402.0, 240.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    let line = |desk: &Desk| Some(desk.rect("code-0.L8")?[1]);
+    let was = line(&desk).ok_or("no line")?;
+    let at = desk.rt.clock();
+    for (nth, phase) in [
+        TouchPhase::Started,
+        TouchPhase::Moved,
+        TouchPhase::Moved,
+        TouchPhase::Ended,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let step = f32::from(u8::try_from(nth)?);
+        desk.rt.touch(
+            1,
+            phase,
+            200.0,
+            200.0 - 30.0 * step,
+            at + f64::from(step) * 0.05,
+        );
+        desk.pass(16)?;
+    }
+    desk.pass(500)?;
+    assert!(line(&desk).is_none_or(|now| now < was), "it scrolled");
+    assert!(desk.rt.state.edits.is_empty(), "and nothing is typed into");
+    Ok(())
+}
+
+/// Dies with a keyboard attached to an iPad that types nothing until a finger is put on the text,
+/// or whose first letter is lost or put where the person is not looking.
+#[test]
+fn a_letter_typed_over_a_file_begins_typing_in_the_lines_in_view() -> Check {
+    let mut desk = Desk::sized((402.0, 240.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    desk.rt.on_key = Some(super::super::begin::types);
+    desk.rt.wheel(200.0, 200.0, -100.0);
+    desk.pass(500)?;
+    let was = desk.rect("code-0.row.L8").ok_or("no line")?[1];
+    desk.typed("é");
+    desk.pass(200)?;
+    desk.typed("t");
+    desk.pass(200)?;
+    let at = desk.text().find("ét").ok_or_else(|| desk.text())?;
+    let line = desk
+        .text()
+        .get(..at)
+        .unwrap_or_default()
+        .matches('\n')
+        .count();
+    assert!((3..8).contains(&line), "typed in line {line}");
+    let row = code_line(&desk.rt.state.hub.try_borrow()?.model.tokens).line_px();
+    let now = desk.rect("code-0.edit").ok_or("no text")?[1] + 7.0 * row;
+    assert!(
+        (now - was).abs() < 1.0,
+        "the text moved from {was} to {now}"
+    );
+    Ok(())
+}
+
 /// Dies with the words a person typed elsewhere hidden behind the file until they press Edit.
 #[test]
 fn words_kept_from_another_app_show_at_once() -> Check {
@@ -634,7 +791,10 @@ fn words_kept_from_another_app_show_at_once() -> Check {
     let disk = desk.host.disk.clone();
     desk.yi_writes(&disk)?;
     assert_eq!(desk.text(), "from the phone\n");
-    assert!(desk.says("Unsaved · kept safe"), "the server holds them");
+    assert!(desk.rect("code-0.save").is_some(), "to be saved from here");
+    // Nothing of them was typed here, so an Undo that could be pressed would do nothing.
+    let off = "Undo: Nothing left to undo";
+    assert_eq!(desk.off("code-0.undo").as_deref(), Some(off));
     let editor = desk.rt.state.hub.try_borrow()?;
     let editor = editor
         .panes
@@ -658,7 +818,7 @@ fn the_text_stays_put_as_save_comes_and_goes() -> Check {
             }
         })?;
         match touched {
-            true => desk.tap("code-0.begin")?,
+            true => desk.finger_line(1)?,
             false => desk.press_line(3)?,
         }
         let top = |desk: &Desk| Some(desk.rect("code-0.code")?[1]);
@@ -717,7 +877,7 @@ fn every_answer_fits_a_phone() -> Check {
     assert!(k > 1.0);
     for (tokens, wide, k) in [(wide(theme, 1.0), 402.0, 1.0), (small, 375.0 / k, k)] {
         let mut desk = Desk::sized((wide, 700.0 / k), |hub, _| hub.model.tokens = tokens)?;
-        desk.tap("code-0.begin")?;
+        desk.finger_line(1)?;
         desk.typed("// mine");
         desk.pass(500)?;
         let theirs = desk.host.disk.replacen("u32 = 20;", "u32 = 25;", 1);
@@ -784,7 +944,7 @@ fn a_file_of_the_same_name_in_another_folder_is_another_file() -> Check {
     desk.typed(" // there");
     desk.pass(200)?;
     assert!(desk.host.text.contains("// there"), "{}", desk.host.text);
-    assert!(desk.says("Unsaved"));
+    assert!(desk.rect("code-0.save").is_some());
     Ok(())
 }
 
@@ -797,7 +957,7 @@ fn words_kept_for_a_file_that_is_gone_still_show() -> Check {
         hub.model.wire.drafts = Default::default();
     })?;
     desk.pass(100)?;
-    assert!(desk.says("Unsaved") && desk.text().contains("// from before"));
+    assert!(desk.rect("code-0.save").is_some() && desk.text().contains("// from before"));
     Ok(())
 }
 
@@ -834,7 +994,7 @@ fn words_typed_with_no_connection_say_they_are_not_kept() -> Check {
     let hub = desk.rt.state.hub.clone();
     hub.try_borrow_mut()?.model.wire.link = Link::Starting;
     desk.pass(100)?;
-    assert!(desk.says("Unsaved · not kept, no connection"));
+    assert!(desk.says("Not kept: no connection"));
     Ok(())
 }
 
@@ -932,5 +1092,121 @@ fn a_file_on_screen_is_typed_into_after_many_others_opened() -> Check {
     desk.typed(" // still");
     desk.pass(200)?;
     assert!(desk.host.text.contains("// still"));
+    Ok(())
+}
+
+/// Dies with a match under the keyboard that comes up for the field, or with a phone left typing,
+/// its keyboard up, when a person who was reading closes the find.
+#[test]
+fn a_find_on_a_phone_shows_its_match_over_the_keyboard_and_closes_to_reading() -> Check {
+    let mut desk = Desk::sized((402.0, 700.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    desk.tap("code-0.finds")?;
+    desk.pass(200)?;
+    desk.typed("refill_at - now");
+    desk.pass(100)?;
+    assert!(desk.says("1 of 1"));
+    desk.rt.set_viewport((402.0, 300.0), 1.0);
+    desk.pass(500)?;
+    let row = code_line(&desk.rt.state.hub.try_borrow()?.model.tokens).line_px();
+    let text = desk.text();
+    let line = text
+        .lines()
+        .position(|line| line.contains("refill_at - now"));
+    let line = f32::from(u8::try_from(line.ok_or("no match")?)?);
+    let at = desk.rect("code-0.edit").ok_or("no text")?[1] + line * row;
+    let bar = desk.rect("code-0.find").ok_or("no find")?;
+    assert!(
+        at >= bar[1] + bar[3] && at + row <= 300.0,
+        "the match is at {at}"
+    );
+
+    desk.tap("code-0.find.close")?;
+    desk.pass(200)?;
+    assert!(desk.rect("code-0.find").is_none() && desk.rect("code-0.edit").is_none());
+    Ok(())
+}
+
+/// Dies with Next, Close or Replace past the edge of a phone whose text is at its largest.
+#[test]
+fn find_has_every_press_on_the_screen_at_the_largest_text() -> Check {
+    for size in [1.0, 2.0] {
+        let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
+        let tokens = phone(theme, size);
+        let wide = 375.0 / zoom(&tokens);
+        let mut desk = Desk::sized((wide, 2.0 * wide), |hub, _| hub.model.tokens = tokens)?;
+        desk.tap("code-0.finds")?;
+        desk.pass(200)?;
+        desk.tap("code-0.find.swap")?;
+        desk.pass(200)?;
+        let shown = desk.rt.elements();
+        let mut parts = 0;
+        for part in shown.iter().filter(|e| !e.exiting) {
+            let key = part.key.as_deref().unwrap_or_default();
+            if key.starts_with("code-0.find") {
+                let [x, _, w, _] = part.rect;
+                assert!(
+                    x >= 0.0 && x + w <= wide + 0.5,
+                    "{size}: {key} {:?}",
+                    part.rect
+                );
+                parts += 1;
+            }
+        }
+        assert!(parts > 10, "{parts}");
+    }
+    Ok(())
+}
+
+/// Dies with Replace under the keyboard where the text is large, or with a find bar that leaves no
+/// line of the file to see: 375 by 667 points with 300 of them under the keyboard.
+#[test]
+fn find_leaves_the_file_in_sight_over_the_keyboard_and_reaches_every_press() -> Check {
+    for (size, tall) in [(1.0, 300.0), (1.5, 201.0), (2.0, 151.0)] {
+        let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
+        let tokens = phone(theme, size);
+        let row = code_line(&tokens).line_px();
+        let wide = 375.0 / zoom(&tokens);
+        let mut desk = Desk::sized((wide, 2.0 * wide), |hub, _| hub.model.tokens = tokens)?;
+        desk.tap("code-0.finds")?;
+        desk.rt.set_viewport((wide, tall), 1.0);
+        desk.pass(300)?;
+        let seen = |desk: &Desk, key: &str| -> Result<([f32; 4], [f32; 4]), Box<dyn Error>> {
+            let all = desk.rt.elements();
+            let mut live = all.iter().filter(|e| !e.exiting);
+            let one = live.find(|e| e.key.as_deref() == Some(key));
+            one.map(|one| (one.rect, one.visible))
+                .ok_or_else(|| format!("no {key}").into())
+        };
+        let whole = |desk: &Desk, key: &str| -> Result<bool, Box<dyn Error>> {
+            let (rect, visible) = seen(desk, key)?;
+            Ok(visible[3] >= rect[3] - 0.5 && rect[1] + rect[3] <= tall + 0.5)
+        };
+        desk.rt
+            .update(|_, tx| tx.scroll_into_view("code-0.find.swap"));
+        desk.pass(300)?;
+        desk.tap("code-0.find.swap")?;
+        desk.pass(300)?;
+        for part in ["with", "one"] {
+            let key = format!("code-0.find.{part}");
+            assert!(whole(&desk, &key)?, "{size}: {part} shown by itself");
+        }
+        for part in [
+            "query", "back", "next", "close", "here", "Aa", "swap", "with", "one", "all",
+        ] {
+            let key = format!("code-0.find.{part}");
+            let to = key.clone();
+            desk.rt.update(move |_, tx| tx.scroll_into_view(to));
+            desk.pass(300)?;
+            assert!(
+                whole(&desk, &key)?,
+                "{size}: {key} {:?}",
+                seen(&desk, &key)?
+            );
+        }
+        let (_, text) = seen(&desk, "code-0.code")?;
+        assert!(text[3] >= 2.0 * row, "{size}: {} of text", text[3]);
+    }
     Ok(())
 }

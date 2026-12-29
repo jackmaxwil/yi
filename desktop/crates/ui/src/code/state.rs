@@ -73,11 +73,6 @@ pub(super) fn hand(hub: &Hub, surface: &str) -> Option<LineNo> {
     Code::on(hub, surface)?.hand()
 }
 
-/// Where the pointer is on `surface`, for a press.
-pub(super) fn pointer(hub: &Hub, surface: &str) -> Option<Pointer> {
-    Code::on(hub, surface)?.pointer
-}
-
 /// Steps the hover's timers. Call it from the window's `poll`; the view runs again when it
 /// returns true.
 pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
@@ -148,7 +143,7 @@ pub(super) fn leave(win: &mut Win, surface: &str, line: LineNo, hear: &Hear, tx:
         .hub
         .try_borrow()
         .ok()
-        .and_then(|hub| pointer(&hub, surface));
+        .and_then(|hub| Code::on(&hub, surface)?.pointer);
     if there.is_some_and(|p| p.line == line) {
         point(win, surface, None, hear, tx);
     } else {

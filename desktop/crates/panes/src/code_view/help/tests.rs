@@ -100,7 +100,7 @@ fn a_rest_on_a_name_shows_its_card_and_fix_changes_the_words() -> Check {
     desk.pass(500)?;
     let line = desk.text().lines().nth(LINE - 1).unwrap_or_default();
     assert!(line.contains("this"), "{line}");
-    assert!(desk.says("Unsaved"), "it is theirs to save");
+    assert!(desk.rect("code-0.save").is_some(), "it is theirs to save");
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), desk.host.disk, "one step takes it back");
     Ok(())

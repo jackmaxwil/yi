@@ -96,6 +96,8 @@ pub(super) struct Shows {
     to: Option<usize>,
     /// The text has more than one caret, as of the last poll.
     many: bool,
+    /// The file a person asked something about: a server that starts says so over it.
+    pub(super) asked: Option<DraftId>,
     /// Where else the person typed when they asked, if anywhere.
     from: Option<Elsewhere>,
     /// The file it was about at the last poll.
@@ -365,6 +367,8 @@ fn ask(
         Some((at.start, help.text().get(at)?.to_owned(), shut))
     });
     drop(hub);
+    let file = win.hub.try_borrow().ok().and_then(|hub| id_of(&hub, pane));
+    with(win, pane, |shows| shows.asked = file);
     let refused = command == lsp::COMPLETE && many_carets(win, pane);
     let Some((at, name, shut)) = named.filter(|_| !refused) else {
         return false;

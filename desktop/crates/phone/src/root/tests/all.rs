@@ -1,11 +1,23 @@
 //! All on a phone: every panel the host serves is a tile to open, and the panels read only while
 //! they are looked at are read while All is, so their tiles carry the host's own numbers.
 
+use rune::{Mods, TouchPhase};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{OPEN_FILE, Target};
+use yd_core::command::tools::debug;
+use yd_core::feed::{FILES, FeedEvent, FeedStatus};
+use yd_core::ids::Millis;
+use yd_core::kind::Kind;
+use yd_core::msg::step;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::stand_in::Host;
+use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
 use yd_core::reduce::langs::{LangAct, LangMsg};
+use yd_core::row::Row;
 use yd_panes::code_view::edit::{id_of, panes};
+use yd_ui::grid_view::picker;
+use yd_ui::grid_view::view::open_here;
+use yd_ui::menu::command_box;
 use yi_types::settle::{BringFile, BringResult};
 
 use super::*;
@@ -203,8 +215,15 @@ fn an_empty_agents_panel_begins_the_ask_in_the_chat() -> Check {
     Ok(())
 }
 
-/// Dies with an empty Code panel that only says so: Pick a file opens Files, the host's tree,
-/// where a press opens one in Code.
+/// The kind of the panel the phone shows.
+fn filled(phone: &Phone) -> Result<Option<PaneKind>, Box<dyn Error>> {
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let grid = &hub.model.grid;
+    Ok(grid.fills(MAIN).and_then(|pane| grid.kind(pane)))
+}
+
+/// Dies with an empty Code panel that only says so, or with the Files it opens to pick one in
+/// having no way back.
 #[test]
 fn an_empty_code_panel_picks_a_file_from_files() -> Check {
     let mut phone = opened(ALLOWED, THREAD)?;
@@ -213,12 +232,191 @@ fn an_empty_code_panel_picks_a_file_from_files() -> Check {
     let pick = state_button(&phone, "code.pick-file")?;
     phone.press(&pick)?;
     phone.frame();
-    let filled = {
+    assert_eq!(filled(&phone)?, Some(PaneKind::Files));
+    phone.press("narrow.back")?;
+    phone.frame();
+    let pick = state_button(&phone, "code.pick-file")?;
+
+    // Once a file is open the empty panel is no place to go back to.
+    phone.press(&pick)?;
+    phone.frame();
+    let file = Address::new(Kind::File, "src/é.rs")?;
+    phone
+        .runtime
+        .update(move |win, tx| open_here(win, tx, file));
+    phone.frame();
+    for kind in [PaneKind::Code, PaneKind::Files] {
+        assert_eq!(filled(&phone)?, Some(kind));
+        phone.press("narrow.back")?;
+        phone.frame();
+    }
+    phone.rect("narrow.all.code")?;
+    Ok(())
+}
+
+/// Dies with a page a command opens over a file, in the app itself, having no way back to it.
+#[test]
+fn a_page_a_command_opens_over_a_file_has_it_as_its_back() -> Check {
+    let shows = picker::show(PaneKind::Debugger).ok_or("no command")?;
+    for command in [debug::LAUNCH, debug::ATTACH, shows] {
+        let (mut phone, _, _) = reading("fn é() {}\n")?;
+        let run = Ran::new(command);
+        phone
+            .runtime
+            .update(move |win, tx| _ = command_box::run(win, tx, run));
+        phone.frame();
+        let at = format!("{command:?}");
+        assert_eq!(filled(&phone)?, Some(PaneKind::Debugger), "{at}");
+        phone
+            .press("narrow.back")
+            .map_err(|error| format!("{at}: {error}"))?;
+        phone.frame();
+        assert_eq!(filled(&phone)?, Some(PaneKind::Code), "{at}");
+    }
+    Ok(())
+}
+
+/// The app on a file that is read, its host having said that it can be typed into.
+fn reading(said: &str) -> Result<(Phone, PaneId, DraftId), Box<dyn Error>> {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    let file = Address::new(Kind::File, "src/é.rs")?;
+    let runtime = &mut phone.runtime;
+    // The recording names its folder with a word in place of a path.
+    for thread in (runtime.state.hub.try_borrow_mut()?.model.wire.threads).values_mut() {
+        thread.cwd = "/work".to_owned();
+    }
+    runtime.update(move |win, tx| open_here(win, tx, file));
+    // The session's folder is told first, which drops what was read in another.
+    phone.frame();
+    phone.frame();
+    let text = Row::new("file:src/é.rs").text("path", "src/é.rs");
+    let text = text.text("text", said);
+    phone.runtime.update(move |win, _| {
+        for heard in [FeedEvent::Upsert(text), FeedEvent::Status(FeedStatus::Live)] {
+            dispatch(win, Msg::Feed(FILES, heard));
+        }
+    });
+    phone.frame();
+    let (pane, id) = {
         let hub = phone.runtime.state.hub.try_borrow()?;
-        let grid = &hub.model.grid;
-        grid.fills(MAIN).and_then(|pane| grid.kind(pane))
+        let pane = hub.model.grid.fills(phone.runtime.state.window);
+        let pane = pane.ok_or("nothing fills the screen")?;
+        let id = yd_panes::code_view::edit::id_of(&hub, pane).ok_or("no file")?;
+        (pane, id)
     };
-    assert_eq!(filled, Some(PaneKind::Files));
+    {
+        let model = &mut phone.runtime.state.hub.try_borrow_mut()?.model;
+        model.wire.drafts = Default::default();
+        let asks = step(model, Msg::Draft(DraftMsg::Act(id.clone(), DraftAct::Open)));
+        let mut host = Host::on(&id, "src/é.rs", said);
+        host.answer(model, asks);
+        let later = Millis(model.now.0 + 1_000);
+        let asks = step(model, Msg::Draft(DraftMsg::Now(later)));
+        host.answer(model, asks);
+    }
+    phone.frame();
+    Ok((phone, pane, id))
+}
+
+/// Types `words` on a keyboard, then waits longer than a letter waits for a tap, and reads the
+/// file.
+fn typed(phone: &mut Phone, words: &str, id: &DraftId) -> Result<String, Box<dyn Error>> {
+    for letter in words.chars() {
+        let (key, mods) = (Key::Text(letter.to_string()), Mods::default());
+        phone.runtime.key(KeyEvent { key, mods });
+        phone.runtime.frame(1.0 / 60.0);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    phone.frame();
+    phone.frame();
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let draft = hub.model.wire.drafts.get(id).ok_or("no draft")?;
+    Ok(draft.text.clone())
+}
+
+fn finger(phone: &mut Phone, phase: TouchPhase, [x, y]: [f32; 2]) {
+    let at = phone.runtime.clock();
+    phone.runtime.touch(1, phase, x, y, at);
+    phone.runtime.frame(1.0 / 60.0);
+}
+
+/// Dies with a letter from an iPad's keyboard lost to what the app lays over its panes, or to a
+/// button of the phone's rows, which keeps the keyboard once it is pressed.
+#[test]
+fn a_letter_typed_over_a_file_that_is_read_goes_into_it() -> Check {
+    let said = "fn main() {}\nlet é = 1;\nlet b = 2;\n";
+    // The bar's Chat was pressed on the way here.
+    let ways: [(&[&str], &str); 3] = [
+        (&[], ".bar.chat"),
+        (&[".session", ".session"], ".session"),
+        (&[".tree", ".back"], ".back"),
+    ];
+    for (pressed, holds) in ways {
+        let (mut phone, _, id) = reading(said)?;
+        for key in pressed {
+            phone.press(key)?;
+            phone.frame();
+        }
+        phone.runtime.update(move |_, tx| {
+            let held = tx.focused().is_some_and(|key| key.ends_with(holds));
+            assert!(held, "{:?} has the keyboard", tx.focused());
+        });
+        let now = typed(&mut phone, "ñ", &id)?;
+        assert_eq!(now, format!("ñ{said}"), "{holds}");
+    }
+    Ok(())
+}
+
+/// Dies with a letter that waits for a finger and does not go where it lands.
+#[test]
+fn a_letter_typed_with_a_finger_down_goes_where_it_lands() -> Check {
+    let said = "fn main() {}\nlet é = 1;\nlet b = 2;\n";
+    let (mut phone, pane, id) = reading(said)?;
+    let [x, y, _, tall] = phone.rect(&format!("code-{}.L2", pane.0))?;
+    let at = [x + 200.0, y + tall / 2.0];
+    finger(&mut phone, TouchPhase::Started, at);
+    let (key, mods) = (Key::Text("ñ".to_owned()), Mods::default());
+    phone.runtime.key(KeyEvent { key, mods });
+    phone.runtime.frame(1.0 / 60.0);
+    finger(&mut phone, TouchPhase::Ended, at);
+    let now = typed(&mut phone, "", &id)?;
+    assert_eq!(now, said.replace("1;", "1;ñ"));
+    Ok(())
+}
+
+/// Dies with a word typed into nothing: the list of chats stayed over a file that a finger had
+/// pressed, with the keyboard up, and took every letter.
+#[test]
+fn a_tap_on_the_file_closes_the_list_of_chats_and_types() -> Check {
+    let said = "let é = 1;\n".repeat(12);
+    for (before, below) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("typed into: {before}, under the last line: {below}");
+        let (mut phone, pane, id) = reading(&said)?;
+        let part = |part: &str| format!("code-{}.{part}", pane.0);
+        let end = if below { "code.below" } else { "L10" };
+        let [x, y, _, tall] = phone.rect(&part(end))?;
+        let [_, top, _, _] = phone.rect(&part("breadcrumb"))?;
+        if before {
+            let [x, y, _, tall] = phone.rect(&part("L6"))?;
+            let line = [x + 200.0, y + tall / 2.0];
+            finger(&mut phone, TouchPhase::Started, line);
+            finger(&mut phone, TouchPhase::Ended, line);
+            assert!(typed(&mut phone, "x", &id)?.contains('x'), "{case}");
+        }
+        phone.press(".session")?;
+        assert!(yd_ui::menu::open(&phone.runtime.state), "{case}");
+        // The list stands over the file's row and moves the text down.
+        let down = phone.rect(&part("breadcrumb"))?[1] - top;
+        let at = [x + 200.0, y + down + tall / 2.0];
+        finger(&mut phone, TouchPhase::Started, at);
+        finger(&mut phone, TouchPhase::Ended, at);
+        phone.frame();
+        assert!(!yd_ui::menu::open(&phone.runtime.state), "{case}");
+        let now = typed(&mut phone, "ñandú", &id)?;
+        let line = if below { 12 } else { 9 };
+        let line = now.lines().nth(line).unwrap_or_default();
+        assert!(line.ends_with("ñandú"), "{case}: {now}");
+    }
     Ok(())
 }
 
