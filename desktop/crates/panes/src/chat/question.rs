@@ -207,7 +207,7 @@ fn key(
     let Key::Text(typed) = &event.key else {
         return false;
     };
-    if event.mods.cmd || event.mods.ctrl {
+    if event.mods.cmd || event.mods.ctrl || yd_ui::menu::covered(win) {
         return false;
     }
     let picked = match typed.as_str() {

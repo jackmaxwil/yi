@@ -406,6 +406,59 @@ fn a_return_meant_for_something_else_answers_no_ask() -> Check {
     Ok(())
 }
 
+/// Dies with a key for a menu answering the ask of a chat whose box or card still has the keyboard,
+/// or with Escape there on its way to stopping the turn and the menu still open.
+#[test]
+fn a_key_for_a_menu_answers_no_ask_where_the_chat_has_the_keyboard() -> Check {
+    let (none, held) = (Mods::default(), cmd());
+    let row = "shell.thread.migrate-sessions-to-uuids.sidebar-row";
+    let mut wrong = Vec::new();
+    for card in [None, Some("asks.row.perm-é")] {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        let chat = format!("chat-{}", one(&read.runtime, PaneKind::Chat)?.0);
+        let dots = read.part("menu");
+        for over in [Some(true), Some(false), None] {
+            for (key, mods) in [(Key::Enter, none), (Key::Enter, held), (Key::Escape, none)] {
+                let sent = read.ask()?;
+                read.press(&format!("{chat}.composer.input"))?;
+                if let Some(card) = card.map(|card| format!("{chat}.{card}")) {
+                    assert!(live(&read.runtime, &card));
+                    read.runtime.update(move |_, tx| tx.focus(card, false));
+                    settle(&mut read.runtime, SOON);
+                }
+                match over {
+                    Some(true) => read.press(&dots)?,
+                    Some(false) => {
+                        let (x, y) = centre(&read.runtime, row)?;
+                        read.runtime.secondary_down(x, y);
+                        read.runtime.secondary_up(x, y);
+                        settle(&mut read.runtime, SOON);
+                    }
+                    None => {}
+                }
+                let escape = key == Key::Escape;
+                let at = format!("{card:?}, a file's dots: {over:?}, {key:?}, {mods:?}");
+                read.runtime.key(KeyEvent { key, mods });
+                settle(&mut read.runtime, SOON);
+                let open = yd_ui::menu::open(&read.runtime.state);
+                let said = read.runtime.elements().into_iter().filter_map(|e| e.text);
+                let stops = said
+                    .into_iter()
+                    .any(|said| said.contains("Esc again stops"));
+                let left = over.is_some() && !escape;
+                if answered(&sent) != over.is_none() || open != left || stops {
+                    wrong.push(at);
+                }
+                read.runtime.update(|win, _| _ = yd_ui::menu::shut(win));
+                settle(&mut read.runtime, SOON);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
 /// Dies with a Return over a phone's commit sheet leaving it for the chat, whose ask waits.
 #[test]
 fn a_return_over_the_commit_sheet_stays_on_it() -> Check {

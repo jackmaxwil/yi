@@ -516,6 +516,10 @@ fn stop(win: &mut Win, pane: PaneId) {
 /// With nothing written, the keys go to the approval card; Return attaches the first file an
 /// `@` word finds, or runs the first verb a `/` word lists. Esc in New chat leaves the page.
 fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, to: &Send) -> bool {
+    // Escape is for what lies over the panes first, and a field's never reaches the window.
+    if event.key == rune::Key::Escape && yd_ui::menu::command_box::uncover(win) {
+        return true;
+    }
     let page = matches!(to, Send::New(_));
     if page && event.key == rune::Key::Escape {
         return yd_ui::shown::leave(win);

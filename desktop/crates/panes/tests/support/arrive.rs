@@ -10,7 +10,7 @@ use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::ALLOW;
 use yd_ui::grid_view::view;
-use yd_ui::menu::command_box;
+use yd_ui::menu::{command_box, context};
 use yd_ui::win::Win;
 
 use super::does::{App, Sent, ending, playing, tap};
@@ -145,7 +145,7 @@ pub fn a_secret_being_typed_outlasts_an_ask(app: &App, room: Room) -> Check {
 }
 
 /// Dies with a key deaf to an ask or a question that stands there with its end, its answers or
-/// all of it out of view, or with one of over 2,000 characters.
+/// all of it out of view, or with one of over 2,000 characters, or with a digit over a menu heard.
 pub fn a_key_answers_the_ask_that_stands_there(app: &App, room: Room) -> Check {
     let long = "Größe\\n".repeat(429);
     for (key, cmd, sends) in [
@@ -162,6 +162,12 @@ pub fn a_key_answers_the_ask_that_stands_there(app: &App, room: Room) -> Check {
         assert!(given.len() == 1 && given[0].contains(sends), "{given:?}");
     }
     let (mut runtime, _) = asking(app, room, 1, [QUESTION, &long])?;
+    runtime.update(|win, _| {
+        assert!(context::secondary(win, [20.0, 80.0], "code-0.line.0", None));
+    });
+    press(&mut runtime, Key::Text("1".to_owned()));
+    assert!(!asks(&runtime, NEXT), "a digit over a menu");
+    runtime.update(|win, _| _ = yd_ui::menu::shut(win));
     press(&mut runtime, Key::Text("1".to_owned()));
     assert!(asks(&runtime, NEXT), "a digit");
     // Scrolled away under an open card: words from the box, then Return on an approval.

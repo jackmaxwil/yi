@@ -260,10 +260,16 @@ pub fn run(win: &mut Win, tx: &mut Tx, run: Run) -> Ran {
     }
 }
 
+/// Closes the one on top of the box, the right-click menu and the peeked card; false when none is
+/// open.
+pub fn uncover(win: &mut Win) -> bool {
+    close(win) || super::shut(win) || peek::close(win)
+}
+
 /// The window root's keys: Esc closes an open menu, then the shortcut map runs its command.
 /// A focused list or text box hears its keys first, so it keeps arrows, Return and Esc.
 pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.key == Key::Escape && (close(win) || super::shut(win) || peek::close(win)) {
+    if event.key == Key::Escape && uncover(win) {
         return true;
     }
     let map = match win.hub.try_borrow() {
@@ -274,8 +280,8 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         .bound()
         .find(|(key, _)| bound(key, event, tx))
         .map(|(_, id)| id);
-    // Incident: Return for an open menu allowed the command the chat beside it asked about. A field
-    // keeps its own Return, ⌘Return and Escape.
+    // Incident: Return for an open menu allowed the command the chat beside it asked about. The
+    // chat's own box and card hold the same rule, as their keys do not come here.
     let hit = hit.filter(|id| ![ALLOW, ALWAYS, DENY].contains(id) || !super::covered(win));
     let Some(asked) = hit.and_then(|id| unaimed(win, id)) else {
         return false;

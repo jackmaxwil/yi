@@ -183,6 +183,11 @@ pub fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, event: &KeyEvent) -> bool {
     let Some(ask) = showing(win, pane) else {
         return false;
     };
+    // Incident: the menu of the file beside the chat left the keyboard with the chat's box, and
+    // Return for the menu allowed the command.
+    if yd_ui::menu::covered(win) {
+        return command != DENY;
+    }
     if read::may_answer(win, tx, pane, ask.as_str()) == Some(true) {
         answer(win, &ask, command);
     }
