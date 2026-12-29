@@ -81,13 +81,6 @@ fn words(runtime: &Runtime<Win>, key: &str) -> Result<String, Box<dyn Error>> {
     row_text(&runtime.elements(), key)
 }
 
-fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
-    let shown = runtime.elements();
-    Ok(by_key(&shown, key)
-        .ok_or_else(|| format!("no element {key}"))?
-        .rect)
-}
-
 /// Each kind of output is drawn the way a notebook draws it, under the cell that made it.
 #[test]
 fn each_recorded_cell_shows_its_code_and_its_outputs_by_kind() -> Check {
