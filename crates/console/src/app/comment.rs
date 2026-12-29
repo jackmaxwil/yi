@@ -6,11 +6,12 @@ use ratatui::text::{Line, Span};
 use yi_tui::colors::{Theme, leaf_name};
 use yi_tui::composer::attach::MAX_THING;
 use yi_tui::diffview::{self, DiffBudget};
+use yi_types::same_file;
 
 use crate::client::Outbound;
 use crate::layout::PaneId;
 use crate::model::{PaneContent, ReviewScope, SessionDiff, SessionId, SessionRow};
-use crate::panes::{ReviewPick, same_file};
+use crate::panes::ReviewPick;
 
 use super::App;
 use super::diffs::SideKind;

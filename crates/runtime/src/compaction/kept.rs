@@ -8,9 +8,10 @@ use yi_context::{Charge, Tokens};
 use yi_loop::interrupt::InterruptSignal;
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, UserContent, join_text};
+use yi_types::same_file;
 
 use super::LoopRequest;
-use crate::reclaim::{Cut, brief, calls, same_file};
+use crate::reclaim::{Cut, brief, calls};
 
 /// The custom type of the one message that holds them; the next compaction drops it and reads anew.
 pub const KEPT: &str = "compaction_kept";

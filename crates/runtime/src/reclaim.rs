@@ -9,6 +9,7 @@ use yi_types::image::attach_image_call;
 use yi_types::message::{AgentMessage, Content, has_image};
 use yi_types::model::{CACHE_DIAGNOSTIC, Model, Ttl};
 use yi_types::reclaim::{AnnotationRecord, ReclaimRecord, Reclaimed};
+use yi_types::same_file;
 
 pub(crate) const KEEP_TURNS: u64 = 5;
 pub(crate) const KEEP_BELOW_PCT: u64 = 30;
@@ -388,13 +389,6 @@ pub(crate) fn annotations(entries: &[Entry]) -> impl Iterator<Item = AnnotationR
         } if custom_type == AnnotationRecord::TYPE => serde_json::from_value(data.clone()).ok(),
         _ => None,
     })
-}
-
-/// ponytail: no cwd here, so `/abs/src/lib.rs` and `src/lib.rs` are one file by suffix; a
-/// same-named file elsewhere matches too, which costs tokens, never an edit's tags.
-pub(crate) fn same_file(one: &str, other: &str) -> bool {
-    let (one, other) = (std::path::Path::new(one), std::path::Path::new(other));
-    one.ends_with(other) || other.ends_with(one)
 }
 
 /// The newest read of each file the session edited, by the `[path#TAG]` headers the read, edit
