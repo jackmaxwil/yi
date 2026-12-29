@@ -14,6 +14,7 @@ cut: none crates/oauth/src/flow.rs
 cut: none crates/runtime/src/provider.rs
 cut: none crates/runtime/src/provider/codex.rs
 cut: none scripts/client_compat.py
+shares: #3308 docs/YI_DESIGN.md: other rows of it, and the two merge clean
 shares: #3305 overlapping docs/YI_DESIGN.md update
 shares: #3304 overlapping credential cache work
 shares: #3303 overlapping docs/YI_DESIGN.md update
