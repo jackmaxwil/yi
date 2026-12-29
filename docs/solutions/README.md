@@ -947,5 +947,7 @@ edited by hand.
 - [D974](adr/d974.md) - on a Responses Lite model the trailing environment block is a `developer` item
 - [D975](adr/d975.md) - a Codex WebSocket is reused while idle under 45 seconds, with the whole...
 - [D976](adr/d976.md) - a Codex request carries the whole history, and previous_response_id is sent...
+- [D977](adr/d977.md) - advice is asked for, never scheduled (amends D50, D56, D59, D80)
+- [D978](adr/d978.md) - an ask owns its child's ending
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
