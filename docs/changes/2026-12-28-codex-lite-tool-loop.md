@@ -1,4 +1,6 @@
 ---
+version: 0.1648.0
+decisions: D974, D975
 issue: Refs #3065
 decision: on a Responses Lite model the trailing environment block is a `developer` item | behind a trailing `user` item a short tool loop's cached prefix stopped at 15,616 tokens while the prompt grew | delete `environment_as_developer`
 decision: a Codex WebSocket is reused while idle under 45 seconds, with the whole history still sent | a new socket cost about 0.5 s a request; sending only new items was no faster at 16k and left every old environment block in the server's history | delete `take_idle` and `keep_idle`

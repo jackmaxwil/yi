@@ -1,4 +1,6 @@
 ---
+version: 0.1649.0
+decisions: D976
 issue: Refs #3065
 raise: tests +32
 decision: a Codex request carries the whole history, and previous_response_id is sent only when a caller supplies it | the backend resolves the id only on the WebSocket that made the response and yi opens one per request, so every second request failed | deriving the id again once a socket is kept across requests

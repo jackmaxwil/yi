@@ -1,4 +1,6 @@
 ---
+version: 0.1647.0
+decisions: D972, D973
 issue: Refs #3065
 decision: a Responses Lite model gets its tools and system prompt as the first two `input` items, not as top-level `tools` and `instructions` | with the top-level fields every warm `gpt-6.3-astra` request re-billed about 11.4k tokens of system prompt, and Codex 0.180.0 sends neither field | delete `responses_lite_prefix` and its two conditions
 decision: `read` names the document formats from a constant checked against the pinned wheel, not from the venv's own record (revises D171) | the record is empty until the venv is built, so a fresh home sent one tool table on turn 1 and another on turn 2 | read the formats back from `.bootstrap-version`
