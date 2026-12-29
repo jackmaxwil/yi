@@ -54,6 +54,9 @@ pub const CATALOG_PROVIDERS: [&str; 9] = [
 /// Every provider, catalog and login request names Yi; ureq's default named the HTTP library.
 pub const USER_AGENT: &str = concat!("yi/", env!("CARGO_PKG_VERSION"));
 
+pub const CODEX_CLIENT_VERSION: &str = "0.180.0";
+pub const CODEX_ORIGINATOR: &str = "codex_exec";
+
 pub const VIEW_VERBS: [&str; 6] = ["cat", "head", "tail", "sed", "rg", "grep"];
 
 /// Expands a leading `~/` against `home`; a path without one, or with no home, is returned as given.

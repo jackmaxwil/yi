@@ -16,7 +16,6 @@ pub const CAP_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_REFRESH_HOURS: u64 = 24;
 
 pub const OPENAI_CODEX_MODELS: &str = "https://chatgpt.com/backend-api/codex/models";
-pub const OPENAI_CODEX_VERSION: &str = "0.177.4";
 pub const OPENAI_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 
 /// The per-provider facts models.dev does not carry: yi's adapter, its endpoint and the effort
@@ -62,7 +61,8 @@ pub fn list_url(provider: &str) -> Option<String> {
             "kimi" => return crate::kimi::api_base().map(|base| format!("{base}/models")),
             "openai-codex" => {
                 return Some(format!(
-                    "{OPENAI_CODEX_MODELS}?client_version={OPENAI_CODEX_VERSION}"
+                    "{OPENAI_CODEX_MODELS}?client_version={}",
+                    yi_types::CODEX_CLIENT_VERSION
                 ));
             }
             _ => return None,
@@ -489,6 +489,26 @@ fn store_catalog(dir: &Path, provider: &str, key: &str, catalog: &Value) -> Resu
     Ok(count)
 }
 
+fn openai_codex_list_headers(key: &str) -> Vec<(&'static str, String)> {
+    let originator = yi_types::CODEX_ORIGINATOR;
+    let user_agent = yi_oauth::flow::codex_client_user_agent(originator);
+    let [originator, user_agent, version] = codex_client_headers(originator, &user_agent);
+    let mut headers = vec![version, ("authorization", format!("Bearer {key}"))];
+    if let Some(account) = yi_oauth::flow::chatgpt_account(key) {
+        headers.push(("chatgpt-account-id", account));
+    }
+    headers.extend([originator, user_agent, ("accept", "*/*".to_owned())]);
+    headers
+}
+
+pub fn codex_client_headers(originator: &str, user_agent: &str) -> [(&'static str, String); 3] {
+    [
+        ("originator", originator.to_owned()),
+        ("user-agent", user_agent.to_owned()),
+        ("version", yi_types::CODEX_CLIENT_VERSION.to_owned()),
+    ]
+}
+
 fn refresh_openai_codex(
     dir: &Path,
     key: Option<&str>,
@@ -496,13 +516,8 @@ fn refresh_openai_codex(
 ) -> Result<usize, String> {
     let key = key.ok_or("openai-codex: no credential")?;
     let url = list_url("openai-codex").ok_or("openai-codex: no list URL")?;
-    let list = get_json(
-        &url,
-        &[("authorization", format!("Bearer {key}"))],
-        proxy,
-        CAP_BYTES,
-    )
-    .map_err(|error| format!("openai-codex: {error}"))?;
+    let list = get_json(&url, &openai_codex_list_headers(key), proxy, CAP_BYTES)
+        .map_err(|error| format!("openai-codex: {error}"))?;
     store_openai_codex(dir, &list)
 }
 /// Fetch, narrow, write. Returns the model count written. Never touches the running process's
@@ -622,6 +637,33 @@ mod tests {
         assert!(!stale_current);
         Ok(())
     }
+    #[test]
+    fn the_codex_model_list_request_identifies_itself_as_codex_does() {
+        let claims = br#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-list"}}"#;
+        let token = format!("e30.{}.sig", yi_types::encoding::base64url_nopad(claims));
+        let headers = openai_codex_list_headers(&token);
+        let names: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "version",
+                "authorization",
+                "chatgpt-account-id",
+                "originator",
+                "user-agent",
+                "accept"
+            ]
+        );
+        assert_eq!(headers[2].1, "acct-list");
+        assert!(
+            headers[4]
+                .1
+                .ends_with(&format!("(codex_exec; {})", yi_types::CODEX_CLIENT_VERSION))
+        );
+        let opaque = openai_codex_list_headers("not-a-jwt");
+        assert!(!opaque.iter().any(|(name, _)| *name == "chatgpt-account-id"));
+    }
+
     #[test]
     fn openai_codex_refresh_replaces_stale_bundled_entries_with_the_account_list()
     -> Result<(), Box<dyn std::error::Error>> {

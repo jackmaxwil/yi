@@ -57,11 +57,6 @@ struct ToolSlot {
     freeform: bool,
 }
 
-#[derive(Debug, Default)]
-pub struct ResponseContinuation {
-    previous_properties: Option<Value>,
-}
-
 pub struct EventMapper {
     output: AgentMessage,
     model: Model,
@@ -705,13 +700,6 @@ fn installation_id(extra: &[(String, String)], model: &Model) -> Option<String> 
     metadata.get("installation_id")?.as_str().map(str::to_owned)
 }
 
-fn codex_version(extra: &[(String, String)], model: &Model) -> Option<String> {
-    let user_agent = resolved_header(extra, model, "user-agent")?;
-    let version = user_agent.split_once("codex_exec/")?.1;
-    let version = version.split([' ', ';']).next()?.trim();
-    (!version.is_empty()).then(|| version.to_owned())
-}
-
 fn codex_websocket_headers(model: &Model, wire: crate::request::Wire<'_>) -> Vec<(String, String)> {
     let extra = wire.extra;
     let mut headers = Vec::new();
@@ -733,10 +721,11 @@ fn codex_websocket_headers(model: &Model, wire: crate::request::Wire<'_>) -> Vec
     if let Some(value) = resolved_header(extra, model, "originator") {
         push("originator", &value);
     }
-    if let Some(value) = codex_version(extra, model) {
-        push("version", &value);
+    if let Some(value) = installation_id(extra, model) {
+        push("x-codex-installation-id", &value);
     }
     for name in [
+        "version",
         "x-codex-exclude-stream-fields",
         "x-codex-exclude",
         "x-codex-beta-features",
@@ -757,19 +746,15 @@ fn codex_websocket_headers(model: &Model, wire: crate::request::Wire<'_>) -> Vec
         "OpenAI-Project",
         "x-openai-internal-codex-residency",
         "x-openai-subagent",
-        "x-openai-internal-codex-responses-lite",
     ] {
         if let Some(value) = resolved_header(extra, model, name) {
             push(name, &value);
         }
     }
-    if let Some(value) = installation_id(extra, model) {
-        push("x-codex-installation-id", &value);
-    }
     headers
 }
 
-fn websocket_payload(body: &Encoded) -> Result<String, String> {
+fn websocket_payload(model: &Model, body: &Encoded) -> Result<String, String> {
     let raw = body.to_string();
     let value = parse_json_with_repair(&raw)
         .map_err(|error| format!("Could not serialize Responses WebSocket request: {error}"))?;
@@ -782,6 +767,12 @@ fn websocket_payload(body: &Encoded) -> Result<String, String> {
         if key != "type" {
             ordered.insert(key, value);
         }
+    }
+    if model.use_responses_lite() {
+        ordered.insert(
+            "client_metadata".to_owned(),
+            json!({"ws_request_header_x_openai_internal_codex_responses_lite": "true"}),
+        );
     }
     serde_json::to_string(&Value::Object(ordered))
         .map_err(|error| format!("Could not encode Responses WebSocket request: {error}"))
@@ -797,20 +788,37 @@ fn run_websocket_request(
     let base = model.base_url.trim_end_matches('/');
     let url = format!("{base}/responses");
     let headers = codex_websocket_headers(model, wire);
-    let mut connection =
-        match crate::websocket::connect(&url, &headers, wire.proxy, model.read_timeout()) {
-            Ok(connection) => connection,
-            Err(crate::websocket::ConnectError::Rejected(status, text)) => {
-                return Err(format!(
-                    "HTTP {status}: WebSocket handshake rejected {text}"
-                ));
-            }
-            Err(crate::websocket::ConnectError::Failed(message)) => return Err(message),
-        };
-    let payload = websocket_payload(body)?;
-    connection.send_text(&payload)?;
+    let open = || {
+        crate::websocket::connect(&url, &headers, wire.proxy, model.read_timeout()).map_err(
+            |error| match error {
+                crate::websocket::ConnectError::Rejected(status, text) => {
+                    format!("HTTP {status}: WebSocket handshake rejected {text}")
+                }
+                crate::websocket::ConnectError::Failed(message) => message,
+            },
+        )
+    };
+    let payload = websocket_payload(model, body)?;
+    let key = format!("{url} {headers:?} {:?}", wire.proxy);
+    let held = crate::websocket::take_idle(&key);
+    let mut reused = held.is_some();
+    let mut connection = held.map_or_else(open, Ok)?;
+    let asked = std::time::Instant::now();
+    let mut sent = connection.send_text(&payload);
     while !(crate::request::stopped(wire.stop) || mapper.failed || mapper.completed) {
-        let text = connection.recv_text()?;
+        let text = match sent.and_then(|()| connection.recv_text()) {
+            Ok(text) => text,
+            // The server may have closed a held socket. A read that timed out is not resent: that
+            // request may still be running and billed.
+            Err(_) if reused && asked.elapsed() < model.read_timeout() => {
+                reused = false;
+                connection = open()?;
+                sent = connection.send_text(&payload);
+                continue;
+            }
+            Err(message) => return Err(message),
+        };
+        (sent, reused) = (Ok(()), false);
         let trimmed = text.trim();
         if trimmed.is_empty() {
             continue;
@@ -820,6 +828,9 @@ fn run_websocket_request(
         for item in mapper.push(&payload) {
             let _ = sender.blocking_send(item);
         }
+    }
+    if mapper.completed && !mapper.failed {
+        crate::websocket::keep_idle(key, connection);
     }
     for item in mapper.finish() {
         let _ = sender.blocking_send(item);
@@ -912,7 +923,7 @@ mod websocket_parity_tests {
         })
         .to_string();
         let user_agent =
-            "codex_exec/0.177.4 (Mac OS 27.3.0; arm64) ghostty/1.4.0 (codex_exec; 0.177.4)";
+            "codex_exec/0.180.0 (Mac OS 27.4.0; arm64) ghostty/1.4.0 (codex_exec; 0.180.0)";
         let extra = vec![
             ("originator".to_owned(), "codex_exec".to_owned()),
             ("user-agent".to_owned(), user_agent.to_owned()),
@@ -921,6 +932,7 @@ mod websocket_parity_tests {
                 "Bearer fixture-token".to_owned(),
             ),
             ("chatgpt-account-id".to_owned(), "acct-fixture".to_owned()),
+            ("version".to_owned(), "0.180.0".to_owned()),
             (
                 "x-codex-exclude-stream-fields".to_owned(),
                 "delta.sequence_number,reasoning.added.encrypted_content".to_owned(),
@@ -954,6 +966,10 @@ mod websocket_parity_tests {
                 "x-codex-routing-hint".to_owned(),
                 "model=gpt-5.5".to_owned(),
             ),
+            (
+                "x-openai-internal-codex-responses-lite".to_owned(),
+                "true".to_owned(),
+            ),
         ];
         (extra, user_agent.to_owned())
     }
@@ -986,7 +1002,11 @@ mod websocket_parity_tests {
             ),
             ("user-agent".to_owned(), user_agent),
             ("originator".to_owned(), "codex_exec".to_owned()),
-            ("version".to_owned(), "0.177.4".to_owned()),
+            (
+                "x-codex-installation-id".to_owned(),
+                "11111111-1111-4111-8111-111111111111".to_owned(),
+            ),
+            ("version".to_owned(), "0.180.0".to_owned()),
             (
                 "x-codex-exclude-stream-fields".to_owned(),
                 "delta.sequence_number,reasoning.added.encrypted_content".to_owned(),
@@ -1024,10 +1044,6 @@ mod websocket_parity_tests {
                 "openai-beta".to_owned(),
                 "responses_websockets=2026-02-06".to_owned(),
             ),
-            (
-                "x-codex-installation-id".to_owned(),
-                "11111111-1111-4111-8111-111111111111".to_owned(),
-            ),
         ];
         assert_eq!(headers, expected);
         let cookie_model = model(Some(json!({"cookie": "__cf_bm=shared"})));
@@ -1041,6 +1057,32 @@ mod websocket_parity_tests {
     }
 
     #[test]
+    fn a_responses_lite_model_marks_the_websocket_body_and_turns_parallel_calls_off()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let astra = crate::catalog::Catalog::bundled()
+            .get("openai-codex", "gpt-6.3-astra")
+            .cloned()
+            .ok_or("no gpt-6.3-astra")?;
+        let context: LlmContext =
+            serde_json::from_value(json!({"systemPrompt": "identity", "messages": []}))?;
+        let sent = |model: &Model| -> Result<Value, Box<dyn std::error::Error>> {
+            let body = build_params(model, &context, &OpenAiOptions::default());
+            Ok(serde_json::from_str(&websocket_payload(model, &body)?)?)
+        };
+        let lite = sent(&astra)?;
+        assert_eq!(
+            lite["client_metadata"]["ws_request_header_x_openai_internal_codex_responses_lite"],
+            "true"
+        );
+        assert_eq!(lite["parallel_tool_calls"], false);
+        assert_eq!(lite["reasoning"]["context"], "all_turns");
+        let full = sent(&model(None))?;
+        assert_eq!(full.get("client_metadata"), None);
+        assert_eq!(full.get("parallel_tool_calls"), None);
+        Ok(())
+    }
+
+    #[test]
     fn websocket_payload_adds_response_create_type_first() -> Result<(), Box<dyn std::error::Error>>
     {
         let body = Encoded::provider_prefix(
@@ -1048,7 +1090,7 @@ mod websocket_parity_tests {
             "input",
             vec![],
         );
-        let payload = websocket_payload(&body)?;
+        let payload = websocket_payload(&model(None), &body)?;
         assert!(payload.starts_with(r#"{"type":"response.create""#));
         let parsed: Value = serde_json::from_str(&payload)?;
         assert_eq!(parsed["model"], "gpt-5.5");
@@ -1105,6 +1147,76 @@ mod websocket_parity_tests {
         while let Ok(event) = receiver.try_recv() {
             assert!(!matches!(event, AssistantMessageEvent::Done { .. }));
         }
+        Ok(())
+    }
+
+    /// Serves two requests, closing each socket after `per_socket` replies; returns the sockets used.
+    fn sockets_for_two_requests(per_socket: usize) -> Result<usize, Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || {
+            let (mut served, mut sockets) = (0, 0);
+            while served < 2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                sockets += 1;
+                let head = crate::websocket::tests::read_head(&mut socket);
+                let key = (head.lines())
+                    .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+                    .unwrap();
+                let accept = crate::websocket::websocket_accept(key.trim());
+                let upgrade = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                socket.write_all(upgrade.as_bytes()).unwrap();
+                for _ in 0..per_socket {
+                    let mut head = [0u8; 2];
+                    socket.read_exact(&mut head).unwrap();
+                    let mut rest = vec![0u8; usize::from(head[1] & 0x7f) + 4];
+                    socket.read_exact(&mut rest).unwrap();
+                    let reply = br#"{"type":"response.completed","response":{"id":"r1"}}"#;
+                    socket.write_all(&[0x81, reply.len() as u8]).unwrap();
+                    socket.write_all(reply).unwrap();
+                    served += 1;
+                }
+            }
+            sockets
+        });
+        let mut model = model(None);
+        model.base_url = format!("http://127.0.0.1:{port}");
+        let wire = crate::request::Wire {
+            api_key: "token",
+            proxy: None,
+            stop: None,
+            extra: &[],
+            oauth: true,
+            codex_turn_state: None,
+            codex_compress_body: false,
+            settle: None,
+        };
+        let body = Encoded::provider_prefix(json!({"model": "gpt-5.5"}), "input", vec![]);
+        for _ in 0..2 {
+            let (sender, _receiver) = tokio::sync::mpsc::channel(64);
+            let mut mapper = EventMapper::new(&model);
+            run_websocket_request(&model, &body, wire, &sender, &mut mapper)?;
+            assert!(mapper.completed);
+        }
+        Ok(server.join().map_err(|_| "server panicked")?)
+    }
+
+    #[test]
+    fn a_second_request_reuses_the_socket_and_replaces_one_the_server_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            sockets_for_two_requests(2)?,
+            1,
+            "the handshake is paid once"
+        );
+        assert_eq!(
+            sockets_for_two_requests(1)?,
+            2,
+            "a closed socket is replaced"
+        );
         Ok(())
     }
 }

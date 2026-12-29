@@ -528,3 +528,47 @@ fn a_cursor_tool_call_never_reaches_the_anthropic_history() {
         .collect();
     assert_eq!(ids, vec!["own-1"]);
 }
+
+/// A Claude Code turn keeps all thinking while thinking is on and shows its summary; its billing
+/// header must not take the universal cache breakpoint.
+#[test]
+fn claude_code_keeps_thinking_and_skips_the_billing_header() -> Result<(), Box<dyn Error>> {
+    let options = AnthropicOptions {
+        claude_code: true,
+        thinking: Thinking::Adaptive { effort: None },
+        ..AnthropicOptions::default()
+    };
+    let mut ctx = context();
+    ctx.system_prompt = ["identity", "mode"].join(yi_types::model::SYSTEM_BLOCK_SEPARATOR);
+    let params = build_params(&model(), &ctx, &options);
+    assert_eq!(
+        params["context_management"],
+        json!({"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]})
+    );
+    assert_eq!(params["thinking"]["display"], "summarized");
+    let blocks = params["system"].as_array().ok_or("system")?;
+    assert!(
+        blocks[0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("x-anthropic-billing-header:")),
+        "{blocks:?}"
+    );
+    assert!(blocks[0].get("cache_control").is_none(), "{blocks:?}");
+    assert_eq!(
+        blocks[1]["cache_control"]["type"], "ephemeral",
+        "{blocks:?}"
+    );
+    let budget = AnthropicOptions {
+        thinking: Thinking::Budget { tokens: 2048 },
+        ..options
+    };
+    let params = build_params(&model(), &context(), &budget);
+    assert_eq!(params["thinking"]["display"], "summarized");
+    let off = AnthropicOptions {
+        thinking: Thinking::Off,
+        ..budget
+    };
+    let params = build_params(&model(), &context(), &off);
+    assert!(params.get("context_management").is_none(), "{params}");
+    Ok(())
+}

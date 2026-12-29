@@ -88,7 +88,7 @@ mod tests {
         std::fs::create_dir_all(&site)?;
         let log = root.join("runs");
         counting_python(&venv, &log, "")?;
-        write_bootstrap_version(&venv, "sha256:x", Vec::new())?;
+        write_bootstrap_version(&venv, "sha256:x")?;
         let python = kernel_python(&venv);
         assert!(kernel_ready(&python, &venv, "sha256:x"));
         assert_eq!(runs(&log), 1, "the first ready check proves the venv live");

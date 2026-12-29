@@ -389,6 +389,12 @@ fn build_prompted(
             }
         }
     }
+    // Invariant: the API takes this edit only beside thinking that is on.
+    if options.claude_code && model.reasoning && !matches!(thinking, Thinking::Off) {
+        params["context_management"] = json!({
+            "edits": [{"type": "clear_thinking_20251015", "keep": "all"}],
+        });
+    }
     if let Some(format) = context.schema.as_ref().and_then(crate::schema::anthropic) {
         params["output_config"]["format"] = format;
     }

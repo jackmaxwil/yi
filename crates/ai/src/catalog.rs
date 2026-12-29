@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use yi_types::model::Model;
 
 /// Deflated by `build.rs`. [`Catalog::bundled`] inflates them once, behind its `OnceLock`.
@@ -228,7 +228,7 @@ impl Catalog {
         ]) {
             let source = format!("bundled {provider}.json");
             match miniz_oxide::inflate::decompress_to_vec_zlib(packed) {
-                Ok(data) => catalog.parse_catalog(&source, &data),
+                Ok(data) => catalog.parse_catalog(&source, &data, false),
                 Err(error) => catalog.rejected.push(format!("{source}: {error:?}")),
             }
         }
@@ -241,13 +241,13 @@ impl Catalog {
         for provider in PROVIDERS {
             let path = dir.join(format!("{provider}.json"));
             if let Ok(data) = std::fs::read(&path) {
-                self.parse_catalog(&path.display().to_string(), &data);
+                self.parse_catalog(&path.display().to_string(), &data, true);
             }
         }
         self
     }
 
-    fn parse_catalog(&mut self, source: &str, data: &[u8]) {
+    fn parse_catalog(&mut self, source: &str, data: &[u8], cached: bool) {
         let by_api = match serde_json::from_slice::<Value>(data) {
             Ok(Value::Object(by_api)) => by_api,
             Ok(_) => return self.rejected.push(format!("{source}: not a JSON object")),
@@ -278,7 +278,10 @@ impl Catalog {
                             "{source}: {id}: readTimeoutSecs is not a cursor-agent deadline"
                         ));
                     }
-                    Ok(model) => {
+                    Ok(mut model) => {
+                        if cached {
+                            self.restore_codex_metadata(&mut model);
+                        }
                         self.models
                             .insert((model.provider.clone(), model.id.clone()), model);
                     }
@@ -286,6 +289,27 @@ impl Catalog {
                 }
             }
         }
+    }
+
+    fn restore_codex_metadata(&mut self, model: &mut Model) {
+        if model.provider != "openai-codex" || model.codex_meta().is_some() {
+            return;
+        }
+        let Some(codex) = self
+            .models
+            .get(&(model.provider.clone(), model.id.clone()))
+            .and_then(|floor| floor.compat.as_ref())
+            .and_then(|compat| compat.get("codex"))
+            .cloned()
+        else {
+            return;
+        };
+        let mut compat = match model.compat.take() {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        compat.insert("codex".to_owned(), codex);
+        model.compat = Some(Value::Object(compat));
     }
 
     pub fn rejected(&self) -> &[String] {
@@ -433,6 +457,70 @@ mod tests {
             ]
         );
         assert!(catalog.get("antigravity", "gemini-4-neon-high").is_none());
+        Ok(())
+    }
+
+    /// Invariant: a cache row written before the codex metadata block existed hides the bundled
+    /// shape; loading restores the bundled block, keeps fetched and custom rows, and stays offline.
+    #[test]
+    fn a_stale_codex_catalog_entry_gains_bundled_metadata_and_keeps_newer_and_custom_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-codex-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let bundled = Catalog::bundled();
+        let floor = bundled
+            .get("openai-codex", "gpt-6.3-astra")
+            .ok_or("bundled gpt-6.3-astra")?;
+        let mut stale = serde_json::to_value(floor)?;
+        if let Some(row) = stale.as_object_mut() {
+            row.remove("compat");
+            row.insert("contextWindow".to_owned(), serde_json::json!(123_456));
+        }
+        let mut fetched = serde_json::to_value(floor)?;
+        if let Some(row) = fetched.as_object_mut() {
+            row.insert("id".to_owned(), serde_json::json!("gpt-7-fresh"));
+            row.insert("name".to_owned(), serde_json::json!("GPT-7 Fresh"));
+            if let Some(meta) = row
+                .get_mut("compat")
+                .and_then(|compat| compat.get_mut("codex"))
+                .and_then(Value::as_object_mut)
+            {
+                meta.insert("useResponsesLite".to_owned(), serde_json::json!(false));
+            }
+        }
+        std::fs::write(
+            dir.join("openai-codex.json"),
+            serde_json::json!({
+                "openai-responses": {
+                    "gpt-6.3-astra": stale,
+                    "gpt-7-fresh": fetched
+                },
+                "schema": SCHEMA
+            })
+            .to_string(),
+        )?;
+        let catalog = Catalog::bundled().with_cache(&dir);
+        let restored = catalog
+            .get("openai-codex", "gpt-6.3-astra")
+            .ok_or("restored gpt-6.3-astra")?;
+        assert_eq!(restored.context_window, 123_456);
+        assert!(restored.use_responses_lite());
+        assert_eq!(restored.compat, floor.compat);
+        let fresh = catalog
+            .get("openai-codex", "gpt-7-fresh")
+            .ok_or("fetched gpt-7-fresh")?;
+        assert!(!fresh.use_responses_lite(), "the fetched block wins");
+        let mut custom = floor.clone();
+        custom.name = "Custom Astra".to_owned();
+        let overlaid = Catalog::bundled().with_cache(&dir).with_custom(&[custom]);
+        assert_eq!(
+            overlaid
+                .get("openai-codex", "gpt-6.3-astra")
+                .map(|model| model.name.as_str()),
+            Some("Custom Astra")
+        );
+        assert!(bundled.get("openai-codex", "gpt-6.3-astra").is_some());
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }
