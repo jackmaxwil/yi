@@ -410,6 +410,32 @@ impl Checkpoints {
         Ok(crate::diff::GitPatch::from_text(text))
     }
 
+    /// The paths that differ between two captures, a rename as both its names.
+    pub fn moved(&self, from: &TreeId, to: &TreeId) -> Result<Vec<PathBuf>, CheckpointError> {
+        let names = ["diff", "--no-renames", "--name-only", "-z"];
+        let names = self.git(&[&names[..], &[from.as_str(), to.as_str()]].concat())?;
+        let names = names.split('\0').filter(|name| !name.is_empty());
+        Ok(names.map(PathBuf::from).collect())
+    }
+
+    /// One file as `tree` held it, or gone where it held none.
+    pub fn put_back(&self, tree: &TreeId, path: &str) -> Result<(), CheckpointError> {
+        if self
+            .git(&["cat-file", "-e", &format!("{}:{path}", tree.as_str())])
+            .is_err()
+        {
+            return std::fs::remove_file(self.work_tree.join(path)).map_err(|error| {
+                CheckpointError::Git {
+                    command: "rm".to_owned(),
+                    message: error.to_string(),
+                }
+            });
+        }
+        let literal = format!(":(literal){path}");
+        self.git(&["checkout", tree.as_str(), "--", &literal])
+            .map(drop)
+    }
+
     /// Invariant: the argument opens with the tree's hex, so no path can present itself to git
     /// as an option.
     pub fn show(&self, tree: &TreeId, path: &str) -> Result<String, CheckpointError> {

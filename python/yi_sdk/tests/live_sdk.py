@@ -562,7 +562,7 @@ class Review(Live):
         self.assertEqual(left(), [], "a command the bash tool started outlived the async twin's kill()")
 
     def test_an_unattended_session_goes_on_past_a_question_where_a_plain_one_ends_asked(self):
-        question = {"tool": "ask_user", "args": {"question": "Which?", "options": [{"label": "a"}, {"label": "b"}], "default": "a"}}
+        question = {"tool": "ask_user", "args": {"question": "Which?", "options": [{"label": "a", "recommended": "it is smaller"}, {"label": "b"}]}}
         got = []
         for unattended in (True, False):
             with yi.testing.faux(replies=[question, "went on with a"]) as model:

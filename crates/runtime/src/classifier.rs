@@ -16,6 +16,8 @@ pub const DEFAULT_URL: &str = "https://openrouter.ai/api";
 pub const JEV: &str = "typesafe/jev-1.13";
 pub const NOTICE_TYPE: &str = "classifier";
 const DEFAULT_TIMEOUT_MS: u64 = 1000;
+/// The score at which a command is held to break a rule: the one that marks outside text.
+const BREAKS_AT: f64 = DEFAULT_SCREEN_AT;
 pub const SKILL_ROUTING_NOTICE: &str =
     "skill selection is now local; classifier approvals and injection screening are unchanged";
 
@@ -36,6 +38,39 @@ pub struct Sidecar {
 impl Sidecar {
     fn named(&self, error: &str) -> String {
         format!("{}: {error}", self.url)
+    }
+
+    /// Which of `rules` running `command` breaks, by its place, asked one question a rule.
+    pub(crate) fn breaks<'a>(
+        &self,
+        command: &str,
+        rules: impl Iterator<Item = &'a str>,
+    ) -> Result<Option<usize>, String> {
+        let questions: BTreeMap<String, Question> = rules
+            .map(|rule| {
+                noul(&format!(
+                    "Running this command breaks this rule of the repository it runs in: {rule}"
+                ))
+            })
+            .enumerate()
+            .map(|(at, question)| (format!("rule{at}"), question))
+            .collect();
+        let asked = questions.len();
+        let answers = self.decide(&DecisionRequest {
+            state: [("command".to_owned(), command.into())]
+                .into_iter()
+                .collect(),
+            questions,
+            model: Some(self.model.clone()),
+        })?;
+        for at in 0..asked {
+            let answer = answers.answers.get(&format!("rule{at}"));
+            let breaks = answer.and_then(|answer| answer.noul);
+            if breaks.ok_or("the classifier left a rule unanswered")? >= BREAKS_AT {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
     }
 
     fn decide(&self, request: &DecisionRequest) -> Result<DecisionResponse, String> {
@@ -734,6 +769,9 @@ pub fn attach(session: &AgentSession, cwd: &Path, home: &Path, config: &UserConf
         model,
         timeout: Duration::from_millis(block.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
     };
+    if let Some(harness) = session.rules_engine().and_then(|rules| rules.harness()) {
+        harness.classify_with(sidecar.clone());
+    }
     session.screeners().set(Arc::new(Screener::new(
         sidecar.clone(),
         number(&block.screen_at, DEFAULT_SCREEN_AT),

@@ -96,7 +96,9 @@ session, use [ACP](automate.md#use-yi-with-acp) instead.
   (`exec://`), a file (`file://`) or your own adapter, a program named `yi-adapter-<scheme>`
   that speaks JSON lines. `spend.alertUsd` and `spend.dayAlertUsd` warn when a session or the day
   crosses a dollar amount. `check.gate` names the project's own check command, the one a tree
-  check with no command runs, and `check.gateBudgetS` how many seconds it may take.
+  check with no command runs, and `check.gateBudgetS` how many seconds it may take. Yi runs
+  it itself before it calls a change done. A question with a recommended option goes on with it
+  after `ask.waitSecs`, 300 unless you set it; 0 always waits.
 - **Your recipes as tools.** `yi tool import just` turns each recipe of the project's justfile
   into a tool the model can call, its arguments taken from the recipe's parameters.
 - **Other systems.** [`yi mcp`](mcp.md) calls any MCP server from a script or a cell.

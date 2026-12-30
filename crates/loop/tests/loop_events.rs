@@ -461,6 +461,26 @@ async fn an_alternating_pair_and_a_text_only_spiral_are_broken() {
     assert_eq!(answers(&collected), 5);
 }
 
+/// Dies with a run ended while something still stands in its way.
+#[tokio::test]
+async fn a_run_ends_only_once_its_finish_lets_it() {
+    let done = || faux_assistant_message(vec![faux_text("Done.")], StopReason::Stop);
+    let mut config = LoopConfig::new(faux_model());
+    let left = Arc::new(Mutex::new(vec![user("the check failed")]));
+    config.finish = Some(Box::new(move |_| {
+        let left = Arc::clone(&left);
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            left.lock().ok()?.pop()
+        })
+    }));
+    let collected = run_with(&Scripted::new(vec![done(), done()]), &config).await;
+    let replies = (collected.iter())
+        .filter(|message| matches!(message, AgentMessage::Assistant { .. }))
+        .count();
+    assert_eq!(replies, 2, "{collected:?}");
+}
+
 /// D179: a prompt queued behind a running one starts its own repeat window, as it starts its
 /// own cut count (D178): the same short answer to three prompts is not a spiral.
 #[tokio::test]
