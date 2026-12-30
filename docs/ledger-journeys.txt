@@ -1151,3 +1151,4 @@ kernel + ipython + rlm() subagents | `child_continue::a_todos_retry_goes_to_the_
 kernel + ipython + rlm() subagents | `child_continue::a_child_whose_connection_drops_after_it_worked_carries_on_once`
 context P1–P19; prefix-aligned P7 | `compaction_answer::an_answer_past_the_limit_is_followed_by_a_compaction` (T1)
 context P1–P19; prefix-aligned P7 | `compaction_kept::an_edit_right_after_a_compaction_needs_no_read` (T1)
+spec (harness-run requirements check) | `ask_drive::a_run_that_cannot_write_is_not_held_for_a_spec`

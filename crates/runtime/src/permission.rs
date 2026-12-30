@@ -453,6 +453,16 @@ impl PermissionBroker {
         self.confirm_judged(ask, None).0
     }
 
+    /// Whether a file the model writes could be allowed. With nobody to ask, only a rule given
+    /// ahead lets one through, and any allow rule counts, one that names a read included.
+    pub(crate) fn can_write(&self) -> bool {
+        let given = |rule: &ConfigRule| rule.action == yi_permission::ConfigRuleAction::Allow;
+        let kept = |rule: &SessionPermissionRule| rule.decision == RuleDecision::Allow;
+        self.can_confirm()
+            || self.config_rules.iter().any(given)
+            || (self.session_rules.lock()).is_ok_and(|rules| rules.state().rules.iter().any(kept))
+    }
+
     pub fn is_noclip(&self) -> bool {
         self.mode() == PermissionMode::NoClip
     }

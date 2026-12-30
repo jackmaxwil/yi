@@ -33,7 +33,8 @@ is the one object that turns each sentence of the request into an id whose
 state a real check prints, and the stop is judged by that check rather than by
 your prose. A stop is refused when the spec is missing on a task that states
 requirements, when the last run is older than the last write, when any id is
-red, or when a freeze's refute never passed.
+red, or when a freeze's refute never passed. A run that may not write is never
+held for a missing spec.
 
 ## Steps
 
