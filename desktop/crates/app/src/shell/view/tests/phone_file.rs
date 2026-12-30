@@ -116,6 +116,7 @@ fn a_path_of_sixty_letters_is_whole_on_the_screen() -> Check {
         (320.0, 315.0, 1.24, LONG, false),
         (320.0, 315.0, 1.0, deep.as_str(), false),
         (320.0, 315.0, 1.15, deep.as_str(), false),
+        (320.0, 315.0, 1.2, deep.as_str(), false),
     ] {
         let mut runtime = unframed_at("shell/narrow-file-long", (wide, tall))?;
         let file = Address::new(Kind::File, path)?;
