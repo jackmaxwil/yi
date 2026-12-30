@@ -1,4 +1,5 @@
 ---
+version: 0.1660.0
 issue: Closes #3321
 raise: comments +4, crate console +147
 raise: tests +117
