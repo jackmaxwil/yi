@@ -570,9 +570,7 @@ class TurnState:
             case ToolEnd(name="ask_user", id=i, is_error=False, result=r) if getattr(r, "terminate", None):
                 args = self.calls.get(i, ("", {}))[1]
                 options = tuple(_option(o) for o in args.get("options") or ())
-                named = [o["label"] for o in args.get("options") or () if isinstance(o, dict) and o.get("recommended")]
-                default = named[0] if len(named) == 1 else args.get("default")
-                self.asked.append(Ask(args.get("question", ""), options, default, i))
+                self.asked.append(Ask(args.get("question", ""), options, args.get("default"), i))
             case E.PermissionRequested(tool_call_id=i, title=t):
                 self.requested.append((i, t))
             case E.MessageEnd(message=_wire.AgentMessage.Assistant(usage=u, error_message=err) as m):

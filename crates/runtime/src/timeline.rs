@@ -18,7 +18,7 @@ use crate::retention::SNAPSHOTS_KEPT;
 mod commits;
 mod events;
 
-pub(crate) use events::{record_at, title};
+pub(crate) use events::record_at;
 pub use events::{record_merge, record_save, record_saves};
 
 /// Commits one list reads, and the longest git may take to find them.

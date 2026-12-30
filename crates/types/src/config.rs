@@ -74,7 +74,6 @@ pub struct UserConfig {
     pub rlm: Option<RlmConfig>,
     pub spend: Option<SpendConfig>,
     pub check: Option<CheckConfig>,
-    pub ask: Option<AskConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
     /// `hosts`: other machines' daemons by name, each reached over ssh or paired through the relay.
@@ -722,14 +721,6 @@ pub struct SpendConfig {
     pub alert_tokens: Option<u64>,
     pub alert_usd: Option<serde_json::Number>,
     pub day_alert_usd: Option<serde_json::Number>,
-}
-
-/// `ask.waitSecs`: how long a question with a recommended option waits for its answer before the
-/// session goes on with that option: 300 when unset, and 0 always waits.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AskConfig {
-    pub wait_secs: Option<u64>,
 }
 
 /// `check.gate`: the project's own check command, what a tree check with no command runs.

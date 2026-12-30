@@ -386,7 +386,7 @@ pub struct RuleEngine {
     repeats: Mutex<Option<BTreeMap<String, u32>>>,
     loader: std::sync::OnceLock<SkillLoader>,
     matcher: std::sync::OnceLock<Matcher>,
-    harness: std::sync::OnceLock<Arc<crate::harness::Harness>>,
+    claimed: Mutex<BTreeSet<PathBuf>>,
 }
 
 fn matches(rule: &RuleDoc, haystack: &str) -> bool {
@@ -481,7 +481,7 @@ impl RuleEngine {
             repeats: Mutex::new(None),
             loader: std::sync::OnceLock::new(),
             matcher: std::sync::OnceLock::new(),
-            harness: std::sync::OnceLock::new(),
+            claimed: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -534,13 +534,10 @@ impl RuleEngine {
         }
     }
 
-    /// The repository's own rules ride the engine: every adapter and child already holds it.
-    pub fn set_harness(&self, harness: Arc<crate::harness::Harness>) {
-        let _one_harness_an_engine = self.harness.set(harness);
-    }
-
-    pub fn harness(&self) -> Option<Arc<crate::harness::Harness>> {
-        self.harness.get().map(Arc::clone)
+    pub fn claim(&self, key: &Path) -> bool {
+        self.claimed
+            .lock()
+            .is_ok_and(|mut set| set.insert(key.to_path_buf()))
     }
 
     pub fn set_deliver(&self, deliver: DeliverFn) {

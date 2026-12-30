@@ -1,25 +1,34 @@
-//! The attached repository's own committed instruction files, followed: read by a model, held at the
-//! call where a line closes a path or governs a command, and read against the finished changes.
-
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use serde_json::{Map, Value};
+use yi_permission::PathGlob;
 use yi_tools::GATES;
 
-use crate::ext::git_root;
-use crate::permission::{PermissionAsk, PermissionBroker};
-
-mod finish;
-mod judge;
-mod reading;
-mod trace;
-
-pub use judge::JudgeFn;
-use reading::{Kind, Reading, Rule};
+use crate::ext::{git_root, project::committed};
+use crate::rules::{RuleDoc, RuleEngine, RuleGap, RuleMode, RuleScope};
 
 const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+const CHECK_WORDS: [&str; 9] = [
+    "just", "make", "npm", "pnpm", "yarn", "bun", "cargo", "pytest", "go",
+];
+
+#[derive(Default)]
+struct State {
+    edited: bool,
+    asked: bool,
+    gate: Option<String>,
+    gate_ok: bool,
+}
+
+fn states() -> &'static Mutex<std::collections::HashMap<PathBuf, State>> {
+    static STATES: OnceLock<Mutex<std::collections::HashMap<PathBuf, State>>> = OnceLock::new();
+    STATES.get_or_init(Mutex::default)
+}
+
+fn with_state<T>(cwd: &Path, f: impl FnOnce(&mut State) -> T) -> T {
+    let mut map = states().lock().unwrap_or_else(PoisonError::into_inner);
+    f(map.entry(cwd.to_path_buf()).or_default())
+}
 
 pub fn ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
     let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
@@ -82,36 +91,261 @@ fn files_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
-/// The file's text at `HEAD`, whatever the working copy says: an edit nobody committed neither adds a
-/// rule nor lifts one.
-fn committed_text(path: &Path) -> Option<String> {
-    let root = path.parent().and_then(git_root)?;
-    let name = path.strip_prefix(&root).ok()?.to_string_lossy();
-    crate::lane::git(&root, &["show", &format!("HEAD:{name}")]).ok()
+pub fn granted(path: &Path) -> bool {
+    let root = path
+        .parent()
+        .and_then(git_root)
+        .or_else(|| path.parent().map(Path::to_path_buf));
+    let Some(root) = root else {
+        return false;
+    };
+    let source = path
+        .strip_prefix(&root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    committed(&root, path, &source)
 }
 
-fn root_of(cwd: &Path) -> PathBuf {
-    git_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Clear {
+    ForbidPath {
+        path: String,
+        line: String,
+    },
+    ForbidCommand {
+        command: String,
+        line: String,
+    },
+    ImportBan {
+        from: String,
+        to: String,
+        line: String,
+    },
+    RequiredCheck {
+        command: String,
+    },
 }
 
-/// The check a file at the root implies, where no instruction file names one.
-fn check_by_file(cwd: &Path) -> Option<String> {
-    let root = root_of(cwd);
-    (GATES.iter()).find_map(|(file, command)| root.join(file).is_file().then(|| (*command).into()))
+pub fn extract_line(line: &str, repo: &Path) -> Option<Clear> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(command) = required_check(trimmed) {
+        return Some(Clear::RequiredCheck { command });
+    }
+    if let Some(path) = forbid_path(trimmed) {
+        return Some(Clear::ForbidPath {
+            path,
+            line: trimmed.to_owned(),
+        });
+    }
+    if let Some(command) = forbid_command(trimmed) {
+        return Some(Clear::ForbidCommand {
+            command,
+            line: trimmed.to_owned(),
+        });
+    }
+    if let Some((from, to)) = import_ban(trimmed, repo) {
+        return Some(Clear::ImportBan {
+            from,
+            to,
+            line: trimmed.to_owned(),
+        });
+    }
+    None
 }
 
-/// The repository's check by the words of its instruction files, before any model has read them.
+fn required_check(line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("run `")
+        && let Some(command) = rest.strip_suffix('`')
+        && !command.is_empty()
+    {
+        return Some(command.to_owned());
+    }
+    let command = backtick(line)?;
+    let word = command.split_whitespace().next()?;
+    CHECK_WORDS.contains(&word).then_some(command)
+}
+
+fn forbid_path(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    if !has_forbid(&lower) {
+        return None;
+    }
+    if !(lower.contains("edit")
+        || lower.contains("modify")
+        || lower.contains("change")
+        || lower.contains("touch")
+        || lower.contains("write"))
+    {
+        return None;
+    }
+    token_path(line)
+}
+
+fn forbid_command(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    if !has_forbid(&lower) {
+        return None;
+    }
+    if !(lower.contains("run") || lower.contains("use")) {
+        return None;
+    }
+    backtick(line)
+}
+
+fn import_ban(line: &str, repo: &Path) -> Option<(String, String)> {
+    let lower = line.to_ascii_lowercase();
+    let (left, right) = lower.split_once(" must not import ")?;
+    let from = left.split_whitespace().last()?.trim_matches('`').to_owned();
+    let to = right
+        .split_whitespace()
+        .next()?
+        .trim_matches(|c: char| c == '`' || c == '.' || c == ',')
+        .to_owned();
+    if from.is_empty() || to.is_empty() {
+        return None;
+    }
+    (repo.join(&from).is_dir() && repo.join(&to).is_dir()).then_some((from, to))
+}
+
+fn has_forbid(lower: &str) -> bool {
+    lower.contains("do not") || lower.contains("don't") || lower.contains("never")
+}
+
+fn backtick(line: &str) -> Option<String> {
+    let start = line.find('`')?;
+    let rest = line.get(start.saturating_add(1)..)?;
+    let end = rest.find('`')?;
+    let command = rest.get(..end)?.trim();
+    (!command.is_empty()).then(|| command.to_owned())
+}
+
+fn token_path(line: &str) -> Option<String> {
+    if let Some(path) = backtick(line) {
+        return Some(path);
+    }
+    line.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| matches!(c, '`' | ',' | '.' | ';' | ':')))
+        .find(|word| word.contains('/') || word.contains('.') || word.contains('*'))
+        .map(str::to_owned)
+}
+
 pub fn discover_gate(cwd: &Path) -> Option<String> {
-    let readings: Vec<Arc<Reading>> = (instruction_files(cwd).iter())
-        .filter_map(|path| Some((path, committed_text(path)?)))
-        .map(|(path, body)| {
-            Arc::new(Reading {
-                rules: reading::matched(path, &body),
-                read: false,
+    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let mut named = None;
+    for path in instruction_files(cwd) {
+        if !granted(&path) {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in body.lines() {
+            if let Some(Clear::RequiredCheck { command }) = extract_line(line, &root) {
+                named = Some(command);
+            }
+        }
+    }
+    if named.is_some() {
+        return named;
+    }
+    GATES
+        .iter()
+        .find_map(|(file, command)| root.join(file).is_file().then(|| (*command).to_owned()))
+}
+
+pub fn compile(cwd: &Path, engine: &RuleEngine) {
+    for path in instruction_files(cwd) {
+        arm_file(cwd, &path, engine);
+    }
+    if engine.claim(cwd)
+        && let Some(gate) = discover_gate(cwd)
+    {
+        with_state(cwd, |state| {
+            if state.gate.is_none() {
+                state.gate = Some(gate);
+            }
+        });
+    }
+}
+
+pub fn arm_target(cwd: &Path, target: &Path, engine: &RuleEngine) {
+    for path in descendant_files(cwd, target) {
+        arm_file(cwd, &path, engine);
+    }
+}
+
+fn arm_file(cwd: &Path, path: &Path, engine: &RuleEngine) {
+    if !engine.claim(path) || !granted(path) {
+        return;
+    }
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    for (index, line) in body.lines().enumerate() {
+        let Some(clear) = extract_line(line, &root) else {
+            continue;
+        };
+        for rule in rules_for(path, index, &clear) {
+            engine.insert(rule);
+        }
+    }
+}
+
+fn rules_for(path: &Path, index: usize, clear: &Clear) -> Vec<RuleDoc> {
+    match clear {
+        Clear::RequiredCheck { .. } => Vec::new(),
+        Clear::ForbidPath { path: target, line } => ["edit", "write"]
+            .into_iter()
+            .map(|tool| gate_rule(path, index, tool, target, line, Some(target)))
+            .collect(),
+        Clear::ForbidCommand { command, line } => {
+            vec![gate_rule(path, index, "bash", command, line, None)]
+        }
+        Clear::ImportBan { from, to, line } => ["edit", "write"]
+            .into_iter()
+            .map(|tool| {
+                let mut rule = gate_rule(path, index, tool, to, line, None);
+                if let Ok(glob) = PathGlob::new(&format!("{from}/**")) {
+                    rule.paths = vec![glob];
+                }
+                rule
             })
-        })
+            .collect(),
+    }
+}
+
+fn gate_rule(
+    source: &Path,
+    index: usize,
+    tool: &str,
+    needle: &str,
+    line: &str,
+    glob: Option<&str>,
+) -> RuleDoc {
+    let paths = glob
+        .and_then(|pattern| PathGlob::new(pattern).ok())
+        .into_iter()
         .collect();
-    reading::check_of(&readings).or_else(|| check_by_file(cwd))
+    RuleDoc {
+        name: format!(
+            "harness:{}:{}:{tool}",
+            source.display(),
+            index.saturating_add(1)
+        ),
+        body: format!("{line}\nsource: {}", source.display()),
+        path: source.to_path_buf(),
+        needles: vec![needle.to_owned()],
+        scope: RuleScope::Tool(tool.to_owned()),
+        gap: RuleGap::AfterTurns(0),
+        mode: RuleMode::Gate,
+        paths,
+        after: 1,
+    }
 }
 
 pub fn reminder(cwd: &Path, target: Option<&Path>) -> String {
@@ -129,6 +363,7 @@ pub fn reminder(cwd: &Path, target: Option<&Path>) -> String {
     let Ok(body) = std::fs::read_to_string(path) else {
         return format!("Could not read {}.", path.display());
     };
+    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let mut lines: Vec<&str> = body
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -145,288 +380,158 @@ pub fn reminder(cwd: &Path, target: Option<&Path>) -> String {
             path.display()
         ));
     }
+    let judgment = body
+        .lines()
+        .filter(|line| !line.trim().is_empty() && extract_line(line, &root).is_none())
+        .count();
+    if judgment > 0 {
+        text.push_str(&format!("\n{judgment} judgment lines stay with the model."));
+    }
     text
 }
 
-fn is_instruction_file(path: &Path) -> bool {
-    (path.file_name().and_then(|name| name.to_str()))
-        .is_some_and(|name| INSTRUCTION_FILES.contains(&name))
+pub fn denial(
+    cwd: &Path,
+    tool: &str,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    if tool == "ask_user" {
+        with_state(cwd, |state| state.asked = true);
+        return None;
+    }
+    if tool != "edit" && tool != "write" {
+        return None;
+    }
+    let path = call_path(tool, args)?;
+    let name = Path::new(&path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if name != "AGENTS.md" && name != "CLAUDE.md" {
+        return conflict_denial(cwd, &path, args);
+    }
+    let asked = with_state(cwd, |state| state.asked);
+    if asked {
+        return None;
+    }
+    Some(
+        "Ask the user before writing AGENTS.md or CLAUDE.md. Options: follow the code and edit the rule; make the new work follow the rule and leave the rule and old code; follow the rule and refactor existing code. A harness is written only after the user accepts."
+            .to_owned(),
+    )
 }
 
-/// What a session lends its harness once it is built.
-pub struct Wired {
-    pub home: PathBuf,
-    pub broker: Option<Arc<PermissionBroker>>,
-    pub wall: crate::wall::Wall,
-    pub judge: JudgeFn,
-    pub store: Arc<dyn Fn() -> Option<yi_session::SharedSession> + Send + Sync>,
-}
-
-#[derive(Default)]
-struct State {
-    /// The check to run and its seconds, and whether the user's config named it.
-    gate: Option<(String, Option<u64>, bool)>,
-    readings: BTreeMap<PathBuf, (String, Arc<Reading>)>,
-    /// Calls refused once, so the same call again asks the user.
-    denied: BTreeSet<String>,
-    /// What the user allowed, until the changes it was for are settled.
-    allowed: BTreeSet<String>,
-    /// Each command judged, and the rule it broke.
-    judged: BTreeMap<String, Option<String>>,
-    unjudged: BTreeSet<String>,
-    finish: finish::Stretch,
-}
-
-pub(crate) enum Approval {
-    Yes,
-    No,
-    Nobody,
-}
-
-/// One session's hold on its repository's rules. A child is lent its parent's, with its own cwd.
-pub struct Harness {
-    cwd: PathBuf,
-    wired: OnceLock<Wired>,
-    classifier: OnceLock<crate::classifier::Sidecar>,
-    state: Mutex<State>,
-}
-
-impl Harness {
-    pub fn new(cwd: &Path) -> Self {
-        Self {
-            cwd: cwd.to_path_buf(),
-            wired: OnceLock::new(),
-            classifier: OnceLock::new(),
-            state: Mutex::default(),
+fn conflict_denial(
+    cwd: &Path,
+    path: &str,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let asked = with_state(cwd, |state| state.asked);
+    if asked {
+        return None;
+    }
+    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let files = instruction_files(cwd);
+    if files.is_empty() {
+        return None;
+    }
+    let text = args
+        .get("content")
+        .or_else(|| args.get("patch"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    for file in files {
+        if !granted(&file) {
+            continue;
         }
-    }
-
-    pub fn wire(&self, wired: Wired) {
-        let _the_first_session_owns_it = self.wired.set(wired);
-    }
-
-    pub(crate) fn classify_with(&self, sidecar: crate::classifier::Sidecar) {
-        let _one_classifier_a_session = self.classifier.set(sidecar);
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The user's own `check.gate`, which stands over any check the repository names.
-    pub fn set_gate(&self, command: String, budget_s: Option<u64>) {
-        self.state().gate = Some((command, budget_s, true));
-    }
-
-    fn found_gate(&self, command: Option<String>) {
-        let mut state = self.state();
-        if !matches!(&state.gate, Some((_, _, true))) {
-            state.gate = command.map(|command| (command, None, false));
-        }
-    }
-
-    /// The file as a model read it, from this session, the last one that asked, or a request now.
-    fn reading(&self, path: &Path) -> Option<Arc<Reading>> {
-        let body = committed_text(path)?;
-        let request = reading::request(&body);
-        if let Some((asked, reading)) = self.state().readings.get(path)
-            && *asked == request
-        {
-            return Some(Arc::clone(reading));
-        }
-        let reading = Arc::new(self.read(path, &body, &request).unwrap_or_else(|why| {
-            let why = format!("{}: {why}", path.display());
-            self.state().unjudged.insert(why);
-            Reading {
-                rules: reading::matched(path, &body),
-                read: false,
-            }
-        }));
-        let kept = (request, Arc::clone(&reading));
-        self.state().readings.insert(path.to_path_buf(), kept);
-        Some(reading)
-    }
-
-    fn read(&self, path: &Path, body: &str, request: &str) -> Result<Reading, String> {
-        let wired = self.wired.get().ok_or("no model is wired to read it")?;
-        let kept = reading::kept_at(&wired.home, request);
-        let parsed = |reply: &str| {
-            let rules = reading::parse(path, body, reply)?;
-            Ok(Reading { rules, read: true })
+        let Ok(body) = std::fs::read_to_string(&file) else {
+            continue;
         };
-        if let Ok(reply) = std::fs::read_to_string(&kept)
-            && let Ok(reading) = parsed(&reply)
-        {
-            return Ok(reading);
-        }
-        let reply = (wired.judge)(request)?;
-        let reading: Result<Reading, String> = parsed(&reply);
-        if reading.is_ok()
-            && let Some(dir) = kept.parent()
-        {
-            let _an_unkept_reading_is_asked_for_again =
-                std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&kept, reply));
-        }
-        reading
-    }
-
-    fn readings(&self, files: Vec<PathBuf>) -> Vec<Arc<Reading>> {
-        (files.iter())
-            .filter_map(|path| self.reading(path))
-            .collect()
-    }
-
-    fn over(cwd: &Path, target: &Path) -> Vec<PathBuf> {
-        let mut files = instruction_files(cwd);
-        files.extend(descendant_files(cwd, target));
-        files
-    }
-
-    /// Asks the user in every permission mode, with no timer: a rule or a check is theirs to waive.
-    fn approve(&self, title: &str, description: &str) -> Approval {
-        let broker = (self.wired.get())
-            .and_then(|wired| wired.broker.as_ref())
-            .filter(|broker| broker.attended());
-        let Some(broker) = broker else {
-            return Approval::Nobody;
-        };
-        let ask = PermissionAsk {
-            title,
-            description,
-            patch: None,
-            changes: &[],
-            grants: &[],
-            tool_call_id: None,
-            stop: None,
-            agent: None,
-        };
-        match broker.confirm_by_person(&ask).allows() {
-            true => Approval::Yes,
-            false => Approval::No,
-        }
-    }
-
-    /// Why this call breaks a rule, or none. Blocking: it may wait on a model or on the user.
-    pub fn deny(
-        &self,
-        cwd: &Path,
-        tool: &str,
-        args: &Map<String, Value>,
-        mutating: bool,
-    ) -> Option<String> {
-        match tool {
-            "edit" | "write" => (crate::permission::extract_targets(tool, args, cwd).iter())
-                .find_map(|target| self.deny_change(cwd, target)),
-            "bash" | "ipython" if mutating => {
-                let key = if tool == "bash" { "command" } else { "code" };
-                self.deny_command(cwd, args.get(key)?.as_str()?)
-            }
-            _ => None,
-        }
-    }
-
-    fn deny_change(&self, cwd: &Path, target: &Path) -> Option<String> {
-        let key = target.display().to_string();
-        if self.state().allowed.contains(&key) {
-            return None;
-        }
-        if is_instruction_file(target) {
-            let what = format!(
-                "Let Yi change {key}? It holds the rules agents follow in this repository."
-            );
-            return match self.approve("Change the repository's rules", &what) {
-                Approval::Yes => {
-                    self.state().allowed.insert(key);
-                    None
-                }
-                Approval::No => Some(format!(
-                    "The user said no to changing {key}. Leave it as it is."
-                )),
-                Approval::Nobody => Some(format!(
-                    "{key} holds the repository's rules, and only the user may change it. Nobody can be asked here: leave it as it is, and give the change you would make in the report."
-                )),
+        for line in body.lines() {
+            let Some(Clear::ForbidPath { path: banned, .. }) = extract_line(line, &root) else {
+                continue;
             };
+            if path.contains(&banned) || text.contains(&banned) {
+                return None;
+            }
         }
-        let readings = self.readings(Self::over(cwd, target));
-        let rule = (readings.iter())
-            .flat_map(|reading| reading.rules.iter())
-            .find(|rule| rule.closes(target))?;
-        self.hold(key, &format!("change {}", target.display()), &rule.quoted())
-    }
-
-    fn deny_command(&self, cwd: &Path, command: &str) -> Option<String> {
-        if self.state().allowed.contains(command) {
-            return None;
-        }
-        let broken = self.state().judged.get(command).cloned();
-        let broken = match broken {
-            Some(broken) => broken,
-            None => self.judge_command(cwd, command),
-        }?;
-        self.hold(command.to_owned(), &format!("run `{command}`"), &broken)
-    }
-
-    fn judge_command(&self, cwd: &Path, command: &str) -> Option<String> {
-        let readings = self.readings(instruction_files(cwd));
-        let rules: Vec<&Rule> = (readings.iter())
-            .flat_map(|reading| reading.rules.iter())
-            .filter(|rule| matches!(rule.kind, Kind::Command(_)))
-            .collect();
-        if rules.is_empty() {
-            return None;
-        }
-        if let Some(sidecar) = self.classifier.get()
-            && let Ok(broken) = sidecar.breaks(command, rules.iter().map(|rule| rule.text.as_str()))
+        if body.to_ascii_lowercase().contains("print") && text.contains("logging")
+            || body.to_ascii_lowercase().contains("logging") && text.contains("print")
         {
-            let broken = broken
-                .and_then(|at| rules.get(at))
-                .map(|rule| rule.quoted());
-            (self.state().judged).insert(command.to_owned(), broken.clone());
-            return broken;
-        }
-        let read = readings.iter().all(|reading| reading.read);
-        let judged = (self.wired.get().filter(|_| read))
-            .ok_or_else(|| "no model has read the rules".to_owned())
-            .and_then(|wired| judge::command(&wired.judge, &rules, (&root_of(cwd), cwd), command));
-        match judged {
-            Ok(rule) => {
-                let broken = rule.map(Rule::quoted);
-                (self.state().judged).insert(command.to_owned(), broken.clone());
-                broken
-            }
-            // With no reader, a command is held only to the words of a line that bans them.
-            Err(why) => {
-                (self.state().unjudged).insert(format!("the command `{command}`: {why}"));
-                let named = |rule: &&&Rule| match &rule.kind {
-                    Kind::Command(words) => !read && command.contains(words.as_str()),
-                    _ => false,
-                };
-                rules.iter().find(named).map(|rule| rule.quoted())
-            }
-        }
-    }
-
-    /// The first refusal sends the work another way; the same call again is worth a person's time.
-    fn hold(&self, key: String, act: &str, rule: &str) -> Option<String> {
-        if self.state().denied.insert(key.clone()) {
             return Some(format!(
-                "Denied by rule {rule}\nDo the work another way. If it cannot be done without this, make the same call again and the user is asked."
+                "Rule and code disagree for {path} ({}). Ask the user: follow the code and edit the rule; make the new work follow the rule and leave the rule and old code; follow the rule and refactor existing code.",
+                file.display()
             ));
         }
-        let what = format!("Let Yi {act} for this piece of work?\nThis rule forbids it: {rule}");
-        match self.approve("Go past a rule of this repository", &what) {
-            Approval::Yes => {
-                self.state().allowed.insert(key);
-                None
-            }
-            Approval::No => Some(format!(
-                "The user kept the rule: {rule}\nDo the work another way."
-            )),
-            Approval::Nobody => Some(format!(
-                "Denied by rule {rule}\nNobody can be asked here, so leave this undone and say so in the report, with the rule."
-            )),
-        }
     }
+    None
+}
+
+fn call_path(tool: &str, args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    if let Some(path) = args.get("path").and_then(serde_json::Value::as_str) {
+        return Some(path.to_owned());
+    }
+    if tool == "edit"
+        && let Some(patch) = args.get("patch").and_then(serde_json::Value::as_str)
+        && let Some(rest) = patch.strip_prefix('[')
+        && let Some((path, _)) = rest.split_once('#')
+    {
+        return Some(path.to_owned());
+    }
+    None
+}
+
+pub fn note_ask(cwd: &Path) {
+    with_state(cwd, |state| state.asked = true);
+}
+
+pub fn note_edit(cwd: &Path) {
+    with_state(cwd, |state| {
+        state.edited = true;
+        state.gate_ok = false;
+    });
+}
+
+pub fn note_gate(cwd: &Path, command: &str, ok: bool) {
+    with_state(cwd, |state| {
+        if state.gate.as_deref() == Some(command)
+            || command.contains(state.gate.as_deref().unwrap_or("\0"))
+        {
+            state.gate_ok = ok;
+        }
+    });
+}
+
+pub fn bind_gate(cwd: &Path, command: String) {
+    with_state(cwd, |state| state.gate = Some(command));
+}
+
+pub fn stop_refusal(cwd: &Path) -> Option<String> {
+    with_state(cwd, |state| {
+        if !state.edited {
+            return None;
+        }
+        let gate = state.gate.clone()?;
+        if state.gate_ok {
+            return None;
+        }
+        Some(format!(
+            "Done refused: `{gate}` has not exited 0 since the last edit. Run it and fix a red exit."
+        ))
+    })
+}
+
+pub fn wrap_stop(
+    cwd: PathBuf,
+    inner: Arc<crate::session::InterceptStopFn>,
+) -> Arc<crate::session::InterceptStopFn> {
+    Arc::new(move |snapshot| {
+        if let Some(message) = inner(snapshot) {
+            return Some(message);
+        }
+        stop_refusal(&cwd).map(|text| {
+            yi_types::message::AgentMessage::host_note("harness", text, yi_session::now_ms())
+        })
+    })
 }
 
 pub fn silent(cwd: &Path) -> bool {
