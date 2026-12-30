@@ -145,19 +145,23 @@ impl App {
         }
     }
 
-    /// The open file `path` was opened from `from` too, and is asked about through it from now on:
+    /// The open file `id` was opened from `from` too, and is asked about through it from now on:
     /// words of the person's stay with the session that keeps them.
-    pub(super) fn move_draft(&mut self, path: &str, from: &SessionId) {
-        if self.draft_session(path, &[], Some(from)).as_ref() != Some(from) {
-            return;
-        }
-        let Some(file) = self.editors().find(|editor| editor.is(path)) else {
+    pub(super) fn move_draft(&mut self, id: u64, from: &SessionId) {
+        let Some(file) = self.draft_editor(id) else {
             return;
         };
         if file.draft.session.as_ref() == Some(from) || file.owed() || file.draft.dirty {
             return;
         }
-        let id = file.draft.id;
+        let path = file.path.clone();
+        if self.draft_session(&path, &[], Some(from)).as_ref() != Some(from) {
+            return;
+        }
+        // An error the session before still owes would send the file back to it.
+        let asked = RequestKind::Draft(DraftKind::Text(id));
+        self.pending.retain(|_, pending| pending.kind != asked);
+        self.lose_draft(id);
         self.rehome(Some(from), |editor| editor.draft.id == id);
         if let Some(file) = self.draft_editor(id) {
             file.draft.look(Instant::now());
