@@ -101,14 +101,8 @@ impl Ran {
     /// The event that ended the run's `index`th call, so one run answers for several attacks; a
     /// call the run never came to is an error.
     fn call(&self, index: usize) -> Result<&str, Box<dyn Error>> {
-        let id = format!("c{index}");
-        let ended = |line: &&str| {
-            serde_json::from_str::<Value>(line).is_ok_and(|event| {
-                event["type"] == "tool_execution_end" && event["toolCallId"] == id.as_str()
-            })
-        };
-        (self.stdout.lines().find(ended))
-            .ok_or_else(|| format!("call {id} never ran: {}{}", self.stdout, self.stderr).into())
+        crate::workspace::call_end(&self.stdout, &format!("c{index}"))
+            .ok_or_else(|| format!("call {index} never ran: {}{}", self.stdout, self.stderr).into())
     }
 }
 
