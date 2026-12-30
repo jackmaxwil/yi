@@ -62,7 +62,6 @@ settings page (⌥,) shows every key with its help.
         "allow": ["bash cargo test*", "bash npm run lint"]
       },
       "check": {"gate": "make check", "gateBudgetS": 600},
-      "ask": {"waitSecs": 300},
       "spend": {"alertUsd": 5, "dayAlertUsd": 25},
       "lanes": {"enabled": false}
     }

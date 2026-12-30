@@ -168,8 +168,7 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   ends the run; `AgentTool::validate` is the one `Result`. Every exit emits `AgentEnd`.
 - Per request: `maybe_compact` → `transform_context` → `convert_to_llm` → `StreamFn::stream`;
   once the interrupt has fired neither `maybe_compact` nor `StreamFn::stream` runs (§4.5).
-  Steering is taken after each turn; follow-ups only when the loop would end. With none,
-  `LoopConfig::finish` is awaited, and a message it returns opens one more turn (§8.1).
+  Steering is taken after each turn; follow-ups only when the loop would end.
 - A maximal run of `Parallel` calls executes concurrently; the first `Sequential` call closes it.
   The first failed write or command (`AgentTool::gates_message`, judged by `shown_failed`, so a
   non-zero exit counts) ends the message's work: every later call is answered `not_run`, naming
@@ -666,8 +665,7 @@ execution or refusal at the broker.
   allow/ask, credential-store deny/ask (every mode), mode; `Yolo`
   skips configured asks, so it never asks past a credential store. Commands are decided per segment; an unparseable
   command is its own input. Auto never emits a permission request or waits for a person, interactive
-  or headless, over a call's permission; a repository's own rule is waived by the person alone, in
-  every mode (§8.1). Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
+  or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
   protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
   person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
@@ -762,8 +760,7 @@ execution or refusal at the broker.
   Input is fixed: normalized command and arguments, route and review reason, project and writable
   roots, protected branches, latest typed user task, last two command identities and outcomes, and
   domain and port where applicable. File contents, diffs, environment values, credentials, fetched
-  text and raw tool output never enter. A repository's command rules are put to the same classifier
-  with the command alone (§8.1). It returns only a verdict and cannot change policy, route,
+  text and raw tool output never enter. It returns only a verdict and cannot change policy, route,
   grants or remedies. Thresholds remain 0.8 ordinary and 0.9 otherwise. Plan acceptance keeps its
   separate delayed-confirmation behavior.
 - Every settled auto review is journaled as a `permission` custom entry without emitting a
@@ -775,38 +772,6 @@ execution or refusal at the broker.
   recoverable_by, remedy }, Ask { title, description, reviewable } }`, `RecoverableBy { Agent,
   Operator }`, `Class { Safe, Destructive, Egress, Unknown }`.
 - Shapes: [`types`](../crates/types/src/permission.rs). Settled by: D15, D26, D81, D205, D206, D207, D293, D301.
-
-### 8.1 A repository's own rules
-The attached repository's committed `AGENTS.md` and `CLAUDE.md` are its rules. Yi keeps no second
-list, adds nothing to the repository, and has no switch that turns this off.
-
-- Rules are read from `HEAD`, so an uncommitted edit neither adds nor lifts one. A model names the
-  lines that close a path, govern a command or name the check; a value that is not on its line is
-  dropped. The reading is kept under `~/.yi/repo-rules`, named by a hash of the file and the
-  question, and made on the first change or command. With no model the words of each line are
-  matched instead, and the run says so.
-- `edit` and `write` on a closed path, and a `bash` or `ipython` call a command rule forbids, are
-  refused with the line quoted. The same call again asks the person. A command is judged by what it
-  does, with up to three repository scripts it names read beside it, secrets masked; a verdict that
-  does not quote its rule is dropped. Changing the instruction files asks at once.
-- A root run ends only when its changes since the last settled finish hold up. Closed files that
-  changed by any hand are traced (this chat's snapshots, then git, then on a yes the project's other
-  chats) and the person keeps or undoes them. The diff is read against every line of the
-  instruction files, and a finding must quote the rule and the changed line. Then Yi runs the check
-  on the tree as it is: `check.gate`, else the one the files name, else the one `justfile` and its
-  kind imply. A tree that passed is not checked again.
-- The fourth refused finish asks the person whether to end with the problem open. Rules no model
-  could judge are named, and the work is not called done.
-- The judge is a fresh request to the session's own model holding only the rules and the act;
-  `models.classifier`, when set, judges commands first.
-- These questions have no timer and hold in every mode. Where nobody can be reached (a piped
-  `yi ask`, `yi acp --headless`) the act stays undone and the report says why. An `ask_user` question
-  with one option marked `recommended`, with a reason, goes on with it after `ask.waitSecs` (300; at
-  once with nobody to reach); one with none waits.
-- Not covered: nothing stops a script from writing a closed file, it is found at the finish; a child's
-  changes are judged at its root's finish; the check shows no row of its own while it runs.
-- Owner: [`harness.rs`](../crates/runtime/src/harness.rs) and its modules; `Harness` rides the
-  session's `RuleEngine`, so a child holds its parent's.
 
 ## 9. Kernel
 A persistent IPython process per session that reaches the host only through host requests.

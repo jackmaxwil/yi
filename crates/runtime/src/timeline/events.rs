@@ -949,7 +949,7 @@ fn state(held: &Held, tree: Option<&str>, then: u64, folder: &Folder, names: &[N
 }
 
 /// One step as a row names it: a command as it was typed, another tool by what it was given.
-pub(crate) fn title(name: &str, args: &serde_json::Map<String, Value>, cwd: &Path) -> String {
+fn title(name: &str, args: &serde_json::Map<String, Value>, cwd: &Path) -> String {
     let short = |text: &str| -> String {
         let line = text.lines().map(str::trim).find(|line| !line.is_empty());
         let line = line.unwrap_or_default();

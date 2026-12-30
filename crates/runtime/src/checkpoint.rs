@@ -62,15 +62,11 @@ pub fn wire_turn_checkpoints(
         );
     let capture = capture_hook(session, Arc::clone(&shadow), CheckpointAt::TurnStart);
     let broker = session.permission_broker();
-    let (rules, store) = (session.rules_handle(), session.store_handle());
     session.set_turn_start_hook(Arc::new(move || {
         if let Some(broker) = &broker {
             broker.begin_turn();
         }
         capture();
-        if let Some(harness) = rules().and_then(|rules| rules.harness()) {
-            harness.started(store().and_then(|store| turn_start_tree(&store)));
-        }
     }));
     session.set_turn_end_hook(capture_hook(
         session,

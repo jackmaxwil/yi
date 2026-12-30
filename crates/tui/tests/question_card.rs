@@ -70,8 +70,7 @@ fn layout() -> Value {
     json!({
         "question": "Which layout for the plan pane?",
         "options": [
-            {"label": "Tree with a progress bar", "description": "Keeps nested todos as they are today.",
-             "recommended": "Every plan in this session nests."},
+            {"label": "Tree with a progress bar", "description": "Keeps nested todos as they are today."},
             {"label": "Stages", "description": "Numbers each todo by how long its chain is.",
              "preview": "stage 1  read\nstage 2  edit\nstage 3  test"},
             {"label": "Focus card"}
@@ -98,32 +97,6 @@ fn a_question_opens_as_a_card_with_the_recommendation_first() -> TestResult {
     assert!(row_with(&rows, "Keeps nested todos").is_some(), "{rows:#?}");
     let other = row_with(&rows, "Other").ok_or(format!("{rows:#?}"))?;
     assert!(other.trim_end().ends_with('4'), "{other:?}");
-    Ok(())
-}
-
-/// Dies with the mark drawn on whichever option came first: only a reason earns it, and two
-/// options that both claim it are no recommendation.
-#[test]
-fn only_the_option_with_a_reason_is_marked_recommended() -> TestResult {
-    let one = json!([{"label": "Quiet"}, {"label": "Loud", "recommended": "The room is large."}]);
-    let two =
-        json!([{"label": "Quiet", "recommended": "a"}, {"label": "Loud", "recommended": "b"}]);
-    for (options, marked) in [
-        (one, Some("Loud (Recommended)")),
-        (two, None),
-        (json!(["Quiet", "Loud"]), None),
-    ] {
-        let mut app = app();
-        asked(
-            &mut app,
-            &[json!({"question": "Which look?", "options": options})],
-        );
-        let rows = common::live_rows(&mut app)?;
-        assert!(row_with(&rows, "Quiet").is_some(), "{rows:#?}");
-        let row = row_with(&rows, "(Recommended)");
-        assert_eq!(row.is_some(), marked.is_some(), "{rows:#?}");
-        assert!(marked.is_none_or(|name| row.is_some_and(|row| row.contains(name))));
-    }
     Ok(())
 }
 
@@ -512,7 +485,7 @@ fn a_wide_card_keeps_a_long_preview_inside_its_side_pane() -> TestResult {
         .join("\n");
     let args = json!({
         "question": "Which mock?",
-        "options": [{"label": "Dense", "preview": long, "recommended": "It fits."}, {"label": "Sparse"}]
+        "options": [{"label": "Dense", "preview": long}, {"label": "Sparse"}]
     });
     asked(&mut app, &[args]);
     let rows = common::rows_sized(&mut app, 120, 40)?;

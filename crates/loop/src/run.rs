@@ -818,18 +818,7 @@ pub async fn run_loop<S: StreamFn>(
             .as_ref()
             .map_or_else(Vec::new, |get| get());
         if follow_ups.is_empty() {
-            let more = match &config.finish {
-                Some(finish) => finish(&collected).await,
-                None => None,
-            };
-            if signal.is_fired() {
-                return end(config, emit, collected, RunEnd::Aborted).await;
-            }
-            let Some(message) = more else {
-                break;
-            };
-            pending = vec![message];
-            continue;
+            break;
         }
         cut_stops = 0;
         recent.clear();

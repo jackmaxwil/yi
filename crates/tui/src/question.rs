@@ -32,7 +32,6 @@ pub(crate) struct Choice {
     label: String,
     description: Option<String>,
     preview: Option<String>,
-    recommended: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,17 +44,12 @@ impl Question {
     /// With no option it is an open question: the card is the answer field alone, already typing.
     pub(crate) fn from_args(args: &Value) -> Option<Self> {
         let prompt = args.get("question")?.as_str()?.trim().to_owned();
-        let options = yi_runtime::ask_user::ask_options(args.get("options"));
-        let one = yi_runtime::ask_user::recommended(&options).map(|(option, _)| option.label);
-        let choices = options
+        let choices = yi_runtime::ask_user::ask_options(args.get("options"))
             .into_iter()
             .map(|option| Choice {
                 label: option.label.to_owned(),
                 description: option.description.map(str::to_owned),
                 preview: option.preview.map(str::to_owned),
-                recommended: (option.recommended)
-                    .filter(|_| one == Some(option.label))
-                    .map(str::to_owned),
             })
             .collect();
         (!prompt.is_empty()).then_some(Self { prompt, choices })
@@ -283,7 +277,7 @@ impl QuestionView {
                 label.put(left.saturating_sub(2), "▸", theme.accent_style(), left);
             }
             let mut name = choice.label.clone();
-            if choice.recommended.is_some() {
+            if at == 0 {
                 name.push_str(" (Recommended)");
             }
             let style = if on {
