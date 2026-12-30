@@ -26,9 +26,6 @@ type WaitingFn = dyn Fn() -> u64 + Send + Sync;
 type PrepareFn = dyn Fn(&TurnSnapshot) -> Option<NextTurn> + Send + Sync;
 type QueueFn = dyn Fn() -> Vec<AgentMessage> + Send + Sync;
 type InterceptFn = dyn Fn(&TurnSnapshot) -> Option<AgentMessage> + Send + Sync;
-pub type FinishFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentMessage>> + Send>>;
-type FinishFn = dyn Fn(&[AgentMessage]) -> FinishFuture + Send + Sync;
 type AnswerFn = dyn Fn(&TurnSnapshot) -> Option<Option<AgentMessage>> + Send + Sync;
 type CompactFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<AgentMessage>>> + Send>>;
@@ -80,9 +77,6 @@ pub struct LoopConfig {
     /// Invariant: consulted synchronously, only when a turn ended with no tool calls and an
     /// empty steering queue. Some forces one more turn carrying the message.
     pub intercept_stop: Option<Box<InterceptFn>>,
-    /// Awaited with the run's messages where it would end with nothing left to do: Some forces one
-    /// more turn. Slow work belongs here, since the loop's thread serves every other session too.
-    pub finish: Option<Box<FinishFn>>,
     pub waiting: Option<std::sync::Arc<WaitingFn>>,
     /// Asked once when a stop ends a turn on tool calls: Some runs one last turn, tool-less.
     pub last_word: Option<Box<InterceptFn>>,
@@ -117,7 +111,6 @@ impl LoopConfig {
             maybe_compact: None,
             first_turn_tool_choice: None,
             intercept_stop: None,
-            finish: None,
             waiting: None,
             last_word: None,
             answer: None,

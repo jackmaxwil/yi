@@ -1,11 +1,11 @@
 use serde_json::{Value, json};
 use yi_types::config::{
-    AdvisorConfig, AskConfig, BashConfig, BrowserConfig, CatalogConfig, CheckConfig,
-    ClassifierConfig, ClaudeConfig, CompactionConfig, ConsoleConfig, EditConfig, HealthConfig,
-    KernelConfig, LocalConfig, LspConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles,
-    NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RecapConfig, RelayConfig,
-    RewriteConfig, RlmConfig, SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig,
-    ThemeConfig, TuiConfig, UserConfig, WebSearchConfig, YiConfig,
+    AdvisorConfig, BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig,
+    ClaudeConfig, CompactionConfig, ConsoleConfig, EditConfig, HealthConfig, KernelConfig,
+    LocalConfig, LspConfig, MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig,
+    PermissionsConfig, PlanConfig, PlansConfig, RecapConfig, RelayConfig, RewriteConfig, RlmConfig,
+    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
+    WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -79,7 +79,6 @@ fn leaves() -> Vec<String> {
         rewrite,
         advisor,
         recap,
-        ask,
         health,
         local,
         claude,
@@ -188,7 +187,6 @@ fn leaves() -> Vec<String> {
         ("health", fields!(HealthConfig { notice })),
         ("telemetry", fields!(TelemetryConfig { enabled })),
         ("rlm", fields!(RlmConfig { max_depth })),
-        ("ask", fields!(AskConfig { wait_secs })),
         (
             "check",
             fields!(CheckConfig {

@@ -258,17 +258,6 @@ pub(crate) fn run_check(
         .map_err(|failed| failed.evidence())
 }
 
-/// [`run_check`] that `stop` ends early, with its failure typed.
-pub(crate) fn run_check_until(
-    check: &str,
-    cwd: &std::path::Path,
-    timeout_ms: u64,
-    checker: &Checker,
-    stop: &yi_tools::CancelFlag,
-) -> Result<(), CheckFailure> {
-    chase::run_check_typed_under(check, cwd, timeout_ms, checker, Some(stop))
-}
-
 /// Invariant: a check is refused before it runs when the shell cannot parse it or a segment's
 /// first word is not a program in `cwd`, so an exit 127 is never read as the check's verdict.
 pub fn probe(command: &str, cwd: &std::path::Path) -> Option<String> {

@@ -4,7 +4,6 @@ use scratch::Scratch;
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
 use yi_runtime::permission::{CallOutcome, PermissionBroker};
 use yi_runtime::{AskOutcome, Asker, PermissionMode};
 use yi_tools::{Tool, ToolKind};
@@ -71,32 +70,24 @@ async fn an_auto_mode_ask_nothing_settled_goes_straight_to_the_user() -> TestRes
     Ok(())
 }
 
-/// Dies with an unattended run ended by its own question, or sent on with a choice nobody gave a
-/// reason for: only a recommendation is acted on, and being first is not one.
+/// Dies with an unattended run ended by its own question: nobody answers a root's `ask_user`
+/// there, so it gets the default to act on and the turn goes on.
 #[test]
-fn a_root_nobody_attends_goes_on_with_a_recommendation_alone() -> TestResult {
-    let two = |why: Value| json!([{"label": "main", "recommended": why}, {"label": "dev", "recommended": "newer"}]);
-    let one =
-        json!([{"label": "dev"}, {"label": "main", "recommended": "the lane forked from it"}]);
-    for (unattended, options, said) in [
-        (false, one.clone(), "The turn ends here"),
-        (true, one, "Go on with main (the lane forked from it)"),
-        (true, two(Value::Null), "Go on with dev (newer)"),
-        (true, two(json!("older")), "leave it undecided"),
-        (true, json!(["main", "dev"]), "leave it undecided"),
-    ] {
+fn a_root_nobody_attends_is_handed_the_default_and_goes_on() -> TestResult {
+    for unattended in [false, true] {
         let dir = Scratch::new(&format!("yi-alone-{unattended}"))?;
         let ask = yi_runtime::ask_user::AskUserTool::default().unattended(unattended);
         let mut input = serde_json::Map::new();
-        input.insert("question".to_owned(), json!("Which base?"));
-        input.insert("options".to_owned(), options);
+        input.insert("question".to_owned(), serde_json::json!("Which base?"));
+        input.insert("options".to_owned(), serde_json::json!(["main", "dev"]));
+        input.insert("default".to_owned(), serde_json::json!("main"));
         let output = ask.execute(input, &yi_tools::ToolContext::new(dir.to_path_buf()));
         let text = match output.result.content.first() {
             Some(yi_types::message::Content::Text { text, .. }) => text.clone(),
             _ => String::new(),
         };
         assert_eq!(output.result.terminate == Some(true), !unattended, "{text}");
-        assert!(text.contains(said), "{text}");
+        assert_eq!(text.contains("Go on with main"), unattended, "{text}");
     }
     Ok(())
 }
@@ -113,8 +104,9 @@ fn a_question_ends_the_turn_and_lists_its_options() -> TestResult {
     );
     input.insert(
         "options".to_owned(),
-        json!([{"label": "main", "recommended": "every lane lands there"}, "release/1.2"]),
+        serde_json::json!(["main", "release/1.2"]),
     );
+    input.insert("default".to_owned(), serde_json::json!("main"));
     tool.validate(&input)?;
     let output = tool.execute(input, &yi_tools::ToolContext::new(std::env::temp_dir()));
     assert!(!output.is_error);
@@ -128,10 +120,7 @@ fn a_question_ends_the_turn_and_lists_its_options() -> TestResult {
         "{text}"
     );
     assert!(text.contains("  1. main\n  2. release/1.2"), "{text}");
-    assert!(
-        text.contains("Recommended: main, because every lane lands there"),
-        "{text}"
-    );
+    assert!(text.contains("Default if unanswered: main"), "{text}");
     let mut request = serde_json::Map::new();
     request.insert("request".to_owned(), serde_json::json!(1));
     assert!(
@@ -167,53 +156,5 @@ fn an_option_with_a_description_lists_both_and_one_without_a_label_is_skipped() 
         text.contains("  2. Loud"),
         "the card's key 2 is Loud: {text}"
     );
-    Ok(())
-}
-
-/// Dies with a session going on with a choice nobody made a case for, going on over an answer that
-/// came, or waiting forever on one that never does.
-#[tokio::test(start_paused = true)]
-async fn an_unanswered_question_goes_on_with_its_recommendation() -> TestResult {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let why = json!([{"label": "main", "recommended": "every lane lands there"}, "dev"]);
-    for (options, answered, woken) in [
-        (why.clone(), false, 1),
-        (why, true, 0),
-        (json!(["main", "dev"]), false, 0),
-    ] {
-        let (typed, notes) = (
-            Arc::new(AtomicUsize::new(3)),
-            Arc::new(Mutex::new(Vec::new())),
-        );
-        let (count, into) = (Arc::clone(&typed), Arc::clone(&notes));
-        let timer = yi_runtime::ask_user::Timer {
-            wait: std::time::Duration::from_secs(300),
-            typed: Arc::new(move || count.load(Ordering::Relaxed)),
-            wake: Arc::new(move |note| {
-                if let Ok(mut notes) = into.lock() {
-                    notes.push(note);
-                }
-            }),
-        };
-        let ask = yi_runtime::ask_user::AskUserTool::default().with_timer(Some(timer));
-        let input = json!({"question": "Which base?", "options": options});
-        let input = input.as_object().cloned().unwrap_or_default();
-        ask.execute(input, &yi_tools::ToolContext::new(std::env::temp_dir()));
-        let heard = || notes.lock().map(|notes| notes.clone()).unwrap_or_default();
-        tokio::time::sleep(std::time::Duration::from_secs(299)).await;
-        assert!(heard().is_empty(), "not before its time");
-        if answered {
-            typed.fetch_add(1, Ordering::Relaxed);
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        let heard = heard();
-        assert_eq!(heard.len(), woken, "{heard:?}");
-        assert!(
-            heard
-                .iter()
-                .all(|note| note.contains("main (every lane lands there)")),
-            "{heard:?}"
-        );
-    }
     Ok(())
 }

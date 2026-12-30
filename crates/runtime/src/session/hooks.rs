@@ -315,12 +315,6 @@ impl AgentSession {
         Arc::new(move || shared.signal.is_fired())
     }
 
-    /// The abort, or the moment a deadline keeps for the last word.
-    pub(crate) fn out_of_time(&self) -> yi_tools::CancelFlag {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || shared.signal.is_fired() || shared.last_word_due())
-    }
-
     /// The interrupt's epoch, read when a run is requested for [`Self::prompt_requested`].
     pub fn abort_epoch(&self) -> u64 {
         self.shared.signal.epoch()
