@@ -458,8 +458,7 @@ impl PermissionBroker {
     pub(crate) fn can_write(&self) -> bool {
         let given = |rule: &ConfigRule| rule.action == yi_permission::ConfigRuleAction::Allow;
         let kept = |rule: &SessionPermissionRule| rule.decision == RuleDecision::Allow;
-        self.mode() != PermissionMode::Ask
-            || self.asker.is_some()
+        self.can_confirm()
             || self.config_rules.iter().any(given)
             || (self.session_rules.lock()).is_ok_and(|rules| rules.state().rules.iter().any(kept))
     }
