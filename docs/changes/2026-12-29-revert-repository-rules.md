@@ -1,4 +1,6 @@
 ---
+version: 0.1658.0
+decisions: D989
 issue: Closes #3324
 decision: a run ends at its answer: Yi no longer reads the changes against every written rule or runs the repository's check itself before the end, and the rule reader, the asks and the `ask_user` timer that came with it go too (revokes D984, D985, D986, D987, D988) | the check ran for minutes after the answer with nothing on screen but the last tool's "Planning…", one new document set it off, and a stopped check was owed again by the next turn, which had changed nothing | revert this change
 ledger~: extension system + yard + native voice/method | a model reads the committed file and a call its lines forbid is refused with the line, then asked about; a root run ends only once its changes hold to every written rule and Yi's own run of the repository's check passes (`harness::nested_instruction`, `harness::a_closed_path_is_refused_then_asked_about`, `harness::yi_runs_the_check_itself_on_the_tree_as_it_is`, `harness::finished_changes_are_read_against_every_written_rule`) | a clear repo rule refuses the matching call, and done waits for the discovered gate (`harness::nested_instruction`, `harness::clear_skip`, `harness::repo_gate_stop`)
