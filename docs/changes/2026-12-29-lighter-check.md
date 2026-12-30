@@ -5,6 +5,12 @@ shares: #3314 both change docs/FORGE.md, in different sections
 shares: #3284 both change docs/YI_DESIGN.md, in different sections
 cut: scripts/test_tmp.sh | trap 'rm -rf "$tmp"' EXIT | scripts/test_tmp.pl does the same for a quarter of the CPU
 cut: none crates/runtime/tests/lanes.rs
+cut: none crates/permission/tests/decide.rs
+cut: none crates/permission/tests/streamline.rs
+cut: none crates/runtime/tests/commit.rs
+cut: none crates/runtime/tests/wall_trees.rs
+cut: none justfile
+cut: none scripts/guardrails/check_guardrails.sh
 cut: none crates/runtime/tests/plan_journal.rs
 cut: crates/runtime/tests/tree_verbs.rs | async fn a_fold_discards_a_tree_whose_job_the_kill_reaches() -> TestResult { | the fold's 250 ms is shorter than a loaded Mac's process list, so it failed 22 of 24 times in parallel; the discard under it is tested in handback.rs with a minute, and no test folds through tree.merge with a live job
 cut: none crates/cli/tests/launch_wall.rs
