@@ -30,6 +30,16 @@ fn asked_on(
     turns: Vec<Vec<yi_types::message::Content>>,
     path: Option<&std::ffi::OsStr>,
 ) -> Result<(Vec<Value>, Scratch, String), Box<dyn Error>> {
+    asked_as(name, turns, path, &["--yolo"], "write the menu page")
+}
+
+fn asked_as(
+    name: &str,
+    turns: Vec<Vec<yi_types::message::Content>>,
+    path: Option<&std::ffi::OsStr>,
+    mode: &[&str],
+    prompt: &str,
+) -> Result<(Vec<Value>, Scratch, String), Box<dyn Error>> {
     let dir = Scratch::new(name)?;
     let (project, home) = (dir.join("shop"), dir.home()?);
     std::fs::create_dir_all(&project)?;
@@ -52,20 +62,14 @@ fn asked_on(
         command.env("PATH", path);
     }
     let output = command
-        .args([
-            "ask",
-            "--yolo",
-            "--json",
-            "--model",
-            "faux/faux-1",
-            "--faux",
-        ])
+        .args(["ask", "--json", "--model", "faux/faux-1", "--faux"])
         .arg(&script)
         .arg("--session-dir")
         .arg(&sessions)
         .arg("--cwd")
         .arg(&project)
-        .arg("write the menu page")
+        .args(mode)
+        .arg(prompt)
         .current_dir(&project)
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -347,5 +351,34 @@ fn a_session_whose_ledger_names_a_gone_model_resumes_quietly() -> TestResult {
     let stderr = String::from_utf8_lossy(&resumed.stderr);
     assert!(resumed.status.success(), "{stderr}");
     assert!(!stderr.contains("yi: "), "{stderr}");
+    Ok(())
+}
+
+/// Dies as 797 of 1,909 recorded review readers did: a diff's removed lines read as list items, and
+/// the answer of a run that may not write was held for a `check.py` it could not make.
+#[test]
+fn a_run_that_cannot_write_is_not_held_for_a_spec() -> TestResult {
+    let diff = include_str!("fixtures/review-diff.patch");
+    let prompt = format!("Review this change and say what is wrong with it.\n\n{diff}");
+    let allow = ["--confirm", "--allow", "write *"];
+    for (name, mode, held) in [
+        ("yi-ask-confirm", &["--confirm"][..], false),
+        ("yi-ask-allowed", &allow[..], true),
+        ("yi-ask-yolo", &["--yolo"][..], true),
+    ] {
+        let (entries, _dir, stderr) = asked_as(name, Vec::new(), None, mode, &prompt)?;
+        let said = |kind: &str, words: &str| {
+            (entries.iter()).any(|entry| {
+                let content = entry["message"]["content"].as_str().unwrap_or_default();
+                entry["message"]["customType"] == kind && content.contains(words)
+            })
+        };
+        let answers = (entries.iter())
+            .filter(|entry| entry["message"]["role"] == "assistant")
+            .count();
+        assert_eq!(answers > 1, held, "{name}: {answers} answers\n{stderr}");
+        assert_eq!(said("spec_prelude", "A spec is expected"), held, "{name}");
+        assert_eq!(said("todo_intercept", "No spec exists"), held, "{name}");
+    }
     Ok(())
 }
