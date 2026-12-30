@@ -1507,27 +1507,34 @@ async fn a_deadline_kills_a_backgrounded_job() -> Result<(), Box<dyn Error>> {
 /// which stores no permit, so an idle landing between the two was lost and the wait never woke.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_wait_idle_wakes_when_its_run_settles() -> Result<(), Box<dyn Error>> {
-    const RUNS: usize = 2_000;
-    let provider = Arc::new(ProviderStream::new(None));
-    provider.queue_faux(
-        (0..RUNS)
-            .map(|_| faux_assistant_message(vec![faux_text("ok")], StopReason::Stop))
-            .collect(),
-    );
-    let session = AgentSession::new(
-        SessionConfig {
-            system_prompt: "sys".to_owned(),
-            model: faux_model(128_000),
-            thinking_level: None,
-            tool_execution: ExecutionMode::Sequential,
-        },
-        provider,
-    );
-    for run in 0..RUNS {
-        session.prompt("go")?;
-        tokio::time::timeout(Duration::from_secs(2), session.wait_idle())
-            .await
-            .map_err(|_| format!("run {run}: wait_idle never woke after the run settled"))?;
+    // Two thousand runs over forty sessions: a run costs its whole transcript, so one session's
+    // two-thousandth prompt paid for the replies before it and raced the wake no harder.
+    const SESSIONS: usize = 40;
+    const RUNS: usize = 50;
+    for at in 0..SESSIONS {
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(
+            (0..RUNS)
+                .map(|_| faux_assistant_message(vec![faux_text("ok")], StopReason::Stop))
+                .collect(),
+        );
+        let session = AgentSession::new(
+            SessionConfig {
+                system_prompt: "sys".to_owned(),
+                model: faux_model(128_000),
+                thinking_level: None,
+                tool_execution: ExecutionMode::Sequential,
+            },
+            provider,
+        );
+        for run in 0..RUNS {
+            session.prompt("go")?;
+            tokio::time::timeout(Duration::from_secs(2), session.wait_idle())
+                .await
+                .map_err(|_| {
+                    format!("session {at} run {run}: wait_idle never woke after the run settled")
+                })?;
+        }
     }
     Ok(())
 }

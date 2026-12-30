@@ -547,21 +547,26 @@ fn the_ref_cap_holds_at_its_limit_and_says_so_one_past() -> TestResult {
     const CAP: usize = 32;
     let repo = Repo::new("cap")?;
     let lane = repo.lane(LONG)?;
-    let head = repo.head()?;
+    // At no commit, so each is one row and no push: the cap counts what a sweep takes.
+    let sha = "none";
     for at in 0..CAP {
-        repo.plant(&format!("heads/b{at}"), &head)?;
+        repo.plant(&format!("heads/b{at}"), sha)?;
     }
     let at_cap = lane.sweep(&broker(&repo.project, None));
     assert_eq!(at_cap.len(), CAP, "{at_cap:?}");
     assert!(!at_cap.concat().contains("outbox.refs"), "{at_cap:?}");
     for at in 0..=CAP {
-        repo.plant(&format!("heads/c{at}"), &head)?;
+        repo.plant(&format!("heads/c{at}"), sha)?;
     }
     let past = lane.sweep(&broker(&repo.project, None));
     assert_eq!(past.len(), CAP + 1, "{past:?}");
     assert!(past.concat().contains("(outbox.refs 32)"), "{past:?}");
     let next = lane.sweep(&broker(&repo.project, None));
     assert_eq!(next.len(), 1, "the ref past the cap waited: {next:?}");
+    let rows = [past, next].concat().concat();
+    for at in 0..=CAP {
+        assert!(rows.contains(&format!("heads/c{at}`")), "c{at}: {rows}");
+    }
     Ok(())
 }
 

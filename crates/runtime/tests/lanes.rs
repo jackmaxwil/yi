@@ -22,10 +22,10 @@
 //! | `cleanup_preserves_artifacts_before_releasing_slot` | T1 | `Rig::fixture_repo`, `Rig::pool`, `orphan` | With the release made to fail after the disposition commits, the disposition is still in the journal and its `kept` references still resolve; the slot is the only thing left behind. Order, not outcome. | The commit preceding `Lane::settle()`. Release first and a settle that fails between the two erases the only copy of a result, which section 6.6 forbids by name. |
 //! | `writer_is_quiescent_before_snapshot_or_settle` | T1 | `Rig::fixture_repo`, `Rig::pool`, `git`, a background command in the lane | A lane whose child still has a command running refuses both the candidate snapshot and the settle, naming the running command; once it exits, both succeed and the snapshot covers the bytes the command wrote. | The quiescence test in `Lane::settle()`, hoisted out of `take_settled_worktree`'s `ChildStatus::Running` check. Test the status alone and a child that returned while its own background command keeps writing gets snapshotted mid-write, so the verified tree is not the tree that lands. |
 //! | `user_dirty_tree_is_preserved_during_integration` and `user_staged_tree_is_preserved_during_integration` | T1 | `Rig::fixture_repo(Dirt::Dirty)` and `(Dirt::Staged)`, `git` | A full accept over a parent holding an edit to the overlapping file, unstaged or staged, and an untracked file leaves the status byte for byte and the untracked file in no commit; the candidate's new file is in the working tree and the index, and nothing of the integration shows as a staged reversal. The integration happened in a staging worktree and publication moved a ref, then followed it on every path the user had not touched. | The staging worktree, publication never running `git add -A` near the parent, and the ref-only publication restoring the untouched paths. Prepare in the user's checkout and the accept either refuses on their dirt or commits it; move the ref alone and every path the user did not touch reads as reverted, so their next `git commit -a` undoes the acceptance. |
-//! | `a_replayed_done_returns_the_recorded_acceptance` | T1 | `Rig::fixture_repo`, `Bench::done_as` | The same `done` request id twice after a submit: the second answers the recorded acceptance, journals nothing, and the todo is `Done` once. | `replay` matching an `accepted` record as the `done` it answered. Compare the raw op name and a retried `done` whose reply the kernel dropped is refused `request_id_reused` for an acceptance that succeeded. |
-//! | `done_naming_an_output_the_integration_never_saw_is_stale` | T1 | `Rig::fixture_repo`, `Bench::done_as`, the bench's `Serve` | `done` naming another output than the candidate submitted is refused stale with a `verification_stale` record, charges no refusal, and leaves the attempt at its verified integration; `done` naming nothing accepts the submitted output. | Section 6.3 step 5 at the accept phase: the token recomputed under the lease and compared whole. Skip it and a product the checks never saw is recorded `VerifiedDone`. |
+//! | `a_done_accepts_only_what_was_checked_and_a_replayed_one_returns_it` | T1 | `Rig::fixture_repo`, `Bench::done_as` | The same `done` request id twice after a submit: the second answers the recorded acceptance, journals nothing, and the todo is `Done` once. | `replay` matching an `accepted` record as the `done` it answered. Compare the raw op name and a retried `done` whose reply the kernel dropped is refused `request_id_reused` for an acceptance that succeeded. |
+//! | the same, `an_output_the_integration_never_saw_is_stale` | T1 | `Rig::fixture_repo`, `Bench::done_as`, the bench's `Serve` | `done` naming another output than the candidate submitted is refused stale with a `verification_stale` record, charges no refusal, and leaves the attempt at its verified integration; `done` naming nothing accepts the submitted output. | Section 6.3 step 5 at the accept phase: the token recomputed under the lease and compared whole. Skip it and a product the checks never saw is recorded `VerifiedDone`. |
 //!
-//! `a_repossessed_worktree_keeps_its_work_on_its_branch` landed with F2b (D215) at the end of
+//! `a_lease_expiry_leaves_the_executor_free_and_the_work_on_its_branch` landed with F2b (D215) at the end of
 //! this file, against the lease journal on the parent's transcript. The plan journal's own
 //! `Disposition::RepossessionPending` is still unwritten: a repossessed worktree todo reaches
 //! the plan as a child the host cannot vouch for, blocks on the user, and records its
@@ -137,6 +137,27 @@ fn a_claim_branches_a_slot_and_leaves_the_trunk_untouched() -> TestResult {
         matches!(&held[..], [SlotView::Held { holder, .. }] if holder.session == "s-one"),
         "{held:?}"
     );
+    // The ledger names a holder the way the person named the session, and says which root.
+    let mut ledger = yi_types::acp::DaemonLedger {
+        sessions: Default::default(),
+    };
+    ledger.sessions.insert(
+        "s-one".to_owned(),
+        yi_types::acp::DaemonLedgerEntry {
+            cwd: "/work/yi".to_owned(),
+            unseen: 0,
+            last_state: Some("idle".to_owned()),
+            last_event_ms: 0,
+            name: Some("fix the auth\x1b[31m bug".to_owned()),
+            pinned_ms: None,
+            extra: Default::default(),
+        },
+    );
+    let text = listed(&pool, Some(&ledger))?;
+    assert!(
+        text.contains("held by s-one (fix the auth[31m bug, /work/yi) on yi/s-one"),
+        "{text}"
+    );
     lane.release()?;
     assert!(
         matches!(&pool.list()?[..], [SlotView::Idle { .. }]),
@@ -179,44 +200,6 @@ fn a_candidate_commit_leaves_build_output_out() -> TestResult {
         ],
     )?;
     assert_eq!(files, "pkg/mod.py");
-    Ok(())
-}
-
-#[test]
-fn a_full_pool_refuses_with_the_count_it_holds() -> TestResult {
-    let rig = Rig::new("full")?;
-    let pool = rig.pool(2)?;
-    let first = pool.claim("s-a", ClaimBase::Main)?;
-    let second = pool.claim("s-b", ClaimBase::Main)?;
-    assert_ne!(first.slot(), second.slot());
-    let refused = pool.claim("s-c", ClaimBase::Main);
-    assert!(
-        matches!(
-            refused,
-            Err(LaneError::PoolFull {
-                slots: 2,
-                held: 2,
-                orphans: 0
-            })
-        ),
-        "{refused:?}"
-    );
-    drop(first);
-    drop(second);
-    Ok(())
-}
-
-/// Incident: a console holding three sessions refused the fourth `/new` and every resume.
-#[test]
-fn an_unconfigured_pool_grows_past_three_live_sessions() -> TestResult {
-    let rig = Rig::new("grow")?;
-    let pool = rig.pool(DEFAULT_SLOTS)?;
-    let lanes = ["s-1", "s-2", "s-3", "s-4"]
-        .into_iter()
-        .map(|session| pool.claim(session, ClaimBase::Main))
-        .collect::<Result<Vec<_>, _>>()?;
-    let slots: std::collections::BTreeSet<_> = lanes.iter().map(|lane| lane.slot()).collect();
-    assert_eq!(slots.len(), 4, "four live sessions hold four lanes");
     Ok(())
 }
 
@@ -269,6 +252,17 @@ fn a_resumed_session_reclaims_its_slot_with_its_work_and_an_orphan_blocks_others
         "the commit is still on the branch"
     );
     drop(back);
+    // The same orphan reaped: its slot is free, and its unmerged branch stays.
+    orphan(&pool, slot, "s-crash")?;
+    let message = pool.reap(slot)?;
+    assert!(message.contains("kept"), "{message}");
+    assert_eq!(
+        git(&rig.repo, &["branch", "--list", "yi/s-crash"])?,
+        "yi/s-crash"
+    );
+    assert!(matches!(&pool.list()?[..], [SlotView::Idle { .. }]));
+    let text = listed(&pool, None)?;
+    assert!(text.starts_with("lane 0: idle"), "{text}");
     Ok(())
 }
 
@@ -393,12 +387,14 @@ fn a_slot_whose_repository_was_recreated_is_a_free_slot() -> TestResult {
     Ok(())
 }
 
-/// Incident: deleting `~/.yi/lanes` left its worktrees registered, and the next claim was
-/// refused for the slot path the pool owns.
+/// Incident: deleting `~/.yi/lanes` left its worktrees registered, and the next claim was refused
+/// its own slot path. Git lists a worktree by its real path, so a symlinked home is the hard case.
 #[test]
 fn a_claim_rebuilds_a_slot_git_still_registers_without_its_directory() -> TestResult {
     let rig = Rig::new("lanes-gone")?;
-    let pool = rig.pool(1)?;
+    let link = rig.root.join("link");
+    std::os::unix::fs::symlink(&rig.home, &link)?;
+    let pool = Pool::open(&link, &rig.repo, 1)?;
     let lane = pool.claim("s-gone", ClaimBase::Main)?;
     let slot = lane.slot();
     drop(lane);
@@ -473,30 +469,6 @@ fn a_resume_past_a_deleted_lanes_directory_reclaims_a_branch_a_dead_slot_registe
     Ok(())
 }
 
-/// Incident: git lists a worktree by realpath, so a symlinked home matched no registration and the
-/// sweep cleared nothing.
-#[test]
-fn a_claim_past_a_deleted_lanes_directory_matches_through_a_symlinked_home() -> TestResult {
-    let rig = Rig::new("lanes-gone-link")?;
-    let real = rig.root.join("real");
-    std::fs::create_dir_all(&real)?;
-    let link = rig.root.join("link");
-    std::os::unix::fs::symlink(&real, &link)?;
-    let pool = Pool::open(&link, &rig.repo, 1)?;
-    let lane = pool.claim("s-gone", ClaimBase::Main)?;
-    let slot = lane.slot();
-    drop(lane);
-    let path = pool.dir().join(slot.to_string());
-    git(
-        &rig.repo,
-        &["worktree", "lock", "--reason", "x", &path.to_string_lossy()],
-    )?;
-    std::fs::remove_dir_all(real.join(".yi/lanes"))?;
-    let back = pool.claim("s-back", ClaimBase::Main)?;
-    assert_eq!(back.slot(), slot);
-    Ok(())
-}
-
 /// A `pid-` session cannot be resumed and a drive that died at startup left three of them:
 /// the pool was full of slots holding nothing, and only a hand-run reap freed it.
 #[test]
@@ -533,63 +505,21 @@ fn an_orphan_with_nothing_main_lacks_is_a_free_slot() -> TestResult {
     Ok(())
 }
 
+/// A staging branch an earlier attempt left unmerged is never what the next merge builds on.
 #[test]
-fn binding_the_store_id_renames_the_branch_so_a_resume_finds_it() -> TestResult {
-    let rig = Rig::new("bind")?;
-    let pool = rig.pool(1)?;
-    let mut lane = pool.claim("pid-7", ClaimBase::Main)?;
-    lane.bind_session("real-id")?;
-    assert_eq!(
-        git(lane.path(), &["symbolic-ref", "--short", "HEAD"])?,
-        "yi/real-id"
-    );
-    std::fs::write(lane.path().join("w.txt"), "w\n")?;
-    git(lane.path(), &["add", "w.txt"])?;
-    git(lane.path(), &["commit", "-qm", "w"])?;
-    let slot = lane.slot();
-    drop(lane);
-    orphan(&pool, slot, "real-id")?;
-    let back = pool.claim("real-id", ClaimBase::Main)?;
-    assert!(
-        back.path().join("w.txt").is_file(),
-        "the resumed session gets its work back"
-    );
-    drop(back);
-    Ok(())
-}
-
-#[test]
-fn reap_frees_an_orphan_and_keeps_its_unmerged_branch() -> TestResult {
-    let rig = Rig::new("reap")?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-left", ClaimBase::Main)?;
-    let slot = lane.slot();
-    std::fs::write(lane.path().join("left.txt"), "unmerged\n")?;
-    git(lane.path(), &["add", "left.txt"])?;
-    git(lane.path(), &["commit", "-qm", "left"])?;
-    drop(lane);
-    orphan(&pool, slot, "s-left")?;
-    let message = pool.reap(slot)?;
-    assert!(message.contains("kept"), "{message}");
-    assert_eq!(
-        git(&rig.repo, &["branch", "--list", "yi/s-left"])?,
-        "yi/s-left"
-    );
-    assert!(matches!(&pool.list()?[..], [SlotView::Idle { .. }]));
-    let text = listed(&pool, None)?;
-    assert!(text.starts_with("lane 0: idle"), "{text}");
-    Ok(())
-}
-
-#[test]
-fn a_child_lane_branches_from_the_parents_head() -> TestResult {
+fn a_childs_merge_builds_on_its_parents_head_and_on_no_left_staging_branch() -> TestResult {
     let rig = Rig::new("child")?;
-    let pool = rig.pool(2)?;
+    let pool = rig.pool(3)?;
     let parent = pool.claim("s-parent", ClaimBase::Main)?;
     std::fs::write(parent.path().join("parent.txt"), "parent\n")?;
     git(parent.path(), &["add", "parent.txt"])?;
     git(parent.path(), &["commit", "-qm", "parent work"])?;
     let head = git(parent.path(), &["rev-parse", "HEAD"])?;
+    let stale = pool.claim("stage-sub-1", ClaimBase::Commit(head.clone()))?;
+    std::fs::write(stale.path().join("stale.txt"), "stale\n")?;
+    git(stale.path(), &["add", "stale.txt"])?;
+    git(stale.path(), &["commit", "-qm", "an earlier attempt"])?;
+    drop(stale);
     let child = pool.claim("sub-1", ClaimBase::Commit(head.clone()))?;
     assert!(
         child.path().join("parent.txt").is_file(),
@@ -608,6 +538,12 @@ fn a_child_lane_branches_from_the_parents_head() -> TestResult {
     else {
         return Err("a clean candidate conflicted".into());
     };
+    let lane = staging.path().ok_or("no staging lane")?;
+    assert_eq!(git(lane, &["rev-parse", "HEAD^1"])?, head);
+    assert!(
+        !lane.join("stale.txt").exists(),
+        "the earlier attempt is not merged"
+    );
     let published = publish(
         parent.path(),
         &generation.base,
@@ -628,46 +564,6 @@ fn a_child_lane_branches_from_the_parents_head() -> TestResult {
         !rig.repo.join("child.txt").exists(),
         "the trunk checkout is never the merge target"
     );
-    drop(parent);
-    Ok(())
-}
-
-/// A staging branch an earlier attempt left unmerged is never what the next merge builds on.
-#[test]
-fn a_left_staging_branch_is_not_the_next_merges_base() -> TestResult {
-    let rig = Rig::new("stale-stage")?;
-    let pool = rig.pool(3)?;
-    let parent = pool.claim("s-parent", ClaimBase::Main)?;
-    let generation = generation_of(parent.path(), None)?;
-    let base = ClaimBase::Commit(generation.base.as_str().to_owned());
-    let stale = pool.claim("stage-sub-1", base.clone())?;
-    std::fs::write(stale.path().join("stale.txt"), "stale\n")?;
-    git(stale.path(), &["add", "stale.txt"])?;
-    git(stale.path(), &["commit", "-qm", "an earlier attempt"])?;
-    drop(stale);
-    let child = pool.claim("sub-1", base)?;
-    std::fs::write(child.path().join("child.txt"), "child\n")?;
-    let settled = child.settle(&quiet(), None)?;
-    let Prepared::Merged(staging) = prepare(
-        &pool,
-        "stage-sub-1",
-        &generation,
-        &settled.candidate.commit,
-        None,
-    )?
-    else {
-        return Err("a clean candidate conflicted".into());
-    };
-    let lane = staging.path().ok_or("no staging lane")?;
-    assert_eq!(
-        git(lane, &["rev-parse", "HEAD^1"])?,
-        generation.base.as_str()
-    );
-    assert!(
-        !lane.join("stale.txt").exists(),
-        "the earlier attempt is not merged"
-    );
-    staging.release()?;
     drop(parent);
     Ok(())
 }
@@ -749,31 +645,6 @@ fn the_warmer_refuses_a_lockfile_no_session_synced() -> TestResult {
         "ignored build output leaves the slot free"
     );
     assert!(built.is_file(), "and warm");
-    Ok(())
-}
-
-#[test]
-fn a_failing_sync_names_its_command_and_not_the_sandbox_profile() -> TestResult {
-    let rig = Rig::new("syncfail")?;
-    std::fs::write(rig.repo.join("uv.lock"), "not a lockfile\n")?;
-    git(&rig.repo, &["add", "uv.lock"])?;
-    git(&rig.repo, &["commit", "-qm", "lock"])?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-syncfail", ClaimBase::Main)?;
-    let message = lane
-        .sync()
-        .err()
-        .ok_or("a bad lockfile synced")?
-        .to_string();
-    assert!(
-        message.contains("uv sync --frozen --offline --quiet"),
-        "{message}"
-    );
-    assert!(
-        !message.contains("(version 1)") && !message.contains("-D"),
-        "{message}"
-    );
-    assert!(message.len() < 2_000, "{} bytes: {message}", message.len());
     Ok(())
 }
 
@@ -875,15 +746,17 @@ fn submodule(lane: &Path, name: &str, modules: bool) -> Result<PathBuf, Box<dyn 
     Ok(sub)
 }
 
-/// Host git stays out of a submodule, so `status` cannot see work inside one. Dies with a populated
-/// gitlink read as clean: the lane went back to the pool, and the next claim wiped the only copy.
+/// Host git stays out of a submodule, and `ls-files` escapes a name beyond ASCII. Dies with either
+/// read as clean: the next claim wiped the only copy; or with a reap that claims what it left.
 #[test]
 fn work_inside_a_submodule_keeps_its_lane() -> TestResult {
     let rig = Rig::new("quit-submodule")?;
     let pool = rig.pool(1)?;
     let lane = pool.claim("s-one", ClaimBase::Main)?;
-    let sub = submodule(lane.path(), "sub", false)?;
-    std::fs::write(sub.join("edited.txt"), "only copy\n")?;
+    let slot = lane.slot();
+    let sub = submodule(lane.path(), "sub-é", false)?;
+    std::fs::write(sub.join("file.txt"), "edited\n")?;
+    std::fs::write(sub.join("new.txt"), "only copy\n")?;
     let text = listed(&pool, None)?;
     let line = text.lines().next().unwrap_or_default();
     assert!(
@@ -896,10 +769,23 @@ fn work_inside_a_submodule_keeps_its_lane() -> TestResult {
         matches!(refused, Err(LaneError::PoolFull { orphans: 1, .. })),
         "{refused:?}"
     );
+    let message = pool.reap(slot)?;
     assert!(
-        sub.join("edited.txt").is_file(),
-        "the work survived the claim"
+        message.contains("kept inside a submodule"),
+        "the reap says what survived: {message}"
     );
+    assert!(
+        !message.contains("discarded"),
+        "and claims nothing it did not drop: {message}"
+    );
+    let refused = pool.claim("s-two", ClaimBase::Main);
+    assert!(
+        matches!(refused, Err(LaneError::PoolFull { .. })),
+        "the slot stays out of the pool while the work does: {refused:?}"
+    );
+    for (name, text) in [("file.txt", "edited\n"), ("new.txt", "only copy\n")] {
+        assert_eq!(std::fs::read_to_string(sub.join(name))?, text);
+    }
     Ok(())
 }
 
@@ -928,20 +814,6 @@ fn a_clean_submodule_frees_its_lane_and_an_edit_in_it_keeps_it() -> TestResult {
     git(&sub, &["config", "status.showUntrackedFiles", "no"])?;
     std::fs::write(sub.join("new.txt"), "work\n")?;
     assert_eq!(again.release()?.to_string(), "1 uncommitted path");
-    Ok(())
-}
-
-/// Dies with a quoted gitlink path read as no directory: `ls-files` escapes a name beyond ASCII, so
-/// a submodule full of edits was skipped and its lane went back to the pool.
-#[test]
-fn an_edited_submodule_named_beyond_ascii_keeps_its_lane() -> TestResult {
-    let rig = Rig::new("quit-submodule-utf8")?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-one", ClaimBase::Main)?;
-    let sub = submodule(lane.path(), "sub-é", false)?;
-    std::fs::write(sub.join("file.txt"), "edited\n")?;
-    assert_eq!(lane.release()?.to_string(), "1 uncommitted path");
-    assert!(sub.join("file.txt").is_file(), "the work survived");
     Ok(())
 }
 
@@ -1056,38 +928,6 @@ fn a_reap_past_the_status_cap_says_at_least() -> TestResult {
     Ok(())
 }
 
-/// A wipe runs `checkout -f` and `clean -qfd` at the lane's top, and git enters no submodule for
-/// either. Dies with the reap claiming work it left in place.
-#[test]
-fn a_reap_says_a_submodules_work_survived_it() -> TestResult {
-    let rig = Rig::new("reap-submodule")?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-one", ClaimBase::Main)?;
-    let sub = submodule(lane.path(), "sub", false)?;
-    std::fs::write(sub.join("file.txt"), "only copy\n")?;
-    let slot = lane.slot();
-    lane.release()?;
-    let message = pool.reap(slot)?;
-    assert!(
-        message.contains("kept inside a submodule"),
-        "the reap says what survived: {message}"
-    );
-    assert!(
-        !message.contains("discarded"),
-        "and claims nothing it did not drop: {message}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(sub.join("file.txt"))?,
-        "only copy\n"
-    );
-    let refused = pool.claim("s-two", ClaimBase::Main);
-    assert!(
-        matches!(refused, Err(LaneError::PoolFull { .. })),
-        "the slot stays out of the pool while the work does: {refused:?}"
-    );
-    Ok(())
-}
-
 /// A lane a child ran `git init` in keeps that directory: `clean -fd` refuses to remove an
 /// untracked repository without a second `-f`. Dies with the survivor named a submodule's.
 #[test]
@@ -1146,21 +986,6 @@ fn a_resume_takes_its_own_dirty_slot_over_a_lower_free_one() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn a_discard_says_what_it_dropped_and_frees_the_slot() -> TestResult {
-    let rig = Rig::new("discard-dirty")?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-one", ClaimBase::Main)?;
-    std::fs::write(lane.path().join("draft-é.txt"), "unsaved\n")?;
-    assert_eq!(
-        lane.discard()?.discarded(),
-        "; 1 uncommitted path discarded"
-    );
-    let next = pool.claim("s-two", ClaimBase::Main)?;
-    assert_eq!(git(next.path(), &["status", "--porcelain"])?, "");
-    Ok(())
-}
-
 /// Incident: `status.showUntrackedFiles=no` hid new files from the dirty read, so a quit
 /// over them cleared the session and the next claim cleaned them away.
 #[test]
@@ -1178,28 +1003,18 @@ fn a_quit_over_new_files_keeps_them_under_a_quiet_status_config() -> TestResult 
         "{refused:?}"
     );
     assert!(note.is_file());
-    Ok(())
-}
-
-/// Incident: the same quiet config read a child's new files as no work, so its candidate
-/// was the base commit and the files were cleaned when the slot was handed back.
-#[test]
-fn a_candidate_commits_new_files_under_a_quiet_status_config() -> TestResult {
-    let rig = Rig::new("quiet-candidate")?;
-    git(&rig.repo, &["config", "status.showUntrackedFiles", "no"])?;
-    let lane = rig.pool(1)?.claim("s-one", ClaimBase::Main)?;
-    std::fs::write(lane.path().join("notes-é.txt"), "brouillon\n")?;
+    // The same config read a child's new files as no work, so its candidate was the base commit.
+    let lane = pool.claim("s-one", ClaimBase::Main)?;
     let candidate = lane.candidate(&quiet(), None)?;
+    let show = ["show", "--name-only", "--format="];
     let files = git(
         lane.path(),
         &[
-            "-c",
-            "core.quotePath=false",
-            "show",
-            "--name-only",
-            "--format=",
-            candidate.commit.as_str(),
-        ],
+            &["-c", "core.quotePath=false"],
+            &show[..],
+            &[candidate.commit.as_str()],
+        ]
+        .concat(),
     )?;
     assert_eq!(files, "notes-é.txt");
     Ok(())
@@ -1297,36 +1112,6 @@ fn a_listing_says_what_a_reap_would_lose() -> TestResult {
     Ok(())
 }
 
-/// The ledger names a holder the way the person named the session, and says which root.
-#[test]
-fn the_ledger_names_a_holder() -> TestResult {
-    let rig = Rig::new("ledger")?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("01a0-session", ClaimBase::Main)?;
-    let mut ledger = yi_types::acp::DaemonLedger {
-        sessions: Default::default(),
-    };
-    ledger.sessions.insert(
-        "01a0-session".to_owned(),
-        yi_types::acp::DaemonLedgerEntry {
-            cwd: "/work/yi".to_owned(),
-            unseen: 0,
-            last_state: Some("idle".to_owned()),
-            last_event_ms: 0,
-            name: Some("fix the auth\x1b[31m bug".to_owned()),
-            pinned_ms: None,
-            extra: Default::default(),
-        },
-    );
-    let text = listed(&pool, Some(&ledger))?;
-    assert!(
-        text.contains("held by 01a0-session (fix the auth[31m bug, /work/yi) on yi/01a0-session"),
-        "{text}"
-    );
-    lane.release()?;
-    Ok(())
-}
-
 /// The prompt's answer lands only on the slot it was asked about.
 #[test]
 fn reap_left_by_refuses_a_slot_that_moved() -> TestResult {
@@ -1387,6 +1172,8 @@ fn a_discard_reply_counts_the_paths_it_dropped() -> TestResult {
         handle.discard()?,
         "discarded yi/s-one; 2 uncommitted paths discarded; the transcript is kept"
     );
+    let next = pool.claim("s-two", ClaimBase::Main)?;
+    assert_eq!(git(next.path(), &["status", "--porcelain"])?, "");
     Ok(())
 }
 
@@ -1430,9 +1217,12 @@ fn a_quit_over_a_dirty_tree_says_where_the_work_stays() -> TestResult {
     let rig = Rig::new("quit-reply")?;
     let pool = rig.pool(2)?;
     let lane = pool.claim("s-one", ClaimBase::Main)?;
-    let path = yi_runtime::lane::land::tilde(lane.path());
+    let at = lane.path().to_path_buf();
+    let path = yi_runtime::lane::land::tilde(&at);
     dirty(lane.path())?;
     let (handle, _steers) = handle_for(Some(lane), None);
+    // The slot number the console's `_yi/workdir` carries was noise beside the session name.
+    assert_eq!(handle.row(), Some((at, "repo".to_owned())));
     assert_eq!(
         handle.release()?,
         Some(format!(
@@ -1441,19 +1231,6 @@ fn a_quit_over_a_dirty_tree_says_where_the_work_stays() -> TestResult {
     );
     let (clean, _steers) = handle_for(Some(pool.claim("s-two", ClaimBase::Main)?), None);
     assert_eq!(clean.release()?, None);
-    Ok(())
-}
-
-/// The status row's lane label is the repo's name alone: the slot number the console's `_yi/workdir`
-/// carries was noise beside the session name.
-#[test]
-fn a_lane_row_names_the_repo_without_the_slot() -> TestResult {
-    let rig = Rig::new("row")?;
-    let pool = rig.pool(2)?;
-    let lane = pool.claim("s-row", ClaimBase::Main)?;
-    let path = lane.path().to_path_buf();
-    let (handle, _steers) = handle_for(Some(lane), None);
-    assert_eq!(handle.row(), Some((path, "repo".to_owned())));
     Ok(())
 }
 
@@ -1517,49 +1294,6 @@ fn until(mut ready: impl FnMut() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     true
-}
-
-/// A base that conflicts stops the landing before the push: the steer names the file,
-/// the tree is clean again, and the forge never sees the branch.
-#[test]
-fn a_conflicting_base_pushes_nothing() -> TestResult {
-    let rig = Rig::new("conflict")?;
-    let bare = rig.root.join("origin.git");
-    std::fs::create_dir_all(&bare)?;
-    git(&bare, &["init", "-q", "--bare", "-b", "main"])?;
-    git(
-        &rig.repo,
-        &["remote", "add", "origin", &bare.to_string_lossy()],
-    )?;
-    git(&rig.repo, &["push", "-q", "-u", "origin", "main"])?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-land", ClaimBase::Main)?;
-    std::fs::write(lane.path().join("README.md"), "lane\n")?;
-    git(lane.path(), &["commit", "-qam", "lane edit"])?;
-    std::fs::write(rig.repo.join("README.md"), "trunk\n")?;
-    git(&rig.repo, &["commit", "-qam", "trunk edit"])?;
-    git(&rig.repo, &["push", "-q", "origin", "main"])?;
-    let lane_path = lane.path().to_path_buf();
-    let (handle, steers) = handle_for(Some(lane), None);
-    handle.land("Title")?;
-    let steer = steers.recv_timeout(std::time::Duration::from_secs(60))?;
-    assert!(
-        steer.contains("conflicts") && steer.contains("README.md"),
-        "{steer}"
-    );
-    assert_eq!(
-        git(&lane_path, &["status", "--porcelain"])?,
-        "",
-        "the merge was aborted"
-    );
-    assert_eq!(
-        git(&bare, &["branch", "--list", "yi/*"])?,
-        "",
-        "nothing was pushed"
-    );
-    assert_eq!(handle.landing(), yi_types::lane::Landing::Unlanded);
-    handle.release()?;
-    Ok(())
 }
 
 /// `fgj api` takes the host spelled out, read from the origin in either spelling.
@@ -1962,9 +1696,12 @@ mod accept {
         }
     }
 
-    /// One journal record appended behind the engine's back, the way a crashed process would
-    /// leave it: sealed onto the chain, never reduced by this call.
-    fn seed(bench: &Bench, kind: &str, args: serde_json::Value) -> TestResult {
+    /// One journal record as a crashed process would leave it, sealed onto the chain.
+    fn sealed(
+        bench: &Bench,
+        kind: &str,
+        args: serde_json::Value,
+    ) -> Result<yi_runtime::journal::Sealed, Box<dyn Error>> {
         let journal = bench.store.journal(&bench.plan);
         let last = journal
             .read()?
@@ -1984,8 +1721,33 @@ mod accept {
             }
         }
         let record: JournalRecord = serde_json::from_value(value)?;
-        journal.append(&journal.seal(record, Some(&last))?)?;
+        Ok(journal.seal(record, Some(&last))?)
+    }
+
+    /// That record appended behind the engine's back, never reduced by this call.
+    fn seed(bench: &Bench, kind: &str, args: serde_json::Value) -> TestResult {
+        let record = sealed(bench, kind, args)?;
+        bench.store.journal(&bench.plan).append(&record)?;
         Ok(())
+    }
+
+    /// The staging lane a run left when it died before `integration_prepared`: journaled, claimed,
+    /// merged into, its slot an orphan.
+    fn lost_staging(bench: &Bench, head: &str) -> TestResult {
+        seed(
+            bench,
+            KIND_INTEGRATION_INTENT,
+            json!({"label": LABEL, "generation": 2, "staging": "stage-lost"}),
+        )?;
+        let base = ClaimBase::Commit(head.to_owned());
+        let lane = bench.pool.claim("stage-lost", base)?;
+        git(
+            lane.path(),
+            &["merge", "-q", "--no-ff", "--no-edit", "yi/cand-green"],
+        )?;
+        let slot = lane.slot();
+        drop(lane);
+        orphan(&bench.pool, slot, "stage-lost")
     }
 
     fn refusals(bench: &Bench) -> Result<u32, Box<dyn Error>> {
@@ -2072,46 +1834,8 @@ mod accept {
         Ok(())
     }
 
-    // Dies with the toplevel resolution in `publish` (settle.rs): run it from the session's
-    // cwd and `restore -- docs/ROTATE.md` resolves against `sub/` after the ref has moved.
-    #[test]
-    fn a_publication_runs_from_the_repository_root_whatever_the_cwd() -> TestResult {
-        let (rig, parent) = Rig::fixture("f0d-subdir", Dirt::Dirty)?;
-        let pool = Pool::open(&rig.home, &parent, 2)?;
-        let generation = generation_of(&parent, None)?;
-        let Prepared::Merged(staging) = prepare(
-            &pool,
-            "stage-sub",
-            &generation,
-            &sha(&parent, "yi/cand-green")?,
-            None,
-        )?
-        else {
-            return Err("the green candidate conflicted".into());
-        };
-        let sub = parent.join("sub");
-        std::fs::create_dir(&sub)?;
-        let published = publish(&sub, &generation.base, None, &staging.integrated, None)?;
-        assert!(
-            matches!(
-                &published,
-                Publish::Published {
-                    how: Published::RefOnly,
-                    ..
-                }
-            ),
-            "{published:?}"
-        );
-        assert_eq!(sha(&parent, "HEAD")?, staging.integrated);
-        assert!(parent.join("docs/ROTATE.md").is_file());
-        assert!(std::fs::read_to_string(parent.join("rotate.sh"))?.contains("staged by nobody"));
-        staging.release()?;
-        Ok(())
-    }
-
-    // Dies with the dirt check before `update-ref` in `publish` (settle.rs): take the ref-only
-    // path on any fast-forward failure and a lock or an unconcluded merge moves the branch
-    // with the checkout left behind.
+    // Dies with the dirt check before `update-ref` in `publish` (settle.rs): a lock or an unconcluded
+    // merge moves the branch, the checkout left behind.
     #[test]
     fn a_transient_fast_forward_failure_publishes_nothing() -> TestResult {
         let (rig, parent) = Rig::fixture("f0d-transient", Dirt::Dirty)?;
@@ -2146,7 +1870,11 @@ mod accept {
             assert_eq!(parent_view(&parent)?, before, "{blocker}: nothing moved");
             std::fs::remove_file(&path)?;
         }
-        let published = publish(&parent, &generation.base, None, &staging.integrated, None)?;
+        // The session's cwd is no matter: resolved against `sub/`, `restore -- docs/ROTATE.md` fails
+        // after the ref has moved.
+        let sub = parent.join("sub");
+        std::fs::create_dir(&sub)?;
+        let published = publish(&sub, &generation.base, None, &staging.integrated, None)?;
         assert!(
             matches!(
                 &published,
@@ -2157,6 +1885,9 @@ mod accept {
             ),
             "{published:?}"
         );
+        assert_eq!(sha(&parent, "HEAD")?, staging.integrated);
+        assert!(parent.join("docs/ROTATE.md").is_file());
+        assert!(std::fs::read_to_string(parent.join("rotate.sh"))?.contains("staged by nobody"));
         staging.release()?;
         Ok(())
     }
@@ -2246,10 +1977,11 @@ mod accept {
         Ok(())
     }
 
-    // Dies with `stage_intent` (submit.rs): a run killed holding its staging lane before
-    // `integration_prepared` leaves a slot and a branch no record names and no `done` frees.
+    // Dies with `stage_intent` (submit.rs), or with `repair` blind to staging: a run killed before
+    // `integration_prepared` leaves a slot and a branch no record names and nothing frees.
     #[test]
-    fn a_staging_lane_killed_before_its_record_is_dropped_by_the_next_done() -> TestResult {
+    fn a_staging_lane_killed_before_its_record_is_dropped_by_repair_or_the_next_done() -> TestResult
+    {
         let (rig, parent) = Rig::fixture("f0d-stage-crash", Dirt::Clean)?;
         let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
         bench.submit()?;
@@ -2260,29 +1992,25 @@ mod accept {
             "the staging session is journaled before it is claimed: {kinds:?}"
         );
         let head = sha(&parent, "HEAD")?;
-        // A predecessor found the parent moved, journaled its staging session, claimed the
-        // lane, merged into it and died before `integration_prepared`.
+        lost_staging(&bench, head.as_str())?;
+        let repair = || {
+            bench.owner(Op::Repair {
+                resolutions: Vec::new(),
+            })
+        };
+        let said = repair()?.notices.join("\n");
+        assert!(said.contains("dropped staging stage-lost"), "{said}");
+        assert_eq!(git(&parent, &["branch", "--list", "yi/stage-lost"])?, "");
+        let again = repair()?.notices.join("\n");
+        assert!(!again.contains("stage-lost"), "{again}");
+        // Killed again as it prepared for a parent it found moved, and no repair is asked for.
         seed(
             &bench,
             KIND_INTEGRATION_STALE,
             json!({"label": LABEL, "expected": head.as_str(), "found": head.as_str(),
                    "integrated": head.as_str()}),
         )?;
-        seed(
-            &bench,
-            KIND_INTEGRATION_INTENT,
-            json!({"label": LABEL, "generation": 2, "staging": "stage-lost"}),
-        )?;
-        let lane = bench
-            .pool
-            .claim("stage-lost", ClaimBase::Commit(head.as_str().to_owned()))?;
-        git(
-            lane.path(),
-            &["merge", "-q", "--no-ff", "--no-edit", "yi/cand-green"],
-        )?;
-        let slot = lane.slot();
-        drop(lane);
-        orphan(&bench.pool, slot, "stage-lost")?;
+        lost_staging(&bench, head.as_str())?;
         bench.done()?;
         assert_eq!(git(&parent, &["branch", "--list", "yi/stage-lost"])?, "");
         assert!(
@@ -2305,42 +2033,6 @@ mod accept {
             json!({"staging": "stage-lost", "pin": {"dropped": true}})
         );
         assert!(matches!(bench.state()?, TodoState::Done { .. }));
-        Ok(())
-    }
-
-    // Dies with `repair` blind to staging: a crash between `integration_intent` and
-    // `integration_prepared` left a slot and a branch that only a retry of that attempt freed.
-    #[test]
-    fn repair_drops_the_staging_a_crash_left_before_prepare_and_names_it() -> TestResult {
-        let (rig, parent) = Rig::fixture("f0d-stage-repair", Dirt::Clean)?;
-        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
-        bench.submit()?;
-        let head = sha(&parent, "HEAD")?;
-        seed(
-            &bench,
-            KIND_INTEGRATION_INTENT,
-            json!({"label": LABEL, "generation": 2, "staging": "stage-lost"}),
-        )?;
-        let lane = bench
-            .pool
-            .claim("stage-lost", ClaimBase::Commit(head.as_str().to_owned()))?;
-        git(
-            lane.path(),
-            &["merge", "-q", "--no-ff", "--no-edit", "yi/cand-green"],
-        )?;
-        let slot = lane.slot();
-        drop(lane);
-        orphan(&bench.pool, slot, "stage-lost")?;
-        let repair = || {
-            bench.owner(Op::Repair {
-                resolutions: Vec::new(),
-            })
-        };
-        let said = repair()?.notices.join("\n");
-        assert!(said.contains("dropped staging stage-lost"), "{said}");
-        assert_eq!(git(&parent, &["branch", "--list", "yi/stage-lost"])?, "");
-        let again = repair()?.notices.join("\n");
-        assert!(!again.contains("stage-lost"), "{again}");
         Ok(())
     }
 
@@ -2383,68 +2075,6 @@ mod accept {
             Some(KIND_ACCEPTED)
         );
         assert!(matches!(bench.state()?, TodoState::Done { .. }));
-        Ok(())
-    }
-
-    // Dies with `is_worktree_todo` propagating its read error (acceptance.rs): swallow it
-    // into `false` and a worktree todo whose checkpoint cannot be read takes the plain done
-    // path, where nothing asks for a candidate, an integration or an `accepted` record.
-    #[test]
-    fn an_unreadable_checkpoint_never_completes_a_worktree_todo_plainly() -> TestResult {
-        let (rig, parent) = Rig::fixture("f0d-unreadable", Dirt::Clean)?;
-        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
-        bench.submit()?;
-        std::fs::write(
-            rig.root
-                .join("plans")
-                .join(bench.plan.as_str())
-                .join("plan.json"),
-            "{ not a checkpoint",
-        )?;
-        let refused = bench.done();
-        assert!(
-            refused.is_err(),
-            "an unreadable checkpoint refuses done: {refused:?}"
-        );
-        let kinds = bench.kinds()?;
-        assert!(
-            !kinds
-                .iter()
-                .any(|kind| kind == KIND_ACCEPTED || kind == "done"),
-            "nothing completed the todo: {kinds:?}"
-        );
-        Ok(())
-    }
-
-    // Dies with the record order in `Candidate::<Verified>::from_records` (acceptance.rs):
-    // pair the last submission with any verdict and a re-submitted commit borrows the verdict
-    // of the tree it replaced.
-    #[test]
-    fn a_resubmitted_candidate_carries_no_verdict_from_the_one_it_replaced() -> TestResult {
-        let (rig, parent) = Rig::fixture("f0d-resubmit", Dirt::Clean)?;
-        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
-        bench.submit()?;
-        let label = TodoLabel::new(LABEL)?;
-        let before = bench.records()?;
-        assert!(
-            Proven::<Verified>::from_records(&before, &bench.plan, &label, AttemptId::FIRST)
-                .is_some(),
-            "the submitted candidate is verified"
-        );
-        let moved = sha(&parent, "main")?;
-        seed(
-            &bench,
-            KIND_CANDIDATE_SUBMITTED,
-            json!({"label": LABEL, "branch": "yi/cand-green", "candidate": moved.as_str(),
-                   "parent_base": moved.as_str(), "outputs": ["local://rotate.sh"],
-                   "quiescent": {"at": 0, "running_commands": 0}}),
-        )?;
-        let after = bench.records()?;
-        assert!(
-            Proven::<Verified>::from_records(&after, &bench.plan, &label, AttemptId::FIRST)
-                .is_none(),
-            "a new submission has no verdict until its own tree is checked"
-        );
         Ok(())
     }
 
@@ -2568,28 +2198,6 @@ mod accept {
         let candidate = settled.discard()?;
         assert_eq!(candidate.commit, head);
         assert_eq!(held(&bench.pool)?, 0);
-        Ok(())
-    }
-
-    // Dies with the accepting road skipping `mark` in `reap_leaving` (acceptance.rs): the host
-    // reads the child as holding an undisposed worktree and refuses the reap `done` runs, after
-    // the integration is already published.
-    #[test]
-    fn an_accepted_worktree_tells_the_host_its_branch_is_kept() -> TestResult {
-        let (rig, parent) = Rig::fixture("f0d-accept-mark", Dirt::Clean)?;
-        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
-        bench.submit()?;
-        bench.done()?;
-        assert!(
-            bench.kinds()?.contains(&KIND_ACCEPTED.to_owned()),
-            "the candidate was accepted"
-        );
-        assert_eq!(
-            bench.child.disposed.lock().map_err(|_| "poisoned")?[..],
-            [Choice::Retained],
-            "the host is told the accepted branch is kept, so its reap settles the lane"
-        );
-        assert!(matches!(bench.state()?, TodoState::Done { .. }));
         Ok(())
     }
 
@@ -3009,14 +2617,101 @@ mod accept {
         Ok(())
     }
 
-    // Dies with the `accepted` arm of `replay` (ops.rs): compare the raw op name and the
-    // retried `done` is refused `request_id_reused` for an acceptance that succeeded.
+    // One submitted candidate through each `done` that must not accept it, the one that does, and
+    // that one sent twice; each step says what it dies with.
     #[test]
-    fn a_replayed_done_returns_the_recorded_acceptance() -> TestResult {
+    fn a_done_accepts_only_what_was_checked_and_a_replayed_one_returns_it() -> TestResult {
         let (rig, parent) = Rig::fixture("f0d-replay", Dirt::Clean)?;
-        let bench = bench(&rig, parent, "yi/cand-green")?;
+        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
         bench.submit()?;
+        a_resubmitted_candidate_carries_no_verdict(&bench, &parent)?;
+        an_unreadable_checkpoint_refuses_done(&rig, &bench)?;
+        an_output_the_integration_never_saw_is_stale(&bench, &parent)?;
+        the_acceptance_is_recorded_once(&bench)
+    }
+
+    // Dies with the record order in `Candidate::<Verified>::from_records` (acceptance.rs): a
+    // re-submitted commit borrows the verdict of the tree it replaced.
+    fn a_resubmitted_candidate_carries_no_verdict(bench: &Bench, parent: &Path) -> TestResult {
+        let label = TodoLabel::new(LABEL)?;
+        let verified = |records: &[JournalRecord]| {
+            Proven::<Verified>::from_records(records, &bench.plan, &label, AttemptId::FIRST)
+                .is_some()
+        };
+        let mut records = bench.records()?;
+        assert!(verified(&records), "the submitted candidate is verified");
+        let moved = sha(parent, "main")?;
+        records.push(
+            sealed(
+                bench,
+                KIND_CANDIDATE_SUBMITTED,
+                json!({"label": LABEL, "branch": "yi/cand-green", "candidate": moved.as_str(),
+                   "parent_base": moved.as_str(), "outputs": ["local://rotate.sh"],
+                   "quiescent": {"at": 0, "running_commands": 0}}),
+            )?
+            .record,
+        );
+        assert!(
+            !verified(&records),
+            "a new submission has no verdict until its own tree is checked"
+        );
+        Ok(())
+    }
+
+    // Dies when a worktree todo whose checkpoint cannot be read is completed on the plain done path,
+    // where nothing asks for a candidate.
+    fn an_unreadable_checkpoint_refuses_done(rig: &Rig, bench: &Bench) -> TestResult {
+        let plans = rig.root.join("plans");
+        let checkpoint = plans.join(bench.plan.as_str()).join("plan.json");
+        let was = std::fs::read(&checkpoint)?;
+        std::fs::write(&checkpoint, "{ not a checkpoint")?;
+        let refused = bench.done();
+        assert!(
+            refused.is_err(),
+            "an unreadable checkpoint refuses done: {refused:?}"
+        );
+        let kinds = bench.kinds()?;
+        assert!(
+            !kinds
+                .iter()
+                .any(|kind| kind == KIND_ACCEPTED || kind == "done"),
+            "nothing completed the todo: {kinds:?}"
+        );
+        std::fs::write(&checkpoint, was)?;
+        Ok(())
+    }
+
+    // Dies with the token comparison in `try_publish` (acceptance.rs): skip it and a product
+    // the candidate and integration checks never saw is recorded `VerifiedDone`.
+    fn an_output_the_integration_never_saw_is_stale(bench: &Bench, parent: &Path) -> TestResult {
+        let head = sha(parent, "HEAD")?;
+        let refused = bench.done_as(None, Some("local://other.sh"));
+        assert!(
+            matches!(refused, Err(PlanOpError::Stale { .. })),
+            "{refused:?}"
+        );
+        let kinds = bench.kinds()?;
+        assert_eq!(
+            kinds.last().map(String::as_str),
+            Some("verification_stale"),
+            "{kinds:?}"
+        );
+        assert!(!kinds.contains(&KIND_ACCEPTED.to_owned()));
+        assert_eq!(refusals(bench)?, 0, "stale charges nothing");
+        assert!(matches!(bench.state()?, TodoState::Running { .. }));
+        assert_eq!(sha(parent, "HEAD")?, head, "nothing was published");
+        Ok(())
+    }
+
+    // Dies with the `accepted` arm of `replay` (ops.rs), the retried `done` refused
+    // `request_id_reused`; or with no `mark` in `reap_leaving`: the host refuses the reap `done` runs.
+    fn the_acceptance_is_recorded_once(bench: &Bench) -> TestResult {
         let first = bench.done_as(Some("req-accept-once"), None)?;
+        assert_eq!(
+            bench.child.disposed.lock().map_err(|_| "poisoned")?[..],
+            [Choice::Retained],
+            "the host is told the accepted branch is kept, so its reap settles the lane"
+        );
         let records = bench.records()?.len();
         let again = bench.done_as(Some("req-accept-once"), None)?;
         assert_eq!(again.plan.touched, first.plan.touched, "the same answer");
@@ -3033,45 +2728,9 @@ mod accept {
             records,
             "the replay journals nothing"
         );
-        assert_eq!(
-            bench
-                .kinds()?
-                .iter()
-                .filter(|kind| kind.as_str() == KIND_ACCEPTED)
-                .count(),
-            1
-        );
-        assert!(matches!(bench.state()?, TodoState::Done { .. }));
-        Ok(())
-    }
-
-    // Dies with the token comparison in `try_publish` (acceptance.rs): skip it and a product
-    // the candidate and integration checks never saw is recorded `VerifiedDone`.
-    #[test]
-    fn done_naming_an_output_the_integration_never_saw_is_stale() -> TestResult {
-        let (rig, parent) = Rig::fixture("f0d-stale-output", Dirt::Clean)?;
-        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
-        bench.submit()?;
-        let head = sha(&parent, "HEAD")?;
-        let refused = bench.done_as(None, Some("local://other.sh"));
-        assert!(
-            matches!(refused, Err(PlanOpError::Stale { .. })),
-            "{refused:?}"
-        );
         let kinds = bench.kinds()?;
-        assert_eq!(
-            kinds.last().map(String::as_str),
-            Some("verification_stale"),
-            "{kinds:?}"
-        );
-        assert!(!kinds.contains(&KIND_ACCEPTED.to_owned()));
-        let todo = bench.store.read(&bench.plan)?;
-        let todo = todo.todo(&TodoLabel::new(LABEL)?).ok_or("todo missing")?;
-        assert_eq!(todo.refusals, 0, "stale charges nothing");
-        assert!(matches!(todo.state, TodoState::Running { .. }));
-        assert_eq!(sha(&parent, "HEAD")?, head, "nothing was published");
-        // The submitted output is the one the checks saw, and it still accepts.
-        bench.done()?;
+        let accepted = kinds.iter().filter(|kind| kind.as_str() == KIND_ACCEPTED);
+        assert_eq!(accepted.count(), 1);
         assert!(
             matches!(bench.state()?, TodoState::Done { output: Some(output), .. } if output.to_string() == "local://rotate.sh")
         );
@@ -3079,7 +2738,7 @@ mod accept {
     }
 }
 
-/// A worktree child `name` of `family`, run on its hold, once its `draft.txt` is on disk.
+/// A worktree child `name` of `family`, run on its hold, once its `draft.txt` is on disk or it ended.
 async fn spawn_writer(family: &support::Family, name: &str) -> TestResult {
     let mut asked = serde_json::Map::new();
     asked.insert("name".to_owned(), name.into());
@@ -3088,7 +2747,9 @@ async fn spawn_writer(family: &support::Family, name: &str) -> TestResult {
     family.host.spawn("write a draft".to_owned(), asked)?;
     let tree = family.host.cwd_of(name).ok_or("no worktree")?;
     for _ in 0..400 {
-        if tree.join("draft.txt").exists() {
+        // A child whose hold leaves no draft was waited for twelve seconds after it had ended.
+        let over = family.state_of(name).as_deref() == Some("finished");
+        if over || tree.join("draft.txt").exists() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -3185,10 +2846,10 @@ async fn handing_a_worktree_back_leaves_the_executor_free() -> TestResult {
     Ok(())
 }
 
-/// Incident: a lease expiry settled the repossessed lane's git inside the expire task, so a
-/// slow git held the session's one-thread runtime and every host call behind it.
+/// Incident: a lease expiry settled the repossessed lane's git inside the expire task, so a slow git
+/// held every host call. Dies too when that settle does not keep the work: it goes with the checkout.
 #[tokio::test]
-async fn a_lease_expiry_leaves_the_executor_free() -> TestResult {
+async fn a_lease_expiry_leaves_the_executor_free_and_the_work_on_its_branch() -> TestResult {
     let rig = Rig::new("expiry")?;
     slow_git(&rig, "commit")?;
     let family = writer(&rig, "echo unsaved > draft.txt; sleep 30").await?;
@@ -3197,6 +2858,19 @@ async fn a_lease_expiry_leaves_the_executor_free() -> TestResult {
     let expired = served_while(&family, async move { host.expire().await }).await?;
     assert_eq!(expired, ["writer"]);
     assert!(rig.root.join("git-ran").exists());
+    let journal = family.journal();
+    let Some(yi_types::lease::LeaseRecord::Repossessed(record)) = journal.last() else {
+        return Err(format!("no repossession record: {journal:?}").into());
+    };
+    let kept: Vec<String> = record.kept.iter().map(ToString::to_string).collect();
+    let branch = kept
+        .iter()
+        .find_map(|url| url.strip_prefix("branch://"))
+        .ok_or("the record names no branch")?;
+    assert_eq!(
+        git(&rig.repo, &["show", &format!("{branch}:draft.txt")])?,
+        "unsaved"
+    );
     Ok(())
 }
 
@@ -3232,44 +2906,36 @@ async fn gathered_hand_backs_all_merge() -> TestResult {
     Ok(())
 }
 
-/// Dies with the `Retained` choice `repossess` sets before it settles: discard instead, or drop
-/// the lane unsettled, and a revoked child's uncommitted work goes with its checkout.
-#[tokio::test]
-async fn a_repossessed_worktree_keeps_its_work_on_its_branch() -> TestResult {
-    let rig = Rig::new("repossess")?;
-    let family = writer(&rig, "echo unsaved > draft.txt; sleep 30").await?;
-    family.host.revoke("writer", 0, "scope changed")?;
-    assert_eq!(family.host.expire().await, ["writer"]);
-    let journal = family.journal();
-    let Some(yi_types::lease::LeaseRecord::Repossessed(record)) = journal.last() else {
-        return Err(format!("no repossession record: {journal:?}").into());
-    };
-    let kept: Vec<String> = record.kept.iter().map(ToString::to_string).collect();
-    let branch = kept
-        .iter()
-        .find_map(|url| url.strip_prefix("branch://"))
-        .ok_or("the record names no branch")?;
-    assert_eq!(
-        git(&rig.repo, &["show", &format!("{branch}:draft.txt")])?,
-        "unsaved"
-    );
-    Ok(())
-}
-
 /// Incident: `yi ask` claims under its session id, then binds that same id, which unlocked
 /// and relocked the worktree: two gits before the first request, for a lock already right.
 #[test]
-fn binding_the_claimed_id_again_leaves_the_lock_alone() -> TestResult {
+fn binding_moves_the_lock_and_the_branch_only_for_another_id() -> TestResult {
     let rig = Rig::new("rebind")?;
-    let mut lane = rig.pool(1)?.claim("s-same", ClaimBase::Main)?;
+    let pool = rig.pool(1)?;
+    let mut lane = pool.claim("s-same", ClaimBase::Main)?;
     let admin = PathBuf::from(git(lane.path(), &["rev-parse", "--absolute-git-dir"])?);
     let locked = admin.join("locked");
     assert_eq!(std::fs::read_to_string(&locked)?.trim(), "session:s-same");
     std::fs::write(&locked, "marker")?;
     lane.bind_session("s-same")?;
     assert_eq!(std::fs::read_to_string(&locked)?, "marker", "relocked");
-    lane.bind_session("s-other")?;
-    assert_eq!(std::fs::read_to_string(&locked)?.trim(), "session:s-other");
+    lane.bind_session("real-id")?;
+    assert_eq!(std::fs::read_to_string(&locked)?.trim(), "session:real-id");
+    assert_eq!(
+        git(lane.path(), &["symbolic-ref", "--short", "HEAD"])?,
+        "yi/real-id"
+    );
+    std::fs::write(lane.path().join("w.txt"), "w\n")?;
+    git(lane.path(), &["add", "w.txt"])?;
+    git(lane.path(), &["commit", "-qm", "w"])?;
+    let slot = lane.slot();
+    drop(lane);
+    orphan(&pool, slot, "real-id")?;
+    let back = pool.claim("real-id", ClaimBase::Main)?;
+    assert!(
+        back.path().join("w.txt").is_file(),
+        "the resumed session gets its work back"
+    );
     Ok(())
 }
 
@@ -3457,18 +3123,31 @@ async fn a_ref_only_hand_back_lists_the_edits_it_kept() -> TestResult {
     Ok(())
 }
 
-/// Dies with a fast-forward reply that carries `kept_yours`: nothing was kept, and a list that
-/// is sometimes empty and sometimes absent makes the model test for both.
+/// Dies with a fast-forward reply that carries `kept_yours`, or with the hand-back back on `prepare`:
+/// a slot and a checkout per merge. A git too old for merge-tree is proved on the road it must take.
 #[tokio::test]
 async fn a_fast_forward_hand_back_keeps_nothing_and_says_so_by_omission() -> TestResult {
     let rig = Rig::new("kept-none")?;
+    let version = git(&rig.repo, &["--version"])?;
+    let native = yi_runtime::lane::stage::native_road(Some(&version));
     let family = writer(&rig, "printf 'child\\n' >> README.md; echo x > draft.txt").await?;
     assert!(family.reaches("writer", "finished").await);
     let reply = family.host.merge_worktree("writer", None)?;
+    assert_eq!(reply["merged"], true, "{reply:?}");
     assert_eq!(reply["published"], "fast_forward", "{reply:?}");
     assert!(
         !reply.contains_key("kept_yours") && !reply.contains_key("next"),
         "{reply:?}"
+    );
+    assert_eq!(
+        git(&rig.repo, &["show", "HEAD:draft.txt"])?,
+        "x",
+        "{reply:?}"
+    );
+    assert_eq!(
+        rig.home.join(".yi/lanes").exists(),
+        !native,
+        "this host's git is {version}, so only a road that checks out a tree claims a lane"
     );
     Ok(())
 }
@@ -3513,38 +3192,22 @@ fn checked_merge(
     family: &support::Family,
     check: impl Into<serde_json::Value>,
 ) -> Result<yi_kernel::client::HostFuture, Box<dyn Error>> {
+    checked_merge_of(family, "writer", check)
+}
+
+fn checked_merge_of(
+    family: &support::Family,
+    target: &str,
+    check: impl Into<serde_json::Value>,
+) -> Result<yi_kernel::client::HostFuture, Box<dyn Error>> {
     use yi_kernel::client::HostHandlers;
     let mut registry = yi_runtime::HostRegistry::default();
     family.host.register(&mut registry);
-    let asked = serde_json::json!({"target": "writer", "check": check.into()});
+    let asked = serde_json::json!({"target": target, "check": check.into()});
     let asked = asked.as_object().cloned().unwrap_or_default();
     Ok(registry
         .dispatch("rlm.merge_worktree", asked)
         .ok_or("rlm.merge_worktree")?)
-}
-
-/// Dies with the hand-back back on `prepare`: a slot and a checkout per merge, at 128 children the
-/// wait this exists to remove. A git too old for merge-tree is proved on the road it must take.
-#[tokio::test]
-async fn a_hand_back_merges_in_the_object_store_with_no_staging_lane() -> TestResult {
-    let rig = Rig::new("merge-tree-road")?;
-    let version = git(&rig.repo, &["--version"])?;
-    let native = yi_runtime::lane::stage::native_road(Some(&version));
-    let family = writer(&rig, "echo x > draft.txt").await?;
-    assert!(family.reaches("writer", "finished").await);
-    let reply = family.host.merge_worktree("writer", None)?;
-    assert_eq!(reply["merged"], true, "{reply:?}");
-    assert_eq!(
-        git(&rig.repo, &["show", "HEAD:draft.txt"])?,
-        "x",
-        "{reply:?}"
-    );
-    assert_eq!(
-        rig.home.join(".yi/lanes").exists(),
-        !native,
-        "this host's git is {version}, so only a road that checks out a tree claims a lane"
-    );
-    Ok(())
 }
 
 /// Dies with the handler dropping `check`: a lane whose work fails it lands here anyway, and the
@@ -3559,6 +3222,13 @@ async fn a_checked_hand_back_merges_only_a_lane_whose_check_passes() -> TestResu
         let family = writer(&rig, hold).await?;
         assert!(family.reaches("writer", "finished").await);
         let before = git(&rig.repo, &["rev-parse", "HEAD"])?;
+        if passes {
+            // A list is no check: read as an absent one, the work lands unrun.
+            let refused = checked_merge(&family, vec!["false"])?.await;
+            let error = refused.err().ok_or("a list check merged")?;
+            assert!(error.contains("check must be a string"), "{error}");
+            assert!(!rig.repo.join("draft.txt").exists());
+        }
         let reply = checked_merge(&family, "test -f NEW")?.await?;
         assert_eq!(reply["merged"], passes, "{label}: {reply:?}");
         if passes {
@@ -3576,21 +3246,6 @@ async fn a_checked_hand_back_merges_only_a_lane_whose_check_passes() -> TestResu
         let next = reply["next"].as_str().ok_or("no next sentence")?;
         assert!(next.contains(&format!("git merge {branch}")), "{next}");
     }
-    Ok(())
-}
-
-/// Dies with `check` read as an optional string: a list is no check, and the work lands unrun.
-#[tokio::test]
-async fn a_check_that_is_not_a_string_is_refused_and_merges_nothing() -> TestResult {
-    let rig = Rig::new("check-list")?;
-    let family = writer(&rig, "echo x > draft.txt").await?;
-    assert!(family.reaches("writer", "finished").await);
-    let refused = checked_merge(&family, vec!["false"])?.await;
-    let error = refused.err().ok_or("a list check merged")?;
-    assert!(error.contains("check must be a string"), "{error}");
-    assert!(!rig.repo.join("draft.txt").exists());
-    let reply = checked_merge(&family, "true")?.await?;
-    assert_eq!(reply["merged"], true, "{reply:?}");
     Ok(())
 }
 
@@ -3702,16 +3357,20 @@ async fn a_job_still_running_refuses_a_checked_hand_back_as_it_does_any_other() 
 async fn a_red_checks_tail_names_its_cut() -> TestResult {
     let bytes = |lines: usize| (1..=lines).fold(2, |all, n| all + n.to_string().len() + 1);
     let cases = [
-        ("tail-whole", 2_000),
+        ("writer", 2_000),
         ("tail-over", 5_000),
         ("tail-captured", 20_000),
     ];
+    let rig = Rig::new("red-tail")?;
+    let family = writer(&rig, "echo x > draft.txt").await?;
     for (label, lines) in cases {
-        let rig = Rig::new(label)?;
-        let family = writer(&rig, "echo x > draft.txt").await?;
-        assert!(family.reaches("writer", "finished").await);
-        let reply = checked_merge(
+        if label != "writer" {
+            spawn_writer(&family, label).await?;
+        }
+        assert!(family.reaches(label, "finished").await);
+        let reply = checked_merge_of(
             &family,
+            label,
             format!("cat draft.txt; seq 1 {lines}; exit 3").as_str(),
         )?
         .await?;
@@ -3851,12 +3510,13 @@ fn claim_at_once(pool: &Pool, sessions: usize) -> Vec<Result<Lane, LaneError>> {
     })
 }
 
-/// Dies with a pool that checks parallel worktree children out one at a time.
+/// Dies with a pool that checks parallel worktree children out one at a time. Incident: a console
+/// holding three sessions refused the fourth `/new` and every resume, so four hold the default pool.
 #[test]
 fn parallel_claims_check_out_side_by_side() -> TestResult {
     let rig = Rig::new("par-claim")?;
     sleeping_checkout(&rig, 1)?;
-    let pool = rig.pool(4)?;
+    let pool = rig.pool(DEFAULT_SLOTS)?;
     let started = std::time::Instant::now();
     let lanes = claim_at_once(&pool, 4)
         .into_iter()
@@ -3871,54 +3531,63 @@ fn parallel_claims_check_out_side_by_side() -> TestResult {
     Ok(())
 }
 
-/// #1571: the conflict steer cut its list at twenty files and said nothing about the cut; a
-/// model reading it believed it had every conflict.
+/// A base that conflicts stops the landing before the push, and the lane is clean again. #1571: the
+/// steer cut its list at twenty files in silence, and a model believed it had every conflict.
 #[test]
 fn a_conflict_steer_names_the_cap_it_was_cut_at() -> TestResult {
     let rig = Rig::new("mergemain-many")?;
     let names: Vec<String> = (0..21).map(|n| format!("f{n}.txt")).collect();
-    for name in &names {
-        std::fs::write(rig.repo.join(name), "base\n")?;
-    }
-    let mut added: Vec<&str> = vec!["add"];
-    added.extend(names.iter().map(String::as_str));
-    git(&rig.repo, &added)?;
-    git(&rig.repo, &["commit", "-qm", "base"])?;
-    git(
-        &rig.repo,
-        &["remote", "add", "origin", "file:///nonexistent"],
-    )?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("s-many", ClaimBase::Main)?;
-    for name in &names {
-        std::fs::write(lane.path().join(name), "the lane moved\n")?;
-    }
-    git(lane.path(), &["commit", "-qam", "the lane moved"])?;
-    for name in &names {
-        std::fs::write(rig.repo.join(name), "main moved\n")?;
-    }
-    git(&rig.repo, &["commit", "-qam", "main moved"])?;
-    let head = git(&rig.repo, &["rev-parse", "HEAD"])?;
-    git(
-        &rig.repo,
-        &["update-ref", "refs/remotes/origin/main", &head],
-    )?;
+    let all = |tree: &Path, text: &str| -> TestResult {
+        for name in &names {
+            std::fs::write(tree.join(name), text)?;
+        }
+        git(tree, &["add", "."])?;
+        git(tree, &["commit", "-qm", text.trim()])?;
+        Ok(())
+    };
+    let bare = rig.root.join("origin.git");
+    let far = bare.to_string_lossy();
+    git(&rig.root, &["init", "-q", "--bare", "-b", "main", &far])?;
+    git(&rig.repo, &["remote", "add", "origin", &far])?;
+    all(&rig.repo, "base\n")?;
+    git(&rig.repo, &["push", "-q", "-u", "origin", "main"])?;
+    let lane = rig.pool(1)?.claim("s-many", ClaimBase::Main)?;
+    all(lane.path(), "the lane moved\n")?;
+    all(&rig.repo, "main moved\n")?;
+    git(&rig.repo, &["push", "-q", "origin", "main"])?;
+    let lane_path = lane.path().to_path_buf();
     let (handle, steers) = handle_for(Some(lane), None);
     handle.land("Land the many")?;
     let told = steers.recv_timeout(std::time::Duration::from_secs(60))?;
+    assert!(
+        told.contains("conflicts") && told.contains("f0.txt"),
+        "{told}"
+    );
     assert!(
         told.contains(
             "[20 of 21 conflicted files (CONFLICT_FILES_MAX 20); git diff --name-only --diff-filter=U in"
         ),
         "the steer carries the cut's row: {told}"
     );
+    assert_eq!(
+        git(&lane_path, &["status", "--porcelain"])?,
+        "",
+        "the merge was aborted"
+    );
+    assert_eq!(
+        git(&bare, &["branch", "--list", "yi/*"])?,
+        "",
+        "nothing was pushed"
+    );
+    assert_eq!(handle.landing(), yi_types::lane::Landing::Unlanded);
+    handle.release()?;
     Ok(())
 }
 
-/// Dies with a sequential repossession in `end`: each settle's commit sleeps three seconds, so
-/// two children one after the other take six of the grace.
+/// #1571: a session's end revokes its live worktree children and frees their forks. Dies too with a
+/// sequential `end`: each settle's commit sleeps three seconds, and two in turn take six.
 #[tokio::test]
-async fn an_ending_host_repossesses_its_children_side_by_side() -> TestResult {
+async fn an_ending_host_repossesses_a_live_worktree_child_inside_its_grace() -> TestResult {
     let rig = Rig::new("close-two")?;
     let store = support::memory_store("lanes-two");
     let hold = "echo unsaved > draft.txt; sleep 30";
@@ -3927,6 +3596,11 @@ async fn an_ending_host_repossesses_its_children_side_by_side() -> TestResult {
     spawn_writer(&family, "first").await?;
     spawn_writer(&family, "second").await?;
     let trees = ["first", "second"].map(|name| family.host.cwd_of(name));
+    let held = |tree: &Option<PathBuf>| {
+        let tree = tree.as_deref();
+        tree.map(yi_runtime::lane::fork::is_held)
+    };
+    assert_eq!(trees.each_ref().map(held), [Some(true), Some(true)]);
     shim_git(&rig, "case \" $* \" in *\" commit \"*) sleep 3;; esac")?;
     let started = std::time::Instant::now();
     let mut ended = family.host.end().await;
@@ -3937,37 +3611,14 @@ async fn an_ending_host_repossesses_its_children_side_by_side() -> TestResult {
         took < std::time::Duration::from_millis(5_500),
         "both came back inside one hook's sleep, not two: {took:?}"
     );
-    assert!(
-        trees.iter().all(|tree| tree
-            .as_deref()
-            .is_some_and(|tree| !yi_runtime::lane::fork::is_held(tree))),
+    assert_eq!(
+        trees.each_ref().map(held),
+        [Some(false), Some(false)],
         "both forks are released: {trees:?}"
     );
     Ok(())
 }
 
-/// #1571: the exits that are not the ACP handle now close their host, so a live worktree
-/// child is revoked and its fork released instead of staying held by a session that ended.
-#[tokio::test]
-async fn an_ending_host_repossesses_a_live_worktree_child_inside_its_grace() -> TestResult {
-    let rig = Rig::new("close-slot")?;
-    let family = writer(&rig, "echo unsaved > draft.txt; sleep 30").await?;
-    let tree = family
-        .host
-        .cwd_of("writer")
-        .ok_or("the child holds no fork")?;
-    assert!(
-        yi_runtime::lane::fork::is_held(&tree),
-        "the child holds its fork"
-    );
-    assert_eq!(family.host.end().await, ["writer"]);
-    assert!(
-        !yi_runtime::lane::fork::is_held(&tree),
-        "the closed session's child released its fork: {}",
-        tree.display()
-    );
-    Ok(())
-}
 /// Dies with `judge` or `remove` deleted: a dry run removes nothing, `--fix` takes only the
 /// merged clean tree and its `target/`, and each kept tree says why.
 #[test]
@@ -4051,54 +3702,30 @@ fn gc_removes_only_the_merged_clean_worktree_and_says_why_it_kept_the_rest() -> 
     Ok(())
 }
 
-/// Dies with the `.held` probe removed from `gc`: a resumed lane is unlocked in git, merged
-/// and clean, and only the live session's flock keeps `--fix` from deleting its directory.
+/// Dies when `judge` refuses the detached HEAD a release leaves, or when the `.held` probe goes: a
+/// resumed lane is unlocked in git, merged and clean, and only its session's flock keeps it.
 #[test]
-fn gc_keeps_a_slot_a_live_session_holds_even_when_git_sees_it_merged() -> TestResult {
-    let rig = Rig::new("gc-held")?;
-    let pool = rig.pool(2)?;
-    let lane = pool.claim("s-held", ClaimBase::Main)?;
-    std::fs::write(lane.path().join("w.txt"), "work\n")?;
-    git(lane.path(), &["add", "."])?;
-    git(lane.path(), &["commit", "-qm", "w"])?;
-    git(
-        &rig.repo,
-        &["merge", "-q", "--no-ff", "-m", "m", lane.branch().as_str()],
-    )?;
-    git(
-        &rig.repo,
-        &["worktree", "unlock", &lane.path().to_string_lossy()],
-    )?;
-    let report = pool.gc(&rig.repo, false)?.join("\n");
-    assert!(lane.path().is_dir(), "{report}");
-    assert!(report.contains("a live session holds the slot"), "{report}");
-    Ok(())
-}
-
-/// Dies when `judge` refuses a detached HEAD: release leaves merged and unmerged lanes alike
-/// detached, and only the commit's ancestry says which tree still holds work.
-#[test]
-fn gc_judges_a_released_lane_by_its_detached_head() -> TestResult {
+fn gc_takes_a_released_merged_lane_and_keeps_an_unmerged_or_held_one() -> TestResult {
     let rig = Rig::new("gc-detached")?;
-    let pool = rig.pool(2)?;
-    let merged = pool.claim("s-merged", ClaimBase::Main)?;
-    let unmerged = pool.claim("s-unmerged", ClaimBase::Main)?;
-    for (lane, name) in [(&merged, "merged"), (&unmerged, "unmerged")] {
+    let pool = rig.pool(3)?;
+    let mut lanes = Vec::new();
+    for name in ["merged", "unmerged", "held"] {
+        let lane = pool.claim(&format!("s-{name}"), ClaimBase::Main)?;
         std::fs::write(lane.path().join(format!("{name}.txt")), "work\n")?;
         git(lane.path(), &["add", "."])?;
         git(lane.path(), &["commit", "-qm", name])?;
+        lanes.push(lane);
     }
-    git(
-        &rig.repo,
-        &[
-            "merge",
-            "-q",
-            "--no-ff",
-            "-m",
-            "merged",
-            merged.branch().as_str(),
-        ],
-    )?;
+    let [merged, unmerged, held] = <[Lane; 3]>::try_from(lanes).map_err(|_| "three lanes")?;
+    for lane in [&merged, &held] {
+        let branch = lane.branch().as_str();
+        git(
+            &rig.repo,
+            &["merge", "-q", "--no-ff", "-m", "merged", branch],
+        )?;
+    }
+    let unlock = ["worktree", "unlock", &held.path().to_string_lossy()];
+    git(&rig.repo, &unlock)?;
     let merged_path = merged.path().to_path_buf();
     let unmerged_path = unmerged.path().to_path_buf();
     merged.release()?;
@@ -4113,6 +3740,8 @@ fn gc_judges_a_released_lane_by_its_detached_head() -> TestResult {
         report.contains("detached HEAD is not merged into"),
         "{report}"
     );
+    assert!(held.path().is_dir(), "{report}");
+    assert!(report.contains("a live session holds the slot"), "{report}");
     Ok(())
 }
 
@@ -4131,6 +3760,18 @@ fn an_oversubscribed_pool_never_hands_one_slot_out_twice() -> TestResult {
     }
     let slots: std::collections::BTreeSet<_> = lanes.iter().map(Lane::slot).collect();
     assert_eq!((lanes.len(), slots.len(), full), (4, 4, 4));
+    let refused = pool.claim("s-late", ClaimBase::Main);
+    assert!(
+        matches!(
+            refused,
+            Err(LaneError::PoolFull {
+                slots: 4,
+                held: 4,
+                orphans: 0
+            })
+        ),
+        "a full pool refuses with the count it holds: {refused:?}"
+    );
     Ok(())
 }
 
@@ -4237,7 +3878,15 @@ fn a_tree_with_two_lockfiles_syncs_both() -> TestResult {
     let lane = rig.pool(1)?.claim("s-two", ClaimBase::Main)?;
     let synced = lane.sync();
     let message = synced.err().ok_or("uv.lock was never synced")?.to_string();
-    assert!(message.contains("uv sync --frozen --offline"), "{message}");
+    assert!(
+        message.contains("uv sync --frozen --offline --quiet"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("(version 1)") && !message.contains("-D"),
+        "the sandbox profile is nobody's to read: {message}"
+    );
+    assert!(message.len() < 2_000, "{} bytes: {message}", message.len());
     Ok(())
 }
 
@@ -4370,8 +4019,8 @@ fn merged_crashed_slot(
     Ok((path, state_path, state))
 }
 
-/// Dies when a stale git lock outranks the free `.held` flock: a crashed session leaves no
-/// live holder, so its merged lane can be unlocked and removed.
+/// Dies when a stale git lock outranks a crashed session's free `.held` flock, or when the slot is
+/// cleaned before `git worktree remove`: refused, it must keep the record that names its orphan.
 #[test]
 fn gc_removes_a_merged_slot_with_a_stale_git_lock() -> TestResult {
     let rig = Rig::new("gc-stale-lock")?;
@@ -4380,6 +4029,23 @@ fn gc_removes_a_merged_slot_with_a_stale_git_lock() -> TestResult {
     git(&rig.repo, &["commit", "-qm", "lock"])?;
     let pool = rig.pool(1)?;
     let (path, state_path, mut state) = merged_crashed_slot(&rig, &pool)?;
+
+    let refuse = rig.root.join("refuse");
+    std::fs::write(&refuse, "")?;
+    shim_git(
+        &rig,
+        &format!(
+            "[ \"$1 $2\" = 'worktree remove' ] && [ -e '{}' ] && {{ echo forced-remove-failure >&2; exit 1; }}",
+            refuse.display()
+        ),
+    )?;
+    let report = pool.gc(&rig.repo, false)?.join("\n");
+    let kept: yi_types::lane::SlotState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+    assert!(path.is_dir(), "{report}");
+    assert!(report.contains("forced-remove-failure"), "{report}");
+    assert_eq!(kept.session.as_deref(), Some("s-crashed"), "{report}");
+    std::fs::remove_file(&refuse)?;
+
     let (cargo, warm) = fake_warmer(&rig)?;
     let mut warmer = yi_tools::command("/bin/sh")
         .arg(&cargo)
@@ -4416,41 +4082,6 @@ fn gc_removes_a_merged_slot_with_a_stale_git_lock() -> TestResult {
         report.contains(&format!("removed {}", path.display())),
         "{report}"
     );
-    Ok(())
-}
-
-/// Dies with slot cleanup before `git worktree remove`: a refused removal keeps the tree and
-/// the session record that a later claim or reap uses to identify its orphan.
-#[test]
-fn gc_keeps_slot_state_when_worktree_removal_fails() -> TestResult {
-    let rig = Rig::new("gc-remove-fails")?;
-    let pool = rig.pool(1)?;
-    let (path, state_path, _) = merged_crashed_slot(&rig, &pool)?;
-
-    let shim = Scratch::new("gc-remove-failure-shim")?;
-    let path_env = std::env::var_os("PATH").ok_or("no PATH")?;
-    let real_git = std::env::split_paths(&path_env)
-        .map(|dir| dir.join("git"))
-        .find(|candidate| candidate.is_file())
-        .ok_or("no git on PATH")?;
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = remove ]; then\n  echo forced-remove-failure >&2\n  exit 1\nfi\nexec '{}' \"$@\"\n",
-        real_git.display()
-    );
-    std::fs::write(shim.join("git"), script)?;
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755))?;
-    let joined = std::env::join_paths(
-        std::iter::once(shim.to_path_buf()).chain(std::env::split_paths(&path_env)),
-    )?;
-    // nextest isolates this test process, so its failing git reaches no other test.
-    unsafe { std::env::set_var("PATH", joined) };
-
-    let report = pool.gc(&rig.repo, false)?.join("\n");
-    let state: yi_types::lane::SlotState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
-    assert!(path.is_dir(), "{report}");
-    assert!(report.contains("forced-remove-failure"), "{report}");
-    assert_eq!(state.session.as_deref(), Some("s-crashed"), "{report}");
     Ok(())
 }
 
@@ -4532,21 +4163,15 @@ async fn hand_back_commits(rig: &Rig) -> TestResult {
     Ok(())
 }
 
-/// Dies with the host commit running the repository's hooks: the hand-back came back `Kept`.
+/// Dies with the host commit running the repository's hooks, or signing where there is no key: either
+/// refused it, and the hand-back came back `Kept`.
 #[tokio::test]
-async fn a_failing_pre_commit_hook_does_not_stop_a_hand_back() -> TestResult {
+async fn neither_a_failing_hook_nor_a_missing_signing_key_stops_a_hand_back() -> TestResult {
     use std::os::unix::fs::PermissionsExt;
     let rig = Rig::new("failing-hook")?;
     let hook = rig.repo.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\nexit 1\n")?;
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
-    hand_back_commits(&rig).await
-}
-
-/// Dies with the host commit signing: a repository set to sign, with no key, refused it.
-#[tokio::test]
-async fn commit_signing_with_no_key_does_not_stop_a_hand_back() -> TestResult {
-    let rig = Rig::new("signing")?;
     git(&rig.repo, &["config", "commit.gpgsign", "true"])?;
     git(&rig.repo, &["config", "gpg.program", "/usr/bin/false"])?;
     hand_back_commits(&rig).await
@@ -4729,22 +4354,51 @@ async fn a_dirty_file_deep_in_a_long_status_keeps_its_bytes() -> TestResult {
     Ok(())
 }
 
+/// `branch` gets one commit for each of `commits`, on top of `from`: one git and no checkout, where
+/// a write, an add and a commit for each took three.
+fn grow<P: AsRef<[u8]>>(
+    repo: &Path,
+    branch: &str,
+    from: &str,
+    commits: &[Vec<(P, String)>],
+) -> TestResult {
+    let mut stream = Vec::new();
+    for (n, files) in commits.iter().enumerate() {
+        let who = "committer lanes <lanes@test> 1700000000 +0000";
+        stream.extend(format!("commit refs/heads/{branch}\n{who}\ndata 4\ngrow\n").bytes());
+        if n == 0 {
+            stream.extend(format!("from {from}^0\n").bytes());
+        }
+        for (path, text) in files {
+            stream.extend(b"M 100644 inline ");
+            stream.extend(path.as_ref());
+            stream.extend(format!("\ndata {}\n{text}\n", text.len()).bytes());
+        }
+    }
+    let mut git = yi_tools::command("git")
+        .current_dir(repo)
+        .args(["-c", "fastimport.unpackLimit=1", "fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    std::io::Write::write_all(&mut git.stdin.take().ok_or("no stdin")?, &stream)?;
+    assert!(git.wait()?.success(), "{branch} was not made");
+    Ok(())
+}
+
+/// One file of one commit.
+fn one(path: &str, text: &str) -> Vec<(String, String)> {
+    vec![(path.to_owned(), text.to_owned())]
+}
+
 /// The repository at the point a branch forks: `main` with one file, and `work` one commit ahead.
 fn ladder(tag: &str) -> Result<Rig, Box<dyn Error>> {
     let rig = Rig::new(tag)?;
-    std::fs::write(rig.repo.join("base.txt"), "base\n")?;
-    git(&rig.repo, &["add", "base.txt"])?;
-    git(&rig.repo, &["commit", "-qm", "base"])?;
-    git(&rig.repo, &["switch", "-qc", "work"])?;
-    std::fs::write(rig.repo.join("work.txt"), "work\n")?;
-    git(&rig.repo, &["add", "work.txt"])?;
-    git(&rig.repo, &["commit", "-qm", "work"])?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
+    grow(&rig.repo, "work", "main", &[one("work.txt", "work\n")])?;
     Ok(rig)
 }
 
-fn squash(rig: &Rig) -> TestResult {
-    git(&rig.repo, &["merge", "-q", "--squash", "work"])?;
+fn squash(rig: &Rig, branch: &str) -> TestResult {
+    git(&rig.repo, &["merge", "-q", "--squash", branch])?;
     git(&rig.repo, &["commit", "-qm", "squashed"])?;
     Ok(())
 }
@@ -4768,117 +4422,73 @@ fn moves_on(rig: &Rig) -> TestResult {
 }
 
 /// `count` files in one commit, so the branch's changed-path list is exactly that long.
-fn wide(tree: &Path, count: usize) -> TestResult {
-    for n in 0..count {
-        std::fs::write(tree.join(format!("f{n:04}.txt")), format!("{n}\n"))?;
-    }
-    git(tree, &["add", "."])?;
-    git(tree, &["commit", "-qm", "wide"])?;
-    Ok(())
-}
-
-fn rung(rig: &Rig) -> Result<Option<Rung>, LaneError> {
-    integrated(&rig.repo, "work", "main")
+fn wide(count: usize) -> Vec<(String, String)> {
+    let file = |n| (format!("f{n:04}.txt"), format!("{n}\n"));
+    (0..count).map(file).collect()
 }
 
 #[test]
 fn each_rung_of_the_ladder_reads_its_own_shape() -> TestResult {
-    let rig = ladder("rung-same")?;
-    git(&rig.repo, &["branch", "-f", "work", "main"])?;
-    assert_eq!(rung(&rig)?, Some(Rung::SameCommit));
+    let rig = ladder("rungs")?;
+    // Each shape is a trunk of its own, cut where `work` forks.
+    let trunk = |name: &str| git(&rig.repo, &["switch", "-q", "-c", name, "main"]);
+    let rung = |branch: &str, trunk: &str| integrated(&rig.repo, branch, trunk);
+    git(&rig.repo, &["branch", "same", "main"])?;
+    assert_eq!(rung("same", "main")?, Some(Rung::SameCommit));
 
-    let rig = ladder("rung-ancestor")?;
+    trunk("merged")?;
     git(
         &rig.repo,
         &["merge", "-q", "--no-ff", "-m", "merged", "work"],
     )?;
-    assert_eq!(rung(&rig)?, Some(Rung::Ancestor));
+    assert_eq!(rung("work", "merged")?, Some(Rung::Ancestor));
 
-    let rig = ladder("rung-empty")?;
-    git(&rig.repo, &["switch", "-q", "work"])?;
-    git(&rig.repo, &["revert", "--no-edit", "HEAD"])?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
-    git(
-        &rig.repo,
-        &["commit", "-q", "--allow-empty", "-m", "moved on"],
-    )?;
-    assert_eq!(rung(&rig)?, Some(Rung::EmptyDiff));
-
-    let rig = ladder("rung-tree")?;
-    squash(&rig)?;
-    assert_eq!(rung(&rig)?, Some(Rung::SameTree));
-
-    // Trunk squashed a two-commit branch and moved on: no patch-id matches, the content still does.
-    let rig = ladder("rung-content")?;
-    git(&rig.repo, &["switch", "-q", "work"])?;
-    std::fs::write(rig.repo.join("second.txt"), "second\n")?;
-    git(&rig.repo, &["add", "second.txt"])?;
-    git(&rig.repo, &["commit", "-qm", "second"])?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
-    squash(&rig)?;
-    moves_on(&rig)?;
-    assert_eq!(rung(&rig)?, Some(Rung::SameContent));
-
-    // Trunk squashed the branch and then changed the same file, so only the patch-id answers.
-    let rig = ladder("rung-merge")?;
-    squash(&rig)?;
-    std::fs::write(rig.repo.join("work.txt"), "changed since\n")?;
-    git(&rig.repo, &["commit", "-qam", "changed since"])?;
-    assert_eq!(rung(&rig)?, Some(Rung::PatchId));
+    let undone = [one("README.md", "work\n"), one("README.md", "base\n")];
+    grow(&rig.repo, "undone", "main", &undone)?;
+    trunk("picked")?;
+    pick(&rig)?;
+    assert_eq!(rung("undone", "picked")?, Some(Rung::EmptyDiff));
 
     // Trunk took the patch, then changed the same line, so a merge conflicts and only the patch matches.
-    let rig = ladder("rung-patch")?;
-    pick(&rig)?;
-    std::fs::write(rig.repo.join("work.txt"), "changed since\n")?;
-    git(&rig.repo, &["commit", "-qam", "changed since"])?;
-    assert_eq!(rung(&rig)?, Some(Rung::PatchId));
+    let changed = || -> TestResult {
+        std::fs::write(rig.repo.join("work.txt"), "changed since\n")?;
+        git(&rig.repo, &["commit", "-qam", "changed since"])?;
+        Ok(())
+    };
+    changed()?;
+    assert_eq!(rung("work", "picked")?, Some(Rung::PatchId));
+
+    trunk("squashed")?;
+    squash(&rig, "work")?;
+    assert_eq!(rung("work", "squashed")?, Some(Rung::SameTree));
+    // Trunk squashed the branch and then changed the same file, so only the patch-id answers.
+    changed()?;
+    assert_eq!(rung("work", "squashed")?, Some(Rung::PatchId));
+
+    // Trunk squashed a two-commit branch and moved on: no patch-id matches, the content still does.
+    let two = [one("work.txt", "work\n"), one("second.txt", "second\n")];
+    grow(&rig.repo, "two", "main", &two)?;
+    trunk("later")?;
+    squash(&rig, "two")?;
+    moves_on(&rig)?;
+    assert_eq!(rung("two", "later")?, Some(Rung::SameContent));
     Ok(())
 }
 
-/// Dies with `git diff --name-only`'s quoted name passed back as a pathspec: an unmerged branch
-/// read as landed content.
+/// Dies with a path passed back as a pathspec in another spelling, quoted by `git diff --name-only`
+/// or decoded lossily: it matched nothing, and an unmerged branch read as landed content.
 #[test]
-fn a_non_ascii_path_is_not_read_as_landed_content() -> TestResult {
-    let rig = ladder("rung-quoted")?;
-    git(&rig.repo, &["switch", "-q", "-c", "accents", "main"])?;
-    std::fs::write(rig.repo.join("notes-é.txt"), "only here\n")?;
-    git(&rig.repo, &["add", "."])?;
-    git(&rig.repo, &["commit", "-qm", "accents"])?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
+fn a_path_git_quotes_or_that_is_not_utf8_is_not_read_as_landed_content() -> TestResult {
+    let rig = Rig::new("rung-quoted")?;
+    let only = "only here\n".to_owned();
+    let accents = vec![("notes-é.txt".as_bytes(), only.clone())];
+    grow(&rig.repo, "accents", "main", &[accents])?;
+    let bytes = vec![(&b"notes-\xe9.txt"[..], only)];
+    grow(&rig.repo, "bytes", "main", &[bytes])?;
     moves_on(&rig)?;
-    assert_eq!(
-        integrated(&rig.repo, "accents", "main")?,
-        None,
-        "a path git quotes read as no change at all"
-    );
-    Ok(())
-}
-
-/// Dies with a path that is not UTF-8 decoded lossily: its pathspec matched nothing and the
-/// branch read as landed content.
-#[cfg(unix)]
-#[test]
-fn a_path_that_is_not_utf8_is_not_read_as_landed_content() -> TestResult {
-    use std::os::unix::ffi::OsStrExt;
-    let rig = ladder("rung-bytes")?;
-    git(&rig.repo, &["switch", "-q", "-c", "bytes", "main"])?;
-    std::fs::write(rig.repo.join("seed.txt"), "only here\n")?;
-    git(&rig.repo, &["add", "seed.txt"])?;
-    let blob = git(&rig.repo, &["rev-parse", ":seed.txt"])?;
-    git(&rig.repo, &["rm", "-q", "--cached", "seed.txt"])?;
-    std::fs::remove_file(rig.repo.join("seed.txt"))?;
-    let mut info = format!("100644,{},notes-", blob.trim()).into_bytes();
-    info.extend_from_slice(b"\xe9.txt");
-    let status = yi_tools::command("git")
-        .current_dir(&rig.repo)
-        .args(["update-index", "--add", "--cacheinfo"])
-        .arg(std::ffi::OsStr::from_bytes(&info))
-        .status()?;
-    assert!(status.success());
-    git(&rig.repo, &["commit", "-qm", "latin-1"])?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
-    moves_on(&rig)?;
-    assert_eq!(integrated(&rig.repo, "bytes", "main")?, None);
+    for branch in ["accents", "bytes"] {
+        assert_eq!(integrated(&rig.repo, branch, "main")?, None, "{branch}");
+    }
     Ok(())
 }
 
@@ -4904,7 +4514,7 @@ fn content_only_in_a_merge_commit_keeps_the_branch() -> TestResult {
         &["commit", "-q", "--allow-empty", "-m", "moved on"],
     )?;
     git(&rig.repo, &["cherry-pick", "work^1"])?;
-    assert_eq!(rung(&rig)?, None);
+    assert_eq!(integrated(&rig.repo, "work", "main")?, None);
     Ok(())
 }
 
@@ -4913,12 +4523,9 @@ fn content_only_in_a_merge_commit_keeps_the_branch() -> TestResult {
 fn one_unmerged_commit_among_squashed_ones_keeps_the_branch() -> TestResult {
     let rig = ladder("rung-unmerged")?;
     pick(&rig)?;
-    git(&rig.repo, &["switch", "-q", "work"])?;
-    std::fs::write(rig.repo.join("only.txt"), "only copy\n")?;
-    git(&rig.repo, &["add", "only.txt"])?;
-    git(&rig.repo, &["commit", "-qm", "only copy"])?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
-    assert_eq!(rung(&rig)?, None);
+    let only = one("only.txt", "only copy\n");
+    grow(&rig.repo, "work", "refs/heads/work", &[only])?;
+    assert_eq!(integrated(&rig.repo, "work", "main")?, None);
     Ok(())
 }
 
@@ -4939,84 +4546,54 @@ fn gc_removes_a_squash_merged_worktree_and_says_how_it_knew() -> TestResult {
         &rig.repo,
         &["worktree", "add", "-q", &tree.to_string_lossy(), "work"],
     )?;
-    squash(&rig)?;
+    squash(&rig, "work")?;
     let pool = rig.pool(2)?;
     let report = pool.gc(&rig.repo, false)?.join("\n");
     assert!(!tree.exists(), "{report}");
     assert!(report.contains("(merged: same tree)"), "{report}");
     Ok(())
 }
-/// Dies with `detach` asking ancestry alone: a two-commit squash left the branch behind its lane.
+/// Dies with `detach` or `abandoned` asking ancestry alone: a two-commit squash left the branch
+/// behind its lane, and an orphan of one held its slot forever.
 #[test]
-fn a_released_lane_deletes_the_branch_its_squash_merge_landed() -> TestResult {
-    let rig = ladder("release-squash")?;
-    let pool = rig.pool(2)?;
-    let lane = pool.claim("s-squash", ClaimBase::Main)?;
+fn a_squash_merged_branch_goes_with_its_lane_and_frees_an_orphans_slot() -> TestResult {
+    let rig = Rig::new("orphan-squash")?;
+    let pool = rig.pool(1)?;
+    let lane = pool.claim("pid-9", ClaimBase::Main)?;
+    let slot = lane.slot();
+    let branch = lane.branch().as_str().to_owned();
     for name in ["w.txt", "v.txt"] {
         std::fs::write(lane.path().join(name), format!("{name}\n"))?;
         git(lane.path(), &["add", "."])?;
         git(lane.path(), &["commit", "-qm", name])?;
     }
-    let branch = lane.branch().as_str().to_owned();
-    git(&rig.repo, &["merge", "-q", "--squash", &branch])?;
-    git(&rig.repo, &["commit", "-qm", "squashed"])?;
+    let tip = git(lane.path(), &["rev-parse", "HEAD"])?;
+    squash(&rig, &branch)?;
     moves_on(&rig)?;
     lane.release()?;
-    assert_eq!(
-        git(&rig.repo, &["branch", "--list", &branch])?,
-        "",
-        "the squash-merged branch {branch} survived its lane"
-    );
-    Ok(())
-}
-
-/// Dies with `abandoned` asking ancestry alone: a squash-landed orphan held its slot forever.
-#[test]
-fn an_orphan_whose_branch_squash_merged_is_a_free_slot() -> TestResult {
-    let rig = ladder("orphan-squash")?;
-    let pool = rig.pool(1)?;
-    let lane = pool.claim("pid-9", ClaimBase::Main)?;
-    let slot = lane.slot();
-    let branch = lane.branch().as_str().to_owned();
-    std::fs::write(lane.path().join("w.txt"), "work\n")?;
-    git(lane.path(), &["add", "."])?;
-    git(lane.path(), &["commit", "-qm", "w"])?;
-    let tip = git(lane.path(), &["rev-parse", "HEAD"])?;
-    git(&rig.repo, &["merge", "-q", "--squash", &branch])?;
-    git(&rig.repo, &["commit", "-qm", "squashed"])?;
-    moves_on(&rig)?;
-    drop(lane);
-    // A crash leaves the branch behind; the hand-back would have taken it.
+    let left = || git(&rig.repo, &["branch", "--list", &branch]);
+    assert_eq!(left()?, "", "{branch} survived its lane");
+    // A crash leaves the branch behind; the hand-back took it.
     git(&rig.repo, &["branch", "-q", &branch, &tip])?;
     orphan(&pool, slot, "pid-9")?;
     let taken = pool.claim("s-next", ClaimBase::Main)?;
     assert_eq!(taken.slot(), slot);
-    assert_eq!(
-        git(&rig.repo, &["branch", "--list", &branch])?,
-        "",
-        "a squash-landed orphan's branch holds nothing"
-    );
+    assert_eq!(left()?, "", "a squash-landed orphan's branch holds nothing");
     Ok(())
 }
 
 /// Dies with a failed question folding into a delete: the branch git could not judge went with it.
 #[test]
 fn a_question_git_could_not_answer_keeps_the_branch_and_says_why() -> TestResult {
-    let rig = ladder("rung-kept")?;
+    let rig = Rig::new("rung-kept")?;
     let pool = rig.pool(1)?;
-    // Incident: these 257 commits set off git's background gc, whose repack raced the reap's
-    // diff ("Could not read <commit>"), and the branch was kept for that reason instead.
-    git(&rig.repo, &["config", "gc.auto", "0"])?;
-    git(&rig.repo, &["config", "maintenance.auto", "false"])?;
     let lane = pool.claim("s-long", ClaimBase::Main)?;
     let slot = lane.slot();
     let branch = lane.branch().as_str().to_owned();
-    std::fs::write(lane.path().join("counter.txt"), "0\n")?;
-    git(lane.path(), &["add", "counter.txt"])?;
-    for n in 1..258 {
-        std::fs::write(lane.path().join("counter.txt"), format!("{n}\n"))?;
-        git(lane.path(), &["commit", "-qam", "count"])?;
-    }
+    let count = |n| one("counter.txt", &format!("{n}\n"));
+    let counts: Vec<_> = (0..258).map(count).collect();
+    grow(&rig.repo, &branch, &format!("refs/heads/{branch}"), &counts)?;
+    git(lane.path(), &["reset", "-q", "--hard"])?;
     lane.release()?;
     assert_ne!(
         git(&rig.repo, &["branch", "--list", &branch])?,
@@ -5034,26 +4611,19 @@ fn a_question_git_could_not_answer_keeps_the_branch_and_says_why() -> TestResult
 /// falls through to the walk.
 #[test]
 fn the_content_comparison_holds_at_its_path_limit_and_steps_aside_one_past() -> TestResult {
-    let rig = ladder("rung-paths")?;
-    git(&rig.repo, &["switch", "-q", "-c", "at-cap", "main"])?;
-    wide(&rig.repo, 1024)?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
-    git(&rig.repo, &["merge", "-q", "--squash", "at-cap"])?;
-    git(&rig.repo, &["commit", "-qm", "squashed"])?;
-    moves_on(&rig)?;
-    assert_eq!(
-        integrated(&rig.repo, "at-cap", "main")?,
-        Some(Rung::SameContent)
-    );
-
-    let rig = ladder("rung-paths-past")?;
-    git(&rig.repo, &["switch", "-q", "-c", "past-cap", "main"])?;
-    wide(&rig.repo, 1025)?;
-    git(&rig.repo, &["switch", "-q", "main"])?;
+    let rig = Rig::new("rung-paths")?;
+    grow(&rig.repo, "past-cap", "main", &[wide(1025)])?;
     assert_eq!(
         integrated(&rig.repo, "past-cap", "main")?,
         None,
         "a path list past the cap took away the walk's own answer"
+    );
+    grow(&rig.repo, "at-cap", "main", &[wide(1024)])?;
+    let landed = [one("later.txt", "later\n"), wide(1024)];
+    grow(&rig.repo, "trunk", "main", &landed)?;
+    assert_eq!(
+        integrated(&rig.repo, "at-cap", "trunk")?,
+        Some(Rung::SameContent)
     );
     Ok(())
 }

@@ -39,6 +39,10 @@ necessary, not sufficient.
    Chains that swallowed a failing gate have shipped broken commits in this
    repo before. `just check` runs fmt, clippy, the guardrails *and* the test
    suite, so `guardrails: all green` in a grep is not the gate: read `$?`.
+   Off the forge each of them runs what the branch's changes can turn red (`scripts/local_scope.py`)
+   and says what it skipped; the forge runs all of it, so work is done when the forge is green too.
+   Never run the whole suite here to be sure (`just test-all`, `just check-all`): every agent shares
+   this machine, and the forge is about to do it. A change only a Mac can judge is the exception.
    `just test` runs the suite with HOME at the worktree's `target/yi-home`, deleted with the
    worktree; a hand-run `cargo test` or `yi` drive goes through `scripts/wt_home.sh` the same way.
 3. For behavior changes, run the real binary. Offline:
@@ -170,6 +174,11 @@ Wire-type drift corrections (these override instinct):
 Run `just check` (fmt-check + clippy -D warnings + scripts/guardrails/check_guardrails.sh)
 before claiming any task done; quote failures verbatim in saved work (a PR, commit, issue or
 report to another agent) and to a user who asks, and never soften one in a reply.
+
+- A gate over the tree's sources is a `run` line in check_guardrails.sh. One that judges a tool (a
+  `--selfcheck`, a script's own tests) or that compiles is a `tool <key>` line: `<key>` is the script,
+  folder or comma-joined paths it reads, and off the forge it runs when the branch changed one of them
+  or a script it imports. The commit hook runs no `tool` line and compiles nothing.
 
 - The size ceilings — net src growth, per-crate src lines, test LOC, comment volume and
   over-cap count — are measured at the fork point (`git merge-base origin/main HEAD`), not stored:
@@ -391,6 +400,12 @@ not add the test.
   stdlib unittest over faked `list_subagents`/`result`. 1,789 lines had no test because every
   test in the suite `just check` runs called the host directly; only a tier-2 journey reached
   the shim.
+
+`just test` picks tests by name: a changed crate's unit tests, the changed test files, and the test
+files that name a changed source file's module or an uncommon item the change touched. A test that
+defends a module names it, or only the forge will run it for that module's changes. A fake home in a
+test sits under `/Users` or a scratch folder, never `/home`: macOS sends each lookup there to its
+automounter, and one test of string rules waited 37 s on it.
 
 Tests are tiered by where they run and what they may spend:
 
@@ -662,7 +677,7 @@ skill is the procedure; this is the law.
   shrunk one moves after. `just ratchet` makes that commit; `just commit` refuses to bury one.
 - A subject is at most 72 characters, imperative, no trailing period. `just commit` and
   `just pr open` judge it with the gate's own function before anything is written.
-- A push is the pre-push lane. It takes minutes and it is not optional: run `just push` in the
+- A push lints the changed crates for Linux first. It takes minutes and it is not optional: run `just push` in the
   background with a long timeout and read its exit, never a foreground call that a timeout kills
   half way, which pushes nothing and says nothing.
 - A pull request cites an open issue with one `size:` label, an `area:` label and a milestone,

@@ -90,3 +90,11 @@ impl Workspace {
         Ok(responses)
     }
 }
+
+/// The `--json` line that ended the call `id`, if the run came to it.
+pub(crate) fn call_end<'a>(stdout: &'a str, id: &str) -> Option<&'a str> {
+    stdout.lines().find(|line| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|event| event["type"] == "tool_execution_end" && event["toolCallId"] == id)
+    })
+}

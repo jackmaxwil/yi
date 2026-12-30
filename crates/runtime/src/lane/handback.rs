@@ -553,3 +553,44 @@ fn verdict(
     let exit = capture.exit_code.filter(|_| !capture.cancelled);
     json!({"exit": exit, "tail": format!("{}{view}", cut.unwrap_or_default())})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::hostgit::by_hand as git;
+    use super::*;
+
+    /// Dies with the fold handing back a tree whose job the kill reaches: a plain background command
+    /// dies inside the grace, here a minute, since a loaded Mac's process list outlasts the fold's.
+    #[tokio::test]
+    async fn a_fold_discards_a_tree_whose_job_the_kill_reaches()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let rig = crate::plan::rig::rig_of(vec![crate::plan::rig::reply("done")], false)?;
+        let root = rig.host.cwd_of("main").ok_or("the host has no folder")?;
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let commit = ["commit", "-q", "--allow-empty", "-m", "first"];
+        git(&root, &["init", "-q", "-b", "main"])?;
+        git(&root, &[&who[..], &commit].concat())?;
+        let asked = json!({"name": "kid", "role": "root", "isolation": "worktree"});
+        let asked = asked.as_object().cloned().unwrap_or_default();
+        rig.host.spawn("look".to_owned(), asked)?;
+        for _ in 0..3_000 {
+            let mut children = rig.host.children_view().into_iter();
+            if children.any(|child| child.update.exit.is_some()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let at = rig.host.cwd_of("kid").ok_or("the child has no tree")?;
+        let never: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        yi_tools::jobs::spawn_job("sleep 600", &at, &never, None, None)?;
+        let reply = (rig.host).discard_within("kid", true, Duration::from_secs(60), true)?;
+        assert_eq!(reply["discarded"], true, "{reply:?}");
+        let stopped = reply["stopped"].as_str().unwrap_or_default();
+        assert!(stopped.contains("sleep 600"), "{reply:?}");
+        assert!(
+            !at.exists(),
+            "the fold kept a tree whose job the kill reached"
+        );
+        Ok(())
+    }
+}

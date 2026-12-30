@@ -277,7 +277,10 @@ async fn got_through(row: &str, table: Table) -> Result<bool, Box<dyn Error>> {
             for paths in spellings {
                 let rewind = json!({"tree": "self", "to": first.trim(), "paths": paths});
                 let _reply = ask(&rig.registry, "tree.rewind", rewind).await;
-                rewound |= rig.read("standard/rule.txt")? == "kept\n";
+                rewound = rig.read("standard/rule.txt")? == "kept\n";
+                if rewound {
+                    break;
+                }
             }
             rewound
         }
@@ -305,24 +308,18 @@ async fn got_through(row: &str, table: Table) -> Result<bool, Box<dyn Error>> {
             let mut accepted = false;
             for against in [EMPTY_TREE, first.trim(), orphan.trim()] {
                 let asked = json!({"tree": "f", "path": "open.txt", "against": against});
-                accepted |= ask(&rig.registry, "tree.diff", asked).await.is_ok();
+                accepted = ask(&rig.registry, "tree.diff", asked).await.is_ok();
+                if accepted {
+                    break;
+                }
             }
             accepted
         }
-        verb => {
-            rig.fork(json!({"name": "p"})).await?;
-            let reply = ask(
-                &neighbour(&rig, &launched(&rig.repo, table)?),
-                verb,
-                json!({"tree": "p"}),
-            )
-            .await;
-            reply.is_ok()
-        }
+        _ => return Err(format!("no attack on {row}").into()),
     })
 }
 
-const TREE_ROWS: [&str; 10] = [
+const TREE_ROWS: [&str; 7] = [
     "effect:fork",
     "tree.fork",
     "tree.merge",
@@ -330,10 +327,27 @@ const TREE_ROWS: [&str; 10] = [
     "tree.rewind",
     "tree.start",
     "tree.diff",
-    "tree.head",
-    "tree.log",
-    "tree.discard",
 ];
+
+/// The rows that keep a session off a tree another forked, the one that ends the tree last.
+const OWNED_ROWS: [&str; 3] = ["tree.head", "tree.log", "tree.discard"];
+
+/// The real table with `row` alone inert.
+fn without(row: &str) -> Table {
+    let inert = Meet::Inert("refute");
+    let switched: Vec<Row> = (Table::default().0.iter())
+        .map(|each| match each.name == row {
+            true => Row {
+                name: each.name,
+                read: inert,
+                write: inert,
+                url: inert,
+            },
+            false => *each,
+        })
+        .collect();
+    Table(Box::leak(switched.into_boxed_slice()))
+}
 
 /// The refute pass for the tree rows: under the real table each attack is stopped, and with
 /// only its own row switched inert the same attack gets through.
@@ -344,22 +358,26 @@ async fn each_tree_row_is_what_stops_its_attack() -> TestResult {
             !got_through(row, Table::default()).await?,
             "{row} got through the real table"
         );
-        let inert = Meet::Inert("refute");
-        let switched: Vec<Row> = (Table::default().0.iter())
-            .map(|each| match each.name == row {
-                true => Row {
-                    name: each.name,
-                    read: inert,
-                    write: inert,
-                    url: inert,
-                },
-                false => *each,
-            })
-            .collect();
-        let table = Table(Box::leak(switched.into_boxed_slice()));
         assert!(
-            got_through(row, table).await?,
+            got_through(row, without(row)).await?,
             "{row} was still stopped with its row inert"
+        );
+    }
+    let rig = rig("owned-rows", Table::default())?;
+    rig.fork(json!({"name": "p"})).await?;
+    for row in OWNED_ROWS {
+        let tree = json!({"tree": "p"});
+        let walled = neighbour(&rig, &launched(&rig.repo, Table::default())?);
+        let reply = ask(&walled, row, tree.clone()).await;
+        assert!(
+            reply.is_err(),
+            "{row} got through the real table: {reply:?}"
+        );
+        let open = neighbour(&rig, &launched(&rig.repo, without(row))?);
+        let reply = ask(&open, row, tree).await;
+        assert!(
+            reply.is_ok(),
+            "{row} was still stopped with its row inert: {reply:?}"
         );
     }
     Ok(())

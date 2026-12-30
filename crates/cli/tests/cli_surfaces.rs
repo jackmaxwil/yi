@@ -3760,14 +3760,9 @@ fn scope_refuses_a_write_outside_its_glob_and_lets_one_inside_through() -> TestR
     assert!(!project.join("crates/lock.rs").exists(), "{out}");
     assert!(project.join("evals/probe.py").exists(), "{out}");
     let ended = |id: &str| -> Result<Value, Box<dyn Error>> {
-        let events = out.lines().map(serde_json::from_str::<Value>);
-        for event in events {
-            let event = event?;
-            if event["type"] == "tool_execution_end" && event["toolCallId"] == id {
-                return Ok(event);
-            }
-        }
-        Err(format!("no end for {id}: {out}").into())
+        let line = crate::workspace::call_end(&out, id)
+            .ok_or_else(|| format!("no end for {id}: {out}"))?;
+        Ok(serde_json::from_str(line)?)
     };
     let refused = ended("c0")?;
     assert_eq!(refused["isError"], true, "{refused}");

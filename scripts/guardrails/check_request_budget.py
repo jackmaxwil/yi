@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from _common import ROOT, BASE, fail  # noqa: E402
+from _common import ROOT, BASE, PACKAGES, fail  # noqa: E402
 from pr_body import LOCK_MISSING, surface_diff, surface_entry  # noqa: E402
 
 LOCK = BASE / "tool_surface.json"
@@ -30,9 +30,8 @@ ROLE_LINE = re.compile(
 def measure():
     """One cargo run prices the prefix and renders the surface, so the lock
     rides a test the guardrails lane already pays for."""
-    # --workspace for the reason check_behavior.py gives: one build shared with the test lane.
     out = subprocess.run(
-        ["cargo", "test", "-q", "--workspace", "--test", "request_budget",
+        ["cargo", "test", "-q", *PACKAGES, "--test", "request_budget",
          "report_the_prefix_size", "--", "--nocapture"],
         cwd=ROOT, capture_output=True, text=True,
         env={**os.environ, "YI_ADMISSION_SUSPENDED": "1"})

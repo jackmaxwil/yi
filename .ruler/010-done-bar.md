@@ -9,6 +9,10 @@ necessary, not sufficient.
    Chains that swallowed a failing gate have shipped broken commits in this
    repo before. `just check` runs fmt, clippy, the guardrails *and* the test
    suite, so `guardrails: all green` in a grep is not the gate: read `$?`.
+   Off the forge each of them runs what the branch's changes can turn red (`scripts/local_scope.py`)
+   and says what it skipped; the forge runs all of it, so work is done when the forge is green too.
+   Never run the whole suite here to be sure (`just test-all`, `just check-all`): every agent shares
+   this machine, and the forge is about to do it. A change only a Mac can judge is the exception.
    `just test` runs the suite with HOME at the worktree's `target/yi-home`, deleted with the
    worktree; a hand-run `cargo test` or `yi` drive goes through `scripts/wt_home.sh` the same way.
 3. For behavior changes, run the real binary. Offline:

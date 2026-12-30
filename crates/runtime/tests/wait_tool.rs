@@ -89,7 +89,7 @@ fn a_wait_on_a_job_ends_the_turn_and_a_hold_keeps_it_open() -> TestResult {
 /// Dies with a held probe that outlives what it waits for or never gives up: the hand-written
 /// poll loop this replaces was killed at the shell's limit 9 times in 81 jobs.
 #[test]
-fn a_held_probe_returns_when_it_is_met_at_its_limit_or_when_the_hold_ends() -> TestResult {
+fn a_held_probe_returns_when_it_is_met_at_its_limit_or_at_an_interrupt() -> TestResult {
     let dir = Scratch::new("wait-probe")?;
     let (context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
     let marker = dir.join("green");
@@ -188,7 +188,14 @@ fn a_held_probe_returns_when_it_is_met_at_its_limit_or_when_the_hold_ends() -> T
         "{:?}",
         began.elapsed()
     );
+    Ok(())
+}
 
+/// A limit inside the hold ends the wait, and the answer says the limit it ran out at.
+#[test]
+fn a_held_probe_never_met_runs_out_at_its_limit() -> TestResult {
+    let dir = Scratch::new("wait-probe")?;
+    let (context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
     let began = Instant::now();
     let never = json!({ "on": "exec://false?every=1s", "for": "2s", "hold": 10 });
     let out = call(&tool, &context, never);
@@ -205,7 +212,14 @@ fn a_held_probe_returns_when_it_is_met_at_its_limit_or_when_the_hold_ends() -> T
         "{:?}",
         began.elapsed()
     );
+    Ok(())
+}
 
+/// A hold that ends first says the wait is not met and still stands. Five seconds is the least hold.
+#[test]
+fn a_hold_that_ends_first_says_the_wait_is_not_met() -> TestResult {
+    let dir = Scratch::new("wait-probe")?;
+    let (context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
     let began = Instant::now();
     let still = call(
         &tool,
@@ -219,8 +233,14 @@ fn a_held_probe_returns_when_it_is_met_at_its_limit_or_when_the_hold_ends() -> T
         "{:?}",
         began.elapsed()
     );
+    Ok(())
+}
 
-    // A cadence longer than the hold still probes when the hold ends, not once and never again.
+/// A cadence longer than the hold still probes when the hold ends, not once and never again.
+#[test]
+fn a_cadence_longer_than_the_hold_probes_at_its_end() -> TestResult {
+    let dir = Scratch::new("wait-probe")?;
+    let (context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
     let began = Instant::now();
     let slow = json!({ "on": "exec://false?every=60s", "hold": 5 });
     let slow = call(&tool, &context, slow);

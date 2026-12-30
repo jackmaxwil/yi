@@ -11,10 +11,10 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn context() -> CatastrophicContext {
     CatastrophicContext {
-        home_dir: Some(PathBuf::from("/home/user")),
-        working_dir: Some(PathBuf::from("/home/user/project")),
-        workspace_git: vec![PathBuf::from("/home/user/project/.git")],
-        host_owned: vec![PathBuf::from("/home/user/.yi/sessions")],
+        home_dir: Some(PathBuf::from("/Users/user")),
+        working_dir: Some(PathBuf::from("/Users/user/project")),
+        workspace_git: vec![PathBuf::from("/Users/user/project/.git")],
+        host_owned: vec![PathBuf::from("/Users/user/.yi/sessions")],
     }
 }
 
@@ -48,7 +48,7 @@ fn write_call<'a>(targets: &'a [PathBuf], in_workspace: bool) -> ToolCall<'a> {
 
 fn rules() -> Result<SessionRules, Box<dyn Error>> {
     let mut session = SessionRules::new();
-    let canonical = canonical_command_identity("rm -rf /tmp/x", "/home/user/project");
+    let canonical = canonical_command_identity("rm -rf /tmp/x", "/Users/user/project");
     session.insert(RuleKind::Command, &canonical, "deny rm", RuleDecision::Deny)?;
     let scope = write_scope("src/**").map_err(std::io::Error::other)?;
     session.insert(
@@ -71,8 +71,8 @@ fn yolo_rules_are_config_deny_only() -> TestResult {
     for command in [
         "agent-desktop snapshot --app Safari",
         "agent-browser open https://example.com",
-        "rm -rf /home/user/.ssh/id_rsa",
-        "cat /home/user/.ssh/id_rsa",
+        "rm -rf /Users/user/.ssh/id_rsa",
+        "cat /Users/user/.ssh/id_rsa",
         "echo changed > /tmp/outside.txt",
     ] {
         let call = bash(command);
@@ -83,7 +83,7 @@ fn yolo_rules_are_config_deny_only() -> TestResult {
         );
     }
     let targets = [PathBuf::from("/tmp/outside.txt")];
-    let call = write_call(&targets, targets[0].starts_with("/home/user/project"));
+    let call = write_call(&targets, targets[0].starts_with("/Users/user/project"));
     assert!(matches!(
         decide(&call, PermissionMode::Auto, &[], &session, &context),
         Decision::Deny { .. }
@@ -138,8 +138,8 @@ fn auto_rules_keep_public_network_without_classifier() -> TestResult {
             "{command}: {decision:?}"
         );
     }
-    let targets = [PathBuf::from("/home/user/project/src/lib.rs")];
-    let call = write_call(&targets, targets[0].starts_with("/home/user/project"));
+    let targets = [PathBuf::from("/Users/user/project/src/lib.rs")];
+    let call = write_call(&targets, targets[0].starts_with("/Users/user/project"));
     assert!(matches!(
         decide(&call, PermissionMode::Auto, &[], &session, &context),
         Decision::Allow { .. }
@@ -154,14 +154,14 @@ fn ask_rules_are_config_allow_scope_and_read_only() -> TestResult {
     let credential = ToolCall {
         reads_only: true,
         irreversible: false,
-        ..bash("cat /home/user/.ssh/id_rsa")
+        ..bash("cat /Users/user/.ssh/id_rsa")
     };
     let decision = decide(&credential, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     let destructive = bash("rm -rf /");
     let decision = decide(&destructive, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
-    let targets = [PathBuf::from("/home/user/project/other/file.txt")];
+    let targets = [PathBuf::from("/Users/user/project/other/file.txt")];
     let outside = write_call(&targets, true);
     let decision = decide(&outside, PermissionMode::Ask, &[], &session, &context);
     assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");

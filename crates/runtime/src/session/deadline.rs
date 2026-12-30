@@ -473,7 +473,8 @@ mod tests {
             faux_assistant_message(vec![call], StopReason::ToolUse),
             faux_assistant_message(vec![faux_text(&answer)], StopReason::Stop),
         ];
-        let session = late_session(script, 340, 420);
+        // Four seconds ahead of its last word, due at 358 s: room to start the call it cuts.
+        let session = late_session(script, 354, 420);
         session.prompt("go")?;
         session.wait_idle().await;
         let ended = session

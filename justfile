@@ -23,11 +23,22 @@ dev-fast *args='-p yi-cli':
     fi
     CARGO_TARGET_DIR=target/dev-fast CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift exec cargo +nightly -Zcodegen-backend build {{args}}
 
+# Off CI, the crates this branch changed; the forge lints the workspace (scripts/local_scope.py).
 clippy:
-    cargo clippy --workspace --all-targets -- -D warnings
+    #!/usr/bin/env bash
+    set -euo pipefail
+    crates=$({{py}} scripts/local_scope.py crates)
+    if [ -z "$crates" ]; then echo "skip clippy (this branch changes no Rust)"; exit 0; fi
+    cargo clippy $crates --all-targets -- -D warnings
+    # What a changed crate exports can break a crate no picked test builds, so those are built, their tests left to the forge.
+    users=$({{py}} scripts/local_scope.py dependents)
+    [ -z "$users" ] || cargo clippy $users -- -D warnings
 
-# The `cfg(not(feature = "tui"))` arms build in no other lane: six dead items had rotted there unseen.
+# A second compile of yi-cli and all under it, so it runs on the forge and under GATE_ALL=1. The `cfg(not(feature = "tui"))` arms build in no other lane: six dead items had rotted there unseen.
 clippy-no-tui:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${CI:-}${GATE_ALL:-}" ]; then echo "skip clippy-no-tui (the forge's lint lane runs it)"; exit 0; fi
     cargo clippy -p yi-cli --no-default-features -- -D warnings
 
 # nextest when it is on PATH, cargo when it is not, so a fresh clone still
@@ -52,22 +63,51 @@ test:
     set -euo pipefail
     [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just test
     . scripts/suite_home.sh test
-    {{py}} scripts/test_tmp_test.py
-    {{py}} scripts/suite_home_test.py
-    {{py}} scripts/baseline_test.py
-    # A pull request tests the crates it changed and their dependents; main and the candidate test the workspace.
-    crates=$({{py}} scripts/lane_scope.py --crates test)
-    if command -v cargo-nextest >/dev/null; then
+    scripts=$({{py}} scripts/local_scope.py reached scripts/test_tmp_test.py scripts/suite_home_test.py scripts/baseline_test.py)
+    for script in $scripts; do
+      {{py}} "$script"
+    done
+    if ! command -v cargo-nextest >/dev/null; then
+      scripts/test_tmp.pl cargo test $({{py}} scripts/lane_scope.py --crates test) -- --test-threads=1 --skip linked_tables
+    elif [ -n "${CI:-}${GATE_ALL:-}" ]; then
+      # A pull request tests the crates it changed and their dependents; main and the candidate test the workspace.
+      crates=$({{py}} scripts/lane_scope.py --crates test)
       # CI runners are three or four cores; a dev machine is not, and `local` widens the subprocess group.
       profile=local
       [ -z "${CI:-}" ] || profile=default
       cargo nextest run $crates --profile "$profile" -- --skip linked_tables
     else
-      scripts/test_tmp.sh cargo test $crates -- --test-threads=1 --skip linked_tables
+      # Here, the tests that reach the change; the whole suite is `just test-all`, and the forge's.
+      {{py}} scripts/local_scope.py test
     fi
     # A workspace build unifies proptest's regex-syntax, which links every Unicode table, so the
     # table guards see only what the binary ships when yi-cli's graph resolves the features alone.
-    scripts/test_tmp.sh cargo test -p yi-cli -p yi-tui -p yi-tools --test integration linked_tables
+    tables=Cargo.toml,Cargo.lock,vendor,crates/cli/Cargo.toml,crates/tui/Cargo.toml,crates/tools/Cargo.toml,crates/tools/tests/tools.rs,crates/tui/tests/highlight.rs,crates/tui/src/highlight.rs
+    tables=$({{py}} scripts/local_scope.py reached "$tables")
+    if [ -n "$tables" ]; then
+      scripts/test_tmp.pl cargo test -p yi-cli -p yi-tui -p yi-tools --test integration linked_tables
+    else
+      echo "skip linked_tables (a second build of three crates; no dependency or grammar changed)"
+    fi
+
+# The whole suite on this machine, whatever the branch changed.
+test-all:
+    GATE_ALL=1 just test
+
+# No forge runner is a Mac, so this is what runs the Mac's own tests and times startup.
+# The whole gate on this machine, whatever the branch changed.
+check-all:
+    GATE_ALL=1 just check --quiet
+
+# The worktree keeps its build, so it is also what a new worktree starts from (scripts/warm_worktree.py).
+# origin/main through the whole gate, in a worktree beside this repository; for a schedule or a person to run.
+nightly:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git fetch -q origin main
+    tree="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")-nightly"
+    if [ -d "$tree" ]; then git -C "$tree" checkout -q --detach origin/main; else git worktree add -q --detach "$tree" origin/main; fi
+    cd "$tree" && just check-all
 py := `scripts/py.sh`
 # Installs sccache where a package manager can; scripts/rustc_cached.sh is what uses it.
 _sccache := `[ ! -x scripts/sccache_setup.sh ] || scripts/sccache_setup.sh`
@@ -144,7 +184,7 @@ check *flags:
       out=$(just $lane 2>&1)
       rc=$?
       if [ "$rc" != 0 ]; then printf '%s\n' "$out"; exit "$rc"; fi
-      case $lane in guardrails*) printf '%s\n' "$out" ;; esac
+      case $lane in guardrails*) printf '%s\n' "$out" ;; *) printf '%s\n' "$out" | grep -E '^(skip |local_scope:)' || true ;; esac
     done
     echo "check: lint, guardrails and test green"
 
@@ -174,14 +214,16 @@ install-hooks:
 [parallel]
 precommit: rust-fast guardrails-fast
 
-# Incident: a script-only commit in a new worktree compiled the whole workspace for clippy, minutes for a change clippy never reads.
+# Incident: clippy here compiled the changed crates on every commit, 148 CPU-seconds the check pays again; format is what a commit needs.
 rust-fast:
     #!/usr/bin/env bash
     set -euo pipefail
     if base=$(git merge-base HEAD origin/main) && git diff --quiet "$base" -- crates Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml rustfmt.toml .cargo; then
-      echo "skip fmt-check and clippy (this branch changes no Rust since ${base:0:10}; the forge's lint lane runs both)"
+      echo "skip fmt-check (this branch changes no Rust since ${base:0:10}; the forge's lint lane runs it)"
     else
-      just fmt-check && just clippy
+      just fmt-check
+      # The fixer's commit hook, in CI, is the only compile between its edit and the push.
+      [ -z "${CI:-}" ] || just clippy
     fi
 
 # Tier 2, every push: the full gate, and nothing the gate itself regenerated.
@@ -239,7 +281,7 @@ journeys:
     [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just journeys
     # Incident: cargo stops at the first failing test binary, so red terminal journeys hid the
     # ignored tests of every binary after them for as long as postmerge stayed red.
-    scripts/test_tmp.sh cargo test --workspace --no-fail-fast -- --ignored
+    scripts/test_tmp.pl cargo test --workspace --no-fail-fast -- --ignored
     # The true-terminal journey has no cargo home: no test can hand the binary
     # a pty that answers its cursor-position query, so the harness runs here.
     cargo build -p yi-cli
@@ -291,7 +333,7 @@ yi-term: linux-yi
 # over an OpenSSH socket forward, printing the transport numbers its §12 judges SSH by.
 second-machine: linux-yi
     docker build -q -t yi-second-machine:dev scripts/second-machine
-    scripts/test_tmp.sh cargo test -p yi-cli --test integration second_machine -- --ignored --nocapture
+    scripts/test_tmp.pl cargo test -p yi-cli --test integration second_machine -- --ignored --nocapture
 
 # A static Linux yi for this machine's architecture, built through zig, for a container to run.
 linux-yi:
@@ -320,7 +362,7 @@ dist-suite:
     if command -v cargo-nextest >/dev/null; then
       cargo nextest run --workspace --cargo-profile dist
     else
-      scripts/test_tmp.sh cargo test --workspace --profile dist -- --test-threads=1
+      scripts/test_tmp.pl cargo test --workspace --profile dist -- --test-threads=1
     fi
 
 # Tier 4 sibling: the task-eval runner over its fixtures, faux only. Offline and

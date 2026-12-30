@@ -72,6 +72,12 @@ not add the test.
   test in the suite `just check` runs called the host directly; only a tier-2 journey reached
   the shim.
 
+`just test` picks tests by name: a changed crate's unit tests, the changed test files, and the test
+files that name a changed source file's module or an uncommon item the change touched. A test that
+defends a module names it, or only the forge will run it for that module's changes. A fake home in a
+test sits under `/Users` or a scratch folder, never `/home`: macOS sends each lookup there to its
+automounter, and one test of string rules waited 37 s on it.
+
 Tests are tiered by where they run and what they may spend:
 
 - **T0** unit and contract tests — `just check`, zero spend.

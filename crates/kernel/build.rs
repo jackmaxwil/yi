@@ -57,7 +57,8 @@ fn main() -> BuildResult<()> {
     let mut stream = Vec::new();
     for tree in ["yi_runtime", "skills"] {
         let dir = root.join(tree);
-        println!("cargo::rerun-if-changed={}", dir.display());
+        // Relative, so a target/ cloned into another worktree watches that worktree's files.
+        println!("cargo::rerun-if-changed=../../python/{tree}");
         walk(&dir, &root, &mut stream)?;
     }
     pack_bytes(&stream, &out, "python")

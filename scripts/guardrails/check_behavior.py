@@ -6,13 +6,11 @@ only through --update, in its own commit. The harness owns the replay, this
 owns the ratchet — same split as request_budget."""
 import json, os, re, subprocess, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from _common import ROOT, BASE, fail
+from _common import ROOT, BASE, PACKAGES, fail
 
 f = BASE / "behavior_baseline.json"
-# --workspace, not -p: features then unify as in the test lane, so both reuse one build of
-# the stack; -p yi-runtime compiled a second copy of 67 crates and relinked every binary.
 out = subprocess.run(
-    ["cargo", "test", "-q", "--workspace", "--test", "behavior", "--", "--nocapture"],
+    ["cargo", "test", "-q", *PACKAGES, "--test", "behavior", "--", "--nocapture"],
     cwd=ROOT, capture_output=True, text=True,
     env={**os.environ, "YI_ADMISSION_SUSPENDED": "1"})
 if out.returncode != 0:

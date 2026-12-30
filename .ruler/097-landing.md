@@ -14,7 +14,7 @@ skill is the procedure; this is the law.
   shrunk one moves after. `just ratchet` makes that commit; `just commit` refuses to bury one.
 - A subject is at most 72 characters, imperative, no trailing period. `just commit` and
   `just pr open` judge it with the gate's own function before anything is written.
-- A push is the pre-push lane. It takes minutes and it is not optional: run `just push` in the
+- A push lints the changed crates for Linux first. It takes minutes and it is not optional: run `just push` in the
   background with a long timeout and read its exit, never a foreground call that a timeout kills
   half way, which pushes nothing and says nothing.
 - A pull request cites an open issue with one `size:` label, an `area:` label and a milestone,

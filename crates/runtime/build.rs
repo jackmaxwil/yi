@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR unset")?,
     )
     .join("../../skills/yi");
-    println!("cargo::rerun-if-changed={}", skills.display());
+    println!("cargo::rerun-if-changed=../../skills/yi");
     let mut entries = std::fs::read_dir(&skills)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     let mut table = String::from("pub const BUNDLED_SKILL_HASHES: &[(&str, &str)] = &[\n");
