@@ -509,6 +509,34 @@ fn a_server_that_starts_says_so_to_the_person_who_asks() -> Check {
     Ok(())
 }
 
+/// Dies with a phone's row of keys that goes back to its first one as a line comes over the file:
+/// the finger on its way to Rename then hid the keyboard.
+#[test]
+fn a_line_that_comes_over_the_file_leaves_the_keys_where_they_were() -> Check {
+    const KEY: &str = "code-0.keys.outline";
+    let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
+    let small = phone(theme, 1.0);
+    let k = zoom(&small);
+    let mut desk = Desk::sized((375.0 / k, 700.0 / k), |hub, host| {
+        hub.model.tokens = small;
+        host.find("diagnostics", "[]");
+    })?;
+    desk.finger_line(1)?;
+    desk.key_in_reach(KEY)?;
+    let was = desk.rect(KEY);
+    assert!(
+        was.is_some_and(|[x, _, w, _]| x + w <= 375.0 / k),
+        "{was:?}"
+    );
+    let starts = r#"{"state":"starting","note":"gopls is starting"}"#;
+    desk.host.find("outline", starts);
+    desk.tap(KEY)?;
+    desk.pass(300)?;
+    assert!(desk.says("gopls is starting"), "{:?}", desk.host.code_asks);
+    assert_eq!(desk.rect(KEY), was);
+    Ok(())
+}
+
 /// Dies with a server's failure written over the file, where it pushed the lines down as it came.
 #[test]
 fn a_server_that_fails_marks_the_menu_and_moves_no_line() -> Check {

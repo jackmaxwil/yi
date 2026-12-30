@@ -201,16 +201,16 @@ pub(super) fn project(root: &Path, language: &LanguageRef, most: usize) -> Look 
         // Incident: nothing in a home folder was watched, and no app was told.
         (true, ..) => Some(
             "No file here is watched for changes: a home folder, a system folder and a key store \
-             are never read through. Restart Language Servers reads them again."
+             are never read through. Restart reads them again."
                 .to_owned(),
         ),
         (_, true, _) => Some(format!(
             "Too many files to watch them all (watched: {kept} that {server} reads; {limits}). \
-             Restart Language Servers reads the rest."
+             Restart reads the rest."
         )),
         (_, _, true) => Some(format!(
             "Only {kept} of the {all} files {server} reads here are watched for changes \
-             ({limits}). Restart Language Servers reads the rest."
+             ({limits}). Restart reads the rest."
         )),
         _ => None,
     };

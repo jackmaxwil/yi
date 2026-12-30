@@ -281,7 +281,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
     let body = if open {
-        let body = boxes::over(body, &hub, cx);
+        let body = yd_ui::menu::under(boxes::over(body, &hub, cx));
         let mut layer = command_box::layer(win, &hub, cx);
         new_chat::view::folders(win, &hub, &mut layer);
         rune_kit::root(body, layer)

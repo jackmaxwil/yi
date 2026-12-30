@@ -330,9 +330,13 @@ pub fn start(
             let byte = byte_at(&edit.text, line, col);
             edit.set_caret(byte);
         }
-        if lost > 0 {
-            with(win, pane, |editor| editor.skips = SKIPS);
-        }
+        with(win, pane, |editor| {
+            // A text taken in leaves the revision the last search is known by as it was.
+            editor.found.take();
+            if lost > 0 {
+                editor.skips = SKIPS;
+            }
+        });
     }
     true
 }
@@ -672,7 +676,8 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
         changed: draft
             .map(|draft| changed(editor_state, draft).to_vec())
             .unwrap_or_default(),
-        at: editor_state.find.as_ref().map_or(0, |find| find.at),
+        at: (editor_state.find.as_ref())
+            .map_or(0, |find| find.at.min(found.len().saturating_sub(1))),
         found: found.to_vec(),
         waves: help::view::waves(pane, edit),
         problems: help::view::served(pane.hub, id),

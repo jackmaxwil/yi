@@ -38,6 +38,10 @@ static TREE: Icon = line_icon!(
     r#"<path d="M4 4h6v5H4zM14 10h6v4h-6zM14 17h6v4h-6z"/><path d="M7 9v10h7M7 12h7"/>"#
 );
 
+/// Up to this text size four lines of path leave a small phone's file a line over the keyboard;
+/// five do not, nor do four past it.
+const LARGE: f32 = 1.15;
+
 /// `parts` as lines that `fits` passes, a part whole on one line where any line holds it.
 fn wrapped(parts: &[&str], fits: &impl Fn(&str) -> bool) -> Vec<String> {
     let mut lines = vec![String::new()];
@@ -115,7 +119,12 @@ fn path(pane: &PaneCx<'_>, key: &str, path: &str, wide: Option<f32>) -> El {
                 tx.announce("Path copied", LiveRegion::Polite);
             }
         });
-    let most = if touch(tokens) { 2 } else { 1 };
+    let large = tokens.size_body > Tokens::default().touch(LARGE).size_body;
+    let most = match touch(tokens) {
+        true if large => 2,
+        true => 4,
+        false => 1,
+    };
     let fits = |words: &str| wide.is_none_or(|wide| rune::text::advance(words, CODE_LINE) <= wide);
     let name = path.rsplit('/').next().unwrap_or(path);
     let lines = lines(path, most, fits);
@@ -179,9 +188,13 @@ pub(super) fn saves(save: El, id: PaneId) -> El {
     save.on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx))
 }
 
-/// The way from a file to its place in the tree, where no list of files is beside it.
+/// The way from a file to its place in the tree, where no list of files is beside it. A file
+/// outside the folder keeps its whole path, and is in no tree.
 fn tree(tokens: &Tokens, key: &str, path: &str) -> Option<El> {
-    let file = Address::new(Kind::File, path).ok()?;
+    let file = Address::new(Kind::File, path).ok();
+    // From the root, out of the folder by `..`, or spelled with a `.` the tree has no row for.
+    let known = |part: &str| !matches!(part, "" | "." | "..");
+    let file = file.filter(|_| path.split('/').all(known))?;
     let sign = sign(
         tokens,
         format!("{key}.tree"),
@@ -313,18 +326,19 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
     };
     let wide = cx.layout_size(&format!("{key}.path")).map(|[wide, _]| wide);
     let writable = draft.is_some_and(Draft::writable);
+    let tree = finger.then(|| tree(tokens, key, file)).flatten();
     let head = row()
         .key(format!("{key}.breadcrumb"))
         .w_full()
         // Room for Save before a word is typed, so the text never moves under the finger.
         .min_h(HIT.of(tokens).max(if writable { 26.0 } else { 20.0 }))
         .mb(2.0)
-        .pl(if finger { 0.0 } else { tokens.gutter })
+        .pl(if tree.is_some() { 0.0 } else { tokens.gutter })
         .pr(if finger { 0.0 } else { tokens.gutter })
         .gap(if finger { 0.0 } else { 6.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
-        .children(finger.then(|| tree(tokens, key, file)).flatten())
+        .children(tree)
         .child(path(pane, key, file, wide))
         .children(beside)
         .child(
@@ -356,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_breaks_at_a_slash_and_loses_its_middle_only_past_two_lines() {
+    fn a_path_breaks_at_a_slash_and_loses_its_middle_only_past_the_lines_it_has() {
         assert_eq!(ten("src/a.rs"), ["src/a.rs"]);
         assert_eq!(ten("src/panes/a.rs"), ["src/panes/", "a.rs"]);
         assert_eq!(ten("src/é/panes/ui/kit/a.rs"), ["src/…/ui/", "kit/a.rs"]);

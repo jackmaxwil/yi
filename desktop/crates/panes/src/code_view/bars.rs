@@ -326,14 +326,6 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         });
         tx.scroll_into_view(format!("{}.find.one", key_of(id)));
     });
-    let here = press(
-        tokens,
-        format!("{key}.find.here"),
-        "Find in this file",
-        true,
-        label("This file", true),
-    )
-    .on_press(move |win: &mut Win, tx: &mut Tx| find::near(win, id, tx));
     let everywhere = press(
         tokens,
         format!("{key}.find.everywhere"),
@@ -357,7 +349,6 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .child(turn("Next match", "next", &NEXT, false))
         .child(shut);
     let how = line()
-        .child(here)
         .child(everywhere)
         .child(spacer())
         .child(switch("Match case", "Aa", find.case, |find| {
@@ -492,8 +483,11 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         });
     // Outside the row that scrolls, so it is always in reach.
     let hide = hides_keyboard(cap("hide", "Hide the keyboard", "⌄"));
+    // Incident: with no key, a line that came over the file scrolled it back to its start, and the
+    // finger on its way to Rename hid the keyboard.
     Some(
         row()
+            .key(format!("{key}.over-keyboard"))
             .w_full()
             .gap(6.0)
             .px(8.0)

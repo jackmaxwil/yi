@@ -266,10 +266,16 @@ impl App {
             if !quiet {
                 tabs.show(index);
             }
-            if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.is(path))) {
+            let mut open = tabs.files_mut().find(|file| file.is(path));
+            if let (Some(row), Some(open)) = (row, &mut open) {
                 open.jump(row, 0);
                 // The person went to a line, and a timeline stands where the text would.
                 open.past = open.past.take().filter(|_| quiet || stay);
+            }
+            // The one shown here: the file may be open in another tab of the workspace too.
+            let id = open.map(|open| open.draft.id);
+            if let (Some(id), Some(from)) = (id, from) {
+                self.move_draft(id, &from);
             }
             self.dirty = true;
             return Ok(());
@@ -654,6 +660,110 @@ pub(super) mod tests {
             let through: Vec<_> = through.filter_map(|id| id.as_str()).collect();
             assert_eq!(through, ["s-b"; 3], "lane: {lane:?}");
         }
+        Ok(())
+    }
+
+    /// Dies with a file opened again from the second chat still the first one's, so its Changes
+    /// are not the ones just read, and with words not sent or not saved taken from the chat that
+    /// keeps them.
+    #[test]
+    fn a_file_opened_again_from_another_chat_is_that_ones() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("yi-console-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("é.rs");
+        std::fs::write(&path, "let é = 1;\n")?;
+        let (mut app, [first, second]) = two_chats(&dir, "")?;
+        let (outbound, sent) = Outbound::capture();
+        let mut through = Vec::new();
+        let steps = [(first, ""), (second, "x"), (first, "held"), (first, "")];
+        for (chat, then) in steps {
+            app.focus_pane(chat);
+            app.open_editor(&path.display().to_string(), String::new());
+            let file = editor_of(&mut app)?;
+            let id = file.draft.id;
+            through.push(file.draft.session.clone().map(|id| id.0));
+            if then == "held" {
+                file.hurry(Instant::now());
+            }
+            app.send_drafts(&outbound, Instant::now());
+            let (text, was) = match then {
+                "held" => ("xlet é = 1;\n", Some("let é = 1;\n".to_owned())),
+                _ => ("let é = 1;\n", None),
+            };
+            let held = yi_types::draft::DraftResult {
+                text: Some(text.to_owned()),
+                dirty: was.is_some(),
+                was,
+                ..Default::default()
+            };
+            app.draft_answered(id, &serde_json::json!({"result": held}));
+            if then == "x" {
+                app.editor_key(KeyEvent::from(KeyCode::Char('x')));
+            }
+            if then == "held" {
+                let file = editor_of(&mut app)?;
+                assert!(!file.owed() && file.draft.dirty, "kept and not saved");
+            }
+        }
+        std::fs::remove_dir_all(&dir)?;
+        let through: Vec<_> = through.into_iter().flatten().collect();
+        assert_eq!(through, ["s-a", "s-b", "s-b", "s-b"]);
+        let asks: Vec<serde_json::Value> = sent
+            .try_iter()
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect();
+        let asked: Vec<_> = asks.iter().map(|ask| &ask["params"]["sessionId"]).collect();
+        assert_eq!(
+            asked,
+            ["s-a", "s-b", "s-b"],
+            "the chat it moved to is asked"
+        );
+        Ok(())
+    }
+
+    /// Dies with the copy of a file in another tab moved for the one that was shown, with that one
+    /// waiting for the chat before, or with a late error of that chat sending the file back to it.
+    #[test]
+    fn the_copy_shown_is_the_one_that_moves_and_it_stays() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("yi-console-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("é.rs");
+        std::fs::write(&path, "let é = 1;\n")?;
+        let (mut app, _) = two_chats(&dir, "")?;
+        let (outbound, sent) = Outbound::capture();
+        let mut through = Vec::new();
+        for (tab, chat) in [(0, "s-a"), (1, "s-b"), (1, "s-a")] {
+            if tab == app.state.tabs.len() {
+                app.state.new_tab();
+            }
+            let from = Show {
+                session: Some(crate::model::SessionId(chat.to_owned())),
+                ..Show::default()
+            };
+            app.show_file(&path.display().to_string(), String::new(), None, from)?;
+            app.send_drafts(&outbound, Instant::now());
+            through = (app.editors().map(|file| file.draft.session.clone()))
+                .map(|id| id.map(|id| id.0).unwrap_or_default())
+                .collect();
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(through, ["s-a", "s-a"]);
+        let asks: Vec<serde_json::Value> = sent
+            .try_iter()
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect();
+        let asked: Vec<_> = asks.iter().map(|ask| &ask["params"]["sessionId"]).collect();
+        assert_eq!(asked, ["s-a", "s-b", "s-a"], "asked again at once");
+        let late = asks
+            .iter()
+            .find(|ask| ask["params"]["sessionId"] == "s-b")
+            .ok_or("s-b was asked")?;
+        let error = serde_json::json!({"id": late["id"], "error": {"code": 1, "message": "gone"}});
+        app.reduce_response(&outbound, &error);
+        let now = editor_of(&mut app)?.draft.session.clone();
+        assert_eq!(now.map(|id| id.0).as_deref(), Some("s-a"));
         Ok(())
     }
 }

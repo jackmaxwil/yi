@@ -218,12 +218,15 @@ pub fn carry(
     true
 }
 
-/// Looks for `words` by these switches, as the find bar of a file has them.
-pub fn seek(win: &mut Win, words: String, case: bool, word: bool) {
+/// Looks for `words` by these switches and no others, as the find bar of a file has them.
+pub fn seek(win: &mut Win, words: &str, case: bool, word: bool) {
     for (pane, _) in panes(win) {
-        win.edits
-            .insert(field(pane, FIND), TextEdit::new(words.clone()));
-        want(win, pane, |query| (query.case, query.word) = (case, word));
+        for (name, words) in [(FIND, words), (IN, ""), (SKIP, "")] {
+            win.edits.insert(field(pane, name), TextEdit::new(words));
+        }
+        want(win, pane, |query| {
+            (query.case, query.word, query.regex) = (case, word, false);
+        });
     }
 }
 

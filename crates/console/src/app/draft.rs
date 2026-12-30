@@ -126,7 +126,7 @@ impl App {
     }
 
     /// Homes again each editor `wanted` names, lifted out of its tab by id while `self` is read.
-    fn rehome(&mut self, wanted: impl Fn(&Editor) -> bool) {
+    fn rehome(&mut self, from: Option<&SessionId>, wanted: impl Fn(&Editor) -> bool) {
         let ids: Vec<u64> = self
             .editors()
             .filter(|editor| wanted(editor))
@@ -138,16 +138,40 @@ impl App {
             };
             let mut taken = std::mem::replace(editor, Editor::new("", "", String::new()));
             taken.draft.tried.clear();
-            self.home_draft(&mut taken, None);
+            self.home_draft(&mut taken, from.cloned());
             if let Some(slot) = self.draft_editor(0) {
                 *slot = taken;
             }
         }
     }
 
+    /// The open file `id` was opened from `from` too, and is asked about through it from now on:
+    /// words of the person's stay with the session that keeps them.
+    pub(super) fn move_draft(&mut self, id: u64, from: &SessionId) {
+        let Some(file) = self.draft_editor(id) else {
+            return;
+        };
+        if file.draft.session.as_ref() == Some(from) || file.owed() || file.draft.dirty {
+            return;
+        }
+        let path = file.path.clone();
+        if self.draft_session(&path, &[], Some(from)).as_ref() != Some(from) {
+            return;
+        }
+        // An error the session before still owes would send the file back to it.
+        let asked = RequestKind::Draft(DraftKind::Text(id));
+        self.pending.retain(|_, pending| pending.kind != asked);
+        self.lose_draft(id);
+        self.rehome(Some(from), |editor| editor.draft.id == id);
+        if let Some(file) = self.draft_editor(id) {
+            file.draft.look(Instant::now());
+            file.code.look();
+        }
+    }
+
     /// After a reconnect every file is asked about again, a refused one from the start.
     pub(super) fn look_drafts(&mut self) {
-        self.rehome(|editor| editor.draft.stopped.is_some());
+        self.rehome(None, |editor| editor.draft.stopped.is_some());
         let now = Instant::now();
         self.editors().for_each(|editor| {
             editor.draft.look(now);
@@ -156,7 +180,7 @@ impl App {
     }
 
     pub(super) fn look_session(&mut self, session: &SessionId) {
-        self.rehome(|editor| {
+        self.rehome(None, |editor| {
             editor.draft.stopped.is_some() && editor.draft.session.as_ref() == Some(session)
         });
         let now = Instant::now();
@@ -274,7 +298,7 @@ impl App {
     pub(super) fn pump_drafts(&mut self, outbound: &Outbound, now: Instant) {
         if self.drafts.next_home.is_none_or(|at| at <= now) {
             self.drafts.next_home = Some(now + HOME_POLL);
-            self.rehome(|editor| {
+            self.rehome(None, |editor| {
                 editor.draft.stopped.is_some()
                     && editor.draft.session.is_none()
                     && editor.draft.tried.is_empty()

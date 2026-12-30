@@ -12,13 +12,15 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host as Bench;
 use yd_core::reduce::benches::{AcpTestsChanged, Test, TestFile, TestState};
 use yd_core::reduce::drafts::{DraftAct, DraftMsg};
+use yd_core::reduce::searches::Query;
 use yd_core::reduce::threads::Run as State;
 use yd_core::row::Row;
+use yd_core::tokens::Tokens;
 use yd_panes::code_view::edit::scenes::LONG;
 use yd_ui::grid_view::picker;
 use yd_ui::grid_view::view::{narrow, open_here};
 use yd_ui::menu::command_box;
-use yd_ui::theme::scale::code_line;
+use yd_ui::theme::scale::{code_line, phone};
 use yd_ui::win::dispatch;
 
 use super::*;
@@ -101,24 +103,50 @@ fn holding(said: String) -> Result<Runtime<Win>, Box<dyn Error>> {
     Ok(runtime)
 }
 
-/// Dies with a file's folders cut from its path while there is a line to put them on.
+/// Dies with a file's folders cut from its path where there is room for them, or with a path so
+/// long, or text so large, that a small phone's file has no whole line over the keyboard.
 #[test]
 fn a_path_of_sixty_letters_is_whole_on_the_screen() -> Check {
     assert!(LONG.chars().count() >= 60, "{LONG}");
-    let runtime = at("shell/narrow-file-long", 402.0)?;
-    let key = part(&runtime, ".path")?;
-    let [x, y, w, h] = rect(&runtime, &key)?;
-    let shown = runtime.elements();
-    let lines = shown.iter().filter(|e| {
-        let [left, top, wide, high] = e.rect;
-        !e.exiting && left >= x && left + wide <= x + w + 0.5 && top >= y && top + high <= y + h
-    });
-    let said: String = lines.filter_map(|e| e.text.as_deref()).collect();
-    assert_eq!(said, LONG);
-    assert!(
-        x + w <= rect(&runtime, &part(&runtime, ".finds")?)?[0],
-        "clear of the signs"
-    );
+    let deep = "deep_folder_é/".repeat(10) + "mod.rs";
+    for (wide, tall, size, path, whole) in [
+        (402.0, TALL, 1.0, LONG, true),
+        (402.0, TALL, 1.12, LONG, true),
+        (320.0, 315.0, 1.0, LONG, true),
+        (320.0, 315.0, 1.24, LONG, false),
+        (320.0, 315.0, 1.0, deep.as_str(), false),
+        (320.0, 315.0, 1.15, deep.as_str(), false),
+        (320.0, 315.0, 1.2, deep.as_str(), false),
+    ] {
+        let mut runtime = unframed_at("shell/narrow-file-long", (wide, tall))?;
+        let file = Address::new(Kind::File, path)?;
+        let row = Row::new(format!("file:{path}")).text("path", path);
+        let row = row.text("text", "let é = 1;\n".repeat(40));
+        runtime.update(move |win, tx| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                hub.model.tokens = phone(Tokens::default(), size);
+            }
+            let row = FeedEvent::Upsert(row);
+            dispatch(win, Msg::Feed(yd_core::feed::FILES, row));
+            open_here(win, tx, file);
+        });
+        rest(&mut runtime);
+        let key = part(&runtime, ".path")?;
+        let [x, y, w, h] = rect(&runtime, &key)?;
+        let shown = runtime.elements();
+        let lines = shown.iter().filter(|e| {
+            let [left, top, wide, high] = e.rect;
+            !e.exiting && left >= x && left + wide <= x + w + 0.5 && top >= y && top + high <= y + h
+        });
+        let said: String = lines.filter_map(|e| e.text.as_deref()).collect();
+        assert_eq!(said == path, whole, "{wide}, {size}: {said}");
+        let [.., room] = rect(&runtime, &part(&runtime, ".code")?)?;
+        assert!(room >= text_at(&runtime)?[1], "{size}: {room} of the file");
+        assert!(
+            x + w <= rect(&runtime, &part(&runtime, ".finds")?)?[0],
+            "clear of the signs"
+        );
+    }
     Ok(())
 }
 
@@ -212,7 +240,8 @@ fn pressed(runtime: &mut Runtime<Win>, path: &str) -> Check {
     tap(runtime, &row)
 }
 
-/// Dies with a file pressed in the tree that leaves the tree in front.
+/// Dies with a file pressed in the tree that leaves the tree in front, or with a way to the tree
+/// from a file that is not in it.
 #[test]
 fn a_file_pressed_in_the_tree_opens_and_the_tree_is_left() -> Check {
     let mut runtime = at("shell/narrow-file", 402.0)?;
@@ -221,6 +250,17 @@ fn a_file_pressed_in_the_tree_opens_and_the_tree_is_left() -> Check {
     tap(&mut runtime, &sign)?;
     pressed(&mut runtime, "é.rs")?;
     assert_eq!(named(&runtime)?, "é.rs");
+
+    for path in ["/etc/é.rs", "../other/é.rs", "./src/é.rs"] {
+        let outside = Address::new(Kind::File, path)?;
+        runtime.update(move |win, tx| open_here(win, tx, outside));
+        rest(&mut runtime);
+        assert_eq!(named(&runtime)?, path);
+        assert!(
+            part(&runtime, ".tree").is_err(),
+            "the tree has no such file: {path}"
+        );
+    }
     Ok(())
 }
 
@@ -290,8 +330,8 @@ fn back_goes_a_file_at_a_time_and_never_in_a_circle() -> Check {
     Ok(())
 }
 
-/// Dies with "All files" asking Search for other words, forgetting a switch, or with no way back
-/// to the file and its find.
+/// Dies with "All files" asking Search for other words, forgetting a switch or keeping one Search
+/// was left with, or with no way back to the file and its find.
 #[test]
 fn all_files_asks_search_for_the_same_words_and_back_returns() -> Check {
     let mut runtime = at("shell/narrow-file", 402.0)?;
@@ -312,6 +352,18 @@ fn all_files_asks_search_for_the_same_words_and_back_returns() -> Check {
     tap(&mut runtime, &word)?;
     let all = part(&runtime, ".find.everywhere")?;
     tap(&mut runtime, &all)?;
+    // Search is left looking another way in other files, and asked again.
+    let shown = runtime.elements();
+    let regex = keys(&shown).into_iter().find(|k| k.ends_with(".switch..*"));
+    let regex = regex.ok_or("no Search")?.to_owned();
+    let search = regex.trim_end_matches(".switch..*");
+    tap(&mut runtime, &regex)?;
+    for (name, words) in [("in", "é/*.md"), ("skip", "*.rs")] {
+        tap(&mut runtime, &format!("{search}.{name}"))?;
+        strike(&mut runtime, Key::Text(words.to_owned()), Mods::default());
+    }
+    tap(&mut runtime, "narrow.back")?;
+    tap(&mut runtime, &all)?;
     {
         let hub = runtime.state.hub.try_borrow()?;
         let thread = yd_ui::shown::thread(&hub, root::MAIN)
@@ -325,10 +377,12 @@ fn all_files_asks_search_for_the_same_words_and_back_returns() -> Check {
             .get(&thread)
             .ok_or("no search")?
             .query();
-        assert_eq!(
-            (asked.query.as_str(), asked.case, asked.word),
-            ("Bucket", false, true)
-        );
+        let wanted = Query {
+            query: "Bucket".to_owned(),
+            word: true,
+            ..Query::default()
+        };
+        assert_eq!(*asked, wanted);
     }
     tap(&mut runtime, "narrow.back")?;
     assert!(

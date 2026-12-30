@@ -611,6 +611,7 @@ fn find_steps_through_the_matches_and_replaces_them() -> Check {
     desk.pass(100)?;
     let all = desk.host.disk.to_lowercase().matches("limit").count();
     assert!(all > 1 && desk.says(&format!("1 of {all}")));
+    assert!(desk.says("All files") && !desk.says("This file"));
     press(&mut desk.rt, Key::Enter, false);
     assert!(desk.says(&format!("2 of {all}")));
     desk.tap("code-0.find.Aa")?;
@@ -631,6 +632,39 @@ fn find_steps_through_the_matches_and_replaces_them() -> Check {
     assert!(desk.rect("code-0.find").is_none());
     let query = desk.rt.state.edits.get(&query_of(SCENE_PANE));
     assert_eq!(query.map(|edit| edit.text.as_str()), Some("limit"));
+    Ok(())
+}
+
+/// Dies with a find that goes on counting the text Yi replaced, or a Previous or a Replace pressed
+/// then that does nothing, or not to the match drawn as the one shown.
+#[test]
+fn a_find_counts_and_replaces_in_the_text_yi_left() -> Check {
+    let mut desk = Desk::open(|_, _| {})?;
+    let five = "é limit\n".repeat(5);
+    desk.yi_writes(&five)?;
+    desk.rt
+        .update(|win, tx| _ = carry(win, tx, FIND, &Target::App));
+    desk.pass(200)?;
+    desk.typed("limit");
+    desk.pass(100)?;
+    desk.tap("code-0.find.back")?;
+    assert!(desk.says("5 of 5"));
+    desk.tap("code-0.find.swap")?;
+    desk.yi_writes("limit é\nand limit é\n")?;
+    assert!(desk.says("2 of 2"), "it counts the text of before");
+    let drawn = |desk: &Desk| desk.rect("found").map(|[_, y, ..]| y);
+    let second = drawn(&desk).ok_or("no match is drawn as the one shown")?;
+    let field = swap_of(SCENE_PANE);
+    desk.rt.state.edits.insert(field, TextEdit::new("Q"));
+    desk.tap("code-0.find.back")?;
+    desk.pass(100)?;
+    assert!(desk.says("1 of 2"), "Previous goes to the one before");
+    assert!(drawn(&desk).is_some_and(|first| first < second));
+    desk.yi_writes(&five)?;
+    desk.tap("code-0.find.back")?;
+    desk.yi_writes("limit é\nand limit é\n")?;
+    desk.tap("code-0.find.one")?;
+    assert_eq!(desk.text(), "limit é\nand Q é\n");
     Ok(())
 }
 
@@ -1193,7 +1227,16 @@ fn find_leaves_the_file_in_sight_over_the_keyboard_and_reaches_every_press() -> 
             assert!(whole(&desk, &key)?, "{size}: {part} shown by itself");
         }
         for part in [
-            "query", "back", "next", "close", "here", "Aa", "swap", "with", "one", "all",
+            "query",
+            "back",
+            "next",
+            "close",
+            "everywhere",
+            "Aa",
+            "swap",
+            "with",
+            "one",
+            "all",
         ] {
             let key = format!("code-0.find.{part}");
             let to = key.clone();
