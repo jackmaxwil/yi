@@ -2,6 +2,7 @@
 """What the gate runs on a developer's machine: what this branch changed can turn red. The forge runs all of it.
 
     local_scope.py crates            cargo's package arguments for clippy; nothing when no Rust changed
+    local_scope.py dependents        the same for the crates built on a changed one
     local_scope.py test              run the tests that reach the change
     local_scope.py test --list       name them and their count, running none
     local_scope.py reached <key...>  the keys the change reaches: a key is a path, a folder or several joined by commas
@@ -37,7 +38,10 @@ def everything():
 
 def touched(root=ROOT):
     """Paths changed since the branch left origin/main, the working tree and untracked files included."""
-    return sorted({*lane_scope.changed(root, "main"), *lane_scope.git(root, "ls-files", "--others", "--exclude-standard").splitlines()})
+    # Unquoted: git writes a non-ASCII name in quotes and octal, which no rule here would match.
+    fork = lane_scope.git(root, "merge-base", "HEAD", "origin/main").strip()
+    names = (lane_scope.git(root, "diff", "-z", "--name-only", "--no-renames", fork), lane_scope.git(root, "ls-files", "-z", "--others", "--exclude-standard"))
+    return sorted({name for listed in names for name in listed.split("\0") if name})
 
 
 def hunks(root=ROOT):
@@ -109,6 +113,8 @@ def pick(paths, diffs, root=ROOT):
         elif (root / path).exists() or len(parts) > 4:
             shared = {key for key, used in words(root).items() if key[0] == crate and pathlib.PurePath(path).stem in used}
             picked |= by_name(path, root) or shared or {key for key in held if key[0] == crate}
+            # A crate's src may include a file from tests/ by `#[path]`, which makes it a unit test.
+            picked |= {(crate, UNIT)} if path.endswith(".rs") else set()
     return picked, None
 
 
@@ -137,6 +143,15 @@ def packages(crates):
 def clippy(paths, root=ROOT):
     """Package arguments: the changed crates, all of them when what they build from changed, none when no Rust did."""
     return ["--workspace"] if any(lane_scope.within(path, (*WHOLE, "clippy.toml")) for path in paths) else packages(crates_of(paths, root))
+
+
+def dependents(paths, root=ROOT):
+    """Package arguments: the crates that build on one whose sources changed, the changed ones left out."""
+    if clippy(paths, root) == ["--workspace"]:
+        return []
+    sources = {f"yi-{crate}" for crate in crates_of([path for path in paths if not re.match(r"crates/[^/]+/tests/", path)], root)}
+    users = lane_scope.dependents(sources, lane_scope.members(root)) - {f"yi-{crate}" for crate in crates_of(paths, root)}
+    return [arg for name in sorted(users) for arg in ("-p", name)]
 
 
 @functools.cache
@@ -198,7 +213,7 @@ PICKS = (
      "a touched item picks the test that names it, in a crate that uses this one"),
     (["crates/a/src/lib.rs"], {"crates/a/src/lib.rs": "+pub fn new() {}\n"}, {("a", UNIT)}, "an item most tests name picks none of them"),
     (["crates/a/tests/alone.rs"], {}, {("a", "alone")}, "a changed test module runs alone"),
-    (["crates/a/tests/support/kit.rs"], {}, {("a", "far")}, "a test helper picks the modules that use it"),
+    (["crates/a/tests/support/kit.rs"], {}, {("a", UNIT), ("a", "far")}, "a test helper picks the modules that use it"),
     (["crates/a/tests/fixtures/plans/p.json"], {}, {("b", "rarely")}, "a fixture picks the module that names its folder"),
     (["crates/a/tests/fixtures/q.json"], {}, {("a", "walls"), ("a", "far"), ("a", "alone")}, "a fixture nothing names picks its crate's modules"),
     (["README.md", "docs/x.md"], {}, {("a", "far")}, "a file outside the crates picks the module that names it"),
@@ -243,6 +258,9 @@ def selfcheck():
         for rule, (name, stand_in) in REFUTES.items():
             with mock.patch.object(here, name, stand_in):
                 bad += [] if cases(root) else [f"the cases pass with the {rule} rule disabled, so they refute nothing"]
+    users = [name for name in dependents(["crates/console/src/lib.rs"]) if name != "-p"]
+    if users != ["yi-cli"] or dependents(["crates/console/tests/drive.rs"]):
+        bad.append(f"a changed yi-console source is built on by {users}, not yi-cli alone, or a changed test by some")
     with mock.patch.dict(os.environ, {"CI": "", "GATE_ALL": ""}):
         bad += ["a plain run is scoped as CI is"] if everything() else []
         for name in ("CI", "GATE_ALL"):
@@ -263,6 +281,9 @@ def main(argv):
         return 1 if bad else 0
     if argv == ["crates"]:
         print(*(["--workspace"] if everything() else clippy(touched())))
+        return 0
+    if argv == ["dependents"]:
+        print(*([] if everything() else dependents(touched())))
         return 0
     if argv[:1] == ["test"] and argv[1:] in ([], ["--list"]):
         return run_tests(argv[1:] == ["--list"])

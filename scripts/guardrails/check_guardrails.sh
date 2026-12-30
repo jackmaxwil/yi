@@ -67,11 +67,13 @@ after() {
   return "$rc"
 }
 # `tool <key> <command...>`: a gate the branch may leave alone. KEYS is every key below, REACHED those it changed.
-# The commit hook reaches none of them: it reads the source as it stands, and the check that follows judges the tools.
+# A developer's commit hook reaches none of them: the check that follows judges the tools. The fixer's hook, in CI, is its only check.
 SCOPED=0 SKIPPED=0 REACHED=
-if [ "$FAST" -eq 1 ]; then
+if [ -n "${CI:-}${GATE_ALL:-}" ]; then
+  :
+elif [ "$FAST" -eq 1 ]; then
   SCOPED=1
-elif [ -z "${CI:-}${GATE_ALL:-}" ]; then
+else
   SCOPED=1
   REACHED=$(sed -nE 's/^ *(tool|elif ! reaches) ([^ ;]*).*/\2/p' "$0" | sort -u | xargs "$PY" scripts/local_scope.py reached) || SCOPED=0
 fi
@@ -157,7 +159,7 @@ if [ "$FAST" -eq 1 ]; then
   run echo "skip scan gitleaks, zizmor and the scan selfcheck (--fast: run python3 scripts/guardrails/check_scan.py)"
 else
   run "$PY" scripts/guardrails/check_scan.py
-  tool scripts/guardrails/check_scan.py "$PY" scripts/guardrails/check_scan.py --selfcheck
+  tool scripts/guardrails/check_scan.py,scripts/scan "$PY" scripts/guardrails/check_scan.py --selfcheck
 fi
 run "$PY" scripts/guardrails/check_prompt_examples.py
 tool python/yi_runtime env PYTHONPATH=python/yi_runtime/src "$PY" -m unittest discover -q -s python/yi_runtime/tests
@@ -191,9 +193,9 @@ tool scripts/tui_monkey.py "$PY" scripts/tui_monkey.py --selfcheck
 # The frame audit is only evidence if each of its checks can fail; only this flag trips them.
 tool scripts/tui_pty.py "$PY" scripts/tui_pty.py --selfcheck
 # A gate lane a PR skips is skipped on a derivation; each of its rules is disabled in turn and must be missed.
-tool scripts/lane_scope.py "$PY" scripts/lane_scope.py --selfcheck
+tool scripts/lane_scope.py,justfile,.forgejo "$PY" scripts/lane_scope.py --selfcheck
 tool scripts/local_scope.py "$PY" scripts/local_scope.py --selfcheck
-tool scripts/rustc_slot_test.py "$PY" scripts/rustc_slot_test.py
+tool scripts/rustc_slot_test.py,scripts/rustc_slot.pl "$PY" scripts/rustc_slot_test.py
 tool scripts/warm_worktree.py "$PY" scripts/warm_worktree.py --selfcheck
 # Only this flag proves the skip row cannot swallow a real advisory.
 tool scripts/guardrails/check_deny.py "$PY" scripts/guardrails/check_deny.py --selfcheck
@@ -238,7 +240,11 @@ tool scripts/guardrails/check_intent.py "$PY" scripts/guardrails/check_intent.py
 tool scripts/guardrails/check_docs_reference.py "$PY" scripts/guardrails/check_docs_reference.py --selfcheck
 # The recorder numbers versions and decisions on main, where a wrong order is a renumbering
 # nobody can undo; only this flag runs it over real change files in their real landing order.
-tool scripts/record_changes.py "$PY" scripts/record_changes.py --selfcheck
+if [ "$FAST" -eq 1 ]; then
+  run echo "skip record selfcheck (--fast: replays two record branches and ten gate runs)"
+else
+  tool scripts/record_changes.py "$PY" scripts/record_changes.py --selfcheck
+fi
 # A baseline edit that rides beside code is how growth hid before the ratchets had their own
 # commits; the deletion carve-out is a rule over file statuses, so only this flag proves it.
 tool scripts/guardrails/check_commit_style.py "$PY" scripts/guardrails/check_commit_style.py --selfcheck
@@ -260,8 +266,8 @@ KIT='import sys; sys.path.insert(0, "python/yi_sdk/src/yi_sdk/kit"); import forg
 # Baselines and proof drives sit under scripts/ but no bot reads them from the tree: 11 of 23 PR runs paid the rounds for a ratchet alone.
 # Off CI each bot's key decides, in one round: three rounds of every bot were 49 CPU-minutes a check on the machine all agents share.
 BOTS=1 ROUNDS=1
-if [ "$SCOPED" -eq 0 ]; then ROUNDS=$("$PY" -c "$KIT; print(forge.ROUNDS)"); fi
-if [ "$SCOPED" -eq 0 ] && [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && base=$(git merge-base HEAD origin/main) \
+if [ "$SCOPED" -eq 0 ] && [ "$FAST" -eq 0 ]; then ROUNDS=$("$PY" -c "$KIT; print(forge.ROUNDS)"); fi
+if [ "$SCOPED" -eq 0 ] && { [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "$FAST" -eq 1 ]; } && base=$(git merge-base HEAD origin/main) \
     && git diff --quiet "$base" -- scripts ':!scripts/guardrails/baselines' ':!scripts/proof' \
       python/yi_sdk/src/yi_sdk/kit .forgejo justfile rust-toolchain.toml; then
   BOTS=0
@@ -283,7 +289,7 @@ for ROUND in $([ "$BOTS" -eq 1 ] && seq 0 $((ROUNDS - 1))); do
   tool scripts/pr_review.py "${SWITCHED[@]}" "$PY" scripts/pr_review.py --selfcheck
   # The autofixer pushes to people's branches, so its table, its wall and its marker check are
   # proved here on a scratch merge with a stand-in model, never a forge.
-  tool scripts/pr_autofix.py "${SWITCHED[@]}" "$PY" scripts/pr_autofix.py --selfcheck
+  tool scripts/pr_autofix.py,scripts/pr_autofix_cases.py "${SWITCHED[@]}" "$PY" scripts/pr_autofix.py --selfcheck
   # Every bot comment's spend is read back from its meta line, so the parse and the totals are proved here.
   tool scripts/bot_meter.py "${SWITCHED[@]}" "$PY" scripts/bot_meter.py --selfcheck
 done

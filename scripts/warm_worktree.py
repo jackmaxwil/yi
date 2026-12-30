@@ -8,6 +8,7 @@ sibling after the same edits. Nothing here is trusted over cargo, and any troubl
 import fcntl, filecmp, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+OTHER = ("target/*/.fingerprint", "target/*/*/.fingerprint", "desktop/target/*/.fingerprint")
 PARTS = (".fingerprint", "build", "deps")
 
 
@@ -78,7 +79,8 @@ def clone(source, target):
 
 def warm(root=ROOT, copy=clone, say=print):
     """Whether `root` was given a sibling's build."""
-    if (root / "target/debug").exists():
+    # A build kept elsewhere in this worktree is judged by the same file times, which a clone would turn back.
+    if (root / "target/debug").exists() or any(any(root.glob(kept)) for kept in OTHER):
         return False
     for seed in siblings(root):
         locks = idle(seed)
@@ -132,6 +134,10 @@ def selfcheck():
             bad.append("a sibling with a build running was cloned")
         for lock in locks:
             lock.close()
+        (new / "desktop/target/debug/.fingerprint").mkdir(parents=True)
+        if warm(new, say=lambda *a, **k: None):
+            bad.append("a worktree whose other build reads the same file times was warmed")
+        shutil.rmtree(new / "desktop")
         if not warm(new, say=lambda *a, **k: None):
             return [*bad, "a worktree with no build was not warmed"]
         if warm(new):

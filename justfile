@@ -30,6 +30,9 @@ clippy:
     crates=$({{py}} scripts/local_scope.py crates)
     if [ -z "$crates" ]; then echo "skip clippy (this branch changes no Rust)"; exit 0; fi
     cargo clippy $crates --all-targets -- -D warnings
+    # What a changed crate exports can break a crate no picked test builds, so those are built, their tests left to the forge.
+    users=$({{py}} scripts/local_scope.py dependents)
+    [ -z "$users" ] || cargo clippy $users -- -D warnings
 
 # A second compile of yi-cli and all under it, so it runs on the forge and under GATE_ALL=1. The `cfg(not(feature = "tui"))` arms build in no other lane: six dead items had rotted there unseen.
 clippy-no-tui:
@@ -60,7 +63,8 @@ test:
     set -euo pipefail
     [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just test
     . scripts/suite_home.sh test
-    for script in $({{py}} scripts/local_scope.py reached scripts/test_tmp_test.py scripts/suite_home_test.py scripts/baseline_test.py); do
+    scripts=$({{py}} scripts/local_scope.py reached scripts/test_tmp_test.py scripts/suite_home_test.py scripts/baseline_test.py)
+    for script in $scripts; do
       {{py}} "$script"
     done
     if ! command -v cargo-nextest >/dev/null; then
@@ -79,7 +83,8 @@ test:
     # A workspace build unifies proptest's regex-syntax, which links every Unicode table, so the
     # table guards see only what the binary ships when yi-cli's graph resolves the features alone.
     tables=Cargo.toml,Cargo.lock,vendor,crates/cli/Cargo.toml,crates/tui/Cargo.toml,crates/tools/Cargo.toml,crates/tools/tests/tools.rs,crates/tui/tests/highlight.rs,crates/tui/src/highlight.rs
-    if [ -n "$({{py}} scripts/local_scope.py reached "$tables")" ]; then
+    tables=$({{py}} scripts/local_scope.py reached "$tables")
+    if [ -n "$tables" ]; then
       scripts/test_tmp.pl cargo test -p yi-cli -p yi-tui -p yi-tools --test integration linked_tables
     else
       echo "skip linked_tables (a second build of three crates; no dependency or grammar changed)"
@@ -179,7 +184,7 @@ check *flags:
       out=$(just $lane 2>&1)
       rc=$?
       if [ "$rc" != 0 ]; then printf '%s\n' "$out"; exit "$rc"; fi
-      case $lane in guardrails*) printf '%s\n' "$out" ;; esac
+      case $lane in guardrails*) printf '%s\n' "$out" ;; *) printf '%s\n' "$out" | grep -E '^(skip |local_scope:)' || true ;; esac
     done
     echo "check: lint, guardrails and test green"
 
@@ -217,6 +222,8 @@ rust-fast:
       echo "skip fmt-check (this branch changes no Rust since ${base:0:10}; the forge's lint lane runs it)"
     else
       just fmt-check
+      # The fixer's commit hook, in CI, is the only compile between its edit and the push.
+      [ -z "${CI:-}" ] || just clippy
     fi
 
 # Tier 2, every push: the full gate, and nothing the gate itself regenerated.
