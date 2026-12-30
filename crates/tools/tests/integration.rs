@@ -4,6 +4,9 @@
 
 #[path = "../../types/tests/support/poll.rs"]
 mod poll;
+#[cfg(target_os = "macos")]
+#[path = "../../types/tests/support/real_git.rs"]
+mod real_git;
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
 

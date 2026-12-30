@@ -21,6 +21,8 @@ mod play;
 mod prompt_slots_support;
 #[path = "support/pty.rs"]
 mod pty;
+#[path = "../../types/tests/support/real_git.rs"]
+mod real_git;
 #[path = "support/reaped.rs"]
 mod reaped;
 #[path = "../../types/tests/support/recorded_read.rs"]

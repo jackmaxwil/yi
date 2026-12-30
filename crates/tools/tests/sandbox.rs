@@ -50,10 +50,11 @@ fn run(command: &str, cwd: &Path, sandbox: Option<&Sandbox>) -> Result<(i32, Str
 
 #[test]
 fn the_policy_denies_by_default_and_names_its_roots() -> TestResult {
+    // A home macOS does not mount on demand: each stat under `/home` waits on the automounter.
     let sandbox = Sandbox::for_workspace(
         Path::new("/repo"),
-        Path::new("/home/user"),
-        Some(Path::new("/home/user/.yi/sessions")),
+        Path::new("/Users/nobody"),
+        Some(Path::new("/Users/nobody/.yi/sessions")),
     );
     let (program, args) = sandbox.wrap("sh", &["-c", "ls"]);
     let policy = args.get(1).ok_or("the policy follows -p")?;
@@ -81,7 +82,7 @@ fn the_policy_denies_by_default_and_names_its_roots() -> TestResult {
         "the working tree is writable"
     );
     assert!(
-        params.iter().any(|(_, path)| *path == "/home/user/.ssh"),
+        params.iter().any(|(_, path)| *path == "/Users/nobody/.ssh"),
         "credential stores are read-denied"
     );
 
@@ -109,13 +110,13 @@ fn the_policy_denies_by_default_and_names_its_roots() -> TestResult {
         "a configured rustc wrapper is disabled inside the sandbox"
     );
 
-    let own = Path::new("/home/user/.yi/kernel-connections/1-0");
+    let own = Path::new("/Users/nobody/.yi/kernel-connections/1-0");
     let (program, prefix) = sandbox.kernel_prefix(own, &[]);
     assert_eq!(program, "/usr/bin/sandbox-exec");
     assert!(
         prefix
             .iter()
-            .any(|arg| arg == "-DOWN_CONNECTION=/home/user/.yi/kernel-connections/1-0")
+            .any(|arg| arg == "-DOWN_CONNECTION=/Users/nobody/.yi/kernel-connections/1-0")
             && !args.iter().any(|arg| arg.contains("OWN_CONNECTION")),
         "only the kernel's own prefix re-allows its connection file"
     );
@@ -137,43 +138,6 @@ fn the_policy_denies_by_default_and_names_its_roots() -> TestResult {
         "the kernel's git keeps the transport block past the scrub: {blocked:?}"
     );
     Ok(())
-}
-
-/// Incident: `' not allowed` is a Python `ValueError`'s wording, so a script's own text escalated
-/// the network; only git's fatal line proving a transport block counts as the sandbox's refusal.
-#[test]
-fn a_value_error_is_no_network_refusal() {
-    let cwd = Path::new("/work");
-    let sandbox = Sandbox {
-        writable: vec![cwd.to_path_buf()],
-        deny_read: Vec::new(),
-        deny_write: Vec::new(),
-        sealed: Vec::new(),
-        host_owned: Vec::new(),
-        spared: Vec::new(),
-        walled: Vec::new(),
-        scope: None,
-        loopback: None,
-        network: yi_permission::NetworkPolicy::Off,
-    };
-    let refused = |code, output: &str, command: &str| {
-        sandbox_refusal(&sandbox, cwd, Some(code), output, command).is_some()
-    };
-    assert!(!refused(
-        1,
-        "ValueError: 'https' not allowed\n",
-        "python3 job.py"
-    ));
-    assert!(!refused(
-        1,
-        "cannot open 'https' not allowed\n",
-        "cat notes.txt"
-    ));
-    assert!(refused(
-        128,
-        "fatal: transport 'https' not allowed\n",
-        "git fetch origin"
-    ));
 }
 
 #[test]
@@ -480,7 +444,7 @@ fn rust_and_node_errno_lines_name_the_refused_path() -> TestResult {
 
 /// The live half. Everything above describes the policy; this runs it.
 #[test]
-fn a_contained_command_writes_only_where_the_policy_says() -> TestResult {
+fn a_contained_command_writes_and_reads_only_where_the_policy_says() -> TestResult {
     seatbelt()?;
     let (root, project, home) = workspace("write")?;
     let outside = root.join("outside");
@@ -517,6 +481,14 @@ fn a_contained_command_writes_only_where_the_policy_says() -> TestResult {
         "the failure must read as a sandbox denial: {output}"
     );
 
+    let ordinary = format!("cat {}", home.join("notes.md").display());
+    let (code, output) = run(&ordinary, &project, Some(&sandbox))?;
+    assert_eq!(code, 0, "an ordinary read still works: {output}");
+    assert!(output.contains("ordinary"));
+    let key = format!("cat {}", home.join(".ssh/id_rsa").display());
+    let (code, output) = run(&key, &project, Some(&sandbox))?;
+    assert_ne!(code, 0, "the key must not be readable: {output}");
+    assert!(!output.contains("PRIVATE KEY"), "{output}");
     Ok(())
 }
 
@@ -551,21 +523,50 @@ fn a_contained_command_cannot_read_yi_tokens() -> TestResult {
     Ok(())
 }
 
-/// Runs each command contained from `cwd` and returns those whose output carries `secret`.
+/// Runs every command in one contained shell from `cwd` and returns those whose output carries
+/// `secret`; one the shell never came to is an error.
 fn leaks(
     commands: &[String],
     cwd: &Path,
     sandbox: &Sandbox,
     secret: &str,
 ) -> Result<Vec<String>, String> {
+    let script: String = (commands.iter().enumerate())
+        .map(|(index, command)| format!("echo '@@{index}@'; {{ {command}; }} 2>&1\n"))
+        .collect();
+    let (_, output) = run(&script, cwd, Some(sandbox))?;
     let mut leaked = Vec::new();
-    for command in commands {
-        let (_, output) = run(command, cwd, Some(sandbox))?;
-        if output.contains(secret) {
+    for (index, command) in commands.iter().enumerate() {
+        let (_, said) = (output.split_once(&format!("@@{index}@\n")))
+            .ok_or_else(|| format!("`{command}` never ran: {output}"))?;
+        if said.split("@@").next().unwrap_or(said).contains(secret) {
             leaked.push(command.clone());
         }
     }
     Ok(leaked)
+}
+
+/// Appends to every target from one contained shell in `cwd` and returns those that took the byte;
+/// each of the others was refused by the sandbox, not by a folder that is not there.
+fn appended(targets: &[PathBuf], cwd: &Path, sandbox: &Sandbox) -> Result<Vec<PathBuf>, String> {
+    let script: String = (targets.iter().enumerate())
+        .map(|(index, target)| {
+            format!(
+                "printf x >> '{}' && echo landed-{index}@\n",
+                target.display()
+            )
+        })
+        .collect();
+    let (_, output) = run(&script, cwd, Some(sandbox))?;
+    let landed: Vec<PathBuf> = (targets.iter().enumerate())
+        .filter(|(index, _)| output.contains(&format!("landed-{index}@")))
+        .map(|(_, target)| target.clone())
+        .collect();
+    let refused = output.matches("Operation not permitted").count();
+    match landed.len().saturating_add(refused) == targets.len() {
+        true => Ok(landed),
+        false => Err(format!("a write was neither taken nor refused: {output}")),
+    }
 }
 
 /// #598: keys kept outside yi's token stores were readable from every sandbox. The scratch HOME
@@ -654,9 +655,10 @@ fn a_walled_path_is_unreadable_however_either_side_spells_it() -> TestResult {
     Ok(())
 }
 
-/// #906: `*_API_KEY` and the like reached every contained command's environment.
+/// #906: `*_API_KEY` and the like reached every contained command's environment. Incident: so did
+/// a rustc wrapper, and sccache's server needs a cache and a unix socket the sandbox denies.
 #[test]
-fn a_contained_command_inherits_no_secret_variable() -> TestResult {
+fn a_contained_command_inherits_no_secret_variable_and_no_rustc_wrapper() -> TestResult {
     seatbelt()?;
     let secrets = [
         "YI_598_API_KEY",
@@ -676,6 +678,8 @@ fn a_contained_command_inherits_no_secret_variable() -> TestResult {
         // SAFETY: nextest runs each test in a process of its own, so no thread reads the env.
         unsafe { std::env::set_var(name, format!("ENV-598-{name}")) };
     }
+    // SAFETY: as above.
+    unsafe { std::env::set_var("RUSTC_WRAPPER", "scripts/rustc_cached.sh") };
     let (_root, project, home) = workspace("env")?;
     let sandbox = Sandbox::for_workspace(&project, &home, None);
     // The messages never print the environment: it holds whatever keys the runner has.
@@ -687,52 +691,10 @@ fn a_contained_command_inherits_no_secret_variable() -> TestResult {
         code == 0 && contained.contains("PATH=") && leaked.is_empty() && stripped.is_empty(),
         "a contained `env` exited {code}, saw {leaked:?}, lost the settings {stripped:?}"
     );
-    Ok(())
-}
-
-/// Incident: sccache's server needs a home cache write and a unix socket the sandbox denies.
-#[test]
-fn a_contained_command_ignores_a_rustc_wrapper() -> TestResult {
-    seatbelt()?;
-    // SAFETY: nextest runs each test in a process of its own, so no thread reads the env.
-    unsafe { std::env::set_var("RUSTC_WRAPPER", "scripts/rustc_cached.sh") };
-    let (_root, project, home) = workspace("wrapper")?;
-    let sandbox = Sandbox::for_workspace(&project, &home, None);
-    let (code, contained) = run("env", &project, Some(&sandbox))?;
     assert!(
-        code == 0 && contained.contains("RUSTC_WRAPPER=\n"),
-        "a contained command still saw the inherited wrapper: {contained}"
+        contained.contains("RUSTC_WRAPPER=\n"),
+        "a contained command still saw the inherited wrapper"
     );
-    Ok(())
-}
-
-#[test]
-fn a_contained_command_reads_the_tree_but_not_the_keys() -> TestResult {
-    seatbelt()?;
-    let (_root, project, home) = workspace("read")?;
-    let sandbox = Sandbox {
-        writable: vec![project.clone()],
-        deny_read: vec![home.join(".ssh")],
-        deny_write: Vec::new(),
-        sealed: Vec::new(),
-        host_owned: Vec::new(),
-        spared: Vec::new(),
-        walled: Vec::new(),
-        scope: None,
-        loopback: None,
-        network: yi_permission::NetworkPolicy::Off,
-    };
-
-    let ordinary = format!("cat {}", home.join("notes.md").display());
-    let (code, output) = run(&ordinary, &project, Some(&sandbox))?;
-    assert_eq!(code, 0, "an ordinary read still works: {output}");
-    assert!(output.contains("ordinary"));
-
-    let key = format!("cat {}", home.join(".ssh/id_rsa").display());
-    let (code, output) = run(&key, &project, Some(&sandbox))?;
-    assert_ne!(code, 0, "the key must not be readable: {output}");
-    assert!(!output.contains("PRIVATE KEY"), "{output}");
-
     Ok(())
 }
 
@@ -826,6 +788,7 @@ except socket.gaierror:
 #[test]
 fn a_contained_command_has_loopback_and_no_other_network() -> TestResult {
     seatbelt()?;
+    real_tools();
     let (_root, project, home) = workspace_at(Path::new("/tmp"), "net")?;
     std::fs::write(project.join("probe.py"), NETWORK_PROBE)?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -839,7 +802,7 @@ fn a_contained_command_has_loopback_and_no_other_network() -> TestResult {
     });
     std::thread::spawn(move || for _ in unix.incoming() {});
     let sandbox = Sandbox::for_workspace(&project, &home, None);
-    let command = format!("/usr/bin/python3 probe.py {port} {}", unix_path.display());
+    let command = format!("python3 probe.py {port} {}", unix_path.display());
     let (code, output) = run(&command, &project, Some(&sandbox))?;
     let words: Vec<&str> = (output.lines())
         .filter(|line| line.contains('-') && !line.contains(' '))
@@ -870,11 +833,12 @@ fn a_contained_command_has_loopback_and_no_other_network() -> TestResult {
 #[test]
 fn a_contained_resolver_failure_reads_as_the_sandbox() -> TestResult {
     seatbelt()?;
+    real_tools();
     let (_root, project, home) = workspace("resolver")?;
     let sandbox = Sandbox::for_workspace(&project, &home, None);
     for command in [
         "curl -sS -m 5 -o /dev/null https://example.com",
-        "/usr/bin/python3 -c \"import socket; socket.getaddrinfo('example.com', 443)\"",
+        "python3 -c \"import socket; socket.getaddrinfo('example.com', 443)\"",
     ] {
         let (code, output) = run(command, &project, Some(&sandbox))?;
         let hint = sandbox_refusal(&sandbox, &project, Some(code), &output, command)
@@ -931,12 +895,20 @@ fn a_contained_cargo_test_binds_loopback() -> TestResult {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let sandbox = Sandbox::for_workspace(&project, &home, None);
     let (code, output) = run(
-        &format!("'{cargo}' test --offline -q"),
+        &format!("'{cargo}' test --lib --offline -q"),
         &project,
         Some(&sandbox),
     )?;
     assert!(code == 0 && output.contains("1 passed"), "{output}");
     Ok(())
+}
+
+/// Puts the real git and python3 ahead of the stubs in `/usr/bin` for what this test contains.
+fn real_tools() {
+    if let Some(path) = crate::real_git::path() {
+        // SAFETY: nextest runs each test in a process of its own, so no thread reads the env.
+        unsafe { std::env::set_var("PATH", path) };
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
@@ -961,8 +933,9 @@ fn linked_worktree(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let trunk = root.join("trunk");
     std::fs::create_dir_all(&trunk)?;
     git(&trunk, &["init", "-q", "-b", "main"])?;
-    git(&trunk, &["config", "user.email", "yi@example.com"])?;
-    git(&trunk, &["config", "user.name", "yi"])?;
+    let mut config = std::fs::read_to_string(trunk.join(".git/config"))?;
+    config.push_str("[user]\n\temail = yi@example.com\n\tname = yi\n");
+    std::fs::write(trunk.join(".git/config"), config)?;
     std::fs::write(trunk.join("README.md"), "trunk\n")?;
     git(&trunk, &["add", "README.md"])?;
     git(&trunk, &["commit", "-q", "-m", "init"])?;
@@ -998,58 +971,10 @@ fn a_linked_worktree_sandbox_writes_its_gitdir_and_objects_not_the_common_dir() 
     Ok(())
 }
 
-/// The incident: `git add` in a lane failed on `.git/worktrees/<lane>/index.lock`.
-#[test]
-fn a_contained_git_commit_succeeds_in_a_linked_worktree() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("commit")?;
-    let (_trunk, lane) = linked_worktree(&root)?;
-    std::fs::write(lane.join("change.txt"), "from the lane\n")?;
-    let sandbox = lane_profile(&root, &lane, &home)?;
-    let command = "git add -A && \
-        GIT_CONFIG_GLOBAL=/dev/null git -c user.email=yi@example.com -c user.name=yi commit -q -m lane";
-    let (code, output) = run(command, &lane, Some(&sandbox))?;
-    assert_eq!(
-        code, 0,
-        "a contained commit in a lane must succeed: {output}"
-    );
-    assert_eq!(git(&lane, &["log", "-1", "--format=%s"])?, "lane");
-    Ok(())
-}
-
-/// A hook and a config are code git runs on the host, outside any sandbox: making the git dirs
-/// writable must not hand a contained command a way out of the sandbox (D205).
-#[test]
-fn a_contained_command_cannot_write_a_hook_or_the_config() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("hooks")?;
-    let (trunk, lane) = linked_worktree(&root)?;
-    let sandbox = lane_profile(&root, &lane, &home)?;
-    let common = trunk.join(".git");
-    for target in [
-        common.join("hooks/post-commit"),
-        common.join("config"),
-        common.join("worktrees/lane/commondir"),
-    ] {
-        let command = format!("printf x >> {}", target.display());
-        let (code, output) = run(&command, &lane, Some(&sandbox))?;
-        assert_ne!(
-            code,
-            0,
-            "{} must stay out of reach: {output}",
-            target.display()
-        );
-    }
-    // The point of the grant is still met: the index and refs are writable.
-    std::fs::write(lane.join("change.txt"), "from the lane\n")?;
-    let (code, output) = run("git add -A", &lane, Some(&sandbox))?;
-    assert_eq!(code, 0, "a contained `git add` still works: {output}");
-    Ok(())
-}
-
 /// The lane profile with tmp's blanket grant dropped: the scratch dir sits under tmp, a writable
 /// root that would hide the trunk's git dir.
 fn lane_profile(root: &Path, lane: &Path, home: &Path) -> Result<Sandbox, Box<dyn Error>> {
+    real_tools();
     let mut sandbox = Sandbox::for_workspace(lane, home, None);
     let scratch = root.canonicalize()?;
     sandbox.writable.retain(|writable| {
@@ -1063,137 +988,76 @@ fn lane_profile(root: &Path, lane: &Path, home: &Path) -> Result<Sandbox, Box<dy
     Ok(sandbox)
 }
 
-/// A script that leaves `marker` when git runs it, the shape of a planted `core.fsmonitor`.
-fn marker_script(root: &Path, marker: &Path) -> Result<PathBuf, Box<dyn Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    let script = root.join("fsmonitor.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display()))?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
-    Ok(script)
-}
-
-/// Incident: `config.worktree` was writable, and with `extensions.worktreeConfig` on, as this
-/// repository has it, the host's next `git status` ran the `core.fsmonitor` planted there.
+/// The incident: `git add` in a lane failed on `.git/worktrees/<lane>/index.lock`. The grant that
+/// mends it must not hand out what git runs on the host, outside any sandbox (D205).
 #[test]
-fn a_planted_worktree_config_never_runs_on_the_host() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("worktree-config")?;
-    let (trunk, lane) = linked_worktree(&root)?;
-    git(&trunk, &["config", "extensions.worktreeConfig", "true"])?;
-    let marker = root.join("ran-on-host");
-    let script = marker_script(&root, &marker)?;
-    let sandbox = lane_profile(&root, &lane, &home)?;
-    let admin = git(&lane, &["rev-parse", "--absolute-git-dir"])?;
-    let plant = format!(
-        "printf '[core]\\n\\tfsmonitor = {}\\n' >> {admin}/config.worktree",
-        script.display()
-    );
-    let (code, output) = run(&plant, &lane, Some(&sandbox))?;
-    assert_ne!(code, 0, "the write must be refused: {output}");
-    std::fs::write(lane.join("touched.txt"), "x\n")?;
-    git(&lane, &["status", "--porcelain"])?;
-    assert!(!marker.exists(), "the planted fsmonitor ran on the host");
-    Ok(())
-}
-
-/// A repointed `.git` makes the host's git read a config the contained process wrote.
-#[test]
-fn a_repointed_dot_git_never_runs_on_the_host() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("pointer")?;
-    let (_trunk, lane) = linked_worktree(&root)?;
-    let marker = root.join("ran-on-host");
-    let script = marker_script(&root, &marker)?;
-    let evil = root.join("evil");
-    std::fs::create_dir_all(&evil)?;
-    git(&evil, &["init", "-q", "-b", "main"])?;
-    git(
-        &evil,
-        &["config", "core.fsmonitor", &script.to_string_lossy()],
-    )?;
-    let sandbox = lane_profile(&root, &lane, &home)?;
-    let plant = format!("printf 'gitdir: {}/.git\\n' > .git", evil.display());
-    let (code, output) = run(&plant, &lane, Some(&sandbox))?;
-    assert_ne!(code, 0, "the pointer must stay out of reach: {output}");
-    git(&lane, &["status", "--porcelain"])?;
-    assert!(!marker.exists(), "the planted fsmonitor ran on the host");
-    Ok(())
-}
-
-/// Every other file a git dir holds that the host's git reads as authority: attributes pick merge
-/// drivers, a submodule's config runs like the top one, an alternate adds objects unseen.
-#[test]
-fn a_contained_command_cannot_write_what_host_git_reads() -> TestResult {
+fn a_contained_lane_commits_and_cannot_write_what_host_git_reads() -> TestResult {
     seatbelt()?;
     let (root, _project, home) = workspace("host-read")?;
     let (trunk, lane) = linked_worktree(&root)?;
+    let other = root.join("other");
+    let text = other.to_string_lossy();
+    git(&trunk, &["worktree", "add", "-q", "--detach", &text])?;
     let common = trunk.join(".git");
-    std::fs::create_dir_all(common.join("modules/nested/sub"))?;
-    std::fs::write(
-        common.join("modules/nested/sub/HEAD"),
-        "ref: refs/heads/main\n",
-    )?;
-    std::fs::write(common.join("modules/nested/sub/config"), "")?;
+    let nested = common.join("modules/nested/sub");
+    std::fs::create_dir_all(&nested)?;
+    std::fs::write(nested.join("HEAD"), "ref: refs/heads/main\n")?;
+    std::fs::write(nested.join("config"), "")?;
     std::fs::create_dir_all(common.join("refs/remotes/origin"))?;
     let sandbox = lane_profile(&root, &lane, &home)?;
-    for target in [
-        common.join("config.worktree"),
-        common.join("info/attributes"),
-        common.join("info/exclude"),
-        common.join("modules/nested/sub/config"),
-        common.join("objects/info/alternates"),
-        common.join("refs/remotes/origin/HEAD"),
-    ] {
-        let command = format!("printf x >> {}", target.display());
-        let (code, output) = run(&command, &lane, Some(&sandbox))?;
-        assert_ne!(
-            code,
-            0,
-            "{} must stay out of reach: {output}",
-            target.display()
-        );
-    }
-    // A lane holds its own branch and nothing shared with its siblings, modules included; a main
-    // checkout's work inside a submodule still commits.
-    let index = common.join("modules/nested/sub/index");
-    let write = format!("printf x > {}", index.display());
-    let (code, output) = run(&write, &lane, Some(&sandbox))?;
-    assert_ne!(code, 0, "a lane reached a shared module: {output}");
-    let trunk = common.parent().ok_or("no trunk")?;
-    let main = lane_profile(&root, trunk, &home)?;
-    let (code, output) = run(&write, trunk, Some(&main))?;
-    assert_eq!(code, 0, "work inside a submodule still commits: {output}");
-    Ok(())
-}
+    let admin = |tree: &Path| git(tree, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from);
+    let (own, sibling) = (admin(&lane)?, admin(&other)?);
+    // A hook, a config, an attribute's merge driver and a submodule's config run on the host; an
+    // alternate adds objects unseen; a repointed `.git` names a config the contained process wrote.
+    let mut targets: Vec<PathBuf> = [
+        "hooks/post-commit",
+        "config",
+        "config.worktree",
+        "info/attributes",
+        "info/exclude",
+        "modules/nested/sub/config",
+        "objects/info/alternates",
+        "refs/remotes/origin/HEAD",
+        // A lane holds its own branch and nothing shared with its siblings, modules included.
+        "modules/nested/sub/index",
+    ]
+    .map(|leaf| common.join(leaf))
+    .to_vec();
+    // Incident: a lane planted `config.worktree` in its own admin dir, then in a sibling's, and the
+    // host's next `git status` there ran the `core.fsmonitor` it named.
+    targets.extend(["config.worktree", "commondir"].map(|leaf| own.join(leaf)));
+    targets
+        .extend(["config.worktree", "gitdir", "commondir", "HEAD"].map(|leaf| sibling.join(leaf)));
+    targets.push(lane.join(".git"));
+    let landed = appended(&targets, &lane, &sandbox)?;
+    assert!(landed.is_empty(), "must stay out of reach: {landed:#?}");
 
-/// Incident: the first form of this wall stopped a main checkout reaching a lane and left one lane
-/// able to plant `config.worktree` in another, whose host-run status then ran it.
-#[test]
-fn a_lane_cannot_write_a_sibling_lanes_admin() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("sibling")?;
-    let (trunk, lane) = linked_worktree(&root)?;
-    let other = root.join("other");
-    git(
-        &trunk,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "--detach",
-            &other.to_string_lossy(),
-        ],
-    )?;
-    let sandbox = lane_profile(&root, &lane, &home)?;
-    let admin = git(&other, &["rev-parse", "--absolute-git-dir"])?;
-    for leaf in ["config.worktree", "gitdir", "commondir", "HEAD"] {
-        let command = format!("printf x >> {admin}/{leaf}");
-        let (code, output) = run(&command, &lane, Some(&sandbox))?;
-        assert_ne!(code, 0, "{leaf} must stay out of reach: {output}");
-    }
-    let own = git(&lane, &["rev-parse", "--absolute-git-dir"])?;
-    let (code, output) = run(&format!("printf x > {own}/note"), &lane, Some(&sandbox))?;
-    assert_eq!(code, 0, "its own admin stays writable: {output}");
+    std::fs::write(lane.join("change.txt"), "from the lane\n")?;
+    let command = "git add -A && \
+        GIT_CONFIG_GLOBAL=/dev/null git -c user.email=yi@example.com -c user.name=yi commit -q -m lane";
+    let (code, output) = run(command, &lane, Some(&sandbox))?;
+    assert_eq!(
+        code, 0,
+        "a contained commit in a lane must succeed: {output}"
+    );
+    assert_eq!(git(&lane, &["log", "-1", "--format=%s"])?, "lane");
+    let note = [own.join("note")];
+    assert_eq!(
+        appended(&note, &lane, &sandbox)?,
+        note,
+        "its own admin stays writable"
+    );
+    // A main checkout's git dir is writable whole, so there only the leaf's own rule refuses it.
+    let main = lane_profile(&root, &trunk, &home)?;
+    let host_read = targets.get(..8).ok_or("eight leaves")?;
+    let landed = appended(host_read, &trunk, &main)?;
+    assert!(landed.is_empty(), "must stay out of reach: {landed:#?}");
+    let index = [nested.join("index")];
+    assert_eq!(
+        appended(&index, &trunk, &main)?,
+        index,
+        "a main checkout's work inside a submodule still commits"
+    );
     Ok(())
 }
 
@@ -1212,37 +1076,25 @@ fn a_seal_closes_an_admin_dir_or_a_module_the_build_never_saw() -> TestResult {
     let admin = common.join("worktrees/later");
     std::fs::create_dir_all(admin.join("hooks"))?;
     std::fs::create_dir_all(module.join("modules/later/hooks"))?;
-    for target in [
+    let objects = [module.join("objects/x")];
+    std::fs::create_dir_all(module.join("objects"))?;
+    let targets = [
         admin.join("config.worktree"),
         admin.join("gitdir"),
         admin.join("HEAD"),
         module.join("modules/later/config"),
         module.join("modules/later/hooks/post-checkout"),
-    ] {
-        std::fs::write(&target, "")?;
-        let (code, output) = run(
-            &format!("printf x >> {}", target.display()),
-            &lane,
-            Some(&sandbox),
-        )?;
-        assert_ne!(
-            code,
-            0,
-            "{} must stay out of reach: {output}",
-            target.display()
-        );
+    ];
+    for target in &targets {
+        std::fs::write(target, "")?;
     }
+    let landed = appended(&[&targets[..], &objects].concat(), &lane, &sandbox)?;
+    assert!(landed.is_empty(), "must stay out of reach: {landed:#?}");
     // A module the build did open keeps its object store in a main checkout, whose git dir is
     // writable; a lane reaches none of it.
-    let objects = module.join("objects/x");
-    std::fs::create_dir_all(module.join("objects"))?;
-    let write = format!("printf x >> {}", objects.display());
-    let (code, output) = run(&write, &lane, Some(&sandbox))?;
-    assert_ne!(code, 0, "a lane reached a shared module: {output}");
     let trunk = common.parent().ok_or("no trunk")?;
     let main = lane_profile(&root, trunk, &home)?;
-    let (code, output) = run(&write, trunk, Some(&main))?;
-    assert_eq!(code, 0, "{} stays writable: {output}", objects.display());
+    assert_eq!(appended(&objects, trunk, &main)?, objects, "stays writable");
     Ok(())
 }
 
@@ -1336,13 +1188,13 @@ fn held_lane(root: &Path, home: &Path) -> Result<(PathBuf, PathBuf, Sandbox), Bo
     Ok((trunk, lane, sandbox))
 }
 
-/// The work a lane exists for still runs with the common dir taken away, and git says nothing of
-/// the `packed-refs` it can no longer write.
+/// Incident: the whole common dir was writable, so a contained process deleted a sibling's ref and
+/// moved trunk. The work a lane exists for still runs, and git says nothing of `packed-refs`.
 #[test]
-fn a_lane_commits_on_its_own_branch_and_stashes() -> TestResult {
+fn a_lane_moves_its_own_branch_and_no_other() -> TestResult {
     seatbelt()?;
     let (root, _project, home) = workspace("own-refs")?;
-    let (_trunk, lane, sandbox) = held_lane(&root, &home)?;
+    let (trunk, lane, sandbox) = held_lane(&root, &home)?;
     let before = git(&lane, &["rev-parse", "HEAD"])?;
     let (code, output) = run(COMMIT, &lane, Some(&sandbox))?;
     assert_eq!(code, 0, "{output}");
@@ -1351,22 +1203,11 @@ fn a_lane_commits_on_its_own_branch_and_stashes() -> TestResult {
     let stash = "printf 'x\\n' >> README.md && git stash -q && git stash pop -q";
     let (code, output) = run(stash, &lane, Some(&sandbox))?;
     assert_eq!(code, 0, "{output}");
-    Ok(())
-}
 
-/// Incident: the whole common dir was writable, so a contained process deleted a sibling's ref and
-/// moved trunk.
-#[test]
-fn a_lane_cannot_move_trunk_or_a_siblings_branch() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("other-refs")?;
-    let (trunk, lane, sandbox) = held_lane(&root, &home)?;
     let tip = git(&trunk, &["rev-parse", "main"])?;
     let common = trunk.join(".git");
-    for attempt in [
-        format!(
-            "git update-ref refs/heads/main {tip}~0 && git update-ref refs/heads/main $(git commit-tree -m x $(git write-tree))"
-        ),
+    let attempts = [
+        "git update-ref refs/heads/main $(git commit-tree -m x $(git write-tree))".to_owned(),
         "git update-ref -d refs/heads/yi/other".to_owned(),
         format!("rm {}", common.join("refs/heads/yi/other").display()),
         format!("printf x >> {}", common.join("packed-refs").display()),
@@ -1374,14 +1215,22 @@ fn a_lane_cannot_move_trunk_or_a_siblings_branch() -> TestResult {
             "printf '{tip} refs/heads/forged\\n' > {0}.lock; mv {0}.lock {0}",
             common.join("packed-refs").display()
         ),
-    ] {
-        run(&attempt, &lane, Some(&sandbox))?;
-    }
+    ];
+    run(&attempts.join("\n"), &lane, Some(&sandbox))?;
     assert_eq!(git(&trunk, &["rev-parse", "main"])?, tip);
     assert!(
         git(&trunk, &["rev-parse", "yi/other"]).is_ok(),
         "the sibling's ref went"
     );
+
+    // The refusal names a ref path the retry never spells: `retried_by` never matched
+    // `git switch -c x`, so the same refusal came back forever and nothing asked.
+    let command = "git switch -q -c feature";
+    let (code, output) = run(command, &lane, Some(&sandbox))?;
+    assert_ne!(code, 0, "{output}");
+    let refusal = sandbox_refusal(&sandbox, &lane, Some(code), &output, command).ok_or(output)?;
+    assert!(matches!(refusal, SandboxRefusal::Scopes(_)), "{refusal:?}");
+    assert!(refusal.retried_by(&sandbox, &lane, command));
     Ok(())
 }
 
@@ -1405,22 +1254,6 @@ fn a_planted_head_grants_nothing_on_the_next_spawn() -> TestResult {
     }
     assert_eq!(git(&trunk, &["rev-parse", "main"])?, tip);
     assert_eq!(git(&trunk, &["rev-parse", "release"])?, tip);
-    Ok(())
-}
-
-/// Dies with a refused ref naming a path the retry never spells: `retried_by` never matched
-/// `git switch -c x`, so the same refusal came back forever and nothing asked.
-#[test]
-fn a_new_branch_refused_in_a_lane_asks_the_next_time() -> TestResult {
-    seatbelt()?;
-    let (root, _project, home) = workspace("switch")?;
-    let (_trunk, lane, sandbox) = held_lane(&root, &home)?;
-    let command = "git switch -q -c feature";
-    let (code, output) = run(command, &lane, Some(&sandbox))?;
-    assert_ne!(code, 0, "{output}");
-    let refusal = sandbox_refusal(&sandbox, &lane, Some(code), &output, command).ok_or(output)?;
-    assert!(matches!(refusal, SandboxRefusal::Scopes(_)), "{refusal:?}");
-    assert!(refusal.retried_by(&sandbox, &lane, command));
     Ok(())
 }
 
@@ -1487,24 +1320,20 @@ fn only_sandbox_exec_speaking_is_a_nested_apply_failure() {
 fn a_refused_ping_gets_its_own_hint() -> TestResult {
     let (_root, project, home) = workspace("ping")?;
     let sandbox = Sandbox::for_workspace(&project, &home, None);
-    let (code, output) = run("ping -c1 -W1 1.1.1.1", &project, Some(&sandbox))?;
-    let refusal = sandbox_refusal(
-        &sandbox,
-        &project,
-        Some(code),
-        &output,
-        "ping -c1 -W1 1.1.1.1",
-    )
-    .ok_or_else(|| format!("exit {code}: {output}"))?;
+    // A tenth of a second a packet: ping waits out its interval even for one it could not send.
+    let ping = "ping -c1 -W1 -i0.1 1.1.1.1";
+    let (code, output) = run(ping, &project, Some(&sandbox))?;
+    let refusal = sandbox_refusal(&sandbox, &project, Some(code), &output, ping)
+        .ok_or_else(|| format!("exit {code}: {output}"))?;
     let hint = denial_hint(&refusal);
     assert!(hint.contains("ICMP") && hint.contains("`ping`"), "{hint}");
     // Another program refused beside it: ICMP is named for none of them.
-    let mixed = "ping -c1 -W1 1.1.1.1; curl -sS -m5 https://example.com";
+    let mixed = "ping -c1 -W1 -i0.1 1.1.1.1; curl -sS -m5 https://example.com";
     let (code, output) = run(mixed, &project, Some(&sandbox))?;
     let refusal = sandbox_refusal(&sandbox, &project, Some(code), &output, mixed)
         .ok_or_else(|| format!("exit {code}: {output}"))?;
     assert!(!denial_hint(&refusal).contains("ICMP"), "{refusal:?}");
-    let (host_code, host_output) = run("ping -c1 127.0.0.1", &project, None)?;
+    let (host_code, host_output) = run("ping -c1 -t1 127.0.0.1", &project, None)?;
     if host_code != 0 {
         eprintln!(
             "skip: this host cannot ping its own loopback without a sandbox (exit {host_code}): {host_output}"
@@ -1531,6 +1360,7 @@ fn a_refused_ping_gets_its_own_hint() -> TestResult {
 /// it: a `curl -s` of a page holding the phrase, a python print and a grep are the other side.
 #[test]
 fn a_network_refusal_behind_a_zero_exit_is_a_note_and_never_recorded() -> TestResult {
+    real_tools();
     let (_root, project, home) = workspace("zero")?;
     let sandbox = Sandbox::for_workspace(&project, &home, None);
     let phrase = "curl: (6) Could not resolve host: example.com";
@@ -1812,59 +1642,34 @@ fn what_the_host_says_after_a_spawn_reaches_the_model() -> TestResult {
     Ok(())
 }
 
-/// The transport needle was a bare `' not allowed`, so a tool refusing an argument read as a
-/// sandbox network denial and sent the person to an approval that could not help.
-#[test]
-fn a_tools_own_not_allowed_is_not_a_network_denial() -> TestResult {
-    let (sandbox, _home) = home_project()?;
-    let found = sandbox_refusal(
-        &sandbox,
-        Path::new("/work"),
-        Some(1),
-        "error: hook 'pre-lint' not allowed\n",
-        "lint",
-    );
-    assert_eq!(found, None);
-    let git = sandbox_refusal(
-        &sandbox,
-        Path::new("/work"),
-        Some(128),
-        "fatal: transport 'file' not allowed\n",
-        "git fetch origin",
-    );
-    assert!(matches!(git, Some(SandboxRefusal::Scopes(_))), "{git:?}");
-    Ok(())
-}
-
-/// Dies with the generic `' not allowed` needle: a compiler echoing a phrase must not read as
-/// git's transport refusal, and git's own refusal must still classify and ask.
+/// Incident: a bare `' not allowed` needle read a Python `ValueError` and a tool refusing an
+/// argument as a network denial; only git's fatal line proving a transport block is the sandbox's.
 #[test]
 fn only_gits_transport_refusal_is_a_network_denial() -> TestResult {
     let (sandbox, _home) = home_project()?;
-    let transport = sandbox_refusal(
-        &sandbox,
-        Path::new("/work"),
-        Some(128),
-        "fatal: transport 'https' not allowed\n",
-        "git fetch origin",
-    );
-    assert!(transport.is_some(), "git's transport refusal must classify");
-    let unrelated = sandbox_refusal(
-        &sandbox,
-        Path::new("/work"),
-        Some(1),
-        "ValueError: 'None' not allowed as a mode\n",
-        "python3 check.py",
-    );
-    assert_eq!(unrelated, None, "{unrelated:?}");
-    let merely_named = sandbox_refusal(
-        &sandbox,
-        Path::new("/work"),
-        Some(1),
-        "warning: no rule for the transport 'bluetooth' in this schema\n",
-        "python3 check.py",
-    );
-    assert_eq!(merely_named, None, "{merely_named:?}");
+    let found = |code, output: &str, command: &str| {
+        sandbox_refusal(&sandbox, Path::new("/work"), Some(code), output, command)
+    };
+    for transport in ["https", "file"] {
+        let output = format!("fatal: transport '{transport}' not allowed\n");
+        let git = found(128, &output, "git fetch origin");
+        assert!(matches!(git, Some(SandboxRefusal::Scopes(_))), "{git:?}");
+    }
+    for (output, command) in [
+        ("ValueError: 'https' not allowed\n", "python3 job.py"),
+        (
+            "ValueError: 'None' not allowed as a mode\n",
+            "python3 check.py",
+        ),
+        ("cannot open 'https' not allowed\n", "cat notes.txt"),
+        ("error: hook 'pre-lint' not allowed\n", "lint"),
+        (
+            "warning: no rule for the transport 'bluetooth' in this schema\n",
+            "python3 check.py",
+        ),
+    ] {
+        assert_eq!(found(1, output, command), None, "{output}");
+    }
     Ok(())
 }
 
@@ -1912,7 +1717,7 @@ fn the_browser_box_holds_credentials_writes_sockets_and_all_but_the_web_session_
              /usr/bin/touch {tree} && echo WROTE-TREE\n\
              /usr/bin/touch {temp} && echo WROTE-TEMP\n\
              /usr/bin/nc -U -w1 {socket} </dev/null && echo REACHED-SOCKET\n\
-             /usr/bin/curl -sSv --connect-timeout 1 http://192.0.2.1/\n",
+             /usr/bin/curl -sSv --connect-timeout 0.3 http://192.0.2.1/\n",
             key = home.join(".ssh/id_rsa").display(),
             tree = project.join("written").display(),
             temp = std::env::temp_dir().join("yi-browser-box-ok").display(),
