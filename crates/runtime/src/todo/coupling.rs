@@ -7,6 +7,7 @@ use yi_types::todo::{RowCheck, TodoInterceptRecord, TodoList};
 
 use super::{TodoStore, text, tool};
 use crate::goal::StoreHandle;
+use crate::permission::PermissionBroker;
 use crate::plan::loop_coupling::gate::eager_init;
 use crate::session::{AgentSession, InterceptStopFn, PromptChoiceFn, TurnCoupling, TurnObserveFn};
 use crate::spec::SpecHandle;
@@ -653,9 +654,17 @@ fn claim_redrive(
     None
 }
 
-/// A request that enumerates items names requirements whether or not it says so: the fact is
-/// recorded before the model can claim the work, so the stop can refuse a spec that never came.
-fn spec_prelude(spec: &SpecHandle, text: &str, deliver: &Arc<dyn Fn(AgentMessage) + Send + Sync>) {
+/// Records that the request enumerates items, so the stop can refuse a spec that never came.
+/// Incident: 797 of 1,909 review readers, which may not write, were held for a `check.py`.
+fn spec_prelude(
+    spec: &SpecHandle,
+    broker: Option<&PermissionBroker>,
+    text: &str,
+    deliver: &Arc<dyn Fn(AgentMessage) + Send + Sync>,
+) {
+    if broker.is_some_and(|broker| !broker.can_write()) {
+        return;
+    }
     let Some(store) = spec() else {
         return;
     };
@@ -718,7 +727,7 @@ fn prompt_hook(
     deliver: Arc<dyn Fn(AgentMessage) + Send + Sync>,
     inner: Option<Arc<PromptChoiceFn>>,
     eager: Eager,
-    spec: SpecHandle,
+    (spec, broker): (SpecHandle, Option<Arc<PermissionBroker>>),
 ) -> Arc<PromptChoiceFn> {
     Arc::new(move |prompt: &AgentMessage| {
         if let Ok(mut cycle) = cycle.lock() {
@@ -739,7 +748,7 @@ fn prompt_hook(
             cycle.prompt_claims_impossible = claims_impossible(text);
         }
         todos.resync();
-        spec_prelude(&spec, text, &deliver);
+        spec_prelude(&spec, broker.as_deref(), text, &deliver);
         let list = todos.list();
         let open = list.progress().open.saturating_add(list.progress().blocked) > 0;
         let mirrored = super::mirror::plan_of(&list).is_some();
@@ -777,7 +786,7 @@ pub fn coupling(session: &AgentSession, todos: Arc<TodoStore>, options: Options)
         Arc::clone(&deliver),
         inner.as_ref().map(|inner| Arc::clone(&inner.on_prompt)),
         eager,
-        Arc::clone(&spec),
+        (Arc::clone(&spec), session.permission_broker()),
     );
 
     let on_turn: Arc<TurnObserveFn> = {

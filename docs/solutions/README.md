@@ -960,5 +960,6 @@ edited by hand.
 - [D987](adr/d987.md) - `ask_user` recommends by an option's `recommended` reason, goes on with it...
 - [D988](adr/d988.md) - `ask_user` answers itself only where nobody can be reached, no longer in...
 - [D989](adr/d989.md) - a run ends at its answer
+- [D990](adr/d990.md) - a run that cannot write expects no spec
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
