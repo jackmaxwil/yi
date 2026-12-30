@@ -144,9 +144,8 @@ pub fn a_secret_being_typed_outlasts_an_ask(app: &App, room: Room) -> Check {
     Ok(())
 }
 
-/// Dies with a key deaf to an ask or a question that stands there with its end, its answers or
-/// all of it out of view, or with one of over 2,000 characters, or with a digit or a Return over a
-/// menu heard.
+/// Dies with a key deaf to an ask or a question that stands there, long or with any of it out of
+/// view, or with a digit or a Return over a menu heard.
 pub fn a_key_answers_the_ask_that_stands_there(app: &App, room: Room) -> Check {
     let long = "Größe\\n".repeat(429);
     for (key, cmd, sends) in [

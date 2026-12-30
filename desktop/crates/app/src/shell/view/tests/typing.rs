@@ -1003,11 +1003,10 @@ fn a_line_found_opens_its_file_to_type_in_and_back_returns_to_the_lines() -> Che
     Ok(())
 }
 
+type Posed = (Runtime<Win>, Rc<RefCell<Vec<String>>>);
+
 /// `scene` with `row` pressed and words in the chat's box, and every line it sends from then on.
-fn posed(
-    scene: &str,
-    row: Option<&str>,
-) -> Result<(Runtime<Win>, Rc<RefCell<Vec<String>>>), Box<dyn Error>> {
+fn posed(scene: &str, row: Option<&str>) -> Result<Posed, Box<dyn Error>> {
     let mut runtime = unframed(scene)?;
     tools::linked(&mut runtime.state.hub.try_borrow_mut()?.model);
     settle(&mut runtime, SOON);
