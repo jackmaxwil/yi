@@ -329,14 +329,14 @@ fn aged(found: Option<&Discovery>) -> bool {
 }
 
 fn remembered(found: Option<&Discovery>) -> Memory {
+    if aged(found) {
+        return Memory::Miss;
+    }
     match found {
-        Some(Discovery::Ready { models, .. }) if !aged(found) => {
-            Memory::Fresh(Ok(Arc::clone(models)))
-        }
-        Some(Discovery::Failed { error, last, .. }) if !aged(found) => {
+        Some(Discovery::Ready { models, .. }) => Memory::Fresh(Ok(Arc::clone(models))),
+        Some(Discovery::Failed { error, last, .. }) => {
             Memory::Fresh(last.clone().ok_or_else(|| error.clone()))
         }
-        Some(Discovery::Ready { .. } | Discovery::Failed { .. }) => Memory::Miss,
         Some(Discovery::Pending { last: Some(models) }) => Memory::Fresh(Ok(Arc::clone(models))),
         Some(Discovery::Pending { last: None }) => Memory::Pending,
         None => Memory::Miss,
