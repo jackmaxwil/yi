@@ -469,8 +469,8 @@ fn scope_names_program_and_subcommand() {
 #[test]
 fn a_sed_expression_is_not_an_in_place_write_target() {
     assert_eq!(
-        write_targets("sed -i 's,/tmp/owned,x,g' /home/user/project/file"),
-        vec!["/home/user/project/file".to_owned()]
+        write_targets("sed -i 's,/tmp/owned,x,g' /Users/user/project/file"),
+        vec!["/Users/user/project/file".to_owned()]
     );
 }
 

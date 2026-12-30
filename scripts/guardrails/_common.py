@@ -7,6 +7,9 @@ import gitrun  # noqa: E402
 # because check_pr_metadata prices the same band on a PR's own diff, and two
 # copies of a budget is two budgets.
 FREE_BAND = 150
+# What a gate that runs one of the runtime's tests builds. On the forge --workspace, so features unify as in the test lane and both
+# share one build; off CI only the crates a branch reaches are built, so the workspace's would be a second one.
+PACKAGES = ["--workspace"] if os.environ.get("CI") or os.environ.get("GATE_ALL") else ["-p", "yi-runtime"]
 def is_public_mirror(root=ROOT):
     return not (root / "scripts/mirror").is_dir()
 # Incident: a skip keyed on a missing directory alone passes a source checkout that lost it, so no

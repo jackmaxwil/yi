@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove test_tmp.sh honors TMPDIR and removes its private directory on exit and on a signal."""
+"""Prove test_tmp.pl honors TMPDIR and removes its private directory on exit and on a signal."""
 import os
 import pathlib
 import re
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-WRAPPER = ROOT / "scripts/test_tmp.sh"
+WRAPPER = ROOT / "scripts/test_tmp.pl"
 MARKER = "TEST_TMPDIR="
 
 class TmpSandbox(unittest.TestCase):

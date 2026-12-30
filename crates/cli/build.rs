@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR unset")?,
     )
     .join("../../docs/ARCHITECTURE.md");
-    println!("cargo::rerun-if-changed={}", map.display());
+    println!("cargo::rerun-if-changed=../../docs/ARCHITECTURE.md");
     let text = std::fs::read_to_string(&map)?;
     let version = architecture_version(&text)?;
     println!("cargo::rustc-env=ARCHITECTURE_VERSION={version}");

@@ -7,6 +7,8 @@ if [ "$HOME" = "$home" ]; then exec "$@"; fi
 real="$HOME"
 mkdir -p "$home"
 if [ -f "$real/.gitconfig" ]; then cp "$real/.gitconfig" "$home/.gitconfig"; fi
+# Every commit a test makes would start git's background upkeep, a quarter of the commit's own cost.
+git config --file "$home/.gitconfig" maintenance.auto false || true
 if [ -d "$real/.config/fgj" ] && [ ! -e "$home/.config/fgj" ]; then
   mkdir -p "$home/.config"
   ln -s "$real/.config/fgj" "$home/.config/fgj"

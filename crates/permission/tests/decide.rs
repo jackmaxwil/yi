@@ -17,10 +17,10 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn context() -> CatastrophicContext {
     CatastrophicContext {
-        home_dir: Some(PathBuf::from("/home/user")),
-        working_dir: Some(PathBuf::from("/home/user/project")),
-        workspace_git: vec![PathBuf::from("/home/user/project/.git")],
-        host_owned: vec![PathBuf::from("/home/user/.yi/sessions")],
+        home_dir: Some(PathBuf::from("/Users/user")),
+        working_dir: Some(PathBuf::from("/Users/user/project")),
+        workspace_git: vec![PathBuf::from("/Users/user/project/.git")],
+        host_owned: vec![PathBuf::from("/Users/user/.yi/sessions")],
     }
 }
 
@@ -55,7 +55,7 @@ fn read_call<'a>(targets: &'a [PathBuf]) -> ToolCall<'a> {
 #[test]
 fn lexical_normalizer_pops_dotdot_without_touching_the_filesystem() -> TestResult {
     assert_eq!(
-        lexical_normalize(&PathBuf::from("/home/user/../..")),
+        lexical_normalize(&PathBuf::from("/Users/user/../..")),
         PathBuf::from("/")
     );
     assert_eq!(
@@ -73,18 +73,18 @@ fn catastrophic_paths_cover_system_home_credentials_and_workspace_git() -> TestR
         "/etc",
         "/etc/passwd",
         "/usr/bin/thing",
-        "/home/user",
-        "/home/user/.ssh/id_rsa",
-        "/home/user/.config",
-        "/home/user/project/.git",
-        "/home/user/project/.git/HEAD",
+        "/Users/user",
+        "/Users/user/.ssh/id_rsa",
+        "/Users/user/.config",
+        "/Users/user/project/.git",
+        "/Users/user/project/.git/HEAD",
     ] {
         assert!(is_catastrophic(&PathBuf::from(path), &context), "{path}");
     }
     for path in [
-        "/home/user/project/src/main.rs",
-        "/home/user/.config/app/settings.json",
-        "/home/user/notes.txt",
+        "/Users/user/project/src/main.rs",
+        "/Users/user/.config/app/settings.json",
+        "/Users/user/notes.txt",
     ] {
         assert!(!is_catastrophic(&PathBuf::from(path), &context), "{path}");
     }
@@ -95,7 +95,7 @@ fn catastrophic_paths_cover_system_home_credentials_and_workspace_git() -> TestR
 fn sed_expressions_are_not_credential_paths_but_script_files_are() {
     assert_eq!(
         command_reads_credentials(
-            "sed -i -e 's,/home/user/.ssh,public,g' README.md",
+            "sed -i -e 's,/Users/user/.ssh,public,g' README.md",
             &context()
         ),
         None
@@ -357,7 +357,7 @@ fn noclip_keeps_keys_protected_paths_and_deny_rules() -> TestResult {
 fn configured_deny_beats_session_allow() -> TestResult {
     let context = context();
     let mut session = SessionRules::new();
-    let canonical = canonical_command_identity("cargo publish", "/home/user/project");
+    let canonical = canonical_command_identity("cargo publish", "/Users/user/project");
     session.insert(
         RuleKind::Command,
         &canonical,
@@ -378,7 +378,7 @@ fn configured_deny_beats_session_allow() -> TestResult {
 fn session_allow_rule_admits_the_exact_call() -> TestResult {
     let context = context();
     let mut session = SessionRules::new();
-    let canonical = canonical_command_identity("cargo build", "/home/user/project");
+    let canonical = canonical_command_identity("cargo build", "/Users/user/project");
     session.insert(
         RuleKind::Command,
         &canonical,
@@ -395,7 +395,7 @@ fn session_allow_rule_admits_the_exact_call() -> TestResult {
         }
     );
 
-    let other_canonical = canonical_command_identity("cargo test", "/home/user/project");
+    let other_canonical = canonical_command_identity("cargo test", "/Users/user/project");
     let other = bash_call("cargo test", &other_canonical);
     assert!(matches!(
         decide(&other, PermissionMode::Ask, &[], &session, &context),
@@ -408,7 +408,7 @@ fn session_allow_rule_admits_the_exact_call() -> TestResult {
 fn mode_fallbacks_match_the_reference_gate() -> TestResult {
     let context = context();
     let session = SessionRules::new();
-    let targets = vec![PathBuf::from("/home/user/project/src/main.rs")];
+    let targets = vec![PathBuf::from("/Users/user/project/src/main.rs")];
     let read = read_call(&targets);
     assert_eq!(
         decide(&read, PermissionMode::Ask, &[], &session, &context),
@@ -433,7 +433,7 @@ fn mode_fallbacks_match_the_reference_gate() -> TestResult {
 #[test]
 fn session_state_round_trips_and_rejects_tampering() -> TestResult {
     let mut session = SessionRules::new();
-    let canonical = canonical_command_identity("just check", "/home/user/project");
+    let canonical = canonical_command_identity("just check", "/Users/user/project");
     session.insert(
         RuleKind::Command,
         &canonical,
@@ -496,11 +496,11 @@ fn a_credential_read_is_named_by_glob_parent_link_and_case() -> TestResult {
         "cat ~/.config/*/hosts.yml",
         "cat ~/.{netrc,npmrc}",
         "cat '~/.yi/oauth/acme.json'",
-        "cat /home/*/.netrc",
+        "cat /Users/*/.netrc",
         "cat ~/{.netrc,x}",
         "cat ~/[.]netrc",
         "cat \"$HOME\"/.npmrc",
-        "cat /home/user/\\.netrc",
+        "cat /Users/user/\\.netrc",
     ] {
         assert!(
             command_reads_credentials(command, &lexical).is_some(),
@@ -511,7 +511,7 @@ fn a_credential_read_is_named_by_glob_parent_link_and_case() -> TestResult {
         "grep -r oauth_token ~/.config",
         "rg token ~",
         "grep -r oauth_token /",
-        "find /home -name .npmrc",
+        "find /Users -name .npmrc",
     ] {
         assert!(
             command_reads_credentials(command, &lexical).is_none(),
@@ -723,7 +723,7 @@ fn grant(session: &mut SessionRules, call: &ToolCall<'_>, index: usize) -> TestR
 #[test]
 fn a_scope_grant_never_covers_destructive_unparsed_or_env_prefixed_commands() -> TestResult {
     let mut session = SessionRules::new();
-    let cwd = "/home/user/project";
+    let cwd = "/Users/user/project";
     let first = "git worktree add ../a b";
     let canonical = canonical_command_identity(first, cwd);
     grant(&mut session, &bash_call(first, &canonical), 0)?;
@@ -851,7 +851,7 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
 fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
     let (context, session) = (context(), SessionRules::new());
     let targets =
-        ["seals/0f3e", "test-runs/7-1/job"].map(|at| PathBuf::from("/home/user/.yi").join(at));
+        ["seals/0f3e", "test-runs/7-1/job"].map(|at| PathBuf::from("/Users/user/.yi").join(at));
     let [write, run] = [&targets[..1], &targets[1..]].map(|targets| ToolCall {
         tool_name: "write",
         reads_only: false,

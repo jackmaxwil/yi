@@ -40,6 +40,9 @@ def slotted(env):
 
 def run(argv, env, root=ROOT, count=SLOTS):
     held = take(root, count) if slotted(env) else None
+    # A worktree's first gate run would compile every dependency again; a sibling's build is a clone away.
+    if held is not None and root == ROOT and not os.path.exists("target/debug"):
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "warm_worktree.py")])
     # The lock stays in this process alone: a daemon the command leaves behind would otherwise inherit it and hold the slot.
     child = subprocess.Popen(argv, env={**env, "GATE_SLOT": "1"})
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
