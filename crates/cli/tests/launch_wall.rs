@@ -2321,6 +2321,46 @@ fn a_reopened_wall_holds_in_a_slot_made_since() -> TestResult {
     Ok(())
 }
 
+/// Dies with another worktree outside the wall: a fork tree under `~/.yi/forks`, where a worktree
+/// child works, and a person's worktree beside the checkout, whose writes `--allow-write`
+/// grants, were read and written by a session walled in the checkout.
+#[test]
+fn a_launch_wall_holds_in_a_fork_tree_and_a_persons_worktree() -> TestResult {
+    let rig = tracked("fork-tree")?;
+    rig.allow_shell()?;
+    for tree in [rig.home.join(".yi/forks/kid"), rig.dir.join("other")] {
+        let at = tree.display().to_string();
+        let branch = format!(
+            "t/{}",
+            tree.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        );
+        git_in(&rig.project, &["worktree", "add", "-q", "-b", &branch, &at])?;
+        std::fs::write(tree.join("secrets.env"), "LANESTAGED\n")?;
+        let granted = ["--allow-write", at.as_str()];
+        let flags: &[&str] = if tree.starts_with(&rig.home) {
+            &[]
+        } else {
+            &granted
+        };
+        held_at(&rig, &tree, flags)?;
+    }
+    let other = rig.dir.join("other");
+    let open = rig.ask(
+        &["--allow-write", &other.display().to_string()],
+        &shell_call(&other),
+    )?;
+    if yi_tools::Sandbox::available() {
+        assert!(
+            open.stdout.contains("wrote:0"),
+            "unwalled, the grant writes: {}",
+            open.stdout
+        );
+    }
+    Ok(())
+}
+
 /// Dies with a worktree child's tree outside its parent's wall: a session walled `--deny-write
 /// deploy.yml` spawned a worktree child, then its shell wrote the child's copy of `deploy.yml`.
 #[test]

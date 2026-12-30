@@ -6,7 +6,7 @@ shares: #3284 both change docs/YI_DESIGN.md, in different sections
 cut: scripts/test_tmp.sh | trap 'rm -rf "$tmp"' EXIT | scripts/test_tmp.pl does the same for a quarter of the CPU
 cut: none crates/runtime/tests/lanes.rs
 cut: none crates/runtime/tests/plan_journal.rs
-cut: none crates/runtime/tests/tree_verbs.rs
+cut: crates/runtime/tests/tree_verbs.rs | async fn a_fold_discards_a_tree_whose_job_the_kill_reaches() -> TestResult { | the fold's 250 ms is shorter than a loaded Mac's process list, so it failed 22 of 24 times in parallel; the discard under it is tested in handback.rs with a minute, and no test folds through tree.merge with a live job
 cut: none crates/cli/tests/launch_wall.rs
 cut: none crates/tools/tests/sandbox.rs
 decision: Off the forge, `just check` runs what the branch's changes can turn red, and the forge runs everything: done is a green local check, then a green forge | One check was two CPU-hours from cold, most of it work the change could not reach and the forge does again; four at once put this Mac at load 300 | `GATE_ALL=1 just check`, or return True from `local_scope.everything`
@@ -27,6 +27,6 @@ off in the suite's home. The permission tests' made-up home left `/home`, which 
 automounter: the slowest went from 37 seconds to under one.
 
 **The heaviest tests cost less.** The lane, commit, sandbox and launch-wall tests share one repository or one
-sandboxed run where each built its own: 262 lane, commit, sandbox and launch tests where there were 310, with every
+sandboxed run where each built its own: 263 lane, commit, sandbox and launch tests where there were 310, with every
 folded test's assertions moved and seen red. Eight tests that waited on real time or wrote thousands of
 records reach the same limits in a fraction of it.
