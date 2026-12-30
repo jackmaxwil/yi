@@ -1,7 +1,7 @@
 ---
 issue: 3326
 cut: none crates/runtime/src/discover.rs
-raise: crate runtime +63, tests +42, comments +1
+raise: crate runtime +145, tests +108, comments +1
 ledger+: lyber provider | a fetched list is asked for again after ten minutes, and a failed re-fetch keeps it
 ---
 A fetched model list (Lyber's, or a custom provider's with no `models`) was kept until the process
