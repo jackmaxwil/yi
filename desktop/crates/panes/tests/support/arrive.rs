@@ -145,7 +145,8 @@ pub fn a_secret_being_typed_outlasts_an_ask(app: &App, room: Room) -> Check {
 }
 
 /// Dies with a key deaf to an ask or a question that stands there with its end, its answers or
-/// all of it out of view, or with one of over 2,000 characters, or with a digit over a menu heard.
+/// all of it out of view, or with one of over 2,000 characters, or with a digit or a Return over a
+/// menu heard.
 pub fn a_key_answers_the_ask_that_stands_there(app: &App, room: Room) -> Check {
     let long = "Größe\\n".repeat(429);
     for (key, cmd, sends) in [
@@ -167,6 +168,10 @@ pub fn a_key_answers_the_ask_that_stands_there(app: &App, room: Room) -> Check {
     });
     press(&mut runtime, Key::Text("1".to_owned()));
     assert!(!asks(&runtime, NEXT), "a digit over a menu");
+    let option = ending(&runtime, ASKS[1].3[1])?.key.ok_or("no key")?;
+    runtime.update(move |_, tx| tx.focus(option, true));
+    press(&mut runtime, Key::Enter);
+    assert!(!asks(&runtime, NEXT), "Return on an answer under a menu");
     runtime.update(|win, _| _ = yd_ui::menu::shut(win));
     press(&mut runtime, Key::Text("1".to_owned()));
     assert!(asks(&runtime, NEXT), "a digit");

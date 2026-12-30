@@ -280,9 +280,11 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         .bound()
         .find(|(key, _)| bound(key, event, tx))
         .map(|(_, id)| id);
-    // Incident: Return for an open menu allowed the command the chat beside it asked about. The
-    // chat's own box and card hold the same rule, as their keys do not come here.
-    let hit = hit.filter(|id| ![ALLOW, ALWAYS, DENY].contains(id) || !super::covered(win));
+    // Incident: Return for an open menu allowed the command the chat beside it asked about. Taken,
+    // not left: the Mac's menu bar runs its own Allow on a key the window has no use for.
+    if hit.is_some_and(|id| [ALLOW, ALWAYS, DENY].contains(&id)) && super::covered(win) {
+        return true;
+    }
     let Some(asked) = hit.and_then(|id| unaimed(win, id)) else {
         return false;
     };

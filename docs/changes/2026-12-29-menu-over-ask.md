@@ -7,9 +7,10 @@ cut: desktop/crates/panes/src/code_view/head.rs |     let file = Address::new(Ki
 cut: none desktop/crates/app/src/shell/view/tests/phone_file.rs
 ---
 **A menu over an ask.** While a file's menu or a right-click menu lies over the window, no key answers
-a waiting ask or question, also with the keyboard in the chat's box or on the card. Return and
-⌘Return used to allow the command and Escape to deny it. Escape closes the menu now, and neither
-denies nor stops the turn.
+a waiting ask or question, wherever the keyboard is: in the chat's box, on the card, on its Allow
+button, or nowhere, where the Mac's menu bar took the key for its own Allow Once. Return and ⌘Return
+used to allow the command and Escape to deny it. Escape closes the menu now, and neither denies nor
+stops the turn. Nothing else under a menu hears Return either, so words in the box wait.
 
 On the phone the row over the keyboard stays where the finger left it when a line comes over the
 file; it went back to its start, so a finger on its way to Rename hid the keyboard. A path is whole

@@ -1002,3 +1002,155 @@ fn a_line_found_opens_its_file_to_type_in_and_back_returns_to_the_lines() -> Che
     assert!(live(&read.runtime, line), "the lines as they were");
     Ok(())
 }
+
+/// `scene` with `row` pressed and words in the chat's box, and every line it sends from then on.
+fn posed(
+    scene: &str,
+    row: Option<&str>,
+) -> Result<(Runtime<Win>, Rc<RefCell<Vec<String>>>), Box<dyn Error>> {
+    let mut runtime = unframed(scene)?;
+    tools::linked(&mut runtime.state.hub.try_borrow_mut()?.model);
+    settle(&mut runtime, SOON);
+    if let Some(row) = row {
+        tap(&mut runtime, row)?;
+    }
+    if live(&runtime, BOX) {
+        runtime.update(|_, tx| tx.focus(BOX, false));
+        settle(&mut runtime, 1);
+        runtime.paste("né".to_owned());
+        settle(&mut runtime, SOON);
+    }
+    let sent = sent(&runtime)?;
+    Ok((runtime, sent))
+}
+
+const BOX: &str = "chat-8.composer.input";
+
+/// All that is drawn, and the words of the question's card, which go on to the next question with an
+/// answer.
+fn drawn(runtime: &Runtime<Win>) -> Vec<String> {
+    let shown = runtime.elements().into_iter().filter(|e| !e.exiting);
+    let said = |e: ElementInfo| match e.path.contains(".question") {
+        true => e.text.or(e.key),
+        false => e.key,
+    };
+    shown.filter_map(said).collect()
+}
+
+/// Whether `key` changes what is drawn or sends anything, with the keyboard at `at`.
+fn hits(runtime: &mut Runtime<Win>, sent: &RefCell<Vec<String>>, at: &str, key: &Key) -> bool {
+    let at = at.to_owned();
+    runtime.update(move |_, tx| tx.focus(at, false));
+    settle(runtime, 1);
+    let was = drawn(runtime);
+    let (key, mods) = (key.clone(), Mods::default());
+    runtime.key(KeyEvent { key, mods });
+    settle(runtime, 2);
+    !sent.take().is_empty() || drawn(runtime) != was
+}
+
+/// Dies with a button under an open menu, or the words in the chat's box, that a key for the menu
+/// presses or sends: Allow had the keyboard, and Return for a file's menu allowed the command.
+#[test]
+fn a_key_for_a_menu_presses_nothing_under_it() -> Check {
+    let agent = Some("agents-0.row.tests");
+    let scenes: [(&str, Option<&str>, &[&str]); 4] = [
+        (
+            "shell/everything",
+            None,
+            &["chat-8.asks.row.perm-1.approval.allow", BOX],
+        ),
+        (
+            "shell/narrow-asked",
+            None,
+            &["chat-8.question.option.1", "chat-8.question.skip", BOX],
+        ),
+        // Return there folds the row and Space peeks, so neither presses its Allow.
+        ("agents/live", agent, &[]),
+        ("trace/live", None, &["trace-0.detail.wait-c1.trace.run"]),
+    ];
+    let (space, mut wrong) = (Key::Text(" ".into()), Vec::new());
+    for (scene, row, answers) in scenes {
+        for at in answers {
+            let (mut runtime, sent) = posed(scene, row)?;
+            let done = hits(&mut runtime, &sent, at, &Key::Enter);
+            assert!(done, "{at} with no menu");
+        }
+        let under = || -> Result<_, Box<dyn Error>> {
+            let (mut runtime, sent) = posed(scene, row)?;
+            let pane = answers.first().copied().unwrap_or("agents-0.rows");
+            runtime.update(move |win, _| {
+                assert!(yd_ui::menu::context::secondary(win, [40.0; 2], pane, None));
+            });
+            settle(&mut runtime, SOON);
+            Ok((runtime, sent))
+        };
+        let (mut runtime, mut sent) = under()?;
+        let shown = runtime.elements().into_iter().filter(|e| !e.exiting);
+        let held = shown.filter(|e| e.role == "button" || e.key.as_deref() == Some(BOX));
+        // The menu's own rows, and the name that opens a phone's list of chats, which is a menu too.
+        let own = [yd_ui::menu::context::KEY, "narrow.session"];
+        let held = held.filter_map(|e| e.key);
+        let held = held.filter(|key| !own.iter().any(|own| key.starts_with(own)));
+        let held: Vec<String> = held.collect();
+        assert!(answers.iter().all(|at| held.iter().any(|held| held == at)));
+        for at in held {
+            for key in [&Key::Enter, &space] {
+                if hits(&mut runtime, &sent, &at, key) {
+                    wrong.push(format!("{scene}: {key:?} on {at}"));
+                    // What the key did may keep the next ones from the rest.
+                    (runtime, sent) = under()?;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// Dies with a Return the window leaves alone over a menu or the bell's panel: the Mac's menu bar
+/// has its own Allow on that key, for any the window has no use for.
+#[test]
+fn a_key_that_may_not_answer_is_not_left_to_the_menu_bar() -> Check {
+    for bell in [false, true] {
+        for mods in [Mods::default(), cmd()] {
+            let mut read = Read::mac()?;
+            read.answered()?;
+            let sent = read.ask()?;
+            read.runtime.update(move |win, tx| match bell {
+                true => assert!(yd_panes::notifications::view::run(
+                    win,
+                    tx,
+                    yd_panes::notifications::view::TOGGLE,
+                )),
+                false => assert!(yd_ui::menu::context::secondary(
+                    win, [40.0; 2], "chat-8", None
+                )),
+            });
+            settle(&mut read.runtime, SOON);
+            read.runtime.update(move |win, tx| {
+                let key = Key::Enter;
+                assert!(root::on_key(win, &KeyEvent { key, mods }, tx), "{bell}");
+            });
+            assert!(!answered(&sent), "bell: {bell}, {mods:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a phone's list of chats, which counts as a menu, deaf to the Return that opened it or
+/// to one on a chat in it.
+#[test]
+fn a_return_reaches_the_list_of_chats() -> Check {
+    let mut runtime = unframed("shell/narrow-asked")?;
+    settle(&mut runtime, SOON);
+    let sent = sent(&runtime)?;
+    for at in ["narrow.session", "narrow.sessions.all"] {
+        hits(&mut runtime, &sent, "narrow.session", &Key::Enter);
+        settle(&mut runtime, SOON);
+        assert!(yd_ui::menu::open(&runtime.state));
+        hits(&mut runtime, &sent, at, &Key::Enter);
+        assert!(!yd_ui::menu::open(&runtime.state), "{at}");
+    }
+    Ok(())
+}

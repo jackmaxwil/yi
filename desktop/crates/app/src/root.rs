@@ -123,7 +123,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// window's menus over everything, paste and right-click, and the window's one material.
 pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: El) -> El {
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = boxes::over(body, hub, cx);
+    let body = yd_ui::menu::under(boxes::over(body, hub, cx));
     let body = rune_kit::root(body, command_box::layer(win, hub, cx));
     // Invariant: one material a window, on the root, whose own fill is what an opaque
     // window and every headless picture show; the shell's tint is a child.
