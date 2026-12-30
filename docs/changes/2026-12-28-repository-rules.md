@@ -1,4 +1,6 @@
 ---
+version: 0.1657.0
+decisions: D984, D985, D986, D987, D988
 issue: Closes #3319
 growth: +1132 A model has to read the rules, judge a command and read a diff, and each needs its prompt, its reply checked against the file and its caps said aloud. Weighed and deleted: the per-process state map, the word tables as the main reader, the print-versus-logging guess, the edit and gate notes read off the transcript, and the rule-engine entries. Reused: checkpoints for snapshots and undo, the goal check runner, the permission broker for questions and the timeline for history
 raise: tests +783, comments +82, crate runtime +1071, crate tools +26, crate loop +18, crate types +9, crate tui +6, crate cli +2
