@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use yi_ai::faux::{faux_assistant_message, faux_text};
 use yi_loop::ExecutionMode;
 use yi_runtime::fetch::KernelServiceMap;
+use yi_runtime::schedule::channel::Channel;
 use yi_runtime::{
     AgentSession, ProviderStream, RuntimeWiring, SessionConfig, SubagentHost, Wall, attach_runtime,
 };
@@ -391,19 +392,32 @@ async fn a_full_mailbox_refuses_the_next_letter_and_names_its_cap() -> TestResul
     let scratch = Scratch::new("yi-session-full")?;
     let ant = root(&scratch, "here", "ant")?;
     let dark = ledger(&scratch, "there", "bee")?;
-    let target = format!(
-        "history://{}",
-        yi_session::lock_session(&dark).metadata().id
-    );
-    for n in 1..=256 {
-        let sent = ant
-            .host
-            .send("parent", &letter(&target, &format!("letter {n}"), &[]))?;
-        assert_eq!(
-            sent["receipts"][0]["state"], "stored",
-            "letter {n}: {sent:?}"
-        );
+    let id = yi_session::lock_session(&dark).metadata().id.clone();
+    let target = format!("history://{id}");
+    let stored = |n: u32| -> TestResult {
+        let body = format!("letter {n}");
+        let sent = ant.host.send("parent", &letter(&target, &body, &[]))?;
+        assert_eq!(sent["receipts"][0]["state"], "stored", "{body}: {sent:?}");
+        Ok(())
+    };
+    stored(1)?;
+    // The letters between are copies of the first one's record, written at once: the cap counts
+    // what the mailbox holds, and each send is three git processes and a flush.
+    let mailbox = Channel::named(
+        &scratch.join("sessions/channels"),
+        &yi_runtime::post::mailbox(&id),
+    )?;
+    let first = mailbox.last().ok_or("letter 1 is not in the mailbox")?;
+    let mut held = std::fs::read_to_string(mailbox.path())?;
+    for offset in 2..=255 {
+        let mut copy = first.clone();
+        copy.offset = offset;
+        copy.id = format!("{}-{offset}", first.id);
+        copy.data["id"] = json!(copy.id);
+        held.push_str(&(serde_json::to_string(&copy)? + "\n"));
     }
+    std::fs::write(mailbox.path(), held)?;
+    stored(256)?;
     let error = (ant.host.send("parent", &letter(&target, "one more", &[])))
         .err()
         .ok_or("a letter past the mailbox cap was sent")?;

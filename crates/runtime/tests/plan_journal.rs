@@ -29,6 +29,8 @@
 use crate::scratch;
 use scratch::Scratch;
 
+use crate::unflushed::Unflushed;
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1143,17 +1145,19 @@ fn long_plan(engine: &PlanEngine) -> Result<PlanId, Box<dyn Error>> {
     Ok(id)
 }
 
-/// Sixteen first reads of one journal reduce it once, and every reader gets what an
-/// uncached reduce of the same bytes gives.
+/// On one thirty-todo, two-hundred-record plan: sixteen first reads reduce the journal once and
+/// each gets what an uncached reduce gives; one `set` reduces it twice, to load and to read back.
 #[test]
-fn sixteen_first_reads_of_one_journal_reduce_it_once() -> TestResult {
-    let Some(trace) = traced("plan_journal::sixteen_first_reads_of_one_journal_reduce_it_once")?
+fn sixteen_first_reads_reduce_a_long_journal_once_and_a_set_twice() -> TestResult {
+    let Some(trace) =
+        traced("plan_journal::sixteen_first_reads_reduce_a_long_journal_once_and_a_set_twice")?
     else {
         return Ok(());
     };
-    let dir = Scratch::new("yi-plan-journal-sixteen")?;
-    let written = PlanStore::open(dir.join("written"))?;
-    let id = long_plan(&PlanEngine::new(written.clone(), Arc::new(Stub)))?;
+    let dir = Scratch::new("yi-plan-journal-long")?;
+    let written = PlanStore::open(dir.join("written"))?.with_fs(Arc::new(Unflushed));
+    let engine = PlanEngine::new(written.clone(), Arc::new(Stub));
+    let id = long_plan(&engine)?;
     let store = PlanStore::open(dir.join("fresh"))?;
     std::fs::create_dir_all(store.plan_dir(&id))?;
     std::fs::copy(written.journal_path(&id), store.journal_path(&id))?;
@@ -1173,6 +1177,32 @@ fn sixteen_first_reads_of_one_journal_reduce_it_once() -> TestResult {
         assert_eq!(read??, expected);
     }
     assert_eq!(counted, 1, "sixteen readers of one unchanged journal");
+
+    let rows = written
+        .read(&id)?
+        .todos
+        .iter()
+        .map(|todo| {
+            Ok(yi_runtime::plan::ops::SetRow {
+                spec: spec(todo.label.as_str())?,
+                state: match yi_types::plan::doc::TodoStateName::of(&todo.state) {
+                    yi_types::plan::doc::TodoStateName::Running => {
+                        yi_types::plan::doc::TodoStateName::Done
+                    }
+                    other => other,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    let before = reduces(&trace)?;
+    let out = engine.apply(owner(Op::Set {
+        goal: None,
+        rows,
+        keep_rest: false,
+    }))?;
+    let counted = reduces(&trace)?.saturating_sub(before);
+    assert_eq!(out.plan, uncached(&written, &id)?);
+    assert_eq!(counted, 2, "one set reduced the journal {counted} times");
     Ok(())
 }
 
@@ -1232,47 +1262,6 @@ fn a_same_length_rewrite_with_its_mtime_restored_reads_the_new_plan() -> TestRes
     };
     rewrite_and_read_back(b"", b"")?;
     rewrite_and_read_back(b"{\"b\":", b"{\"c\":")?;
-    Ok(())
-}
-
-/// One `set` on a thirty-todo, two-hundred-record plan reduces the journal exactly twice:
-/// once to load, once to read back what it committed.
-#[test]
-fn a_set_on_a_long_plan_reduces_its_journal_exactly_twice() -> TestResult {
-    let Some(trace) =
-        traced("plan_journal::a_set_on_a_long_plan_reduces_its_journal_exactly_twice")?
-    else {
-        return Ok(());
-    };
-    let dir = Scratch::new("yi-plan-journal-long-set")?;
-    let store = PlanStore::open(dir.to_path_buf())?;
-    let engine = PlanEngine::new(store.clone(), Arc::new(Stub));
-    let id = long_plan(&engine)?;
-    let rows = store
-        .read(&id)?
-        .todos
-        .iter()
-        .map(|todo| {
-            Ok(yi_runtime::plan::ops::SetRow {
-                spec: spec(todo.label.as_str())?,
-                state: match yi_types::plan::doc::TodoStateName::of(&todo.state) {
-                    yi_types::plan::doc::TodoStateName::Running => {
-                        yi_types::plan::doc::TodoStateName::Done
-                    }
-                    other => other,
-                },
-            })
-        })
-        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let before = reduces(&trace)?;
-    let out = engine.apply(owner(Op::Set {
-        goal: None,
-        rows,
-        keep_rest: false,
-    }))?;
-    let counted = reduces(&trace)?.saturating_sub(before);
-    assert_eq!(out.plan, uncached(&store, &id)?);
-    assert_eq!(counted, 2, "one set reduced the journal {counted} times");
     Ok(())
 }
 

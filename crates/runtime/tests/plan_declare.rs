@@ -20,6 +20,7 @@ use yi_types::plan::contract::{CheckerManifest, Decider};
 use yi_types::plan::doc::{AgentId, Isolation, Plan, TodoLabel, TodoState, TodoStateName};
 
 use crate::plan_ops::Stub;
+use crate::unflushed::Unflushed;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -38,7 +39,7 @@ struct Rig {
 
 fn rig(name: &str) -> Result<Rig, Box<dyn Error>> {
     let temp = Scratch::new(&format!("yi-plan-declare-{name}"))?;
-    let store = PlanStore::open(temp.to_path_buf())?;
+    let store = PlanStore::open(temp.to_path_buf())?.with_fs(Arc::new(Unflushed));
     let delegate = stub();
     let engine = Arc::new(PlanEngine::new(store.clone(), delegate.clone()));
     let tool = PlanTool::new(Arc::clone(&engine), Actor::Owner);

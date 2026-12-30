@@ -176,6 +176,8 @@ mod tree_verbs;
 mod trial;
 mod two_yis;
 mod undo_to;
+#[path = "support/unflushed.rs"]
+mod unflushed;
 #[path = "support/upstream.rs"]
 mod upstream;
 #[path = "../../types/tests/support/usage_record.rs"]

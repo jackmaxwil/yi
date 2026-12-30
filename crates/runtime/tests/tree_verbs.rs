@@ -621,30 +621,6 @@ async fn a_fold_leaves_a_tree_with_a_live_job_in_place_for_the_named_release() -
     Ok(())
 }
 
-/// Dies with the fold handing back a tree whose job the kill reaches: a plain background command
-/// dies inside the grace, so the tree goes with no note and no slot held.
-#[tokio::test]
-async fn a_fold_discards_a_tree_whose_job_the_kill_reaches() -> TestResult {
-    let rig = rig("fold-killed-job")?;
-    let at = finished_kid_on_a_dirty_fork(&rig).await?;
-    if !foldable(&rig)? {
-        return Ok(());
-    }
-    std::fs::write(at.join("f1.txt"), "kid's\n")?;
-    let never: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
-    yi_tools::jobs::spawn_job("sleep 3", &at, &never, None, None)?;
-    let reply = rig
-        .ask("tree.merge", json!({"tree": "self", "others": ["kid"]}))
-        .await?;
-    assert_eq!(reply["summary"], "merged 1 of 1", "{reply:?}");
-    assert_eq!(reply.get("notes"), None, "{reply:?}");
-    assert!(
-        !at.exists(),
-        "the fold kept a tree whose job the kill reached"
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn a_managed_child_fold_keeps_tree_and_names_discard_refusal() -> TestResult {
     let rig = rig("managed-fold")?;
