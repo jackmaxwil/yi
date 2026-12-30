@@ -37,6 +37,8 @@ static DISCOVERED_MODELS: LazyLock<Mutex<BTreeMap<String, Discovery>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static DISCOVERY_WAKE: LazyLock<Condvar> = LazyLock::new(Condvar::new);
 const DISCOVERY_TTL: Duration = Duration::from_secs(30);
+/// Invariant: a long-running process re-asks for a list this old, so a new model appears.
+const LIST_TTL: Duration = Duration::from_secs(600);
 
 enum Discovery {
     Pending {
@@ -44,6 +46,7 @@ enum Discovery {
     },
     Ready {
         models: Arc<Vec<Model>>,
+        at: Instant,
     },
     Failed {
         error: String,
@@ -198,6 +201,9 @@ fn cached_models(catalog: &Catalog) -> Vec<Model> {
 
 /// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
 pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
+    if dynamic_provider_ids().any(expired) {
+        std::thread::spawn(warm_routes);
+    }
     crate::subagent::models::usable_models(
         cached_models(&Catalog::shared_cached()),
         Some(current),
@@ -269,6 +275,7 @@ fn discover_models(id: &str) -> Result<Arc<Vec<Model>>, String> {
     let found = match &outcome {
         Ok(models) => Discovery::Ready {
             models: Arc::clone(models),
+            at: Instant::now(),
         },
         Err(error) => Discovery::Failed {
             error: error.clone(),
@@ -281,7 +288,7 @@ fn discover_models(id: &str) -> Result<Arc<Vec<Model>>, String> {
         .unwrap_or_else(PoisonError::into_inner)
         .insert(id.to_owned(), found);
     DISCOVERY_WAKE.notify_all();
-    outcome
+    cached(id).unwrap_or(outcome)
 }
 
 fn fetch_models(
@@ -325,13 +332,27 @@ enum Memory {
 
 fn remembered(found: Option<&Discovery>) -> Memory {
     match found {
-        Some(Discovery::Ready { models, .. }) => Memory::Fresh(Ok(Arc::clone(models))),
-        Some(Discovery::Failed { error, at, .. }) if at.elapsed() < DISCOVERY_TTL => {
-            Memory::Fresh(Err(error.clone()))
+        Some(Discovery::Ready { models, at }) if at.elapsed() < LIST_TTL => {
+            Memory::Fresh(Ok(Arc::clone(models)))
         }
-        Some(Discovery::Failed { .. }) => Memory::Miss,
-        Some(Discovery::Pending { .. }) => Memory::Pending,
+        Some(Discovery::Failed { error, at, last }) if at.elapsed() < DISCOVERY_TTL => {
+            Memory::Fresh(last.clone().ok_or_else(|| error.clone()))
+        }
+        Some(Discovery::Ready { .. } | Discovery::Failed { .. }) => Memory::Miss,
+        Some(Discovery::Pending { last: Some(models) }) => Memory::Fresh(Ok(Arc::clone(models))),
+        Some(Discovery::Pending { last: None }) => Memory::Pending,
         None => Memory::Miss,
+    }
+}
+
+fn expired(id: &str) -> bool {
+    let cache = DISCOVERED_MODELS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match cache.get(id) {
+        Some(Discovery::Ready { at, .. }) => at.elapsed() >= LIST_TTL,
+        Some(Discovery::Failed { at, last, .. }) => last.is_some() && at.elapsed() >= DISCOVERY_TTL,
+        _ => false,
     }
 }
 
@@ -415,10 +436,52 @@ mod tests {
             id.to_owned(),
             Discovery::Ready {
                 models: Arc::new(Vec::new()),
+                at: Instant::now()
+                    .checked_sub(LIST_TTL)
+                    .unwrap_or_else(Instant::now),
+            },
+        );
+        assert!(
+            matches!(remembered(cache.get(id)), Memory::Miss),
+            "an aged list is fetched again"
+        );
+        drop(cache);
+        assert!(expired(id), "an aged list is re-fetched by the picker");
+        assert!(cached(id).is_some(), "a stale list still resolves");
+        let mut cache = DISCOVERED_MODELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.insert(
+            id.to_owned(),
+            Discovery::Failed {
+                error: "down".to_owned(),
+                at: Instant::now(),
+                last: Some(Arc::new(Vec::new())),
+            },
+        );
+        assert!(
+            matches!(remembered(cache.get(id)), Memory::Fresh(Ok(_))),
+            "a failed re-fetch serves the last list"
+        );
+        cache.insert(
+            id.to_owned(),
+            Discovery::Failed {
+                error: "down".to_owned(),
+                at: Instant::now()
+                    .checked_sub(DISCOVERY_TTL)
+                    .unwrap_or_else(Instant::now),
+                last: Some(Arc::new(Vec::new())),
             },
         );
         drop(cache);
-        assert!(cached(id).is_some(), "a stale list still resolves");
+        assert!(expired(id), "the picker retries a failed re-fetch");
+        let pending = Discovery::Pending {
+            last: Some(Arc::new(Vec::new())),
+        };
+        assert!(
+            matches!(remembered(Some(&pending)), Memory::Fresh(Ok(_))),
+            "nobody waits on a re-fetch"
+        );
     }
 
     #[test]
