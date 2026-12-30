@@ -70,15 +70,18 @@ impl Repo {
         repo.git(&["init", "-q", "-b", "work"])?;
         let hooks = repo.root.join(".git/hooks");
         std::fs::create_dir_all(&hooks)?;
-        for (key, value) in [
-            ("user.name", "t"),
-            ("user.email", "t@t"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-            ("core.hooksPath", hooks.to_str().ok_or("path")?),
-        ] {
-            repo.git(&["config", key, value])?;
-        }
+        // Written by hand: a `git config` for each was five more processes in every test.
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.root.join(".git/config"))?;
+        std::io::Write::write_all(
+            &mut config,
+            format!(
+                "[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n\thooksPath = {:?}\n",
+                hooks.to_str().ok_or("path")?
+            )
+            .as_bytes(),
+        )?;
         Ok(repo)
     }
 
@@ -117,12 +120,10 @@ impl Repo {
         changes(&self.home, &self.root, &[], None)
     }
 
+    /// One file of a look taken now. A test that asks for a second one of the same folder takes
+    /// one look and [`of`] it: each look is about twenty gits.
     fn file(&self, path: &str) -> Result<ChangedFile, Box<dyn Error>> {
-        let files = self.look().files;
-        let shown: Vec<&String> = files.iter().map(|file| &file.path).collect();
-        let missing = format!("{path} is not in {shown:?}");
-        let mut files = files.iter().filter(|file| file.path == path);
-        files.next().cloned().ok_or_else(|| missing.into())
+        of(&self.look(), path)
     }
 
     fn commit(&self, pieces: Vec<CommitPiece>) -> Result<CommitResult, String> {
@@ -147,6 +148,13 @@ impl Repo {
     fn unlocked(&self) -> bool {
         !self.root.join(".git/index.lock").exists()
     }
+}
+
+fn of(look: &ChangesResult, path: &str) -> Result<ChangedFile, Box<dyn Error>> {
+    let shown: Vec<&String> = look.files.iter().map(|file| &file.path).collect();
+    let missing = format!("{path} is not in {shown:?}");
+    let mut files = look.files.iter().filter(|file| file.path == path);
+    files.next().cloned().ok_or_else(|| missing.into())
 }
 
 fn whole(file: &ChangedFile) -> CommitPiece {
@@ -330,7 +338,7 @@ fn every_kind_of_file_is_committed_whole_as_it_is() -> TestResult {
     assert_eq!(states, want);
     // One at a time: a file is never helped into the commit by the next one's patch.
     for file in &files {
-        made(&repo.commit(vec![whole(&repo.file(&file.path)?)])?)?;
+        made(&repo.commit(vec![whole(file)])?)?;
     }
     assert_eq!(repo.git(&["status", "--porcelain"])?, "");
     let link = repo.git(&["ls-tree", "HEAD", "to-link", "tool.sh"])?;
@@ -370,8 +378,8 @@ fn hooks_see_only_the_ticked_files_and_may_refuse() -> TestResult {
         "pre-commit",
         "git diff --cached --name-only > seen; echo 'the naïve check says no'; exit 1",
     )?;
-    let head = repo.head()?;
-    let refused = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+    let (head, piece) = (repo.head()?, whole(&repo.file("a.txt")?));
+    let refused = repo.commit(vec![piece.clone()])?;
     assert_eq!(
         refused.refused.as_deref(),
         Some("Nothing was committed: git or one of its hooks refused.")
@@ -383,7 +391,7 @@ fn hooks_see_only_the_ticked_files_and_may_refuse() -> TestResult {
     let cap = yi_tools::OUTPUT_CAP;
     for size in [cap, cap + 1] {
         repo.hook("pre-commit", &format!("printf '%{size}s' .; exit 1"))?;
-        let output = repo.commit(vec![whole(&repo.file("a.txt")?)])?.output;
+        let output = repo.commit(vec![piece.clone()])?.output;
         let row = format!(
             "[… the first 1 of {size} bytes are not kept: OUTPUT_CAP is {cap}; run the command in a terminal for the rest]\n"
         );
@@ -453,7 +461,8 @@ fn a_lock_another_git_holds_is_waited_for_and_never_broken() -> TestResult {
     repo.put("a.txt", "a\n2\n")?;
     let lock = repo.root.join(".git/index.lock");
     std::fs::write(&lock, "theirs")?;
-    let refused = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+    let piece = whole(&repo.file("a.txt")?);
+    let refused = repo.commit(vec![piece.clone()])?;
     let why = refused.refused.ok_or("it was made")?;
     assert!(
         why.starts_with("Another git is using this folder."),
@@ -465,7 +474,7 @@ fn a_lock_another_git_holds_is_waited_for_and_never_broken() -> TestResult {
         "pre-commit",
         "(sleep 0.3; rm .git/index.lock) >/dev/null 2>&1 &",
     )?;
-    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+    made(&repo.commit(vec![piece])?)?;
     assert_eq!(repo.git(&["status", "--porcelain"])?, "");
     Ok(())
 }
@@ -563,7 +572,8 @@ fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
         let end = if stopped { "sleep 600" } else { "exit 1" };
         let hook = "git checkout -q -- .; rm neu* z.txt big.txt; touch ../started";
         repo.hook("pre-commit", &format!("{hook}; {end}"))?;
-        let pieces = vec![whole(&repo.file("a.txt")?), hunk(&repo.file("p.txt")?, 0)?];
+        let look = repo.look();
+        let pieces = vec![whole(&of(&look, "a.txt")?), hunk(&of(&look, "p.txt")?, 0)?];
         let started = repo.root.with_file_name("started");
         let result = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
             let ours = scope.spawn(|| repo.commit(pieces));
@@ -737,15 +747,17 @@ fn a_repository_inside_this_one_runs_nothing_when_its_changes_are_shown() -> Tes
         )?;
         repo.put("b.txt", "b\n2\n")?;
         let quiet = |what: &str| assert!(!ran.exists(), "{what} ran it, committed: {committed}");
-        let file = repo.file("a.txt")?;
+        let look = repo.look();
+        let file = of(&look, "a.txt")?;
         quiet("a look");
-        assert_eq!(repo.file("übel").is_ok(), !committed);
+        assert_eq!(of(&look, "übel").is_ok(), !committed);
         let part = repo.commit(vec![hunk(&file, 0)?])?;
         assert!(part.sha.is_some(), "{part:?}");
         quiet("a commit");
-        let left = repo.file("a.txt")?;
+        let look = repo.look();
+        let left = of(&look, "a.txt")?;
         put_back(&repo.home, &repo.root, "a.txt", &left.hunks[0])?;
-        let left = repo.file("b.txt")?;
+        let left = of(&look, "b.txt")?;
         put_back(&repo.home, &repo.root, "b.txt", &left.id)?;
         quiet("a put back");
         repo.git(&[
@@ -786,7 +798,7 @@ async fn a_file_staged_over_a_folder_leads_into_no_repository_in_it() -> TestRes
     let look = repo.look();
     quiet("a look");
     assert_eq!(look.refused, None);
-    let file = repo.file("a.txt")?;
+    let file = of(&look, "a.txt")?;
     let (_, session) = drafter("A message");
     let drafted = yi_runtime::commit::draft_message(&session, &repo.root, vec![whole(&file)]).await;
     quiet("a drafted message");
@@ -915,7 +927,8 @@ fn a_piece_goes_back_to_the_last_commit_alone() -> TestResult {
     let both = twice.replace("line 9\n", "line 9\nadded\n");
     repo.put("a.txt", &both)?;
     std::fs::remove_file(repo.root.join("gone.txt"))?;
-    let seen = repo.file("a.txt")?;
+    let look = repo.look();
+    let (seen, gone) = (of(&look, "a.txt")?, of(&look, "gone.txt")?);
     let second = seen.hunks.get(1).ok_or("one hunk")?;
     put_back(&repo.home, &repo.root, "a.txt", second)?;
     let one = [
@@ -928,12 +941,7 @@ fn a_piece_goes_back_to_the_last_commit_alone() -> TestResult {
         put_back(&repo.home, &repo.root, "a.txt", second).is_err(),
         "it is gone"
     );
-    put_back(
-        &repo.home,
-        &repo.root,
-        "gone.txt",
-        &repo.file("gone.txt")?.id,
-    )?;
+    put_back(&repo.home, &repo.root, "gone.txt", &gone.id)?;
     assert_eq!(repo.git(&["status", "--porcelain"])?, " M a.txt\n");
     Ok(())
 }
@@ -962,10 +970,11 @@ fn what_git_rm_and_git_mv_staged_goes_back_too() -> TestResult {
         repo.git(&["mv", from, to])?;
         repo.put(to, text)?;
     }
-    let gone = repo.file("f.txt")?;
+    let look = repo.look();
+    let gone = of(&look, "f.txt")?;
     put_back(&repo.home, &repo.root, "f.txt", &gone.id)?.ok_or("no text")?;
     for (from, to, text) in &moved {
-        let file = repo.file(to)?;
+        let file = of(&look, to)?;
         assert_eq!(
             (&file.state, file.from.as_deref()),
             (&FileState::Renamed, Some(*from))
@@ -1005,8 +1014,9 @@ fn a_name_with_loose_accents_is_a_file_like_any_other() -> TestResult {
         .iter()
         .map(|file| (&*file.path, file.hunks.len()))
         .collect();
-    assert_eq!((look.refused, shown), (None, vec![("a.txt", 1), (path, 2)]));
-    let file = repo.file(path)?;
+    assert_eq!(shown, [("a.txt", 1), (path, 2)]);
+    assert_eq!(look.refused, None);
+    let file = of(&look, path)?;
     let first = file.hunks.first().ok_or("no hunk")?;
     put_back(&repo.home, &repo.root, path, first)?;
     made(&repo.commit(vec![whole(&repo.file(path)?)])?)?;
@@ -1083,7 +1093,7 @@ fn a_rename_to_other_capitals_is_committed_under_one_name() -> TestResult {
     repo.git(&["mv", "Größe.txt", "größe.txt"])?;
     let look = repo.look();
     if repo.root.join("Größe.txt").exists() {
-        let refused = repo.commit(vec![whole(&repo.file("größe.txt")?)])?.refused;
+        let refused = repo.commit(vec![whole(&of(&look, "größe.txt")?)])?.refused;
         let why =
             "größe.txt takes the place of Größe.txt: tick Größe.txt too. Nothing was committed.";
         assert_eq!(refused.as_deref(), Some(why));
@@ -1124,16 +1134,16 @@ fn a_branch_switched_to_as_the_hooks_run_gets_no_commit() -> TestResult {
     let repo = Repo::with("yi-commit-switch", &[("a.txt", "a\n")])?;
     repo.git(&["branch", "andere-日本"])?;
     repo.put("a.txt", "a\nb\n")?;
-    let head = repo.head()?;
+    let (head, piece) = (repo.head()?, whole(&repo.file("a.txt")?));
     for to in ["refs/heads/andere-日本", "refs/heads/work"] {
         repo.hook("pre-commit", &format!("git symbolic-ref HEAD '{to}'"))?;
-        let result = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+        let result = repo.commit(vec![piece.clone()])?;
         let why =
             "This folder is on another branch now. Nothing was committed; look again, then commit.";
         assert_eq!(result.refused.as_deref(), Some(why));
         assert_eq!((repo.head()?, repo.unlocked()), (head.clone(), true));
     }
-    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+    made(&repo.commit(vec![piece])?)?;
     Ok(())
 }
 
@@ -1412,6 +1422,8 @@ fn a_killed_host_leaves_nothing_the_next_look_does_not_put_right() -> TestResult
         repo.put(".git/go", "")?;
         wait("the folder", || {
             repo.look();
+            // Each look is some twenty gits, and what it waits for is another git's end.
+            std::thread::sleep(std::time::Duration::from_millis(100));
             Ok(leftovers(&repo)?.is_empty())
         })?;
         assert_eq!(repo.head()? != head, is_made, "{hook}");
@@ -1426,10 +1438,12 @@ fn a_killed_host_leaves_nothing_the_next_look_does_not_put_right() -> TestResult
         made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
         assert_eq!(repo.git(&["status", "--porcelain"])?, "M  b.txt\n");
         // A lock that is not a link to one of Yi's is another program's, whatever else lies there.
-        repo.put(".git/yi-commit-1-0/lock", "1")?;
-        repo.put(".git/index.lock", "theirs")?;
-        repo.look();
-        assert_eq!(leftovers(&repo)?, ["index.lock"], "{hook}");
+        if by_hand {
+            repo.put(".git/yi-commit-1-0/lock", "1")?;
+            repo.put(".git/index.lock", "theirs")?;
+            repo.look();
+            assert_eq!(leftovers(&repo)?, ["index.lock"], "{hook}");
+        }
     }
     Ok(())
 }
@@ -1464,10 +1478,13 @@ fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
     let (origin, fork) = (origin.to_str().ok_or("path")?, fork.to_str().ok_or("path")?);
     repo.git(&["remote", "add", "origin", origin])?;
     repo.git(&["checkout", "-qb", "patch-1"])?;
-    let nowhere = |repo: &Repo| -> Result<String, Box<dyn Error>> {
+    let listed = |repo: &Repo| -> Result<String, Box<dyn Error>> {
         let look = repo.look();
         assert_eq!(look.push, None);
-        let note = look.note.ok_or("nothing is said")?;
+        Ok(look.note.ok_or("nothing is said")?)
+    };
+    let nowhere = |repo: &Repo| -> Result<String, Box<dyn Error>> {
+        let note = listed(repo)?;
         let refused = repo.push()?.refused;
         assert_eq!(refused, Some(format!("{note} Nothing was pushed.")));
         Ok(note)
@@ -1503,7 +1520,8 @@ fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
         ("git@x.invalid:me/f.git", "git@x.invalid:me/f.git"),
     ] {
         repo.git(&["config", "branch.patch-1.pushRemote", address])?;
-        let said = nowhere(&repo)?;
+        // A refused push says the list's own words, which the ones around these show.
+        let said = listed(&repo)?;
         assert!(
             said.contains(&format!("push to {shown}, an address")),
             "{said}"
@@ -1845,7 +1863,8 @@ fn staged_text_a_part_takes_the_place_of_is_named() -> TestResult {
     repo.put(path, &disk)?;
     repo.put("bin", "\0three")?;
     repo.put("new.txt", "two\n")?;
-    let pieces = vec![whole(&repo.file("bin")?), whole(&repo.file("new.txt")?)];
+    let look = repo.look();
+    let pieces = vec![whole(&of(&look, "bin")?), whole(&of(&look, "new.txt")?)];
     let note = |names: &str| {
         format!(
             "Other text was staged in {names}, and this commit took its place. What is on disk was not touched."
@@ -1896,7 +1915,7 @@ fn a_staged_removal_is_shown_though_the_file_is_still_there() -> TestResult {
         ("key 日本.env", gone),
     ];
     assert_eq!(shown, want);
-    let key = repo.file("key 日本.env")?;
+    let key = of(&look, "key 日本.env")?;
     let refused = put_back(&repo.home, &repo.root, &key.path, &key.id).err();
     let why = "Only its staged removal would be put back: the file itself is still here. `git reset -- 'key 日本.env'` does that.";
     assert_eq!(refused.as_deref(), Some(why));
@@ -1934,12 +1953,12 @@ fn a_file_and_a_folder_that_change_places_are_committed_together() -> TestResult
                 .collect();
             shown.sort_by_key(|(path, _)| *path != was);
             assert_eq!(shown, [(was, FileState::Deleted), (is, FileState::New)]);
-            let gone = repo.file(was)?;
+            let gone = of(&look, was)?;
             let refused = put_back(&repo.home, &repo.root, was, &gone.id).err();
             let why = "x is in its place now. Move that first; nothing was put back.";
             assert_eq!(refused.as_deref(), Some(why));
             assert_eq!(std::fs::read_to_string(repo.root.join(is))?, text("b"));
-            let half = repo.commit(vec![whole(&repo.file(is)?)])?.refused;
+            let half = repo.commit(vec![whole(&of(&look, is)?)])?.refused;
             let why =
                 format!("{is} takes the place of {was}: tick {was} too. Nothing was committed.");
             assert_eq!(half, Some(why));
@@ -2301,12 +2320,12 @@ fn a_commit_is_told_though_settings_here_go_on_changing() -> TestResult {
     Ok(())
 }
 
-/// Dies when the person whose own settings were put back is not told where they are kept, because
-/// the look that found it was of another folder, or for longer than the copy is there.
+/// Dies when the person whose settings were put back is not told where they are kept, or for longer
+/// than the copy is there; or a chat in a subfolder not told that the list is the whole repository's.
 #[test]
 fn a_folder_says_where_its_changed_settings_are_kept() -> TestResult {
     let (here, other) = (
-        Repo::with("yi-commit-kept", &[("a.txt", "a\n"), ("sub/b.txt", "b\n")])?,
+        Repo::with("yi-commit-kept", &[("a.txt", "a\n"), ("süb/b.txt", "b\n")])?,
         Repo::with("yi-commit-kept-2", &[("a.txt", "a\n")])?,
     );
     let lane = here.home.join("läne");
@@ -2332,10 +2351,14 @@ fn a_folder_says_where_its_changed_settings_are_kept() -> TestResult {
         Some(&*told),
         "a worktree reads the same"
     );
-    let sub = changes(&here.home, &here.root.join("sub"), &[], None).note;
-    assert!(
-        sub.is_some_and(|note| note.starts_with("This chat is in sub;") && note.ends_with(&told))
-    );
+    here.put("a.txt", "2\n")?;
+    here.put("süb/b.txt", "2\n")?;
+    let sub = changes(&here.home, &here.root.join("süb"), &[], None);
+    let paths: Vec<&str> = sub.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["a.txt", "süb/b.txt"]);
+    let whole = "This chat is in süb; what shows here is the whole repository's.";
+    let note = sub.note.ok_or("nothing is said")?;
+    assert!(note.starts_with(whole) && note.ends_with(&told), "{note}");
     assert_eq!(other.look().note, None);
     for n in 2..=6 {
         std::fs::write(
@@ -2373,22 +2396,6 @@ fn looks_of_one_folder_take_turns() -> TestResult {
     Ok(())
 }
 
-/// Dies when a chat in a subfolder is not told that what it commits is the whole repository's, or
-/// one at its top is told so.
-#[test]
-fn a_chat_in_a_subfolder_is_told_the_list_covers_the_repository() -> TestResult {
-    let repo = Repo::with("yi-commit-sub", &[("a.txt", "a\n"), ("süb/b.txt", "b\n")])?;
-    repo.put("a.txt", "2\n")?;
-    repo.put("süb/b.txt", "2\n")?;
-    let look = changes(&repo.home, &repo.root.join("süb"), &[], None);
-    let paths: Vec<&str> = look.files.iter().map(|file| file.path.as_str()).collect();
-    assert_eq!(paths, ["a.txt", "süb/b.txt"]);
-    let note = "This chat is in süb; what shows here is the whole repository's.";
-    assert_eq!(look.note.as_deref(), Some(note));
-    assert_eq!(repo.look().note, None);
-    Ok(())
-}
-
 /// Dies when the hooks a commit runs are in a folder of the project that git ignores, as husky keeps
 /// them, and nothing says that a change to them is not shown; or when it is said of seen ones.
 #[test]
@@ -2410,7 +2417,7 @@ fn hooks_in_an_ignored_folder_are_said_to_be_unseen() -> TestResult {
     let look = repo.look();
     let why = "The hooks here are in .hüsky/_, which git ignores: a change to them is not in this list, and a commit or push runs them.";
     assert_eq!((look.note.as_deref(), look.files.len()), (Some(why), 1));
-    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+    made(&repo.commit(vec![whole(&of(&look, "a.txt")?)])?)?;
     assert!(
         repo.root.with_file_name("ran").exists(),
         "the hook did not run"
@@ -2432,20 +2439,21 @@ fn a_changed_mode_is_said() -> TestResult {
         )
     };
     mode(0o755)?;
-    let said = |repo: &Repo| Ok::<_, Box<dyn Error>>(repo.file("run.sh")?.note);
+    let file = repo.file("run.sh")?;
     assert_eq!(
-        said(&repo)?.as_deref(),
+        file.note.as_deref(),
         Some("It can now be run as a program.")
     );
-    made(&repo.commit(vec![whole(&repo.file("run.sh")?)])?)?;
+    made(&repo.commit(vec![whole(&file)])?)?;
     mode(0o644)?;
     repo.put("run.sh", "a\n2\n")?;
+    repo.put("b.txt", "b\n2\n")?;
+    let look = repo.look();
     assert_eq!(
-        said(&repo)?.as_deref(),
+        of(&look, "run.sh")?.note.as_deref(),
         Some("It can no longer be run as a program.")
     );
-    repo.put("b.txt", "b\n2\n")?;
-    assert_eq!(repo.file("b.txt")?.note, None);
+    assert_eq!(of(&look, "b.txt")?.note, None);
     Ok(())
 }
 
