@@ -4,4 +4,16 @@ raise: tests +1
 decision: Off the forge, `just check` runs what the branch's changes can turn red, and the forge runs everything: done is a green local check, then a green forge | One check was two CPU-hours from cold, most of it work the change could not reach and the forge does again; four at once put this Mac at load 300 | `GATE_ALL=1 just check`, or return True from `local_scope.everything`
 ---
 
-**A check costs a fraction of what it did.**
+**A check runs what the branch can turn red.** Off the forge, `just check` lints the crates the branch
+changed, runs the tests that name what changed, and runs a tool's own tests when that tool changed. It says
+what it left out. The forge still runs everything, and `just check-all` does so here. `just nightly` runs it
+over `main` on a Mac, which no forge runner is.
+
+A commit checks format and reads the sources; it compiles nothing.
+
+**Compilers over the whole machine are bounded** at one a core, however many checks run at once. A
+worktree's first check starts from a copy-on-write clone of the nearest worktree's build.
+
+**Each test's private temp folder costs 8 ms of CPU, not 30**, over 7,711 tests. Git's background upkeep is
+off in the suite's home. The permission tests' made-up home left `/home`, which macOS hands to its
+automounter: the slowest went from 37 seconds to under one.

@@ -31,6 +31,8 @@ near_miss: |
 
 `just check` is the gate. It runs fmt-check, clippy with `-D warnings`, the
 guardrail scripts and the test suite, and its exit code is the verdict.
+It covers what the branch's changes can turn red, and the forge runs the rest,
+so do not run the whole suite here as well (`just check-all`, only when asked).
 Never judge a gate by piped output: `cargo test | grep` reports grep's exit,
 not the tests'. Read `$?`.
 

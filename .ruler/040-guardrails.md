@@ -4,6 +4,11 @@ Run `just check` (fmt-check + clippy -D warnings + scripts/guardrails/check_guar
 before claiming any task done; quote failures verbatim in saved work (a PR, commit, issue or
 report to another agent) and to a user who asks, and never soften one in a reply.
 
+- A gate over the tree's sources is a `run` line in check_guardrails.sh. One that judges a tool (a
+  `--selfcheck`, a script's own tests) or that compiles is a `tool <key>` line: `<key>` is the script,
+  folder or comma-joined paths it reads, and off the forge it runs when the branch changed one of them
+  or a script it imports. The commit hook runs no `tool` line and compiles nothing.
+
 - The size ceilings — net src growth, per-crate src lines, test LOC, comment volume and
   over-cap count — are measured at the fork point (`git merge-base origin/main HEAD`), not stored:
   growth past the fork's number is a `raise:` line in the branch's change file (`tests +N`,

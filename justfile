@@ -89,10 +89,20 @@ test:
 test-all:
     GATE_ALL=1 just test
 
-# The whole gate on this machine. No forge runner is a Mac, so this is what runs the Mac's own tests and times startup:
-# `just nightly` runs it on origin/main in a worktree of its own.
+# No forge runner is a Mac, so this is what runs the Mac's own tests and times startup.
+# The whole gate on this machine, whatever the branch changed.
 check-all:
     GATE_ALL=1 just check --quiet
+
+# The worktree keeps its build, so it is also what a new worktree starts from (scripts/warm_worktree.py).
+# origin/main through the whole gate, in a worktree beside this repository; for a schedule or a person to run.
+nightly:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git fetch -q origin main
+    tree="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")-nightly"
+    if [ -d "$tree" ]; then git -C "$tree" checkout -q --detach origin/main; else git worktree add -q --detach "$tree" origin/main; fi
+    cd "$tree" && just check-all
 py := `scripts/py.sh`
 # Installs sccache where a package manager can; scripts/rustc_cached.sh is what uses it.
 _sccache := `[ ! -x scripts/sccache_setup.sh ] || scripts/sccache_setup.sh`

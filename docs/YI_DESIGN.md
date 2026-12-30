@@ -1901,9 +1901,11 @@ format is 1 and migrates on read (D282); kernel venv `BOOTSTRAP_SCHEMA = 1` (§9
 
 ## 21. Guardrails
 `scripts/guardrails/check_guardrails.sh` runs every gate below in parallel and prints the reports
-in launch order. `just check` is `lint`, `guardrails` and `test`; the pre-commit hook runs
-`--fast`, which skips the dist build, `startup`, `growth`, `cargo doc`, `machete`
-and `deny`. The size ceilings (crate, test, comments, growth) are measured at the branch's fork point
+in launch order. `just check` is `lint`, `guardrails` and `test`. On the forge each runs whole. Elsewhere
+each runs what the branch changed can turn red (`scripts/local_scope.py`): clippy on the changed crates, the
+tests that name what changed, a tool's self-test when the tool changed, the dist build and `startup` when a
+dependency did, and no `cargo doc`; `GATE_ALL=1` runs it all. The pre-commit hook runs `cargo fmt --check` and
+`--fast`, which reads sources and compiles nothing: it also skips `growth`, `machete` and `deny`. The size ceilings (crate, test, comments, growth) are measured at the branch's fork point
 (`git merge-base origin/main HEAD`) and raised by a `raise:` line in its change file; every other
 baseline lives in `scripts/guardrails/baselines/`, and a gate's `--update` records its growth.
 
