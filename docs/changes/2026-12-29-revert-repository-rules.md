@@ -35,6 +35,8 @@ cut: none crates/types/src/config.rs
 cut: none crates/types/tests/settings.rs
 cut: none docs/YI_DESIGN.md
 cut: none skills/yi/harness/SKILL.md
+shares: #3323 crates/runtime/src/permission.rs: this branch only puts back the text from before #3320, and the two merge clean
+shares: #3284 harness.rs, its tests, YI_DESIGN.md and the harness skill: this branch puts back the text #3284 was cut from, and the two merge clean
 ---
 **A turn ends when its answer does.** Since 0.1657.0 Yi read the changes against the repository's
 rules and ran its whole check after the final answer, before the turn could end. The screen showed
