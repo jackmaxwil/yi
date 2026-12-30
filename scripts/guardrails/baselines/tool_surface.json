@@ -76,8 +76,8 @@
     "text": "End the turn, called alone and last: `summary` heads the reply, `text` the rest. Checked before it is shown; a refusal holds the draft for `patch`. Guide: read(\"yi://tools/answer\").\n{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"},\"text\":{\"type\":\"string\",\"description\":\"markdown; omit to submit the held draft\"},\"patch\":{\"type\":\"string\",\"description\":\"line edits to the held draft, as `edit` takes them\"},\"todo\":{\"type\":\"string\",\"description\":\"the item this answer names: `t2 done` closes it\"}},\"required\":[\"summary\"]}"
   },
   "tool:ask_user": {
-    "hash": "9c4a17dfcbb3928b707be806b8f31a17514659c080c43b10c6230dc49ed29a1f",
-    "text": "Ask the user a question only they can decide, with two to four `options`, not as prose; ends the turn. Guide: read(\"yi://tools/ask_user\").\n{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"preview\":{\"type\":\"string\"},\"recommended\":{\"type\":\"string\"}},\"required\":[\"label\"]}}}}"
+    "hash": "61efbb0018fb34188821c8a4623eed907b176f102d558d80eddbcda84c5f0290",
+    "text": "Ask the user a question only they can decide, with two to four `options` rather than as prose; ends the turn. Guide: read(\"yi://tools/ask_user\").\n{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"preview\":{\"type\":\"string\"}},\"required\":[\"label\"]}},\"default\":{\"type\":\"string\"}}}"
   },
   "tool:bash": {
     "hash": "d674404e470a44777251fdfeea50ebd2266944a57f19db722ac138b3f8b06a51",
