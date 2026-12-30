@@ -103,21 +103,31 @@ fn holding(said: String) -> Result<Runtime<Win>, Box<dyn Error>> {
     Ok(runtime)
 }
 
-/// Dies with a file's folders cut from its path where there is room for them, or, with large text on
-/// a small phone, with a path that leaves its file no line over the keyboard.
+/// Dies with a file's folders cut from its path where there is room for them, or with a path so
+/// long, or text so large, that a small phone's file has no whole line over the keyboard.
 #[test]
 fn a_path_of_sixty_letters_is_whole_on_the_screen() -> Check {
     assert!(LONG.chars().count() >= 60, "{LONG}");
-    for (wide, tall, size) in [
-        (402.0, TALL, 1.0),
-        (320.0, 315.0, 1.12),
-        (320.0, 315.0, 1.24),
+    let deep = "deep_folder_é/".repeat(10) + "mod.rs";
+    for (wide, tall, size, path, whole) in [
+        (402.0, TALL, 1.0, LONG, true),
+        (402.0, TALL, 1.12, LONG, true),
+        (320.0, 315.0, 1.0, LONG, true),
+        (320.0, 315.0, 1.24, LONG, false),
+        (320.0, 315.0, 1.0, deep.as_str(), false),
+        (320.0, 315.0, 1.15, deep.as_str(), false),
     ] {
         let mut runtime = unframed_at("shell/narrow-file-long", (wide, tall))?;
-        runtime.update(move |win, _| {
+        let file = Address::new(Kind::File, path)?;
+        let row = Row::new(format!("file:{path}")).text("path", path);
+        let row = row.text("text", "let é = 1;\n".repeat(40));
+        runtime.update(move |win, tx| {
             if let Ok(mut hub) = win.hub.try_borrow_mut() {
                 hub.model.tokens = phone(Tokens::default(), size);
             }
+            let row = FeedEvent::Upsert(row);
+            dispatch(win, Msg::Feed(yd_core::feed::FILES, row));
+            open_here(win, tx, file);
         });
         rest(&mut runtime);
         let key = part(&runtime, ".path")?;
@@ -128,8 +138,9 @@ fn a_path_of_sixty_letters_is_whole_on_the_screen() -> Check {
             !e.exiting && left >= x && left + wide <= x + w + 0.5 && top >= y && top + high <= y + h
         });
         let said: String = lines.filter_map(|e| e.text.as_deref()).collect();
-        assert_eq!(said == LONG, size < 1.2, "{wide}, {size}: {said}");
-        assert!(text_at(&runtime)?[0] < tall, "{wide}, {size}: the file");
+        assert_eq!(said == path, whole, "{wide}, {size}: {said}");
+        let [.., room] = rect(&runtime, &part(&runtime, ".code")?)?;
+        assert!(room >= text_at(&runtime)?[1], "{size}: {room} of the file");
         assert!(
             x + w <= rect(&runtime, &part(&runtime, ".finds")?)?[0],
             "clear of the signs"
@@ -239,14 +250,16 @@ fn a_file_pressed_in_the_tree_opens_and_the_tree_is_left() -> Check {
     pressed(&mut runtime, "é.rs")?;
     assert_eq!(named(&runtime)?, "é.rs");
 
-    let outside = Address::new(Kind::File, "/etc/é.rs")?;
-    runtime.update(move |win, tx| open_here(win, tx, outside));
-    rest(&mut runtime);
-    assert_eq!(named(&runtime)?, "/etc/é.rs");
-    assert!(
-        part(&runtime, ".tree").is_err(),
-        "the tree has no such file"
-    );
+    for path in ["/etc/é.rs", "../other/é.rs", "./src/é.rs"] {
+        let outside = Address::new(Kind::File, path)?;
+        runtime.update(move |win, tx| open_here(win, tx, outside));
+        rest(&mut runtime);
+        assert_eq!(named(&runtime)?, path);
+        assert!(
+            part(&runtime, ".tree").is_err(),
+            "the tree has no such file: {path}"
+        );
+    }
     Ok(())
 }
 

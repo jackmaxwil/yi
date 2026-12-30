@@ -635,8 +635,8 @@ fn find_steps_through_the_matches_and_replaces_them() -> Check {
     Ok(())
 }
 
-/// Dies with a find that goes on counting the text Yi replaced, or a Replace pressed then that
-/// changes nothing.
+/// Dies with a find that goes on counting the text Yi replaced, or a Previous or a Replace pressed
+/// then that does nothing, or not to the match drawn as the one shown.
 #[test]
 fn a_find_counts_and_replaces_in_the_text_yi_left() -> Check {
     let mut desk = Desk::open(|_, _| {})?;
@@ -652,8 +652,17 @@ fn a_find_counts_and_replaces_in_the_text_yi_left() -> Check {
     desk.tap("code-0.find.swap")?;
     desk.yi_writes("limit é\nand limit é\n")?;
     assert!(desk.says("2 of 2"), "it counts the text of before");
+    let drawn = |desk: &Desk| desk.rect("found").map(|[_, y, ..]| y);
+    let second = drawn(&desk).ok_or("no match is drawn as the one shown")?;
     let field = swap_of(SCENE_PANE);
     desk.rt.state.edits.insert(field, TextEdit::new("Q"));
+    desk.tap("code-0.find.back")?;
+    desk.pass(100)?;
+    assert!(desk.says("1 of 2"), "Previous goes to the one before");
+    assert!(drawn(&desk).is_some_and(|first| first < second));
+    desk.yi_writes(&five)?;
+    desk.tap("code-0.find.back")?;
+    desk.yi_writes("limit é\nand limit é\n")?;
     desk.tap("code-0.find.one")?;
     assert_eq!(desk.text(), "limit é\nand Q é\n");
     Ok(())

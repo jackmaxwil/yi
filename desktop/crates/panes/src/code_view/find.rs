@@ -297,6 +297,8 @@ pub(super) fn turn(win: &mut Win, pane: PaneId, back: bool, tx: &mut Tx) {
     let all = now(win, pane);
     let at = with(win, pane, |editor| editor.find.map_or(0, |find| find.at)).unwrap_or(0);
     let last = all.len().saturating_sub(1);
+    // The text may have fewer matches by now than when this one was shown.
+    let at = at.min(last);
     let at = match back {
         true => at.checked_sub(1).unwrap_or(last),
         false if at >= last => 0,

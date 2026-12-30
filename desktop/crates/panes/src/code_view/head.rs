@@ -38,9 +38,9 @@ static TREE: Icon = line_icon!(
     r#"<path d="M4 4h6v5H4zM14 10h6v4h-6zM14 17h6v4h-6z"/><path d="M7 9v10h7M7 12h7"/>"#
 );
 
-/// Past this text size a whole path of sixty letters leaves a small phone's file no line over the
-/// keyboard.
-const LARGE: f32 = 1.2;
+/// Up to this text size four lines of path leave a small phone's file a line over the keyboard;
+/// five do not, nor do four past it.
+const LARGE: f32 = 1.15;
 
 /// `parts` as lines that `fits` passes, a part whole on one line where any line holds it.
 fn wrapped(parts: &[&str], fits: &impl Fn(&str) -> bool) -> Vec<String> {
@@ -122,7 +122,7 @@ fn path(pane: &PaneCx<'_>, key: &str, path: &str, wide: Option<f32>) -> El {
     let large = tokens.size_body > Tokens::default().touch(LARGE).size_body;
     let most = match touch(tokens) {
         true if large => 2,
-        true => usize::MAX,
+        true => 4,
         false => 1,
     };
     let fits = |words: &str| wide.is_none_or(|wide| rune::text::advance(words, CODE_LINE) <= wide);
@@ -192,7 +192,9 @@ pub(super) fn saves(save: El, id: PaneId) -> El {
 /// outside the folder keeps its whole path, and is in no tree.
 fn tree(tokens: &Tokens, key: &str, path: &str) -> Option<El> {
     let file = Address::new(Kind::File, path).ok();
-    let file = file.filter(|_| !path.starts_with('/'))?;
+    // From the root, out of the folder by `..`, or spelled with a `.` the tree has no row for.
+    let known = |part: &str| !matches!(part, "" | "." | "..");
+    let file = file.filter(|_| path.split('/').all(known))?;
     let sign = sign(
         tokens,
         format!("{key}.tree"),
