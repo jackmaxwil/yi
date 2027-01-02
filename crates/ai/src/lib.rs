@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 mod websocket;
 
 pub mod anthropic;

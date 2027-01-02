@@ -1965,7 +1965,7 @@ async fn an_armed_classifier_never_selects_a_skill() -> Result<(), Box<dyn Error
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (connected, called) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             drop(stream);
             let _ = connected.send(());
@@ -2068,7 +2068,7 @@ fn a_wake_or_follow_up_from_a_plain_thread_spawns_on_the_sessions_runtime()
         session(provider)
     };
     let beat = session.heartbeat_hook();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         beat(
             yi_runtime::session::user_input("first"),
             yi_types::schedule::DeliveryMode::Steer,
@@ -2079,7 +2079,7 @@ fn a_wake_or_follow_up_from_a_plain_thread_spawns_on_the_sessions_runtime()
     runtime.block_on(session.wait_idle());
     let session = Arc::new(session);
     let follow = Arc::clone(&session);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         follow.follow_up("second");
     })
     .join()

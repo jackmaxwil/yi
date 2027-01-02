@@ -6,6 +6,7 @@ pub mod client;
 pub mod connection;
 mod date;
 pub mod framing;
+mod host;
 mod install;
 pub use install::{pinned, tarball, uv as uv_install};
 mod lock;
@@ -16,8 +17,10 @@ pub mod reduce;
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
 pub mod snapshot;
+mod spawn;
 mod stderr;
 mod venv;
+pub use venv::running_commands;
 
 // Generous backstop for a kernel alive but wedged: crashes surface in one 25ms poll and warm
 // boots return in under a second, but a cold boot may need tens of seconds of imports.
@@ -27,13 +30,14 @@ pub const READY_TIMEOUT_MS: u64 = 30_000;
 pub const IOPUB_PROBE_RESEND_MS: u64 = 50;
 pub const DEFAULT_MAX_OUTPUT_CHARS: usize = 65_536;
 pub const HOST_REQUEST_DISPOSE_TIMEOUT_MS: u64 = 5_000;
+pub const KERNEL_END_TIMEOUT_MS: u64 = 10_000;
 pub const KERNEL_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_SNAPSHOT_DEBOUNCE_MS: u64 = 1_500;
 // Snapshot/restore cells can be large to (de)serialize; give them room beyond the user cap.
 pub const SNAPSHOT_MAX_OUTPUT_CHARS: usize = 1_000_000;
-// Cap how long a graceful dispose waits on the final snapshot; the debounced
-// on-disk copy is the fallback if this is exceeded.
-pub const SNAPSHOT_DISPOSE_TIMEOUT_MS: u64 = 5_000;
+/// How long a kernel's last save may take while its process lives on; past it the last checkpoint
+/// on disk is what is left, and the next kernel's notes say so.
+pub const SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 pub const SNAPSHOT_EXECUTION_TIMEOUT_MS: u64 = 5_000;
 pub const KERNEL_STATE_LISTING_TIMEOUT_MS: u64 = 5_000;
 pub const KERNEL_ABORT_GRACE_MS: u64 = 1_000;

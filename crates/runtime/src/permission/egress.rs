@@ -150,7 +150,7 @@ impl PermissionBroker {
     }
 
     /// Blocks until a person answers; a headless session has none, and that is a refusal.
-    pub(crate) fn egress_ask(&self, domain: &Domain) -> bool {
+    pub(crate) fn egress_ask(&self, domain: &Domain, stop: &yi_tools::CancelFlag) -> bool {
         let description = format!(
             "A contained command wants the network at {domain}, which is not seeded or in sandbox.egress"
         );
@@ -162,7 +162,7 @@ impl PermissionBroker {
             changes: &[],
             grants: &grants,
             tool_call_id: None,
-            stop: None,
+            stop: Some(stop),
             agent: None,
         };
         let (outcome, _classifier) = self.confirm_judged(&ask, None);

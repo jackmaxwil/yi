@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use yi_runtime::kernel::lifecycle::{CLEANUP_AFTER, RECLAIM_AFTER, chosen};
+use yi_runtime::kernel::lifecycle::{CLEANUP_AFTER, Loses, RECLAIM_AFTER, chosen};
 use yi_runtime::{HostRegistry, KernelService, KernelServiceOptions};
 use yi_tools::CancelFlag;
 
@@ -12,9 +12,9 @@ const MIN: Duration = Duration::from_secs(60);
 #[test]
 fn cleanup_takes_only_kernels_idle_past_it_with_a_whole_save() {
     let idle = [
-        Some((CLEANUP_AFTER, true)),
-        Some((CLEANUP_AFTER.saturating_mul(6), false)),
-        Some((CLEANUP_AFTER.saturating_sub(MIN), true)),
+        Some((CLEANUP_AFTER, Loses::Nothing)),
+        Some((CLEANUP_AFTER.saturating_mul(6), Loses::Names)),
+        Some((CLEANUP_AFTER.saturating_sub(MIN), Loses::Nothing)),
         None,
     ];
     assert_eq!(
@@ -27,10 +27,13 @@ fn cleanup_takes_only_kernels_idle_past_it_with_a_whole_save() {
 #[test]
 fn a_short_host_takes_one_more_whole_before_lossy_then_the_longest_idle() {
     let idle = [
-        Some((MIN.saturating_mul(9), false)),
-        Some((MIN.saturating_mul(2), true)),
-        Some((MIN.saturating_mul(3), true)),
-        Some((RECLAIM_AFTER.saturating_sub(Duration::from_secs(1)), true)),
+        Some((MIN.saturating_mul(9), Loses::Names)),
+        Some((MIN.saturating_mul(2), Loses::Nothing)),
+        Some((MIN.saturating_mul(3), Loses::Nothing)),
+        Some((
+            RECLAIM_AFTER.saturating_sub(Duration::from_secs(1)),
+            Loses::Nothing,
+        )),
         None,
     ];
     assert_eq!(
@@ -39,16 +42,28 @@ fn a_short_host_takes_one_more_whole_before_lossy_then_the_longest_idle() {
         "the whole save idle longest goes first"
     );
     let lossy_only = [
-        Some((MIN.saturating_mul(2), false)),
-        Some((MIN.saturating_mul(5), false)),
+        Some((MIN.saturating_mul(2), Loses::Names)),
+        Some((MIN.saturating_mul(5), Loses::Names)),
     ];
     assert_eq!(
         chosen(&lossy_only, true),
         [1],
         "with only lossy kernels, the oldest goes"
     );
+    let served = [
+        Some((CLEANUP_AFTER.saturating_mul(6), Loses::Programs)),
+        Some((MIN.saturating_mul(2), Loses::Names)),
+    ];
+    assert_eq!(
+        (chosen(&served, false), chosen(&served, true)),
+        (vec![], vec![1]),
+        "a kernel whose program still runs went before one that loses a name"
+    );
     let fresh = [
-        Some((RECLAIM_AFTER.saturating_sub(Duration::from_secs(1)), false)),
+        Some((
+            RECLAIM_AFTER.saturating_sub(Duration::from_secs(1)),
+            Loses::Names,
+        )),
         None,
     ];
     assert!(
@@ -79,9 +94,9 @@ async fn a_kernel_put_to_sleep_boots_again_from_its_save() -> TestResult {
         session_dir: Some(dir.clone()),
         family_dir: None,
         host: Arc::new(HostRegistry::default()),
-        on_restore: Some(Arc::new(move |restore| {
+        on_restore: Some(Arc::new(move |notice| {
             if let Ok(mut seen) = seen.lock() {
-                seen.extend(restore.restored.iter().cloned());
+                seen.push(notice.to_owned());
             }
         })),
         on_boot: None,
@@ -121,7 +136,9 @@ async fn a_kernel_put_to_sleep_boots_again_from_its_save() -> TestResult {
     );
     let restored = restored.lock().map_err(|_| "poisoned")?.clone();
     assert!(
-        restored.contains(&"kept".to_owned()),
+        restored
+            .iter()
+            .any(|notice| notice.contains("again: kept,")),
         "the model was not told: {restored:?}"
     );
     service.dispose().await;

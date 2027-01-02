@@ -7,12 +7,15 @@ use yi_types::telemetry::{QUOTA_STAMP, REFUSED_STAMP};
 
 use crate::retry::{RetryPolicy, is_retryable_status, quota_exhausted, server_wait, wait_for};
 use crate::sse::SseEvent;
-use pool::{at_helper_cap, pooled_idle_from_now, send_on_pooled, stream_agent};
+use pool::{drop_pooled, pooled_idle_from_now, stream_agent};
 mod pool;
 mod reply;
 mod send;
+mod watch;
+pub use pool::close_idle;
 pub use reply::{Stripped, note_reply, note_resend, note_stripped, note_upstream, record_stripped};
 pub use send::{CodexTurnState, openai_bearer_post, send_stripping_cache, send_with_retry};
+use watch::{given_up, watched};
 
 pub fn empty_assistant(model: &Model) -> AgentMessage {
     AgentMessage::Assistant {
@@ -233,7 +236,8 @@ fn build_agent(
         .try_proxy_from_env(false)
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
-        .timeout_write(read_timeout);
+        .timeout_write(read_timeout)
+        .interrupt(given_up);
     if yi_oauth::mirror::mirrored(url)
         && let Ok(connector) = yi_oauth::mirror::connector()
     {
@@ -246,6 +250,10 @@ fn build_agent(
 }
 
 pub(crate) fn stopped(stop: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    given_up() || raised(stop)
+}
+
+fn raised(stop: Option<&std::sync::atomic::AtomicBool>) -> bool {
     stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
 }
 
@@ -293,7 +301,7 @@ fn read_timed_out(text: &str) -> bool {
 
 /// Invariant: a stall names the field that fixes it and the wait that ran, because the retry
 /// layers used to spend the deadline twice on a gateway that had already proved silent.
-fn read_timeout_notice(read_timeout: std::time::Duration, attempts: u32) -> String {
+pub(crate) fn read_timeout_notice(read_timeout: std::time::Duration, attempts: u32) -> String {
     let ran = match attempts {
         1 => "1 attempt ran".to_owned(),
         other => format!("{other} attempts ran"),
@@ -486,8 +494,10 @@ pub fn pump_sse(
         if stopped(stop) {
             return Ok(());
         }
-        let read =
-            std::io::Read::read(&mut reader, &mut buffer).map_err(|error| error.to_string())?;
+        let read = match std::io::Read::read(&mut reader, &mut buffer) {
+            Err(_) if stopped(stop) => return Ok(()),
+            read => read.map_err(|error| error.to_string())?,
+        };
         if read == 0 {
             break;
         }
@@ -539,8 +549,7 @@ fn drain_to_eof(reader: Box<dyn std::io::Read + Send + Sync + 'static>) {
     const DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
     const MAX_DRAINS: usize = 16;
     static DRAINING: AtomicUsize = AtomicUsize::new(0);
-    // Incident: a read parks its thread on ureq's 60 s socket timeout past the 2 s wait, so a wide
-    // swarm leaked a thread and socket per turn; past MAX_DRAINS the connection is dropped unpooled.
+    // Past MAX_DRAINS the connection is dropped unpooled, so a wide swarm adds no more threads.
     if DRAINING.fetch_add(1, Ordering::Relaxed) >= MAX_DRAINS {
         DRAINING.fetch_sub(1, Ordering::Relaxed);
         return;
@@ -551,13 +560,11 @@ fn drain_to_eof(reader: Box<dyn std::io::Read + Send + Sync + 'static>) {
         .spawn(move || {
             let mut reader = reader;
             let deadline = std::time::Instant::now() + DRAIN;
-            let mut sink = [0u8; 8192];
-            while std::time::Instant::now() < deadline {
-                match std::io::Read::read(&mut reader, &mut sink) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+            let over = move || std::time::Instant::now() >= deadline;
+            watched(over, || {
+                let mut sink = [0u8; 8192];
+                while !over() && std::io::Read::read(&mut reader, &mut sink).is_ok_and(|n| n > 0) {}
+            });
             drop(reader);
             DRAINING.fetch_sub(1, Ordering::Relaxed);
             let _ = done.send(());
@@ -580,6 +587,7 @@ pub fn pump_sse_with_resend(
     mut on_event: impl FnMut(SseEvent) -> Result<bool, String>,
 ) -> Result<Option<String>, String> {
     let mut first_error: Option<String> = None;
+    let _live = crate::slot::Slot::take(&pool::STREAMS);
     loop {
         let sent_us = yi_types::trace::now_us();
         // A resend's refusal must not read as the first request's: that one may have billed.
@@ -789,7 +797,7 @@ pub fn spawn_stream(
     + 'static,
 ) -> Receiver<crate::EventOut> {
     let model = model.clone();
-    spawn_provider_stream(move |sender| {
+    spawn_provider_stream(owned.stop.clone(), move |sender| {
         let wire = Wire {
             api_key: &owned.api_key,
             proxy: owned.proxy.as_ref(),
@@ -806,11 +814,20 @@ pub fn spawn_stream(
     })
 }
 
+/// Invariant: nobody is billed for a stream nobody reads, so a cut or a dropped receiver closes
+/// the connection even while the provider is silent.
 pub fn spawn_provider_stream(
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     run: impl FnOnce(&Sender<crate::EventOut>) + Send + 'static,
 ) -> Receiver<crate::EventOut> {
     let (sender, receiver) = tokio::sync::mpsc::channel(256);
-    tokio::task::spawn_blocking(move || run(&sender));
+    tokio::task::spawn_blocking(move || {
+        let reader = sender.clone();
+        watched(
+            move || reader.is_closed() || raised(stop.as_deref()),
+            || run(&sender),
+        );
+    });
     receiver
 }
 
@@ -849,7 +866,7 @@ mod tests {
     fn a_retry_reuses_the_serialized_request_body() -> Result<(), Box<dyn std::error::Error>> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let server = std::thread::spawn(move || -> std::io::Result<()> {
+        let server = crate::threads::spawn(move || -> std::io::Result<()> {
             for status in [
                 "HTTP/1.1 429 Too Many Requests\r\nretry-after-ms: 0\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
                 "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",

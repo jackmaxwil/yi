@@ -64,7 +64,8 @@ impl Supervisor {
                             }
                             // The reply never waits on a provider; the next open sees what
                             // this background pass cached.
-                            std::thread::spawn(yi_runtime::warm_routes);
+                            let _the_next_open_tries =
+                                std::thread::Builder::new().spawn(yi_runtime::warm_routes);
                             routes
                         };
                         let mut reply = crate::method::settings(rows, models);
@@ -203,6 +204,6 @@ fn spawn_app(argv: &[String]) -> std::io::Result<()> {
         .spawn()?;
     // Invariant: a dropped Child is never reaped, so each launch would leave a zombie in the
     // long-lived daemon; a thread waits it out without holding the reply.
-    std::thread::spawn(move || child.wait());
+    let _else_a_zombie = std::thread::Builder::new().spawn(move || child.wait());
     Ok(())
 }

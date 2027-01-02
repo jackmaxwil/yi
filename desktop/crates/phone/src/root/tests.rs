@@ -92,7 +92,7 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
             .find(|(_, (received, frame))| !received && frame["method"].as_str() == method);
         // A call the recorded client never made, such as the list poll, gets no answer.
         let Some((found, (_, recorded))) = next else {
-            if method == Some("_yi/push_register") {
+            if method.is_some_and(|method| method.starts_with("_yi/push_")) {
                 heard.send(asked.clone()).ok();
                 let refused = asked["params"]["token"] == "dead";
                 let said = serde_json::json!({"code": -32602, "message": "no longer paired"});
@@ -1797,6 +1797,55 @@ fn a_drag_of_the_conversation_puts_the_keyboard_away() -> Check {
 /// it is hidden.
 #[test]
 fn going_away_waits_for_the_words_typed_last() -> Check {
+    words_typed_last_are_kept(|runtime| {
+        leave(runtime);
+        Ok(())
+    })
+}
+
+/// Dies with iOS ending the app for the memory of chats no view shows, and with what was typed
+/// last going with it; or with a chat's words gone from under its reader.
+#[test]
+fn a_memory_warning_keeps_the_words_typed_last_and_lets_go_of_chats_not_on_screen() -> Check {
+    use yd_core::wire::event::WireEvent;
+    words_typed_last_are_kept(|runtime| {
+        let words = |runtime: &Runtime<Win>| -> Result<(bool, usize), Box<dyn std::error::Error>> {
+            let hub = runtime.state.hub.try_borrow()?;
+            let threads = || hub.model.wire.threads.values();
+            let said = |t: &&yd_core::reduce::threads::Thread| !t.transcript.turns().is_empty();
+            let shown = threads().filter(|t| t.views > 0).any(|t| said(&t));
+            let over = threads().filter(|t| t.views == 0).filter(said).count();
+            Ok((shown, over))
+        };
+        for id in ["on screen", "left"] {
+            let entry = serde_json::json!({"type": "message", "id": "e1", "parentId": null,
+                "seq": 1, "timestamp": 1, "message": {"role": "user", "timestamp": 1,
+                    "content": [{"type": "text", "text": "hello"}]}});
+            let replay = serde_json::json!({"sessionUpdate": "_yi/replay", "from": 0,
+                "entries": [entry], "leaf": "e1"});
+            let line = serde_json::json!({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": id, "update": replay}});
+            let line = WireEvent::Line(line.to_string());
+            dispatch(&mut runtime.state, Msg::Wire(line));
+        }
+        if let Ok(mut hub) = runtime.state.hub.try_borrow_mut() {
+            let shown = hub.model.wire.threads.get_mut(&ThreadId::new("on screen"));
+            shown.ok_or("no chat to show")?.views = 1;
+        }
+        let (shown, over) = words(runtime)?;
+        assert!(shown && over > 0, "a chat on screen and one not: {over}");
+        let hook = app(false).on_memory_warning.ok_or("no one hears it")?;
+        runtime.update(move |win, tx| {
+            hook(win, tx);
+        });
+        assert_eq!(words(runtime)?, (true, 0));
+        Ok(())
+    })
+}
+
+/// Types into a file twice, the second time while the first is still on its way, and has `go`
+/// take the app away: the server holds the last words when it is back.
+fn words_typed_last_are_kept(go: impl FnOnce(&mut Runtime<Win>) -> Check) -> Check {
     use yd_core::ids::Millis;
     use yd_core::msg::Effect;
     use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
@@ -1869,7 +1918,7 @@ fn going_away_waits_for_the_words_typed_last() -> Check {
         &mut runtime.state,
         DraftAct::Type("fn second() {}\n".to_owned()),
     );
-    leave(&mut runtime);
+    go(&mut runtime)?;
     let hub = runtime.state.hub.try_borrow()?;
     let draft = hub.model.wire.drafts.get(&id).ok_or("no draft")?;
     assert_eq!(draft.text, "fn second() {}\n");

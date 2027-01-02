@@ -274,6 +274,8 @@ pub enum CompactError {
     NoSummary(String),
     #[error("{0}")]
     OverheadTooLarge(OverheadTooLarge),
+    #[error("compaction stopped; the history is as it was")]
+    Stopped,
 }
 
 pub(crate) struct Closing(Arc<WaitFn>);
@@ -343,6 +345,7 @@ pub fn loop_hook(
     request: LoopRequestOf,
     store: StoreOf,
     reports: CompactReports,
+    signal: Arc<InterruptSignal>,
 ) -> CompactHook {
     // One failed compaction per run: the next prompt's run tries again (#946 F1).
     let gave_up = Arc::new(AtomicBool::new(false));
@@ -367,8 +370,8 @@ pub fn loop_hook(
             notice: _,
         } = reports.clone();
         let messages = messages.to_vec();
+        let signal = Arc::clone(&signal);
         Box::pin(async move {
-            let signal = InterruptSignal::default();
             let due = compactor.wanted(&messages, &model);
             let closing = due.then(|| {
                 let tokens = estimate_context(&messages).tokens.0;
@@ -393,7 +396,7 @@ pub fn loop_hook(
                     compacted();
                     Some(replaced.messages)
                 }
-                Ok(Compacted::NotDue | Compacted::Busy) => None,
+                Ok(Compacted::NotDue | Compacted::Busy) | Err(CompactError::Stopped) => None,
                 Err(error) => {
                     gave_up.store(true, Ordering::Relaxed);
                     failed(&error);
@@ -534,7 +537,33 @@ pub(crate) async fn complete_text(
     effort: Effort,
     signal: &InterruptSignal,
 ) -> (Result<String, String>, Usage) {
-    reply_of(provider.stream(model, context, effort, signal)).await
+    // Invariant: a cut flag of its own. The signal's outlives the stop that set it, and would end the
+    // next summary before it began.
+    let asked = Asked(InterruptSignal::default());
+    let reply = reply_of(provider.stream(model, context, effort, &asked.0));
+    let mut reply = std::pin::pin!(reply);
+    tokio::select! {
+        biased;
+        () = signal.wait() => {}
+        reply = &mut reply => return reply,
+    }
+    asked.0.cut();
+    // What is stopped still says what it cost, if it does so soon.
+    let last = tokio::time::timeout(LAST_WORDS, reply).await;
+    let usage = last.map_or_else(|_| Usage::unknown(), |(_, usage)| usage);
+    (Err("stopped".to_owned()), usage)
+}
+
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A request cut when nobody waits for it any more: its thread runs on unless told, and a late
+/// answer is a bill for nothing.
+struct Asked(InterruptSignal);
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.cut();
+    }
 }
 
 async fn reply_of(
@@ -769,6 +798,16 @@ impl Compactor {
             .await
     }
 
+    /// Puts back what was asked for, as this compaction did not do it.
+    fn still_owed(&self, scheduled: bool, once: Option<String>) {
+        self.pending.fetch_or(scheduled, Ordering::Relaxed);
+        if let Ok(mut slot) = self.instructions.lock()
+            && slot.is_none()
+        {
+            *slot = once;
+        }
+    }
+
     pub(crate) async fn compact_at(
         &self,
         moment: Moment,
@@ -881,18 +920,18 @@ impl Compactor {
                 let (composed, tail) = fit.map_err(CompactError::OverheadTooLarge)?;
                 (composed, details, tail, None)
             }
+            // Invariant: a stop by the person is no failure: nothing is counted, elided or billed again.
+            Err(_) if signal.is_fired() => {
+                self.still_owed(scheduled, once);
+                return Err(CompactError::Stopped);
+            }
             Err(reason) => match self.elide(messages, model, loop_request, &prepared) {
                 Ok(Some((summary, tail, elision))) => {
                     let (_, details) = compose_summary("", &prepared.file_ops, &prepared.view);
                     (summary, details, tail, Some(elision))
                 }
                 Ok(None) => {
-                    self.pending.fetch_or(scheduled, Ordering::Relaxed);
-                    if let Ok(mut slot) = self.instructions.lock()
-                        && slot.is_none()
-                    {
-                        *slot = once;
-                    }
+                    self.still_owed(scheduled, once);
                     self.failures.fetch_add(1, Ordering::Relaxed);
                     return Err(CompactError::NoSummary(reason));
                 }

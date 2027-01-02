@@ -851,15 +851,5 @@ pub fn attach_rules(session: &crate::AgentSession, engine: Arc<RuleEngine>) {
     engine.set_deliver(Arc::new(move |message, _mode| {
         steer(message, DeliveryMode::Steer);
     }));
-    let mut events = session.subscribe();
-    let observer = Arc::clone(&engine);
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => observer.observe(&event),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    session.observe(move |event| engine.observe(event));
 }

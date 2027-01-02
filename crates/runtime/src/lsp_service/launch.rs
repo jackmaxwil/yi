@@ -62,6 +62,7 @@ fn boxed(
     let cache = cache(home, language, root, walls);
     let made = std::fs::create_dir_all(cache.join("tmp"));
     made.map_err(|error| Refusal::Failed(format!("{}: {error}", cache.display())))?;
+    crate::retention::hold(&cache);
     let sandbox = Sandbox::for_languages(&cache, home, root, walls).with_caches(home);
     let (launcher, args) = sandbox.wrap(&program.to_string_lossy(), &[]);
     let mut command = server::command(Path::new(&launcher), root);

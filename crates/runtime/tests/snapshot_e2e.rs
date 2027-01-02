@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use crate::faux_model::faux_model;
 use yi_runtime::{
     AgentSession, HostRegistry, KernelService, KernelServiceOptions, ProviderStream, RuntimeWiring,
-    SessionConfig, Wall, attach_runtime, restore_notice_text,
+    SessionConfig, Wall, attach_runtime,
 };
 use yi_tools::{CancelFlag, KernelBridge};
 
@@ -109,9 +109,9 @@ fn service(session_dir: &std::path::Path, notices: &Arc<Mutex<Vec<String>>>) -> 
         session_dir: Some(session_dir.to_path_buf()),
         family_dir: None,
         host: Arc::new(registry),
-        on_restore: Some(Arc::new(move |restore| {
+        on_restore: Some(Arc::new(move |notice| {
             if let Ok(mut queue) = notices.lock() {
-                queue.push(restore_notice_text(restore));
+                queue.push(notice.to_owned());
             }
         })),
         on_boot: None,
@@ -164,6 +164,166 @@ async fn session_dir_snapshot_revives_through_the_service() -> TestResult {
         "the model must be told which names were revived, only after bootstrap: {announced}"
     );
     second.dispose().await;
+    Ok(())
+}
+
+async fn appears(path: &Path) -> TestResult {
+    for _ in 0..1_200 {
+        if path.exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err(format!("{} never appeared", path.display()).into())
+}
+
+/// Dies with a save that never finishes loading holding every later cell, Esc, and the end of the
+/// session: the restore had no way to be stopped and kept the kernel's lock.
+#[tokio::test]
+async fn a_restore_that_hangs_stops_on_esc_and_at_the_sessions_end() -> TestResult {
+    let dir = Scratch::new("yi-snap-hang")?;
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let begun = dir.join("begun");
+    let first = service(&dir, &notices);
+    let hangs = format!(
+        "class Slow:\n    def __reduce__(self):\n        return exec, ('import pathlib, time\\npathlib.Path({:?}).touch()\\ntime.sleep(600)',)\nslow = Slow()",
+        begun.display().to_string()
+    );
+    cell(&first, &hangs).await?;
+    first.dispose().await;
+
+    let second = service(&dir, &notices);
+    let esc = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waits = |cancelled: CancelFlag| {
+        let service = Arc::clone(&second);
+        tokio::task::spawn_blocking(move || {
+            KernelBridge::execute_cell(service.as_ref(), "print(1)", "", &cancelled, None)
+        })
+    };
+    let pressed = Arc::clone(&esc);
+    let stopped = waits(Arc::new(move || {
+        pressed.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    appears(&begun).await?;
+    esc.store(true, std::sync::atomic::Ordering::SeqCst);
+    let soon = std::time::Duration::from_secs(10);
+    let stopped = tokio::time::timeout(soon, stopped).await;
+    let stopped = stopped.map_err(|_| "Esc left the cell waiting for the restore")??;
+    assert!(stopped.is_err(), "a stopped boot ran its cell");
+
+    std::fs::remove_file(&begun)?;
+    let ended = waits(Arc::new(|| false));
+    appears(&begun).await?;
+    let end = tokio::time::timeout(soon, second.dispose()).await;
+    end.map_err(|_| "the session's end waits for the restore")?;
+    let ended = tokio::time::timeout(soon, ended).await??;
+    assert!(ended.is_err(), "a disposed service ran a cell");
+    assert!(
+        dir.join("kernel-state.dill").is_file(),
+        "a restore Yi stopped is no fault of the save"
+    );
+    Ok(())
+}
+
+/// Dies with a kernel the system killed replaced without a word: neither that it died, nor that
+/// its names come from a save, nor how old that save is.
+#[tokio::test]
+async fn a_killed_kernels_successor_says_so() -> TestResult {
+    let dir = Scratch::new("yi-snap-killed")?;
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let service = service(&dir, &notices);
+    cell(&service, "answer = 42").await?;
+    appears(&dir.join("kernel-state.dill")).await?;
+    let killed = cell(&service, "import os\nos.kill(os.getpid(), 9)").await;
+    let killed = killed.err().ok_or("the killed cell succeeded")?;
+    assert!(
+        killed.contains("killed, most likely for memory"),
+        "{killed}"
+    );
+    let next = cell(&service, "print(answer)").await?;
+    assert!(next.result.stdout.contains("42"), "{:?}", next.result);
+    let told = notices.lock().map_err(|_| "poisoned")?.join("\n");
+    for said in ["killed, most likely for memory", "saved just now"] {
+        assert!(told.contains(said), "`{said}` is missing: {told}");
+    }
+    service.dispose().await;
+    Ok(())
+}
+
+/// Dies with a save that fails known to nobody until the names it should have held are gone.
+#[tokio::test]
+async fn a_save_that_fails_is_said_by_the_next_cell_once() -> TestResult {
+    let dir = Scratch::new("yi-snap-fails")?;
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let service = service(&dir, &notices);
+    std::fs::write(dir.join("kernel-state.blobs"), "not a folder")?;
+    cell(&service, "answer = 42").await?;
+    let said = |outcome: &yi_tools::KernelCellOutcome| {
+        outcome
+            .notes
+            .join("\n")
+            .contains("state is not being saved")
+    };
+    let mut told = 0;
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        told += usize::from(said(&cell(&service, "pass").await?));
+        if told > 0 {
+            break;
+        }
+    }
+    assert_eq!(told, 1, "no cell said that the save fails");
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(!said(&cell(&service, "pass").await?), "said twice");
+    service.dispose().await;
+    Ok(())
+}
+
+/// Dies with a last save cut at five seconds whatever time there was, and with one that was cut
+/// never mentioned to the session that comes back, as when a cell had heard before that saves fail.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn a_slow_last_save_is_kept_and_one_too_slow_is_told() -> TestResult {
+    for (secs, kept, heard) in [(7, true, false), (60, false, false), (60, false, true)] {
+        let dir = Scratch::new("yi-snap-slow")?;
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let first = service(&dir, &notices);
+        let slow = format!(
+            "import time\nclass Slow:\n    def __reduce__(self):\n        time.sleep({secs})\n        return int, ()\nslow = Slow()\nanswer = 42"
+        );
+        cell(&first, &slow).await?;
+        if heard {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+            let notes = cell(&first, "pass").await?.notes.join("\n");
+            assert!(notes.contains("state is not being saved"), "{notes}");
+        }
+        first.dispose().await;
+        let second = service(&dir, &notices);
+        let next = cell(&second, "print('answer' in globals())").await?;
+        let (held, notes) = (next.result.stdout, next.notes.join("\n"));
+        assert_eq!(held.contains("True"), kept, "{secs} s: {held} {notes}");
+        let told = notes.contains("ended without its last save");
+        assert_eq!(told, !kept, "{secs} s: {notes}");
+        second.dispose().await;
+    }
+    Ok(())
+}
+
+/// Dies with a model told to write everything to files, as its state was not saved, because the
+/// save had only waited for the cell that ran.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn a_save_that_waits_for_a_long_cell_is_no_failed_save() -> TestResult {
+    let dir = Scratch::new("yi-snap-waits")?;
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let service = service(&dir, &notices);
+    cell(&service, "answer = 42").await?;
+    let long = cell(&service, "import time\ntime.sleep(8)").await?;
+    let next = cell(&service, "pass").await?;
+    let notes = [long.notes, next.notes].concat().join("\n");
+    assert!(!notes.contains("not being saved"), "{notes}");
+    appears(&dir.join("kernel-state.dill")).await?;
+    service.dispose().await;
     Ok(())
 }
 
@@ -298,7 +458,12 @@ async fn a_second_process_on_one_session_leaves_its_snapshot_alone() -> TestResu
 
     let second = service(&dir, &notices);
     let outcome = cell(&second, "intruder = 2\nprint('owner' in globals())").await?;
-    second.kill().await;
+    let notes = outcome.notes.join("\n");
+    assert!(
+        notes.contains("nothing in it is saved"),
+        "the second process was not told its kernel is not saved: {notes}"
+    );
+    second.kill("the test ended it").await;
     let after = index_text(&dir)?;
     assert!(
         after.contains("owner"),

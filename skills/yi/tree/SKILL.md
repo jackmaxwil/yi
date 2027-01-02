@@ -51,4 +51,5 @@ Best of N: fork once per attempt, give each to a child, `check` each, merge the 
 - `check` answers `state: abstain`. That is no verdict on the work: `why` names the budget, queue or sandbox that stopped it. Do not read it as red.
 - `would_conflict` is `None`. The trial failed, so nothing is known. It does not mean clean.
 - `rlm.merge_worktree` refuses a child on a forked tree. A commit would claim your uncommitted edits as the child's, so merge by tree.
+- A fork from before the session was closed and resumed is still there by name. One from before Yi itself stopped is not: its edits were committed to its branch then, so look in `git log --all`.
 - `f.bash(cmd)` has loopback only. A command that needs the network belongs in a child's own bash, or in `bash()` in your own tree.

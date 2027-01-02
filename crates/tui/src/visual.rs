@@ -71,10 +71,14 @@ impl Visuals {
             };
             self.running = self.running.saturating_add(1);
             let sent = self.sent.clone();
-            std::thread::spawn(move || {
+            let undrawn = (job.id, job.cols, job.cell, key(&job.body), None);
+            let drawing = std::thread::Builder::new().spawn(move || {
                 let png = yi_runtime::visual_snapshot(job.mime, &job.body, job.css, job.scale);
                 let _ = sent.send((job.id, job.cols, job.cell, key(&job.body), png));
             });
+            if drawing.is_err() {
+                let _ = self.sent.send(undrawn);
+            }
         }
     }
 }

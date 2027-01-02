@@ -259,6 +259,9 @@ pub struct SubagentHost {
     /// Invariant: unset, a spawn is admitted by [`crate::admission::check`], which reads the machine.
     admission: std::sync::OnceLock<Arc<AdmissionFn>>,
     checker: std::sync::OnceLock<crate::goal::Checker>,
+    /// Set by [`Self::close`]: a closed parent has nobody to own a child it is asked for now.
+    pub(crate) closed: std::sync::atomic::AtomicBool,
+    pub(crate) endings: Mutex<Vec<crate::session::ending::Ending>>,
 }
 
 pub(crate) fn random_suffix() -> Result<String, String> {
@@ -334,6 +337,8 @@ impl SubagentHost {
             checker: std::sync::OnceLock::new(),
             kernel: std::sync::OnceLock::new(),
             admission: std::sync::OnceLock::new(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            endings: Mutex::default(),
         }
     }
 
@@ -405,44 +410,6 @@ impl SubagentHost {
             return true;
         };
         children.get(id).is_none_or(|record| record.runs(session))
-    }
-
-    fn watch(self: &Arc<Self>, child_id: String, session: &Arc<AgentSession>) {
-        let host = Arc::clone(self);
-        let (mut events, watched) = (session.subscribe(), Arc::downgrade(session));
-        tokio::spawn(async move {
-            loop {
-                // A continued child keeps its id, so a dead session's last events are not its own.
-                let own = || host.runs_in(&child_id, watched.as_ptr());
-                match events.recv().await {
-                    Ok(event) => {
-                        if matches!(event, AgentEvent::AgentStart) && own() {
-                            host.resume(&child_id);
-                        }
-                        let moved = host
-                            .children
-                            .lock()
-                            .ok()
-                            .and_then(|mut children| {
-                                children
-                                    .get_mut(&child_id)
-                                    .filter(|record| record.runs(watched.as_ptr()))
-                                    .map(|record| record.step(Step::Event(&event)))
-                            })
-                            .unwrap_or(false);
-                        if moved {
-                            host.publish(&child_id);
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if own() && host.refold(&child_id) {
-                            host.resume(&child_id);
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
     }
 
     fn admit(
@@ -587,6 +554,9 @@ impl SubagentHost {
     /// Whether the family, this machine and the depth have room for one child more; a note when
     /// the machine is only nearly full.
     fn admits_one(&self, check: Option<&str>) -> Result<Option<String>, String> {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(format!("no child was started: {PARENT_CLOSED}"));
+        }
         let family_cap = crate::levers::get().family_cap();
         let live = self.options.family_live.children(&self.options.own_name);
         if let Some(family_cap) = family_cap

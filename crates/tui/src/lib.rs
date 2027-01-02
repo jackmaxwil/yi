@@ -65,6 +65,7 @@ pub mod section;
 mod session_actions;
 pub mod specrow;
 pub mod status;
+pub use yi_runtime::{hangup, stop};
 mod suggest;
 pub mod table;
 pub mod term;

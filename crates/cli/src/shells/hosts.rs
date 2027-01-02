@@ -42,7 +42,10 @@ fn words(args: &Args) -> Vec<&str> {
 
 fn block_on<T>(work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
     let runtime = crate::current_thread().map_err(|_| "no async runtime".to_owned())?;
-    runtime.block_on(work)
+    let done = runtime.block_on(work);
+    // Incident: `yi host connect` outlived the host, its drop waiting on a read of stdin.
+    runtime.shutdown_background();
+    done
 }
 
 fn report(done: Result<String, String>) -> i32 {
@@ -178,7 +181,7 @@ fn typed() -> Result<(PairingCode, String), String> {
 fn pair_with(code: &PairingCode, url: &str) -> Result<String, String> {
     let (host, key) = block_on(async {
         let id = pair::pairing_rendezvous(code)?;
-        let stream = relay::join(url, (Role::Peer, Purpose::Pair), &id, Some(FIND))
+        let stream = relay::join(url, (Role::Peer, Purpose::Pair), &id, FIND)
             .await
             .map_err(|error| {
                 format!(
@@ -231,7 +234,7 @@ fn connect(name: &str) -> Result<String, String> {
             &url,
             (Role::Peer, Purpose::Connect),
             &pair::host_rendezvous(&key),
-            Some(FIND),
+            FIND,
         )
         .await
         .map_err(|error| format!("{error}; is the daemon on {name} running with --relay?"))?;

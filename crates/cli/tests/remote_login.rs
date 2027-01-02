@@ -84,14 +84,14 @@ impl Machines {
 fn streams(child: &mut Child) -> Result<(Receiver<String>, Receiver<String>), Box<dyn Error>> {
     let (out_tx, out) = channel();
     let stdout = child.stdout.take().ok_or("no stdout")?;
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let _ = out_tx.send(line);
         }
     });
     let (err_tx, err) = channel();
     let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text);
         let _ = err_tx.send(text);
@@ -123,7 +123,7 @@ fn token_server(body: String) -> std::io::Result<(u16, Arc<Mutex<String>>)> {
     let port = listener.local_addr()?.port();
     let seen = Arc::new(Mutex::new(String::new()));
     let kept = Arc::clone(&seen);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let Ok((stream, _)) = listener.accept() else {
             return;
         };

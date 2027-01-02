@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Prove test_tmp.pl honors TMPDIR and removes its private directory on exit and on a signal."""
+import fcntl
 import os
 import pathlib
 import re
@@ -7,6 +8,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -63,6 +65,36 @@ class TmpSandbox(unittest.TestCase):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.communicate()
+
+    def test_a_run_clears_what_a_killed_one_left_and_nothing_in_use(self):
+        """Dies with SIGKILL, which no trap sees, leaving its folder for good."""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import scratch_home
+        held = []
+        for clears in (lambda: subprocess.run([str(WRAPPER), "true"], env=self.env, check=True, timeout=30),
+                       lambda: held.append(scratch_home.temp_dir("yt.", self.root))):
+            stays = {"dead": False, "young": True, "used": True}
+            dirs = {name: self.root / f"yt.{name}" for name in stays}
+            for path in dirs.values():
+                path.mkdir()
+                (path / "left").write_text("x")
+                os.utime(path, (1, 1))
+            os.utime(dirs["young"])
+            other = self.root / "a-persons"
+            other.mkdir(exist_ok=True)
+            os.utime(other, (1, 1))
+            lock = os.open(dirs["used"], os.O_RDONLY)
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            clears()
+            self.assertEqual({name: path.exists() for name, path in dirs.items()}, stays)
+            self.assertTrue(other.exists())
+            os.close(lock)
+            for name in ("young", "used"):
+                shutil.rmtree(dirs[name])
+        # What the helper made is its own while this process lives, however long that is.
+        os.utime(held[0], (1, 1))
+        subprocess.run([str(WRAPPER), "true"], env=self.env, check=True, timeout=30)
+        self.assertTrue(pathlib.Path(held[0]).exists())
 
 
 if __name__ == "__main__":

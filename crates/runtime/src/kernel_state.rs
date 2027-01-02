@@ -79,6 +79,7 @@ pub(crate) fn register_exec(
     wiring: &crate::wiring::RuntimeWiring,
     session: &crate::AgentSession,
 ) {
+    registry.board = Some(wiring.family_dir());
     registry.register_exec(
         wiring.exec_home(),
         job_profile(wiring, session),

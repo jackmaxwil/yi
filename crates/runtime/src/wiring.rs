@@ -499,7 +499,7 @@ fn wire_plan_engine(
             }));
         }
         let timer = Arc::new(timer);
-        crate::plan::timer::spawn(timer);
+        crate::plan::timer::spawn(timer, session.gone());
         crate::plan::loop_coupling::coupling(
             session,
             crate::plan::loop_coupling::CouplingOptions {
@@ -545,7 +545,7 @@ fn wire_kernel(
     let registry = Arc::new(registry);
     let options = wiring.kernel_options(
         Arc::clone(&registry) as _,
-        Arc::new(move |restore| restore_notice(&crate::kernel::restore_notice_text(restore))),
+        Arc::new(move |notice| restore_notice(notice)),
         session.store_id_hook(),
         Arc::new(move |step: Option<&str>| {
             waits(step.map(|step| yi_types::event::Wait::KernelBoot {
@@ -801,6 +801,9 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     // Owner, overriding D340's per-session spills: "I accept the security hole. It has more
     // value than this esoteric risk"; the board is the family's, so every member reads them.
     session.set_spills(board_spills(&wiring.family_dir()));
+    if let Some(board) = wiring.family_dir.as_deref().filter(|_| wiring.depth == 0) {
+        crate::retention::hold(&make_board(board));
+    }
     if wiring.depth > 0 && wiring.owns_plan() {
         let hands = crate::subagent::reader::Role::Supervisor.allowed_tools();
         tools.retain(|tool| hands.contains(&tool.name()));

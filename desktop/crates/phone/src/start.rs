@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rune::Waker;
 use rune::credentials::Credentials;
+use rune::{Tx, Waker};
 use yd_core::feed::{
     CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, HOSTS, SourceCmd, TERMINAL, WEB,
 };
@@ -23,12 +23,13 @@ use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Asker, Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
+use yd_panes::live_page;
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::pty::Screen;
 use yd_ui::grid_view::view::narrow::{self, Screen as Seen};
-use yd_ui::shown;
+use yd_ui::shown::{self, Resting};
 use yd_ui::term::view::state::Shells;
-use yd_ui::win::{Hub, Win, dispatch};
+use yd_ui::win::{Hub, Win, dispatch, hand_over};
 
 use crate::root::MAIN;
 use crate::{cache, hosts};
@@ -37,6 +38,8 @@ use crate::{cache, hosts};
 pub const SOCKET_FLAG: &str = "--socket";
 /// The name `initialize` gives the server.
 pub const CLIENT: &str = "yi-phone";
+/// The phone's plugin folder, in the folder of its settings.
+pub(crate) const PANES: &str = "panes";
 /// What a pane is told when its feed is one only the host can fill.
 pub const FAR: &str = yd_ui::states::status::UNSENT;
 const POLL: Duration = Duration::from_secs(5);
@@ -66,6 +69,9 @@ pub struct Running {
     up: (Option<Millis>, bool),
     /// The watched feeds a window showed a pane of at the last settle, as their sources were told.
     shown: BTreeSet<FeedId>,
+    resting: Resting,
+    /// Whether the window was in sight when it last ran.
+    seen: bool,
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -133,10 +139,22 @@ pub(crate) fn keep_settings_at(win: &Win, dir: &std::path::Path) {
     // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
     bind::theme(&mut hub);
     // The phone's own plugins, run here as Desktop runs its own from its settings' folder.
-    yd_panes::script_pane::pane::open(&mut hub, dir.join("panes"));
+    yd_panes::script_pane::pane::open(&mut hub, dir.join(PANES));
     if let Some(library) = yd_panes::script_pane::pane::library(&mut hub) {
         library.writes_to = Some(far::plugins::WRITES_TO.to_owned());
     }
+}
+
+/// `App::on_memory_warning`: what was typed last goes to the host, then every thread no view
+/// shows is let out of memory. Of a host out of reach this is the only copy, so that one stays.
+pub(crate) fn lean(win: &mut Win, _: &mut Tx) -> bool {
+    hand_over(win, hosts::GRACE);
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && !hub.model.wire.offline()
+    {
+        hub.model.wire.slim(yd_sources::server::clock()());
+    }
+    false
 }
 
 /// Where the saved view lives: the app's own caches, which the system may empty.
@@ -184,6 +202,8 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         read_at: 0,
         up: (None, false),
         shown: BTreeSet::new(),
+        resting: Resting::default(),
+        seen: true,
     };
     let config = Config {
         link,
@@ -224,30 +244,56 @@ pub fn asker(win: &Win) -> Option<(Asker, Waker)> {
     run.asker.clone()
 }
 
+/// Says `method` to the joined host and lets its link go once it answered, or had `patience` to:
+/// the last word of a phone that forgets it.
+pub fn last_word(win: &Win, method: &'static str, patience: Duration) {
+    let Some((asker, _)) = asker(win) else { return };
+    let running = win.hub.try_borrow().ok();
+    let running = running.and_then(|hub| hub.panes.get::<Started>(None)?.0.clone());
+    let client = running.and_then(|run| run.try_borrow_mut().ok()?.client.take());
+    let Some(client) = client else { return };
+    let waits = move || {
+        if let Ok(pending) = asker.send(method, serde_json::json!({})) {
+            pending.wait(Instant::now() + patience).ok();
+        }
+        drop(client);
+    };
+    std::thread::Builder::new()
+        .name("farewell".to_owned())
+        .spawn(waits)
+        .ok();
+}
+
 /// Steps what the sink could not step itself, and reads the far feeds again when the window
 /// shows another session or the shown one's turn ends; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
-    let (running, open) = match win.hub.try_borrow() {
+    live_page::watch(win);
+    let (running, (open, seen)) = match win.hub.try_borrow() {
         Ok(hub) => {
-            let grid = &hub.model.grid;
             // All's tiles speak for every one of them, so All reads them as their panes do.
-            let all = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Seen::All);
-            let open = far::WATCHED.iter().filter(|(_, kind)| {
-                let mut panes = grid.panes.iter().filter(|pane| pane.kind == *kind);
-                all || panes.any(|pane| grid.window_of(pane.id).is_some())
-            });
+            let all = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Seen::All)
+                && shown::seen(&hub, win.window);
+            let open = far::WATCHED.iter();
+            let open = open.filter(|(_, kind)| all || shown::sees(&hub, *kind));
             let open = open.map(|(feed, _)| *feed).collect::<BTreeSet<_>>();
-            (
-                hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
-                open,
-            )
+            let running = hub.panes.get::<Started>(None).and_then(|s| s.0.clone());
+            (running, (open, shown::seen(&hub, win.window)))
         }
-        Err(_) => (None, BTreeSet::new()),
+        Err(_) => (None, (BTreeSet::new(), false)),
     };
+    let from = crate::hosts::joined_key(win).map(|key| key.hex());
     if let Some(run) = &running
         && let Ok(mut run) = run.try_borrow_mut()
     {
-        run.follow();
+        // Back in front, the wait of a minute between two tries is over at once.
+        if seen
+            && !std::mem::replace(&mut run.seen, seen)
+            && let Some(client) = &run.client
+        {
+            client.wake();
+        }
+        run.seen = seen;
+        run.follow(from);
         run.watch(open);
     }
     let pending = running
@@ -280,7 +326,8 @@ impl Running {
                 if let (Some(host), Some(run)) = (self.host.clone(), far::source(feed)) {
                     return self.ask(host, feed, run, ask);
                 }
-                if ask != SourceCmd::Close && self.refused.insert(feed) {
+                let asks = !matches!(ask, SourceCmd::Close | SourceCmd::Seen(_));
+                if asks && self.refused.insert(feed) {
                     self.fail(feed, FAR.to_owned());
                 }
             }
@@ -303,6 +350,9 @@ impl Running {
             self.sources.remove(&feed);
             return;
         }
+        if self.resting.note(feed, &ask) && !self.sources.contains_key(&feed) {
+            return;
+        }
         if !self.sources.contains_key(&feed) {
             if feed.source == WEB.source {
                 match self.page(feed) {
@@ -315,7 +365,12 @@ impl Running {
             let name = format!("yi-far-{}", feed.source);
             let spawned = std::thread::Builder::new().name(name);
             match spawned.spawn(move || run(&host, out, rx).ok()) {
-                Ok(_) => drop(self.sources.insert(feed, tx)),
+                Ok(_) => {
+                    if self.resting.has(feed) {
+                        tx.try_send(SourceCmd::Seen(false)).ok();
+                    }
+                    self.sources.insert(feed, tx);
+                }
                 Err(why) => return self.fail(feed, why.to_string()),
             }
         }
@@ -416,7 +471,7 @@ impl Running {
 
     /// Reads the far feeds again after a writing turn, a link back up, or a session shown in the
     /// folder they read; a session in another folder waits for that folder, so it walks once.
-    fn follow(&mut self) {
+    fn follow(&mut self, from: Option<String>) {
         let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
             return;
         };
@@ -473,7 +528,7 @@ impl Running {
             let host = host.clone();
             let copying = std::thread::Builder::new().name("yi-far-plugins".to_owned());
             copying
-                .spawn(move || far::plugins::copy(&host, &into, &fresh))
+                .spawn(move || far::plugins::copy(&host, &into, &fresh, from.as_deref()))
                 .ok();
         }
         let files = [FILES, CHANGES].into_iter().filter(|_| again || back);

@@ -229,6 +229,8 @@ pub fn stream(
     ));
     let base = model.base_url.clone();
     let token = token.to_owned();
+    let reader = sender.clone();
+    let stop: StopFn = Arc::new(move || reader.is_closed() || stop());
     drop(tokio::spawn(async move {
         if sender
             .send(AssistantMessageEvent::Start {
@@ -245,6 +247,7 @@ pub fn stream(
                 sink: &sender,
                 blocks: &mut blocks,
                 stop: &stop,
+                limit: model.read_timeout(),
             };
             wire::run(&base, &token, body, &tool, &tools, &workspace, &mut out).await
         };
@@ -287,6 +290,7 @@ pub(super) struct Out<'a> {
     sink: &'a tokio::sync::mpsc::Sender<AssistantMessageEvent>,
     blocks: &'a mut Blocks,
     stop: &'a StopFn,
+    limit: std::time::Duration,
 }
 
 /// Invariant: each block sits at the index its start event carried, so a folded partial is [`finish`].

@@ -1,5 +1,6 @@
 //! One table, not a plugin system: a lockfile names the toolchain.
 
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
 use yi_types::lane::{SeenLockfiles, WarmReceipt};
@@ -271,6 +272,8 @@ pub fn warm(pool: &Pool, slot: SlotIndex) -> Result<(), LaneError> {
         return Ok(());
     };
     let mut command = yi_tools::keyless_command("nice");
+    // Of its own, so that a stop reaches what the install runs; it outlives this host by design.
+    command.process_group(0);
     command
         .arg("-n")
         .arg("19")
@@ -280,7 +283,23 @@ pub fn warm(pool: &Pool, slot: SlotIndex) -> Result<(), LaneError> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    let mut child = command.spawn().map_err(|source| LaneError::Io {
+    // Incident: an unwaited child is a zombie `kill -0` still sees; the claim waited 30 s on it.
+    let reaper = pool.clone();
+    let (begun, child) = std::sync::mpsc::channel::<std::process::Child>();
+    let reaping = std::thread::Builder::new().spawn(move || {
+        let Ok(mut child) = child.recv() else { return };
+        let exit_code = child.wait().ok().and_then(|status| status.code());
+        let Ok(mut state) = reaper.read_state(slot) else {
+            return;
+        };
+        if let Some(warm) = state.warm.as_mut() {
+            warm.pid = None;
+            warm.exit_code = exit_code;
+        }
+        let _ = reaper.write_state(slot, &state);
+    });
+    reaping.map_err(super::io_error(&tree))?;
+    let child = command.spawn().map_err(|source| LaneError::Io {
         path: tree.clone(),
         source,
     })?;
@@ -293,19 +312,7 @@ pub fn warm(pool: &Pool, slot: SlotIndex) -> Result<(), LaneError> {
         extra: Default::default(),
     });
     pool.write_state(slot, &state)?;
-    // Incident: an unwaited child is a zombie `kill -0` still sees; the claim waited 30 s on it.
-    let reaper = pool.clone();
-    std::thread::spawn(move || {
-        let exit_code = child.wait().ok().and_then(|status| status.code());
-        let Ok(mut state) = reaper.read_state(slot) else {
-            return;
-        };
-        if let Some(warm) = state.warm.as_mut() {
-            warm.pid = None;
-            warm.exit_code = exit_code;
-        }
-        let _ = reaper.write_state(slot, &state);
-    });
+    let _the_reaper_waits_for_it = begun.send(child);
     Ok(())
 }
 
@@ -330,13 +337,12 @@ impl Pool {
             state.lockfile = None;
             return self.write_state(slot, &state);
         }
-        let term = ["-c", r#"kill -TERM "$1""#, "kill", &pid.to_string()];
         let _the_poll_below_sees_a_failed_term =
-            super::capture(&self.dir, "/bin/sh", &term, super::probe_deadline());
+            yi_tools::group_signal(yi_tools::Signal::Term, pid);
         let started = std::time::Instant::now();
         let _span = yi_types::trace::span("lane.warmer_exit");
         let mut pace = yi_types::backoff::backoff(std::time::Duration::from_millis(200));
-        while running()? {
+        while running()? || yi_tools::group_runs(pid) {
             if started.elapsed().as_millis() >= u128::from(super::WARMER_EXIT_WAIT_MS) {
                 return Err(LaneError::WarmerStuck {
                     slot,

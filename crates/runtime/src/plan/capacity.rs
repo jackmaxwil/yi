@@ -222,7 +222,7 @@ mod tests {
             let waiter = Arc::clone(&capacity);
             let until = Instant::now() + Duration::from_secs(30);
             let taken =
-                std::thread::spawn(move || waiter.reserve_within(Purpose::Verification, until));
+                crate::threads::spawn(move || waiter.reserve_within(Purpose::Verification, until));
             std::thread::sleep(Duration::from_millis(5));
             drop(held);
             drop(taken.join().map_err(|_| "waiter panicked")??);

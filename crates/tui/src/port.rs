@@ -187,9 +187,9 @@ impl Dirty {
         if std::mem::replace(&mut reading.running, true) {
             return;
         }
-        drop(reading);
         let cell = Arc::clone(self);
-        std::thread::spawn(move || cell.serve());
+        let serving = std::thread::Builder::new().spawn(move || cell.serve());
+        reading.running = serving.is_ok();
     }
 
     fn serve(&self) {
@@ -238,38 +238,39 @@ pub(crate) fn slash_off_thread(
     reply_tx: &std::sync::mpsc::Sender<crate::app::UiEvent>,
 ) {
     let (session, host) = (Arc::clone(session), Arc::clone(host));
-    let reply_tx = reply_tx.clone();
+    let (reply_tx, refused) = (reply_tx.clone(), reply_tx.clone());
+    let say =
+        |to: &std::sync::mpsc::Sender<_>, reply| drop(to.send(crate::app::UiEvent::Reply(reply)));
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
     let runtime = tokio::runtime::Handle::current();
     let ask = yi_runtime::slash::taken(&session, &line);
-    std::thread::spawn(move || {
+    let running = std::thread::Builder::new().spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
         if command == "host"
             && let Some(home) = std::env::var_os("HOME")
         {
             let note = yi_runtime::place::switch(&session, args);
-            let state = yi_runtime::place::snapshot(std::path::Path::new(&home), &session);
-            let state = Box::new(state);
-            let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Hosts { note, state }));
-            return;
+            let state = Box::new(yi_runtime::place::snapshot(home.as_ref(), &session));
+            return say(&reply_tx, Reply::Hosts { note, state });
         }
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
         } else if matches!(command, "update" | "reload") {
-            let said = |reply: Reply| {
-                let _shown = reply_tx.send(crate::app::UiEvent::Reply(reply));
-            };
-            said(solo(command, args, session.reload_refused(), &said));
-            return;
+            let said = |reply: Reply| say(&reply_tx, reply);
+            return said(solo(command, args, session.reload_refused(), &said));
         } else {
             let _entered = runtime.enter();
             ask.map(|ask| ask(&host))
                 .or_else(|| yi_runtime::slash::run(&session, command, args))
         }
         .unwrap_or_else(|| format!("unknown command: /{command}"));
-        let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
+        say(&reply_tx, Reply::Notice(text));
     });
+    if let Err(error) = running {
+        let text = format!("the command did not run: {error}");
+        say(&refused, Reply::Notice(text));
+    }
 }
 
 /// `/update` and `/reload` with no server: `/update` runs this program's own `update` and shows

@@ -4,16 +4,19 @@ use serde_json::{Value, json};
 
 use super::{ClientId, Input, Supervisor, result_frame, stopped_marker};
 
-/// The session a `session/close` names, marked unloaded when the worker answers it.
-pub(super) fn closes_of(frame: &Value) -> Option<String> {
-    (frame["method"] == "session/close")
-        .then(|| {
-            frame
-                .pointer("/params/sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .flatten()
+/// What a close or a delete ends once the worker answers it.
+pub(super) enum Ends {
+    Loaded(String),
+    Session(String),
+}
+
+pub(super) fn ends_of(frame: &Value) -> Option<Ends> {
+    let id = frame.pointer("/params/sessionId")?.as_str()?.to_owned();
+    match frame["method"].as_str()? {
+        "session/close" => Some(Ends::Loaded(id)),
+        "session/delete" => Some(Ends::Session(id)),
+        _ => None,
+    }
 }
 
 /// How long the daemon lets its workers settle before killing them: none after a handover or a forced stop.
@@ -21,7 +24,7 @@ pub(super) fn settle(handed_over: bool, drop_workers: bool) -> std::time::Durati
     if handed_over || drop_workers {
         std::time::Duration::ZERO
     } else {
-        crate::stop::SETTLE
+        yi_runtime::stop::SETTLE
     }
 }
 
@@ -30,12 +33,16 @@ fn busy(state: Option<&str>) -> bool {
 }
 
 impl Supervisor {
-    pub(super) fn closes(&mut self, session: Option<String>, answered: bool) {
-        if !answered {
-            return;
-        }
-        let Some(session_id) = session else {
-            return;
+    pub(super) fn ends(&mut self, ends: Option<Ends>, answered: bool) {
+        let session_id = match ends.filter(|_| answered) {
+            Some(Ends::Loaded(id)) => id,
+            Some(Ends::Session(id)) => {
+                self.sessions.remove(&id);
+                self.cwd_from_disk.remove(&id);
+                self.pty_sweep();
+                return self.persist();
+            }
+            None => return,
         };
         let Some(entry) = self.sessions.get_mut(&session_id) else {
             return;
@@ -114,6 +121,8 @@ impl Supervisor {
             "socket": self.options.socket.display().to_string(),
             "sessions": sessions,
             "workers": workers,
+            "keeps": self.keeps(client),
+            "stays": self.stays(),
         });
         self.send_client(client, result_frame(id, answer));
     }

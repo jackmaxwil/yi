@@ -11,7 +11,7 @@ use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{CHANGES, FILES, FeedEvent, OPEN_FILES, SourceCmd};
 use yd_core::grid::step::{GridMsg, step};
 use yd_core::grid::windows::Windows;
-use yd_core::ids::{PaneId, RowId, ThreadId, WindowId};
+use yd_core::ids::{FeedId, PaneId, RowId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -25,6 +25,7 @@ use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 
 use crate::grid_view::view::narrow;
+use crate::pane::SCENE_PANE;
 use crate::term::view::state::Shells;
 use crate::win::{Hub, Win, dispatch, field};
 
@@ -89,6 +90,69 @@ pub struct Shown {
     /// Invariant: the shells of every other thread a pane has seen, running; one thread's
     /// shells are here or in the pane, never both.
     parked: BTreeMap<(PaneId, Option<ThreadId>), Shells>,
+    /// The windows no one can see: hidden, minimised, or covered whole.
+    unseen: BTreeSet<WindowId>,
+}
+
+/// The sources told no one sees them: one that starts later is told so before its first ask.
+#[derive(Debug, Default)]
+pub struct Resting(BTreeSet<FeedId>);
+
+impl Resting {
+    /// Notes what `ask` says of `feed`; true when it starts no source: word to rest, and word
+    /// to wake what rested, are nothing to a source that does not run.
+    pub fn note(&mut self, feed: FeedId, ask: &SourceCmd) -> bool {
+        match ask {
+            SourceCmd::Seen(false) => {
+                self.0.insert(feed);
+                true
+            }
+            SourceCmd::Seen(true) => self.0.remove(&feed),
+            _ => false,
+        }
+    }
+
+    pub fn has(&self, feed: FeedId) -> bool {
+        self.0.contains(&feed)
+    }
+}
+
+/// Notes whether this window is on screen. Its poll says so, which Rune runs at each change.
+pub fn look(win: &mut Win, visible: bool) {
+    crate::kept::turn();
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if let Some(shown) = hub.panes.get_mut::<Shown>(None) {
+        match visible {
+            true => shown.unseen.remove(&win.window),
+            false => shown.unseen.insert(win.window),
+        };
+    }
+}
+
+/// Whether someone can see `window`.
+pub fn seen(hub: &Hub, window: WindowId) -> bool {
+    let shown = hub.panes.get::<Shown>(None);
+    shown.is_none_or(|shown| !shown.unseen.contains(&window))
+}
+
+/// Whether someone can see `pane`: a window on screen draws it, and no other fills that one.
+pub fn in_sight(hub: &Hub, pane: PaneId) -> bool {
+    let grid = &hub.model.grid;
+    let Some(at) = grid.window_of(pane) else {
+        return pane == SCENE_PANE;
+    };
+    let one = narrow::of(hub, at);
+    seen(hub, at)
+        && grid.fills(at).is_none_or(|full| full == pane)
+        && one.is_none_or(|one| one.screen == narrow::Screen::Pane)
+}
+
+/// Whether someone can see a pane of `kind`.
+pub fn sees(hub: &Hub, kind: PaneKind) -> bool {
+    let mut panes = hub.model.grid.panes.iter();
+    panes.any(|pane| pane.kind == kind && in_sight(hub, pane.id))
 }
 
 /// Whether `window` shows New chat: it was asked for, or the server's thread list came and
@@ -505,6 +569,35 @@ pub fn restart_shells(win: &mut Win, folder: Option<&str>) {
     }
 }
 
+/// Hangs up the shells no one can reach again, a closed pane's and a deleted thread's, and forgets
+/// what was learnt of that thread. A living thread's shells stay, seen or not.
+fn sweep(win: &mut Win) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let Hub { model, panes, .. } = &mut *hub;
+    let open = |pane: PaneId| pane == SCENE_PANE || model.grid.kind(pane).is_some();
+    let held = panes.all::<Shells>().filter_map(|(pane, _)| pane);
+    let closed: Vec<PaneId> = held.filter(|pane| !open(*pane)).collect();
+    let closed = closed
+        .into_iter()
+        .filter_map(|pane| panes.take::<Shells>(pane));
+    let mut lost: Vec<Shells> = closed.collect();
+    if let Some(shown) = panes.get_mut::<Shown>(None) {
+        let gone = &model.wire.gone;
+        let over = shown.parked.extract_if(.., |(pane, thread), _| {
+            !open(*pane) || thread.as_ref().is_some_and(|thread| gone.contains(thread))
+        });
+        lost.extend(over.map(|(_, shells)| shells));
+        shown.lanes.retain(|thread, _| !gone.contains(thread));
+        shown.project.retain(|thread| !gone.contains(thread));
+    }
+    drop(hub);
+    for shell in lost.into_iter().flat_map(|shells| shells.tabs) {
+        dispatch(win, Msg::Source(shell.feed, SourceCmd::Close));
+    }
+}
+
 /// Points language help at the files of `thread` under `folder`, as this app.
 pub fn help_in(win: &mut Win, thread: ThreadId, folder: &str) {
     // Another app on the same thread asks under a name of its own.
@@ -527,6 +620,7 @@ pub fn help_in(win: &mut Win, thread: ThreadId, folder: &str) {
 /// `git` sources at its folder; true when anything was sent. The window's poll calls it.
 pub fn sync(win: &mut Win) -> bool {
     made(win);
+    sweep(win);
     let window = win.window;
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         learn(&mut hub, window);
@@ -629,8 +723,6 @@ mod tests {
     use yd_core::row::Row;
     use yd_core::wire::replay::{play, play_line};
 
-    use crate::pane::SCENE_PANE;
-
     use super::*;
 
     /// A real server's list of six threads; five are known only from the list.
@@ -695,6 +787,17 @@ mod tests {
         check(&wire);
         assert_eq!(newest(&wire).map(|t| t.id.as_str()), Some("a"));
         Ok(())
+    }
+
+    /// Dies with every picture ever drawn held, since no redraw is known to have ended.
+    #[test]
+    fn a_poll_ends_the_redraw_whose_pictures_make_no_room() {
+        let mut win = Win::new(Hub::new(&[], Vec::new()), WINDOW);
+        let mut kept = crate::kept::Kept::new(1, 1);
+        kept.push(1, 'a');
+        look(&mut win, true);
+        kept.push(1, 'b');
+        assert!(kept.find(|value| *value == 'a').is_none());
     }
 
     fn window() -> Result<(Win, Asked), Box<dyn Error>> {

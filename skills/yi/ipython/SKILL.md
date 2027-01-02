@@ -161,7 +161,16 @@ session here` text a walled root gets: give it `bash` instead. A reader never ta
 - A restart revives the last checkpoint, minus what cannot be serialized (a live connection, a
   running job handle) and any variable over 16 MiB serialized. Such a variable stays live through a
   compaction, so it is lost only when the kernel restarts.
+- Whatever ends the kernel (the session's close, its unload, a sleep, a changed permission mode, a
+  crash) ends with it every program its cells started, whatever session or group that program put
+  itself in, and every `yi.browser` page. Esc ends the cell alone: a server an earlier cell left
+  running stays. A server that must outlive the kernel is a background `bash` job.
+- A kernel with a program of its cells still running is not idle, so it is not put to sleep.
+- A stricter permission mode ends the kernel and its `rlm.bash` jobs at once. A looser one, or a new
+  network grant, waits for the running cell and applies from the next; the jobs carry on.
 - A displayed value is not cached in `Out`: `del` frees it.
+- A machine short of memory, open files, processes or threads puts idle kernels to sleep, once the
+  language servers at rest are gone. One with a whole save goes first.
 - Keep big data in a file in the tree (parquet, npy, JSON) with a function that reloads it, so a
   lost name costs one call.
 
@@ -171,6 +180,13 @@ session here` text a walled root gets: give it `bash` instead. A reader never ta
 |---|---|
 | `[IPython kernel was restarted; N names lost: …. Define them again before use]` | rerun what defined exactly those names; the rest is back as of the last clean cell |
 | `[IPython kernel was restarted; in-memory state was lost]` | rebuild from files; assume nothing survived |
+| `<ipython_state_restored>` with `Its state was saved 4m ago` | a name set after that save is back with its old value, or not at all: run again what changed it |
+| `the kernel process was killed, most likely for memory` | do not rerun the cell as it was: load a part, or work from a file. A child's kernel is started again once; the second death ends the child |
+| `[This kernel's state is not being saved: …]` | write what matters to a file in the tree before the next risky cell |
+| `[Another yi process holds this session's saved kernel state (…) …]` | the session is open twice: this kernel's names end with it, so keep results in files |
+| `[Ended with the last kernel (why): browser page 1 (url), program 812 (command)]` | those are gone, not hung: open the page or start the program again if it is still needed |
+| `… the permission mode became …` | the kernel and the jobs ended for that alone; nothing was wrong with the code. Run the cell again under the new mode |
+| a row naming a saved state that was set aside, with its path | that save ended Python as it was read; this kernel started empty. Rebuild from files and leave the file alone |
 | `[cell aborted]` | split the work: keep finished items in a dict so a rerun skips them, or move it to `rlm.bash` |
 | a restart on the cell after an abort | the interrupted code ignored the interrupt (native code), so the kernel was replaced; same as a restart |
 | a boot error, such as `Failed to initialize rlm runtime in the IPython kernel:` | the next cell boots again; bash works meanwhile, so keep going there |
@@ -179,7 +195,8 @@ session here` text a walled root gets: give it `bash` instead. A reader never ta
 | `[this output shows the sandbox refusing the network …]` | the cell "succeeded" on a refused request; the same, via bash |
 
 The first cell of a session waits for the boot, which may build the venv; that wait does not
-count toward the cell's 600 s, so a slow first cell is not a hang.
+count toward the cell's 600 s, so a slow first cell is not a hang. Esc stops it, and the save stays
+for the next cell; a save that takes 120 s to read back is set aside.
 
 A `yi.tools` call that fails raises:
 

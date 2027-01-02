@@ -836,12 +836,12 @@ pub fn run_tui(
     host: Arc<SubagentHost>,
     ask_rx: Receiver<AskRequest>,
     options: TuiOptions,
-    mut control: Option<crate::drive::Control>,
+    (control, stop): (Option<crate::drive::Control>, &yi_runtime::stop::Stop),
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
     crate::highlight::prewarm();
     let notice = options.start_notice.clone();
-    let (ui_rx, cmd_tx, runtime_thread) = spawn_runtime_bridge(
+    let bridge = spawn_runtime_bridge(
         runtime,
         &session,
         &host,
@@ -849,8 +849,27 @@ pub fn run_tui(
         Duration::from_millis(300),
         notice,
     );
-    let mut port = Arc::clone(&session);
+    let (ui_rx, cmd_tx, runtime_thread) = match bridge {
+        Ok(bridge) => bridge,
+        Err(code) => return code,
+    };
+    let code = on_screen((&ui_rx, &cmd_tx), session, options, control, theme, stop);
+    let _ = cmd_tx.send(Command::Shutdown);
+    yi_runtime::stop::join_within(runtime_thread, bridge::QUIT_LIMIT);
+    code
+}
 
+fn on_screen(
+    (ui_rx, cmd_tx): (
+        &Receiver<UiEvent>,
+        &tokio::sync::mpsc::UnboundedSender<Command>,
+    ),
+    mut port: Arc<AgentSession>,
+    options: TuiOptions,
+    mut control: Option<crate::drive::Control>,
+    theme: Option<&yi_types::config::ThemeConfig>,
+    stop: &yi_runtime::stop::Stop,
+) -> i32 {
     let mut writer = match term::terminal_writer() {
         Ok(writer) => writer,
         Err(error) => {
@@ -865,12 +884,9 @@ pub fn run_tui(
             return 1;
         }
     };
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let mut out = std::io::stdout();
-        term::restore_terminal(&mut out);
-        default_hook(info);
-    }));
+    let restore = || term::restore_terminal(&mut std::io::stdout());
+    term::restore_on_panic(restore);
+    stop.attend(restore);
     let (cols, rows) = ratatui::crossterm::terminal::size().unwrap_or((80, 24));
     let height = MIN_VIEWPORT_ROWS.min(rows.saturating_sub(1)).max(1);
     let theme = crate::theme_file::startup(theme);
@@ -907,7 +923,8 @@ pub fn run_tui(
     let mut images = orb::Images::default();
     let mut last_spinner_phase = usize::MAX;
     let mut mouse_captured = false;
-    while !app.quit {
+    let mut over = None;
+    while !app.quit && over.is_none() {
         let timeout = app
             .scheduler
             .poll_timeout(Instant::now())
@@ -943,16 +960,17 @@ pub fn run_tui(
                 timeout = timeout.min(deadline.saturating_duration_since(now));
             }
         }
-        if event::poll(timeout).unwrap_or(false) {
-            while event::poll(Duration::ZERO).unwrap_or(false) {
-                match event::read() {
-                    Ok(ct_event) => handle_terminal_event(&mut app, &cmd_tx, ct_event),
-                    Err(_) => break,
-                }
+        // Invariant: crossterm reads a terminal that hung up forever, so the wait is not its own.
+        let _typed_or_due = yi_runtime::stop::wait_stdin(timeout);
+        over = stop.screen_over();
+        while over.is_none() && event::poll(Duration::ZERO).unwrap_or(false) {
+            match event::read() {
+                Ok(ct_event) => handle_terminal_event(&mut app, cmd_tx, ct_event),
+                Err(_) => break,
             }
         }
-        crate::port::tick(&mut app, &mut port, &ui_rx, &cmd_tx);
-        crate::drive::serve_solo(&mut control, &mut app, &mut port, &ui_rx, &cmd_tx);
+        crate::port::tick(&mut app, &mut port, ui_rx, cmd_tx);
+        crate::drive::serve_solo(&mut control, &mut app, &mut port, ui_rx, cmd_tx);
         // A blanket request drew every turn at the 16 ms ceiling: five frames per spinner
         // step, four identical. Tokens dirty their own frame; only animation needs a timer.
         let phase = app.spinner_phase();
@@ -976,9 +994,7 @@ pub fn run_tui(
     if images.orb.shown {
         let _ = yi_orb::kitty::delete(terminal.backend_mut());
     }
-    let _ = cmd_tx.send(Command::Shutdown);
     drop(terminal);
     drop(guard);
-    let _ = runtime_thread.join();
-    0
+    over.unwrap_or(0)
 }

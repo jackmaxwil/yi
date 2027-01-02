@@ -1878,7 +1878,7 @@ fn one_debugger_that_is_slow_to_end_holds_up_no_other() -> TestResult {
         root: rig._dir.join("home"),
         ..rig.place.clone()
     };
-    let next = std::thread::spawn(move || of(owner, moved, Arc::new(|_| {})));
+    let next = crate::threads::spawn(move || of(owner, moved, Arc::new(|_| {})));
     let limit = Instant::now() + Duration::from_secs(30);
     while held(owner).is_none_or(|debug| before.ptr_eq(&Arc::downgrade(&debug))) {
         assert!(Instant::now() < limit, "the next debugger never came");

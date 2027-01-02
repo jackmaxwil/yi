@@ -3,9 +3,7 @@ use yi_types::secret::{Custody, SecretName};
 
 impl AgentSession {
     pub fn set_secret_broker(&self, broker: crate::secret::SecretBroker) {
-        if let Ok(mut slot) = self.secret_broker.lock() {
-            *slot = Some(Arc::new(broker));
-        }
+        self.secret_broker.set(broker);
     }
 
     pub(super) fn capture_secrets(&self, text: &str) -> Result<String, String> {
@@ -66,17 +64,7 @@ impl AgentSession {
     pub fn secret_broker(
         &self,
     ) -> Result<Arc<crate::secret::SecretBroker>, crate::secret::SecretError> {
-        let mut slot = self
-            .secret_broker
-            .lock()
-            .map_err(|_| crate::secret::SecretError::Refused("broker lock poisoned".to_owned()))?;
-        if let Some(broker) = slot.as_ref() {
-            return Ok(Arc::clone(broker));
-        }
-        let home = yi_tools::plugin::home().ok_or(crate::secret::SecretError::NoHome)?;
-        let broker = Arc::new(crate::secret::SecretBroker::spawn(&home)?);
-        *slot = Some(Arc::clone(&broker));
-        Ok(broker)
+        self.secret_broker.start()
     }
 
     /// A value from the secret card: the broker takes it, the keychain keeps it, and the

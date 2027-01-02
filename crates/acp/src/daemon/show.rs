@@ -136,6 +136,7 @@ mod tests {
             child,
             stdin,
             generation,
+            idle: Default::default(),
         };
         supervisor.workers.insert(root, worker);
         for id in ["show_pinned_0", "perm_pinned_1"] {
@@ -254,7 +255,7 @@ mod tests {
             blocking: None,
             turns: None,
             schema: None,
-            closes: None,
+            ends: None,
             lends: None,
         };
         supervisor.requests.insert(3, request);

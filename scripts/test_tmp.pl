@@ -8,6 +8,18 @@ use warnings;
 
 die "test_tmp.pl <command...>\n" unless @ARGV;
 my $root = $ENV{TMPDIR} || '/tmp';
+# Incident: macOS's own TMPDIR ends in a slash, and a box refuses the `T//yt.` path that made.
+$root =~ s{(?<=.)/+$}{};
+# A run that was killed cleaned nothing up. Its lock died with it, so a later run can tell: a shared
+# flock on the folder (1), asked for here without waiting (2|4), and an hour for the gap before it.
+if (opendir my $all, $root) {
+    for my $left (map { "$root/$_" } grep { /^yt\./ } readdir $all) {
+        next unless !-l $left && -d _ && -M _ > 1 / 24;
+        sysopen my $lock, $left, 0 or next;
+        flock $lock, 2 | 4 or next;
+        system 'rm', '-rf', $left;
+    }
+}
 my @letters = ('A' .. 'Z', 'a' .. 'z', 0 .. 9);
 my $tmp;
 for (1 .. 100) {
@@ -16,6 +28,8 @@ for (1 .. 100) {
     $!{EEXIST} or die "test_tmp.pl: $try: $!\n";
 }
 defined $tmp or die "test_tmp.pl: no free name under $root\n";
+my $held;
+sysopen $held, $tmp, 0 and flock $held, 1;
 
 my $child;
 my $stopped = 0;

@@ -894,6 +894,7 @@ async fn a_request_that_is_not_due_assembles_nothing() -> Result<(), Box<dyn Err
             elided: Arc::new(|_| {}),
             notice: Arc::new(|_| {}),
         },
+        Arc::default(),
     );
     let history = [reply_with_usage("small", 10, 20)];
     assert!(
@@ -1101,12 +1102,22 @@ fn compaction_window(
 pub(crate) fn openrouter_stand_in(
     replies: Vec<String>,
 ) -> std::io::Result<(u16, std::thread::JoinHandle<Vec<String>>)> {
+    stand_in_telling(replies, || {})
+}
+
+/// An empty reply is a provider that says nothing: `silent` is called, and the next request is
+/// taken only once this one's connection closed.
+fn stand_in_telling(
+    replies: Vec<String>,
+    silent: impl Fn() + Send + 'static,
+) -> std::io::Result<(u16, std::thread::JoinHandle<Vec<String>>)> {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let mut bodies = Vec::new();
-        for reply in replies {
+        let mut replies = replies.into_iter().peekable();
+        while replies.peek().is_some() {
             let Ok((stream, _)) = listener.accept() else {
                 break;
             };
@@ -1125,9 +1136,18 @@ pub(crate) fn openrouter_stand_in(
             }
             let mut body = vec![0u8; length];
             let _ = reader.read_exact(&mut body);
+            // A client that gave up may connect once more, and leaves having asked nothing.
+            let Some(reply) = replies.next_if(|_| length > 0) else {
+                continue;
+            };
             // A measured reply counts its prompt as the provider would: the whole body, bytes/3.
             let reply = reply.replace("\"MEASURED\"", &body.len().div_ceil(3).to_string());
             bodies.push(String::from_utf8_lossy(&body).into_owned());
+            if reply.is_empty() {
+                silent();
+                let _closed = reader.read(&mut [0]);
+                continue;
+            }
             let _ = write!(
                 reader.into_inner(),
                 "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -2494,6 +2514,7 @@ async fn an_in_loop_compaction_sends_the_effort_of_the_request_before_it()
             elided: Arc::new(|_| {}),
             notice: Arc::new(|_| {}),
         },
+        Arc::default(),
     ));
     // Turn 1 raises the effort for turn 2; turn 2 asks for a compaction and lowers it again,
     // so the compaction sits between a High request and a Low one.
@@ -3127,5 +3148,107 @@ async fn a_second_compaction_while_one_is_in_flight_is_refused() -> Result<(), B
         1,
         "one summarizer call, one entry"
     );
+    Ok(())
+}
+
+/// Dies with a summary nobody waits for any more left open at the provider, which bills it, and
+/// with the one after a stop ended before it began by the cut that stop left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_nobody_waits_for_is_hung_up_and_the_next_one_answers()
+-> Result<(), Box<dyn Error>> {
+    for stopped in [true, false] {
+        let text = |text: &str| {
+            let block = serde_json::json!({"type": "text", "text": text});
+            anthropic_sse(&block, "end_turn")
+        };
+        let (silent, mut is_silent) = tokio::sync::mpsc::unbounded_channel();
+        let replies = vec![
+            text(&format!("long body {}", "y".repeat(4_000))),
+            String::new(),
+            text("## Goal\nProbe"),
+        ];
+        let (port, served) = stand_in_telling(replies, move || {
+            let _ = silent.send(());
+        })?;
+        let mut model = faux_model(2_000);
+        model.id = "claude-haiku-4-5".to_owned();
+        model.api = "anthropic-messages".to_owned();
+        model.provider = "anthropic".to_owned();
+        model.base_url = "http://api.anthropic.invalid".to_owned();
+        let provider = crate::upstream::stream(&model, port, false)?;
+        let session = Arc::new(session_for_compaction(provider));
+        session.set_model(model);
+        session.prompt("please do the thing with sufficient text here")?;
+        session.wait_idle().await;
+
+        let compacts = Arc::clone(&session);
+        let asked = tokio::spawn(async move { compacts.compact_now().await });
+        let limit = std::time::Duration::from_secs(20);
+        tokio::time::timeout(limit, is_silent.recv()).await?;
+        if stopped {
+            session.abort();
+            let said = tokio::time::timeout(limit, asked).await??;
+            assert!(said.is_err(), "{said:?}");
+        } else {
+            asked.abort();
+            assert!(asked.await.is_err_and(|ended| ended.is_cancelled()));
+        }
+        let next = tokio::time::timeout(limit, session.compact_now()).await;
+        let next = next.map_err(|_| format!("still open, stopped: {stopped}"))?;
+        assert!(next.is_ok(), "stopped: {stopped}: {next:?}");
+        assert_eq!(served.join().map_err(|_| "the stand-in died")?.len(), 3);
+    }
+    Ok(())
+}
+
+/// Dies with Esc doing nothing while a session compacts, asked for or in the middle of a turn: the
+/// summary went on to its end, and was paid for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compaction_stops_on_the_turns_own_signal() -> Result<(), Box<dyn Error>> {
+    for in_a_turn in [false, true] {
+        let root = Scratch::new("yi-compact-stop")?;
+        let mut repo = JsonlRepo::new(root.to_path_buf(), "/tmp/yi-compact-test");
+        let store = repo.create(CreateOptions::default())?;
+        let provider = Arc::new(ProviderStream::new(None));
+        provider.queue_faux(vec![
+            reply_with_usage(&format!("long body {}", "y".repeat(400)), 100, 5_000),
+            faux_assistant_message(vec![faux_text("## Goal\nHeld summary")], StopReason::Stop),
+        ]);
+        let session = Arc::new(session_for_compaction(Arc::clone(&provider)));
+        session.attach_store(Arc::clone(&store))?;
+        session.prompt("please do the thing with sufficient text here")?;
+        session.wait_idle().await;
+        let before = session.messages().len();
+
+        provider.faux_hold.arm("text_delta", 1);
+        let compactor = session.compactor().ok_or("no compactor")?;
+        compactor.schedule();
+        let asked = Arc::clone(&session);
+        let asked = (!in_a_turn).then(|| tokio::spawn(async move { asked.compact_now().await }));
+        if in_a_turn {
+            session.prompt("go on with the thing")?;
+        }
+        while !provider.faux_hold.reached() {
+            tokio::task::yield_now().await;
+        }
+        session.abort();
+        let stopped = async {
+            if let Some(asked) = asked {
+                let said = asked.await?;
+                assert!(
+                    matches!(said, Err(yi_runtime::compaction::CompactError::Stopped)),
+                    "{said:?}"
+                );
+            }
+            session.wait_idle().await;
+            Ok::<(), Box<dyn Error>>(())
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), stopped)
+            .await
+            .map_err(|_| format!("still compacting after a stop, in a turn: {in_a_turn}"))??;
+        assert!(compaction_entries(&store).is_empty());
+        assert!(session.messages().len() >= before, "the history was cut");
+        assert!(compactor.scheduled(), "what was asked for is still owed");
+    }
     Ok(())
 }

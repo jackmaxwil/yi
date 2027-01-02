@@ -69,6 +69,7 @@ pub(super) struct Process {
     group: Option<Pid>,
     /// When it was started, in ms.
     began: u64,
+    _noted: Option<yi_tools::runs::Run>,
 }
 
 impl Process {
@@ -102,31 +103,34 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        let began = yi_session::now_ms();
+        let (began, since) = (yi_session::now_ms(), yi_tools::runs::now());
         let mut child = command.spawn()?;
+        let noted = yi_tools::runs::started("debug adapter", child.id(), since);
         let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        if let Some(stderr) = child.stderr.take() {
-            let said = inputs.clone();
-            thread::spawn(move || say_lines(stderr, run, &said));
-        }
+        let stderr = child.stderr.take();
         let mut process = Self {
             child,
             _guard: None,
             socket,
             group,
             began,
+            _noted: noted,
         };
+        if let Some(stderr) = stderr {
+            let said = inputs.clone();
+            thread::Builder::new().spawn(move || say_lines(stderr, run, &said))?;
+        }
         let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
             return Err(io::Error::other("the adapter has no stdio"));
         };
         if process.socket.is_none() {
-            let link = Conn::over(stdout, stdin, conn, inputs.clone());
+            let link = Conn::over(stdout, stdin, conn, inputs.clone())?;
             return Ok((process, Some(link)));
         }
         process._guard = Some(stdin);
         let inputs = inputs.clone();
-        thread::spawn(move || listen(stdout, (run, conn), &inputs));
+        thread::Builder::new().spawn(move || listen(stdout, (run, conn), &inputs))?;
         Ok((process, None))
     }
 
@@ -153,7 +157,7 @@ impl Process {
             .ok_or_else(|| io::Error::other("this debugger takes one connection"))?;
         let stream = UnixStream::connect(at)?;
         let read = stream.try_clone()?;
-        Ok(Conn::over(read, stream, conn, inputs.clone()))
+        Conn::over(read, stream, conn, inputs.clone())
     }
 }
 
@@ -347,9 +351,9 @@ impl Conn {
         mut write: impl Write + Send + 'static,
         conn: u32,
         inputs: SyncSender<Input>,
-    ) -> Self {
+    ) -> io::Result<Self> {
         let (writer, frames) = sync_channel::<Vec<u8>>(OUT_QUEUE);
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             for bytes in frames {
                 if write
                     .write_all(&bytes)
@@ -359,8 +363,8 @@ impl Conn {
                     return;
                 }
             }
-        });
-        thread::spawn(move || {
+        })?;
+        thread::Builder::new().spawn(move || {
             let mut reader = BufReader::new(read);
             loop {
                 let input = match read_frame(&mut reader) {
@@ -378,8 +382,8 @@ impl Conn {
                     return;
                 }
             }
-        });
-        Self { writer }
+        })?;
+        Ok(Self { writer })
     }
 }
 
@@ -409,6 +413,7 @@ mod tests {
             socket: None,
             group,
             began,
+            _noted: None,
         };
         BufReader::new(said).read_line(&mut pid)?;
         let pid = pid.trim().parse()?;

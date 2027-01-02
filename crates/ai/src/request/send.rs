@@ -1,8 +1,8 @@
 use super::{
     CACHE_FIELDS, Model, ProxyConfig, QUOTA_STAMP, REFUSED_STAMP, Retry, RetryPolicy, Stripped,
-    Wire, agent, announce, at_helper_cap, cache_field, headers_for, host_of, is_retryable_status,
-    merge_headers, quota_exhausted, read_timed_out, read_timeout_notice, send_on_pooled,
-    server_wait, sleep_in_slices, stream_agent, transport_cause, wait_for,
+    Wire, agent, announce, cache_field, drop_pooled, headers_for, host_of, is_retryable_status,
+    merge_headers, quota_exhausted, read_timed_out, read_timeout_notice, server_wait,
+    sleep_in_slices, stream_agent, transport_cause, wait_for,
 };
 
 pub type CodexTurnState = std::sync::Arc<std::sync::Mutex<Option<String>>>;
@@ -45,13 +45,10 @@ pub fn send_stripping_cache(
     let started = std::time::Instant::now();
     let proxy_config = proxy;
     let proxy = proxy.and_then(|config| config.proxy_for(host_of(url)));
-    let (agent, reused) = if yi_oauth::mirror::mirrored(url) {
-        (agent(url, proxy_config, retry.deadline), false)
+    let agent = if yi_oauth::mirror::mirrored(url) {
+        agent(url, proxy_config, retry.deadline)
     } else {
-        match stream_agent(proxy, retry.deadline, false) {
-            (_, true) if at_helper_cap() => (stream_agent(proxy, retry.deadline, true).0, false),
-            held => held,
-        }
+        stream_agent(proxy, retry.deadline)
     };
     let mut bare: Option<crate::breakpoints::Encoded> = None;
     let mut serialized = {
@@ -86,17 +83,11 @@ pub fn send_stripping_cache(
             .arg("bytes", serialized.len());
         retry.bump();
         let sent = if let Some(bytes) = &compressed {
-            Some(request.send_bytes(bytes))
-        } else if reused {
-            send_on_pooled(request, &serialized, retry.deadline)
+            request.send_bytes(bytes)
         } else {
-            Some(request.send_string(&serialized))
+            request.send_string(&serialized)
         };
         drop(sending);
-        let Some(sent) = sent else {
-            stream_agent(proxy, retry.deadline, true);
-            return Err(read_timeout_notice(retry.deadline, retry.ran()));
-        };
         match sent {
             Ok(response) => {
                 if let Some(slot) = codex_turn_state
@@ -187,7 +178,11 @@ pub fn send_stripping_cache(
                     ureq::Error::Transport(transport) => transport_cause(transport),
                     ureq::Error::Status(..) => error.to_string(),
                 };
+                if retry.cut() {
+                    return Err("the turn was cut before the provider answered".to_owned());
+                }
                 if read_timed_out(&reason) {
+                    drop_pooled(retry.deadline);
                     return Err(read_timeout_notice(retry.deadline, retry.ran()));
                 }
                 if attempt < policy.max_attempts && started.elapsed() < policy.max_total_wall {

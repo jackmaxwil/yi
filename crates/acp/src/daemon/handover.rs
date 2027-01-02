@@ -4,13 +4,11 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use yi_types::acp::{AcpHello, Behind, DaemonHandover, DaemonHandoverRoot, REVISIONS};
 use yi_types::acp_method::{AcpServerReplaceResult, AcpUpgradeWaiting};
@@ -26,10 +24,16 @@ const READY: Duration =
 /// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
 /// idle before its worker stops counting it as running, and some blockers end with no report.
 pub(crate) const RETRY: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// In the record: why the daemon never ends by itself, which its successor cannot tell.
+const STAYS: &str = "stays";
 const RESTARTING: &str = "the server is restarting onto a new build; nothing was sent; retry";
 
 mod adopt;
+mod successor;
 pub(crate) use adopt::adopt;
+pub(crate) use successor::probe;
 
 use yi_runtime::image::Stamp;
 
@@ -99,8 +103,23 @@ pub(crate) enum Trigger {
 pub(crate) struct Pending {
     pub(crate) waiting: AcpUpgradeWaiting,
     accept_kernel_loss: bool,
+    /// A person asked for it, so it is not held for what they can see they would lose.
+    asked: bool,
     stamp: Option<Stamp>,
     armed: bool,
+    pace: Duration,
+}
+
+impl Pending {
+    /// Incident: an upgrade held for days asked every worker every two seconds. The wait grows while
+    /// the same work blocks it, and starts over once that changes.
+    fn waits_on(&mut self, waiting: Vec<String>) {
+        self.pace = match self.waiting.waiting == waiting {
+            true => self.pace.saturating_mul(2).min(RETRY_MAX),
+            false => RETRY,
+        };
+        self.waiting.waiting = waiting;
+    }
 }
 
 enum Then {
@@ -115,9 +134,9 @@ fn arm(sup: &mut Supervisor) {
         return;
     };
     pending.armed = true;
-    let input = sup.input.clone();
+    let (input, pace) = (sup.input.clone(), pending.pace);
     tokio::spawn(async move {
-        tokio::time::sleep(RETRY).await;
+        tokio::time::sleep(pace).await;
         let _ = input.send(Input::Upgrade(Trigger::Idle));
     });
 }
@@ -125,19 +144,22 @@ fn arm(sup: &mut Supervisor) {
 /// The listening socket, the task accepting on it, and the ledger's writer: what a handover
 /// pauses, passes on, or resumes.
 pub(crate) struct Served {
-    pub(crate) listener: OwnedFd,
+    listener: OwnedFd,
     accept: Option<tokio::task::JoinHandle<()>>,
     pub(crate) next_client: Arc<AtomicU64>,
     pub(crate) writer: Option<std::thread::JoinHandle<()>>,
+    /// Whether it ends because it could not accept again.
+    pub(crate) lost: bool,
 }
 
 impl Served {
-    pub(crate) fn new(listener: OwnedFd, writer: std::thread::JoinHandle<()>) -> Self {
+    pub(crate) fn new(listener: OwnedFd, writer: Option<std::thread::JoinHandle<()>>) -> Self {
         Self {
             listener,
             accept: None,
             next_client: Arc::new(AtomicU64::new(0)),
-            writer: Some(writer),
+            writer,
+            lost: false,
         }
     }
 
@@ -148,44 +170,73 @@ impl Served {
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let next = self.next_client.clone();
         self.accept = Some(tokio::spawn(async move {
-            while let Ok((stream, _addr)) = listener.accept().await {
-                let client = next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                let (read, write) = stream.into_split();
-                super::spawn_client(read, write, client, super::Origin::Local, input.clone());
+            loop {
+                if let Some((stream, _addr)) = accepted(listener.accept().await).await {
+                    admit(stream, &next, &input);
+                }
             }
         }));
         Ok(())
     }
 
+    /// The first connection nobody has taken, while the accept is paused.
+    pub(crate) fn waiting(&self) -> Option<std::os::unix::net::UnixStream> {
+        let listener = std::os::unix::net::UnixListener::from(self.listener.try_clone().ok()?);
+        listener.set_nonblocking(true).ok()?;
+        Some(listener.accept().ok()?.0)
+    }
+
+    pub(crate) fn take(
+        &self,
+        stream: std::os::unix::net::UnixStream,
+        input: &mpsc::UnboundedSender<Input>,
+    ) -> std::io::Result<()> {
+        stream.set_nonblocking(true)?;
+        let stream = tokio::net::UnixStream::from_std(stream)?;
+        admit(stream, &self.next_client, input);
+        Ok(())
+    }
+
     /// Invariant: the runtime is single-threaded, so an aborted accept task is never polled
     /// again; connections wait in the socket's backlog for whoever accepts next.
-    fn pause(&mut self) {
+    pub(crate) fn pause(&mut self) {
         if let Some(task) = self.accept.take() {
             task.abort();
         }
     }
+
+    /// The end of it: nobody else is taken, and `sole` takes its path away with it.
+    pub(crate) fn close(
+        mut self,
+        sole: Option<&super::sole::Sole>,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        self.pause();
+        if let Some(sole) = sole {
+            sole.withdraw();
+        }
+        self.writer
+    }
 }
 
-/// The socket a server listens on: bound fresh, or with `adopt` the one its predecessor passed
-/// on as stdin, still bound and still queueing connections.
-pub(crate) fn listen(options: &super::DaemonOptions) -> Result<std::os::fd::OwnedFd, String> {
+fn admit(stream: tokio::net::UnixStream, next: &AtomicU64, input: &mpsc::UnboundedSender<Input>) {
+    let client = next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let (read, write) = stream.into_split();
+    super::spawn_client(read, write, client, super::Origin::Local, input.clone());
+}
+
+/// Incident: one accept refused for want of files left a daemon that ran and answered nobody.
+async fn accepted<T>(taken: std::io::Result<T>) -> Option<T> {
+    if taken.is_err() {
+        tokio::time::sleep(ACCEPT_PAUSE).await;
+    }
+    taken.ok()
+}
+
+/// The socket its predecessor passed on as stdin, still bound and still queueing connections.
+pub(crate) fn inherited() -> Result<OwnedFd, String> {
     use std::os::fd::AsFd;
-    if options.adopt {
-        let inherited = std::io::stdin().as_fd().try_clone_to_owned();
-        return inherited.map_err(|error| format!("error: no socket on stdin to adopt: {error}"));
-    }
-    if std::os::unix::net::UnixStream::connect(&options.socket).is_ok() {
-        return Err(String::new());
-    }
-    let _stale = std::fs::remove_file(&options.socket);
-    let listener = std::os::unix::net::UnixListener::bind(&options.socket)
-        .map_err(|error| format!("error: cannot bind {}: {error}", options.socket.display()))?;
-    // The socket is a local trust boundary: owner-only.
-    let _perms = std::fs::set_permissions(
-        &options.socket,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    );
-    Ok(listener.into())
+    let inherited = std::io::stdin().as_fd().try_clone_to_owned();
+    inherited.map_err(|error| format!("error: no socket on stdin to adopt: {error}"))
 }
 
 fn record_path(socket: &Path) -> PathBuf {
@@ -414,8 +465,8 @@ async fn aside(sup: &mut Supervisor, event: Input, stop: &mut bool) {
     }
 }
 
-/// Pumps events until every listed request id is answered or `after` passes; a worker that
-/// closes first answers with an error.
+/// Pumps events until every listed request id is answered, `after` passes or the server is
+/// stopped; a worker that closes first answers with an error.
 async fn replies(
     sup: &mut Supervisor,
     rx: &mut mpsc::UnboundedReceiver<Input>,
@@ -425,7 +476,7 @@ async fn replies(
 ) -> HashMap<String, Value> {
     let mut answers = HashMap::new();
     let deadline = tokio::time::Instant::now() + after;
-    while !waiting.is_empty() {
+    while !waiting.is_empty() && !*stop {
         let Ok(Some(event)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
             break;
         };
@@ -552,7 +603,10 @@ async fn retire(
             children.push(worker.child);
         }
     }
-    replies(sup, rx, closing, PREPARE_TIMEOUT, stop).await;
+    // A worker that closes is saving, so a stop waits for it as it would at the end.
+    let mut stopped = false;
+    replies(sup, rx, closing, PREPARE_TIMEOUT, &mut stopped).await;
+    *stop |= stopped;
     for root in roots {
         sup.answer_open(root);
     }
@@ -606,66 +660,6 @@ pub(crate) async fn restore(
     (loaded, failed)
 }
 
-/// A file that cannot start, or cannot read the user's config, is refused before anything is
-/// retired.
-pub(crate) async fn probe(image: &Path) -> Result<String, String> {
-    let path = image.to_path_buf();
-    let answered = tokio::task::spawn_blocking(move || yi_runtime::image::version(&path)).await;
-    let why = match answered {
-        Ok(Ok(version)) => return Ok(version),
-        Ok(Err(why)) => why,
-        Err(error) => error.to_string(),
-    };
-    Err(format!("{} cannot start: {why}", image.display()))
-}
-
-/// Starts the successor on the listening socket and reads its one ready line.
-async fn successor(
-    sup: &Supervisor,
-    served: &Served,
-    carry: bool,
-) -> Result<AcpServerReplaceResult, String> {
-    let socket = &sup.options.socket;
-    let log = socket.with_extension("worker.log");
-    let listener = served
-        .listener
-        .try_clone()
-        .map_err(|error| error.to_string())?;
-    let mut command = tokio::process::Command::new(sup.swap.image.path());
-    command
-        .arg("serve")
-        .arg("--socket")
-        .arg(socket)
-        .arg("--adopt")
-        .args(carry.then_some("--carry"))
-        .args(sup.options.relay.is_some().then_some("--relay"))
-        .args(&sup.options.worker_args)
-        .stdin(Stdio::from(listener))
-        .stdout(Stdio::piped())
-        .stderr(crate::swap::worker_log(socket))
-        .process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{}: {error}", sup.swap.image.path().display()))?;
-    let stdout = child.stdout.take().ok_or("the successor has no stdout")?;
-    let line = tokio::time::timeout(READY, BufReader::new(stdout).lines().next_line()).await;
-    let line = line.map(Result::ok).ok().flatten().flatten();
-    if let Some(Ok(ready)) = line.as_deref().map(serde_json::from_str) {
-        return Ok(ready);
-    }
-    let _killed = child.start_kill();
-    let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    let ended = match status {
-        _ if line.is_some() => line.unwrap_or_default(),
-        Ok(Ok(status)) => status.to_string(),
-        Ok(Err(_)) | Err(_) => format!("no ready line within {} s", READY.as_secs()),
-    };
-    Err(format!(
-        "the successor did not take over ({ended}); its stderr is in {}",
-        log.display()
-    ))
-}
-
 /// The ledger is written now, and nothing this server does later writes it again, since the
 /// successor reads it at boot and owns it from then on.
 fn hold_ledger(sup: &mut Supervisor, served: &mut Served) {
@@ -681,7 +675,7 @@ fn resume_ledger(sup: &mut Supervisor, served: &mut Served) {
     let (ledger, writer) =
         super::spawn_ledger_writer(super::daemon_ledger_path(&sup.options.socket));
     sup.ledger = ledger;
-    served.writer = Some(writer);
+    served.writer = writer;
     sup.persist();
 }
 
@@ -693,6 +687,7 @@ async fn attempt(
     served: &mut Served,
     stop: &mut bool,
     accept: bool,
+    asked: bool,
 ) -> Result<AcpServerReplaceResult, (String, Then)> {
     if let Some(busy) = sup.swap.active_root() {
         let why = format!("a worker replacement is in progress for {busy}");
@@ -714,7 +709,7 @@ async fn attempt(
     let roots: HashMap<String, Value> = (sup.workers.keys())
         .map(|root| (root.clone(), ask.clone()))
         .collect();
-    let named = blockers(
+    let mut named = blockers(
         &ask_all(
             sup,
             rx,
@@ -725,6 +720,11 @@ async fn attempt(
         )
         .await,
     );
+    // Incident: an install that replaced itself ended the programs in every open terminal.
+    let programs = if asked { 0 } else { sup.terminals.running() };
+    if programs > 0 {
+        named.push(format!("{programs} terminal(s) running a program"));
+    }
     if !named.is_empty() || *stop {
         return Err(refused(named, *stop));
     }
@@ -772,7 +772,9 @@ async fn attempt(
                     .collect(),
             })
             .collect(),
-        extra: std::collections::BTreeMap::new(),
+        extra: (sup.idle.stays.iter())
+            .map(|stays| (STAYS.to_owned(), json!(stays.word())))
+            .collect(),
     };
     let prepared: Vec<String> = record.roots.iter().map(|root| root.cwd.clone()).collect();
     retire(sup, rx, &prepared, stop).await;
@@ -782,7 +784,9 @@ async fn attempt(
         hold_ledger(sup, served);
         let written = write_record(&sup.options.socket, &record);
         match written {
-            Ok(()) => successor(sup, served, adopt::carried(&record).next().is_some()).await,
+            Ok(()) => {
+                successor::successor(sup, served, adopt::carried(&record).next().is_some()).await
+            }
             Err(why) => Err(why),
         }
         .map_err(|why| (why, Then::Remember))
@@ -792,7 +796,10 @@ async fn attempt(
         if served.writer.is_none() {
             resume_ledger(sup, served);
         }
-        let (_, failed) = restore(sup, rx, &record, None, stop).await;
+        let (_, failed) = match *stop {
+            true => (Vec::new(), Vec::new()),
+            false => restore(sup, rx, &record, None, stop).await,
+        };
         for root in &prepared {
             let generation = sup.workers.get(root).map_or(0, |worker| worker.generation);
             let binary = sup.swap.binaries.get(root).cloned();
@@ -827,6 +834,7 @@ fn reaccept(
         // Invariant: a server that cannot accept stops and unlinks its socket, so the next
         // client starts a new one instead of waiting in a backlog nobody reads.
         *stop = true;
+        served.lost = true;
         let why = format!("the socket could not be accepted on again: {error}");
         (why, Then::Remember)
     })
@@ -849,7 +857,7 @@ pub(crate) async fn upgrade(
     if let Some(pending) = &mut sup.swap.pending {
         pending.armed &= !matches!(trigger, Trigger::Idle);
         if pending.stamp != stamp {
-            (pending.stamp, pending.accept_kernel_loss) = (stamp, false);
+            (pending.stamp, pending.accept_kernel_loss, pending.asked) = (stamp, false, false);
         }
     }
     match &trigger {
@@ -865,7 +873,9 @@ pub(crate) async fn upgrade(
         trigger,
         Trigger::Asked(_, _, true) | Trigger::Slash(_, _, true)
     ) || pending.is_some_and(|pending| pending.accept_kernel_loss);
-    let outcome = attempt(sup, rx, served, &mut stop, accept).await;
+    let asked = matches!(trigger, Trigger::Asked(..) | Trigger::Slash(..))
+        || pending.is_some_and(|pending| pending.asked);
+    let outcome = attempt(sup, rx, served, &mut stop, accept, asked).await;
     if stop {
         let _ = sup.input.send(Input::Shutdown);
     }
@@ -890,11 +900,14 @@ pub(crate) async fn upgrade(
             let pending = sup.swap.pending.get_or_insert_with(|| Pending {
                 waiting: AcpUpgradeWaiting::default(),
                 accept_kernel_loss: false,
+                asked: false,
                 stamp,
                 armed: false,
+                pace: RETRY,
             });
             pending.accept_kernel_loss |= accept;
-            pending.waiting.waiting = waiting;
+            pending.asked |= asked;
+            pending.waits_on(waiting);
             let waiting = pending.waiting.clone();
             arm(sup);
             tell_held(sup, trigger, &waiting);
@@ -943,6 +956,10 @@ fn tell_held(sup: &mut Supervisor, trigger: Trigger, waiting: &AcpUpgradeWaiting
         format!(
             "Reload queued. Save kernel state or authorize loss with /reload --accept-kernel-loss. {why}"
         )
+    } else if why.contains(crate::owes::BOX) {
+        format!(
+            "Reload queued. Close the session of the box, or let it go with /reload --accept-kernel-loss. {why}"
+        )
     } else {
         format!("Reload queued. Waiting for active work: {why}")
     };
@@ -970,6 +987,40 @@ fn note(socket: &Path, line: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// Dies with a held upgrade asking every worker every two seconds for as long as it is held,
+    /// or with one that still waits a minute after what blocked it changed.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_upgrade_asks_less_and_less_until_what_blocks_it_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{AcpUpgradeWaiting, Input, Pending, RETRY, Trigger, arm};
+        let mut sup = crate::daemon::tests::supervisor_with_rows();
+        let (input, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        sup.input = input;
+        sup.swap.pending = Some(Pending {
+            waiting: AcpUpgradeWaiting::default(),
+            accept_kernel_loss: false,
+            asked: false,
+            stamp: None,
+            armed: false,
+            pace: RETRY,
+        });
+        let mut waits = Vec::new();
+        for work in [
+            "a turn", "a turn", "a turn", "a turn", "a turn", "a turn", "a turn", "a cell",
+        ] {
+            let pending = sup.swap.pending.as_mut().ok_or("not held")?;
+            pending.armed = false;
+            pending.waits_on(vec![work.to_owned()]);
+            arm(&mut sup);
+            let since = tokio::time::Instant::now();
+            let again = asked.recv().await;
+            assert!(matches!(again, Some(Input::Upgrade(Trigger::Idle))));
+            waits.push(since.elapsed().as_secs());
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 2]);
+        Ok(())
+    }
+
     use super::*;
 
     /// Dies with a server whose own file could not be linked beside its socket handing over
@@ -983,7 +1034,7 @@ mod tests {
         let _stale = std::fs::remove_file(&socket);
         let listener =
             std::os::unix::net::UnixListener::bind(&socket).map_err(|error| error.to_string())?;
-        let mut served = Served::new(listener.into(), std::thread::spawn(|| ()));
+        let mut served = Served::new(listener.into(), Some(crate::threads::spawn(|| ())));
         let mut sup = crate::daemon::tests::supervisor_with_rows();
         sup.options.socket = socket;
         let (sink, mut replies) = mpsc::channel(4);

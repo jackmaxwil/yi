@@ -398,6 +398,30 @@ pub(crate) fn lock(home: &Path) -> Result<File, String> {
         .map_err(|error| format!("the drafts are not reachable: {error}"))
 }
 
+/// Whether the draft in `dir` says what its file says and nothing else is kept beside it. One
+/// whose file is gone is the only copy of its words.
+pub(crate) fn is_in_its_file(dir: &Path) -> bool {
+    let alone = std::fs::read_dir(dir)
+        .is_ok_and(|all| all.flatten().all(|one| one.file_name() == "draft.json"));
+    let kept = std::fs::read(dir.join("draft.json")).ok();
+    let kept = kept.and_then(|bytes| serde_json::from_slice::<StoredDraft>(&bytes).ok());
+    kept.filter(|kept| alone && kept.settling.is_none())
+        .is_some_and(|kept| {
+            let file = Path::new(&kept.file);
+            matches!(kind(file), Ok(Some(())))
+                && file_text(file, File::open(file)).is_ok_and(|text| text == kept.text)
+        })
+}
+
+/// [`is_in_its_file`] asked again with no one typing, and the draft gone if so.
+pub(crate) fn drop_if_in_its_file(home: &Path, dir: &Path) -> Result<(), String> {
+    let _typing_waits = lock(home)?;
+    match is_in_its_file(dir) {
+        true => std::fs::remove_dir_all(dir).map_err(|error| error.to_string()),
+        false => Err("it holds unsaved words".to_owned()),
+    }
+}
+
 /// Answers one `_yi/draft` ask about `path` under `root`.
 pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
     answer_telling(home, root, path, ask, &mut |_| {})

@@ -82,7 +82,7 @@ impl AcpClient {
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let (lines, read) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             BufReader::new(stdout)
                 .lines()
                 .try_for_each(|l| lines.send(l))
@@ -169,6 +169,10 @@ impl AcpClient {
             }
         }
         Err(format!("stream ended before the expected frame; saw {seen:?}").into())
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.0.id()
     }
 
     pub(crate) fn finish(mut self) -> Result<(), Box<dyn Error>> {
@@ -2721,6 +2725,50 @@ fn a_worker_unloads_only_idle_sessions_and_reloads_the_one_it_unloaded() -> Test
         loaded.contains(&ids[0]) && !loaded.contains(&ids[1]),
         "{loaded:?}"
     );
+    client.finish()
+}
+
+/// Dies with a background job killed because its session was the idle one: the session stays until
+/// the job has ended and its report has woken a turn.
+#[test]
+fn a_session_with_a_job_running_is_not_the_one_unloaded() -> TestResult {
+    let dir = temp_dir("resident-job")?;
+    let (go, wait) = blocking_tool(&dir);
+    let wait = wait.replace("400", "2000");
+    let job = json!({"tool": "bash", "id": "j1",
+        "args": {"command": format!("{wait}; echo JOB''DONE"), "wait": 5}});
+    let said = ["started", "hello", "read it"].map(|text| json!({"text": text}));
+    let turns: Vec<Value> = std::iter::once(job).chain(said).collect();
+    let script = faux_script(&dir, &turns)?;
+    let mut command = yi_command(&dir.join("home"));
+    command.env(yi_types::IDLE_UNLOAD_VAR, "0");
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    let mut client = AcpClient::spawn_in(command, &dir, &model)?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let working = new_idle_session(&mut client, &dir, 0)?;
+    let cwd = json!({"cwd": dir.display().to_string()});
+    // Each session plays the script from its start, so the idle one is asked nothing.
+    let idle = client.request("idle", "session/new", cwd.clone())?;
+    let idle = idle
+        .last()
+        .and_then(|frame| frame["result"]["sessionId"].as_str());
+    let idle = idle.ok_or("no session")?.to_owned();
+    for n in 2.. {
+        // Opening a chat is one of the moments the idle ones are dropped.
+        client.request(&format!("new-{n}"), "session/new", cwd.clone())?;
+        let loaded = attached(&mut client, &format!("list-{n}"))?;
+        assert!(
+            loaded.contains(&working),
+            "unloaded under its job: {loaded:?}"
+        );
+        if !loaded.contains(&idle) {
+            break;
+        }
+    }
+    std::fs::write(&go, "")?;
+    client.read_until(|frame| {
+        frame["params"]["sessionId"] == working.as_str() && frame.to_string().contains("JOBDONE")
+    })?;
     client.finish()
 }
 
@@ -5541,7 +5589,7 @@ fn config_options_do_not_wait_on_a_dynamic_provider() -> TestResult {
     let port = listener.local_addr()?.port();
     let (seen_tx, seen_rx) = std::sync::mpsc::channel();
     let (stop_tx, stop_rx) = std::sync::mpsc::channel();
-    let server = std::thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         let _ = listener.set_nonblocking(true);
         while stop_rx.try_recv().is_err() {
             match listener.accept() {
@@ -5628,4 +5676,71 @@ fn a_refused_model_leaves_no_session_and_frees_its_name() -> TestResult {
     assert_eq!(listed["result"]["sessions"], json!([]), "{listed}");
     client.finish()?;
     Ok(())
+}
+
+/// Dies with a model that is slow to answer for itself holding every session of the worker: a local
+/// engine loads for up to an hour. The server here says nothing until the choice was answered.
+#[test]
+fn choosing_a_model_that_is_still_loading_answers_at_once_and_a_resume_waits_for_it() -> TestResult
+{
+    let dir = temp_dir("loading")?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}/v1", server.local_addr()?);
+    let config = json!({"kernel": {"prewarm": false}, "providers": {"slow": {"baseUrl": base}}});
+    std::fs::create_dir_all(dir.join("home/.yi"))?;
+    std::fs::write(dir.join("home/.yi/config.json"), config.to_string())?;
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    crate::threads::spawn(move || {
+        let body = r#"{"data": [{"id": "big"}]}"#;
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+        let mut held: Vec<std::net::TcpStream> = Vec::new();
+        for stream in server.incoming().flatten() {
+            let _ = asked.send(());
+            held.push(stream);
+            let _ = answered.recv();
+            for mut stream in held.drain(..) {
+                let _ = BufReader::new(&stream).lines().next();
+                let _ = write!(stream, "{head}{body}");
+            }
+        }
+    });
+    let mut client = AcpClient::spawn(&dir)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let choice =
+        json!({"sessionId": session, "configId": "model", "type": "id", "value": "slow/big"});
+    let frames = client.request("choose", "session/set_config_option", choice)?;
+    let reply = frames.last().ok_or("no reply")?;
+    assert!(reply["error"].is_null(), "{reply}");
+    was_asked.recv_timeout(READ_DEADLINE)?;
+    let said = json!(frames).to_string();
+    assert!(
+        said.contains("stays on faux/faux-1 until it answers"),
+        "{said}"
+    );
+    drop(answer);
+    let chosen = client.read_until(|frame| {
+        frame.to_string().contains("_yi/config")
+            && frame.to_string().contains(r#""currentValue":"slow/big""#)
+    })?;
+    let chosen = json!(chosen).to_string();
+    assert!(
+        chosen.contains("this session now uses slow/big"),
+        "{chosen}"
+    );
+    client.finish()?;
+    let mut client = AcpClient::spawn(&dir)?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let resumed = json!({"sessionId": session, "cwd": dir.join("home")});
+    let mut frames = client.request("resume", "session/resume", resumed)?;
+    let told = |frame: &Value| frame.to_string().contains("_yi/config");
+    if !frames.iter().any(told) {
+        frames.extend(client.read_until(told)?);
+    }
+    let first = frames.iter().find(|frame| told(frame)).ok_or("no model")?;
+    assert!(
+        first.to_string().contains(r#""currentValue":"slow/big""#),
+        "a prompt now goes to another model: {first}"
+    );
+    client.finish()
 }

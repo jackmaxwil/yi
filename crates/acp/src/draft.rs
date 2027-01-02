@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -30,6 +30,10 @@ struct Watch {
 /// The files this worker's sessions have open, the one asked about last at the back.
 static OPEN: Mutex<VecDeque<Watch>> = Mutex::new(VecDeque::new());
 
+/// Whether [`watching`] runs. Invariant: read and written only under [`OPEN`]'s lock, so the pass
+/// that ends it and the file that starts it again never miss each other.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
 fn open() -> MutexGuard<'static, VecDeque<Watch>> {
     OPEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -42,16 +46,20 @@ pub(crate) fn watched(session: &str, path: &str) -> bool {
         .any(|held| held.session == session && named(held))
 }
 
-/// Puts `watch` last; true when nothing was watched before it.
+/// Forgets the files a session had open as it leaves this worker.
+pub(crate) fn forget(session: &str) {
+    open().retain(|held| held.session != session);
+}
+
+/// Puts `watch` last; true when nobody looks at the files yet.
 fn watch(watch: Watch) -> bool {
     let mut open = open();
-    let first = open.is_empty();
     open.retain(|held| (&held.session, &held.file) != (&watch.session, &watch.file));
     open.push_back(watch);
     while open.len() > WATCHED {
         open.pop_front();
     }
-    first
+    !WATCHING.swap(true, Ordering::Relaxed)
 }
 
 /// Tells every session with `file` open, each by the path it knows the file by.
@@ -151,7 +159,7 @@ impl AcpState {
             if let Some(used) = used {
                 used.store(crate::daemon::now_ms(), Ordering::Relaxed);
             }
-            // Not at the end: the first file's task goes on to watch for the worker's life.
+            // Not at the end: the first file's task goes on to watch.
             drop(asking);
             if peeks {
                 let answer = serde_json::to_value(result).unwrap_or(Value::Null);
@@ -181,16 +189,56 @@ impl AcpState {
     }
 }
 
-/// Runs for the worker's life once a file is open: the list never empties again.
+/// Whether the pass that asks has nothing left to look at, and is the last.
+fn unwatched() -> bool {
+    let open = open();
+    if open.is_empty() {
+        WATCHING.store(false, Ordering::Relaxed);
+    }
+    open.is_empty()
+}
+
+/// Looks until no file is open.
 async fn watching(home: PathBuf, sink: LineSink) {
     let mut every = tokio::time::interval(EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
+        if unwatched() {
+            return;
+        }
         let (home, sink) = (home.clone(), Arc::clone(&sink));
         let _panicked_pass_is_the_next_ones = tokio::task::spawn_blocking(move || {
             look(&home, &sink);
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with the files of a closed chat looked at every tick for the life of the worker, or
+    /// with a file opened after that never looked at again.
+    #[tokio::test]
+    async fn the_look_at_open_files_ends_with_the_last_chat_and_starts_with_the_next()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file = |session: &str| Watch {
+            session: session.to_owned(),
+            root: PathBuf::from("/nowhere"),
+            path: "größe.txt".to_owned(),
+            file: PathBuf::from("/nowhere/größe.txt"),
+            seen: stamps(Path::new("/nowhere"), Path::new("/nowhere/größe.txt")),
+        };
+        assert!(watch(file("a")), "the first file starts the look");
+        assert!(!watch(file("b")), "a second look was started");
+        forget("a");
+        assert!(watched("b", "größe.txt") && !watched("a", "größe.txt"));
+        forget("b");
+        let look = watching(PathBuf::from("/nowhere"), Arc::new(|_| {}));
+        tokio::time::timeout(Duration::from_secs(20), look).await?;
+        assert!(watch(file("c")), "a later file is not looked at");
+        Ok(())
     }
 }

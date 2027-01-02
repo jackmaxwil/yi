@@ -417,6 +417,7 @@ impl Page for Scripted {
         self.landed.push(Update::Url(self.url.clone()));
     }
     fn resize(&mut self, _: (u32, u32), _: u32) {}
+    fn draw(&mut self, _: bool) {}
     fn text(&mut self, _: &str) {}
     fn mouse(&mut self, _: &MouseInput) {}
     fn key(&mut self, _: &KeyInput) {}

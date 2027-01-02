@@ -11,6 +11,8 @@ use yi_types::model::{LlmContext, Model};
 
 #[path = "../../types/tests/support/model.rs"]
 mod common;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 
 /// A provider that streams a reasoning spiral past the cap and then never settles the turn:
 /// no `Done`, and the channel stays open.
@@ -117,7 +119,7 @@ fn a_fire_racing_a_reset_is_never_lost() {
             Arc::clone(&done),
             Arc::clone(&epoch),
         );
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             for at in 1..=ROUNDS {
                 while round.load(Ordering::SeqCst) != at {
                     std::hint::spin_loop();

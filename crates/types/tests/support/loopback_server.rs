@@ -18,7 +18,7 @@ where
     let port = listener.local_addr()?.port();
     let seen = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&seen);
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let mut requests = Vec::new();
         for reply in replies {
             let Ok((stream, _)) = listener.accept() else {
@@ -80,7 +80,7 @@ where
     let port = listener.local_addr()?.port();
     let seen = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&seen);
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let mut requests = Vec::new();
         for script in scripts {
             let Ok((stream, _)) = listener.accept() else {

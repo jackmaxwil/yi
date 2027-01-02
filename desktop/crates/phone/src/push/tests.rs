@@ -237,6 +237,14 @@ fn forgetting_a_host_clears_what_it_was_given_and_a_tap_waiting_on_it() -> Check
         state.given.contains_key(&list[0].key)
     });
     assert_eq!(after, Some(false));
+    let last = loop {
+        let frame = phone.heard.recv_timeout(Duration::from_secs(10));
+        let frame = frame.map_err(|_| "the host was not told to forget the phone")?;
+        if frame["method"] == "_yi/push_forget" {
+            break frame;
+        }
+    };
+    assert_eq!(last["params"], serde_json::json!({}));
     Ok(())
 }
 

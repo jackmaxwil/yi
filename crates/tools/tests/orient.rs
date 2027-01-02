@@ -543,7 +543,7 @@ fn a_cancel_reaches_the_calls_waiting_on_a_cold_repository() -> TestResult {
     let mut context = ToolContext::new(dir.to_path_buf());
     let seen = Arc::clone(&flag);
     context.cancelled = Arc::new(move || seen.load(Ordering::SeqCst));
-    let cancel = std::thread::spawn(move || {
+    let cancel = crate::threads::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
         flag.store(true, Ordering::SeqCst);
     });

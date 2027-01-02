@@ -219,7 +219,7 @@ impl Wire {
                     let id = self.call(request::NEW, params, at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
                     let set = std::mem::take(&mut self.starting);
-                    self.first_prompt(&id, (first, run.command == NEW_IMPROVED), set);
+                    self.first_prompt(&id, (first, run.command == NEW_IMPROVED), set, attached);
                 }
             }
             CHECKOUT => {
@@ -354,7 +354,7 @@ impl Wire {
     ) {
         let (method, params) = match (command, text) {
             (OPEN, _) => return self.open(thread, at, out),
-            (CLOSE, _) => return self.close(thread, out),
+            (CLOSE, _) => return self.close(thread, at, out),
             (PROMPT, Some(text)) => {
                 return self.prompt(thread, text.to_owned(), attached.to_vec(), at, out);
             }
@@ -557,6 +557,8 @@ impl Wire {
         out: &mut Vec<Request>,
     ) {
         self.thread(thread).suggestion = Suggestion::Quiet;
+        let given = things.iter().map(|thing| thing.address.clone());
+        self.gave(thread, given);
         if self.busy(thread) {
             let thread = thread.clone();
             return self.later.push(Later {
@@ -567,6 +569,11 @@ impl Wire {
         }
         let blocks = blocks(&text, &things);
         self.call(request::PROMPT, request::prompt(thread, &blocks), at, out);
+    }
+
+    pub(crate) fn gave(&mut self, thread: &ThreadId, things: impl IntoIterator<Item = Address>) {
+        self.sent
+            .extend(things.into_iter().map(|thing| (thing, thread.clone())));
     }
 
     /// A view starts showing a thread. Its branch is asked for only if this app does not
@@ -592,12 +599,13 @@ impl Wire {
 
     /// A view stops showing a thread. Once none shows it, its asks are answered `cancelled`;
     /// with the link down they stay, since an answer that cannot be sent would lose them.
-    fn close(&mut self, id: &ThreadId, out: &mut Vec<Request>) {
+    fn close(&mut self, id: &ThreadId, at: Millis, out: &mut Vec<Request>) {
         let up = matches!(self.link, Link::Up { .. });
         let Some(thread) = self.threads.get_mut(id) else {
             return;
         };
         thread.views = thread.views.saturating_sub(1);
+        thread.left = at;
         if thread.views == 0 && up {
             self.cancel(|ask| &ask.thread == id, out);
         }
@@ -647,15 +655,18 @@ impl Wire {
         id: &RequestId,
         first: (Vec<Value>, bool),
         set: Vec<(String, String)>,
+        attached: &[Thing],
     ) {
         if let Some(Asked::New {
             first: slot,
             improve,
             set: options,
+            things,
             ..
         }) = self.pending.get_mut(id).map(|pending| &mut pending.asked)
         {
             ((*slot, *improve), *options) = (first, set);
+            *things = attached.iter().map(|thing| thing.address.clone()).collect();
         }
     }
 }

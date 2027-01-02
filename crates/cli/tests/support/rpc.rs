@@ -49,7 +49,7 @@ pub fn spawn_rpc_in(
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let (sender, frames) = channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             let Ok(frame) = serde_json::from_str::<Value>(&line) else {

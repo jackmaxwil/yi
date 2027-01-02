@@ -80,7 +80,7 @@ pub struct ToolAdapter {
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     notices: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
-    secret: Option<Arc<crate::secret::SecretBroker>>,
+    secret: crate::secret::BrokerSlot,
     handoff: Option<Arc<crate::handoff::Seat>>,
     nudge: Option<Arc<crate::advise::nudge::Nudge>>,
 }
@@ -402,7 +402,7 @@ impl ToolAdapter {
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             notices: std::sync::Mutex::new(std::collections::BTreeSet::new()),
-            secret: None,
+            secret: crate::secret::BrokerSlot::default(),
             handoff: None,
             nudge: None,
         }
@@ -898,8 +898,14 @@ impl ToolAdapter {
                     {
                         crate::affordance::append(&mut output.result, &line);
                     }
-                    if mutating && let Some(row) = crate::checkpoint::take_snapshots_off_row(&cwd) {
-                        crate::affordance::append(&mut output.result, &row);
+                    if mutating {
+                        let rows = [
+                            crate::checkpoint::take_snapshots_off_row(&cwd),
+                            crate::checkpoint::take_fault_row(&cwd),
+                        ];
+                        for row in rows.iter().flatten() {
+                            crate::affordance::append(&mut output.result, row);
+                        }
                     }
                     if kind == yi_tools::ToolKind::Write && !output.is_error {
                         for row in targets

@@ -1075,6 +1075,21 @@ fn the_seal_counts_its_roots_to_its_limit_and_refuses_one_past() -> TestResult {
     Ok(())
 }
 
+/// Dies with a full list refusing every host git until a restart, though nothing on it is still there.
+#[test]
+fn a_list_full_of_retired_trees_is_pruned_before_it_refuses() -> TestResult {
+    let dir = Scratch::new("yi-seal-full")?;
+    let tree = dir.join("tree");
+    std::fs::create_dir_all(&tree)?;
+    let roots: Vec<PathBuf> = (0..8_193)
+        .map(|n| tree.join(format!("absent{n}")))
+        .collect();
+    sealed(&roots, &[]);
+    std::fs::rename(&tree, dir.join("retired"))?;
+    assert_eq!(verify_seal(), Ok(()));
+    Ok(())
+}
+
 type Ran<'a> = &'a dyn Fn(&Sandbox, &str) -> Result<bool, Box<dyn Error>>;
 
 /// Tries, from a box around the home itself, what would plant or read a note of Yi's own writes.

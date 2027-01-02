@@ -58,7 +58,7 @@ impl Debug {
         let live = Arc::new(AtomicBool::new(false));
         let (own, shown) = (inputs.clone(), Arc::clone(&live));
         let at = session::whole(place.clone());
-        let thread = std::thread::spawn(move || {
+        let thread = std::thread::Builder::new().spawn(move || {
             let debugger = Debugger::new(at, tools, tell, own);
             serve(debugger, &inbox, &shown);
         });
@@ -66,7 +66,7 @@ impl Debug {
             place,
             inputs,
             live,
-            thread: Some(thread),
+            thread: thread.ok(),
         }
     }
 
@@ -169,14 +169,14 @@ pub fn of(owner: JobOwner, place: Place, tell: Tell) -> Arc<Debug> {
     let mut open = open();
     let all = open.get_or_insert_default();
     if let Some(held) = all.get(&owner)
-        && (held.place == place || held.live())
+        && ((held.place == place && held.thread.is_some()) || held.live())
     {
         return Arc::clone(held);
     }
     let made = Arc::new(Debug::new(place, TOOLS, tell));
     if let Some(moved_away) = all.insert(owner, Arc::clone(&made)) {
         // Its program is over; its end waits for its adapter, which no other session waits for.
-        std::thread::spawn(move || drop(moved_away));
+        let _or_dropped_here = std::thread::Builder::new().spawn(move || drop(moved_away));
     }
     made
 }

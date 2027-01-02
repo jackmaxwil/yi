@@ -9,6 +9,8 @@ mod commands;
 #[cfg(test)]
 mod cursor;
 #[cfg(test)]
+mod detach;
+#[cfg(test)]
 mod handoff;
 #[cfg(test)]
 mod lists;

@@ -1021,14 +1021,62 @@ fn gc_fix_removes_the_merged_worktree_the_preview_kept() -> TestResult {
     git(&repo, &["-C", &path, "commit", "-qm", "work"])?;
     git(&repo, &["merge", "-q", "--no-ff", "-m", "merged", "merged"])?;
 
-    let preview = workspace.yi(&["gc"])?;
+    // What `gc` says and never removes: a child's branch, the images here and the transcripts.
+    // And the trees of a repository that is not where it was.
+    git(&repo, &["branch", "yi/only-copy"])?;
+    let home = workspace.0.join("home/.yi");
+    std::fs::create_dir_all(home.join("sessions/--p--"))?;
+    std::fs::write(
+        home.join("sessions/--p--/2026_a.jsonl"),
+        vec![b'x'; 2_300_000],
+    )?;
+    let mut lost = Vec::new();
+    for (kind, name, tree) in [
+        ("lane pool", "lanes/was-00", "0"),
+        ("child tree", "forks/was", ""),
+    ] {
+        let (path, away) = (home.join(name), workspace.0.join("away/.git/worktrees/x"));
+        std::fs::create_dir_all(path.join(tree))?;
+        let pointer = format!("gitdir: {}\n", away.display());
+        std::fs::write(path.join(tree).join(".git"), pointer)?;
+        std::fs::write(path.join("big"), vec![b'x'; 2_300_000])?;
+        lost.push(format!(
+            "{kind} {}: 2.3 MB, its repository is not where it was, kept",
+            path.display()
+        ));
+    }
+    let card = json!({"name": "n", "always_on": false, "power": "ac", "slots": 1, "price_per_hour": 0,
+        "capacity": {"cpus": 1, "mem_gb": 1}, "isolation": ["worktree", "container"]});
+    std::fs::write(home.join("node.json"), card.to_string())?;
+    let bin = workspace.0.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    let docker = "#!/bin/sh\n[ \"$1\" = images ] && echo 'yi-lane:2: 1.9GB' || exit 3\n";
+    std::fs::write(bin.join("docker"), docker)?;
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(bin.join("docker"), runs)?;
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH")?);
+    let env = [("PATH", path.as_str())];
+
+    let preview = workspace.yi_env(&["gc"], &env)?;
     assert!(preview.status.success(), "{preview:?}");
     assert!(tree.is_dir(), "{}", stdout(&preview));
     assert!(stdout(&preview).contains("would remove"), "{preview:?}");
-    let swept = workspace.yi(&["gc", "--fix"])?;
+    let swept = workspace.yi_env(&["gc", "--fix"], &env)?;
     assert!(swept.status.success(), "{swept:?}");
     assert!(!tree.exists(), "{}", stdout(&swept));
     assert!(stdout(&swept).contains("removed"), "{swept:?}");
+    for said in [
+        "branch yi/only-copy: 0.0 MB that main lacks, kept",
+        "docker image yi-lane:2: 1.9GB, kept",
+        "transcripts: 1, 2.3 MB, never removed by age",
+    ]
+    .into_iter()
+    .chain(lost.iter().map(String::as_str))
+    {
+        let lines = stdout(&swept);
+        assert!(lines.lines().any(|line| line == said), "{said}: {lines}");
+    }
+    git(&repo, &["rev-parse", "yi/only-copy"])?;
     Ok(())
 }
 
@@ -4046,7 +4094,7 @@ fn loopback(
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (sender, bodies) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = std::io::BufReader::new(stream);
             let request = crate::loopback::read_request(&mut reader);
@@ -4076,7 +4124,7 @@ fn an_openrouter_session_starts_a_stale_claude_refresh() -> TestResult {
     let proxy = TcpListener::bind("127.0.0.1:0")?;
     let proxy_address = proxy.local_addr()?;
     let (release, held) = mpsc::channel();
-    std::thread::spawn(move || -> std::io::Result<()> {
+    crate::threads::spawn(move || -> std::io::Result<()> {
         let (stream, _) = model.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
         let mut reader = BufReader::new(stream);
@@ -4087,7 +4135,7 @@ fn an_openrouter_session_starts_a_stale_claude_refresh() -> TestResult {
             .write_all(crate::loopback::reply("200 OK", "text/event-stream", OK_STREAM).as_bytes())
     });
     let (seen, requests) = mpsc::channel();
-    let proxy_thread = std::thread::spawn(move || -> std::io::Result<()> {
+    let proxy_thread = crate::threads::spawn(move || -> std::io::Result<()> {
         let (stream, _) = proxy.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
         let mut line = String::new();

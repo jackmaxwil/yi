@@ -52,7 +52,7 @@ fn pipe(at: &Path) -> Done {
 /// What `does` comes to, unless it waits for ever.
 fn in_time<T: Send + 'static>(does: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tell, told) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tell.send(does()));
+    crate::threads::spawn(move || tell.send(does()));
     told.recv_timeout(Duration::from_secs(20)).ok()
 }
 
@@ -562,6 +562,10 @@ fn a_server_in_its_box_lives_and_ends_as_any_other() -> Done {
         Ok(std::fs::read_to_string(cache.join("tmp").join(name))?.parse()?)
     };
     let (server, helper) = (read(".fake.pid")?, read(".fake.helper")?);
+    assert!(
+        std::fs::File::open(&cache)?.try_lock().is_err(),
+        "the sweep may take the folder a running server writes in"
+    );
 
     let slow = Query {
         patience: Duration::from_secs(60),

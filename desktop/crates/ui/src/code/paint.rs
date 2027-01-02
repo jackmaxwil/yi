@@ -2,7 +2,6 @@
 //! Rune's lexers by language, Yi's numbered rows, a diff, a Python traceback and ANSI colour.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -15,6 +14,7 @@ use yd_core::tokens::Tokens;
 
 use super::doc::Lang;
 use super::view::Look;
+use crate::kept::Kept;
 use crate::term::screen::Palette;
 use crate::theme::look::colour;
 use crate::theme::scale::CODE_MATCH;
@@ -23,8 +23,8 @@ use crate::theme::scale::CODE_MATCH;
 /// highlighter stops there too and says so ([`Painted::notice`]).
 pub const CAP: usize = 128 * 1024;
 
-/// Texts kept painted: every step a conversation shows open, and more.
-const KEPT: usize = 64;
+/// Bytes of text kept painted: every step a conversation shows open, and more.
+const KEPT: usize = 8 * 1024 * 1024;
 
 /// How a text is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,8 +73,8 @@ pub struct Painted {
 }
 
 thread_local! {
-    /// Invariant: at most `KEPT` texts, oldest first; a view cannot keep one itself.
-    static KEPT_TEXTS: RefCell<VecDeque<(u64, Rc<Painted>)>> = const { RefCell::new(VecDeque::new()) };
+    static KEPT_TEXTS: RefCell<Kept<(u64, Rc<Painted>)>> =
+        const { RefCell::new(Kept::new(KEPT, 8 * 1024)) };
 }
 
 /// `text` read as `read`, painted once and found again while it is the same text.
@@ -86,14 +86,11 @@ pub fn paint(text: &str, read: Read) -> Rc<Painted> {
         let Ok(mut kept) = kept.try_borrow_mut() else {
             return Rc::new(Painted::of(text, read));
         };
-        if let Some((_, found)) = kept.iter().find(|(d, _)| *d == digest) {
+        if let Some((_, found)) = kept.find(|(d, _)| *d == digest) {
             return Rc::clone(found);
         }
         let made = Rc::new(Painted::of(text, read));
-        if kept.len() >= KEPT {
-            kept.pop_front();
-        }
-        kept.push_back((digest, Rc::clone(&made)));
+        kept.push(text.len(), (digest, Rc::clone(&made)));
         made
     })
 }

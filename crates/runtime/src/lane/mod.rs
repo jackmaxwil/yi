@@ -16,6 +16,7 @@ pub mod fork;
 pub mod handback;
 pub(crate) mod hostgit;
 pub mod land;
+pub(crate) mod leaving;
 mod names;
 pub mod reap;
 pub mod remote;
@@ -589,20 +590,6 @@ impl Pool {
         true
     }
 
-    /// A claim starts from the `origin/main` last fetched and refreshes it beside the session.
-    fn refresh_in_background(&self) {
-        static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        use std::sync::atomic::Ordering::SeqCst;
-        if self.fetch_fresh() || FETCHING.swap(true, SeqCst) {
-            return;
-        }
-        let pool = self.clone();
-        std::thread::spawn(move || {
-            pool.fetch_if_stale();
-            FETCHING.store(false, SeqCst);
-        });
-    }
-
     fn resolve_commit(&self, candidate: &str) -> Result<String, LaneError> {
         let spec = format!("{candidate}^{{commit}}");
         git(&self.repo, &["rev-parse", "--verify", "-q", &spec]).map(|sha| sha.trim().to_owned())
@@ -688,6 +675,7 @@ impl Pool {
 
     pub fn claim(&self, session: &str, base: ClaimBase) -> Result<Lane, LaneError> {
         let _span = yi_types::trace::span("lane.claim");
+        leaving::wait(session);
         self.admit_claim()?;
         let pool_lock = self.lock()?;
         let (mut held, mut orphans) = (0_u8, 0_u8);
@@ -863,7 +851,7 @@ impl Drop for Lane {
         if self.released {
             return;
         }
-        self.released = true;
+        self.let_go();
         let _ = self.handback();
     }
 }
@@ -962,7 +950,7 @@ impl Lane {
 
     /// `wiped` is the measurement a caller already made of a tree it found clean; `None` wipes now.
     fn finish(mut self, quit: bool, wiped: Option<Wiped>) -> Result<Wiped, LaneError> {
-        self.released = true;
+        self.let_go();
         let landing = self.pool.land(self.branch.as_str())?;
         let _pool = self.pool.lock()?;
         self.pool

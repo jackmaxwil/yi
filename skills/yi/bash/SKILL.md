@@ -80,9 +80,16 @@ job), detach it and arm a durable watcher (the `watch` skill) or read its log in
 nohup ./serve --port 8123 > serve.log 2>&1 & echo $!
 ```
 
+A command still running in a call, or as a job, ends with Yi however Yi is stopped: a signal, a
+closed terminal, or a program that stopped reading `yi rpc`.
+
 Bind it to 127.0.0.1 explicitly: the sandbox lets a wildcard listener face
-the LAN. Keep the printed pid to stop it. From the kernel, `rlm.bash` overlaps a long command with Python
-work instead (the ipython skill).
+the LAN. Keep the printed pid to stop it. It outlives the call, Yi's own exit, an upgrade and a
+restart, and ends when the user closes or deletes the chat or `yi sessions rm` removes it. Only a
+program that leaves its process group (`setsid`, one that daemonizes itself) is never ended for
+you. A plain command or job that still runs when Yi is killed is ended by the next Yi.
+
+From the kernel, `rlm.bash` overlaps a long command with Python work instead (the ipython skill).
 
 ## A cut output
 
@@ -115,6 +122,12 @@ call, or a client that cannot open a pane. A gate rule that denies the command
 as plain bash denies the hand-off too. Then give the user the command in the
 reply instead.
 
+## What ends a job
+
+A job ends when its session is closed, and not before: a kernel that restarts or sleeps, or a
+changed permission mode, leaves it running, and a session with a job running is not unloaded to free
+memory. An `rlm.bash` job is the kernel's: it ends with the kernel, and a stricter mode ends both.
+
 ## Recovery, by what the result says
 
 | The result carries | Do |
@@ -131,6 +144,7 @@ reply instead.
 | `… targets a protected path …; this is denied in every mode.` | no mode or approval passes it; drop that path |
 | `Unable to create '…/index.lock': File exists.` after a command of yours was killed | `yi lanes unlock` removes the lock once no git holds it, or names the git that does; never `rm` under `.git` |
 | `Denied by the reviewer wall: …` | report the mismatch; the wall is fixed for the run |
+| `the command was not started: …` or `the command was ended, as nothing could follow it: …` | the machine has no thread or process left: end jobs you no longer need, then try once more |
 | `[command aborted]` | Esc or the deadline stopped it; do not rerun it unasked |
 
 A test that fails with PermissionDenied inside the sandbox is a fact about

@@ -24,6 +24,8 @@ pub const CLEANUP_GRACE_MS: u64 = 30_000;
 pub const MIN_INHERITED_WORK_MS: u64 = 60_000;
 /// How long a stopped run may take to go idle before its repossession is left pending.
 const JOIN_MS: u64 = 10_000;
+/// Why [`SubagentHost::close`] revokes, which no one asked of the child itself.
+const CLOSED: &str = "the parent closed";
 /// Invariant: an exiting shell outwaits a full join plus its settle, or the repossession drops.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_millis(JOIN_MS + 5_000);
 
@@ -465,6 +467,7 @@ impl SubagentHost {
 
     /// The parent is closing: every live child is revoked under its own `parent_close`.
     pub fn close(&self) -> Vec<String> {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         let live: Vec<(String, u64)> = self
             .children
             .lock()
@@ -485,7 +488,7 @@ impl SubagentHost {
             .unwrap_or_default();
         live.into_iter()
             .filter_map(|(name, grace)| {
-                self.revoke(&name, grace, "the parent closed").ok()?;
+                self.revoke(&name, grace, CLOSED).ok()?;
                 if grace == 0 {
                     let at = self.lease_now();
                     self.settle_repossessed(&name, at).ok()?;
@@ -502,11 +505,75 @@ impl SubagentHost {
         self.expire_by(now, false).await
     }
 
-    /// The process is exiting: every live child is revoked and repossessed now, side by side,
-    /// since a grace that outlives the process is served by no one and its lane would stay held.
+    /// The process is exiting: every live child ends now, since no one serves a grace after it. One
+    /// that was not revoked before was only interrupted, and runs on at a plain follow-up.
     pub async fn end(self: &Arc<Self>) -> Vec<String> {
         let _revoked = self.close();
-        self.expire_by(u64::MAX, true).await
+        let ended = self.expire_by(u64::MAX, true).await;
+        self.let_go().await;
+        ended
+    }
+
+    /// [`Self::end`] as one family of several; named, as it ends its own children the same way.
+    fn ended(self: Arc<Self>) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move { drop(self.end().await) })
+    }
+
+    /// What a closed parent still owes: each live child its grace, then the end of all its
+    /// children held. Holds this host until then, since the grace's timer does not.
+    pub async fn finish(self: Arc<Self>) {
+        let now = self.lease_now();
+        let live = |children: &Children| -> Option<u64> {
+            let live = children.values().filter(|record| record.exit.is_none());
+            live.map(|record| record.lease.revoked.as_ref().map_or(now, Revocation::due))
+                .max()
+        };
+        let longest = self
+            .children
+            .lock()
+            .ok()
+            .and_then(|children| live(&children));
+        if let Some(longest) = longest {
+            let grace = Duration::from_millis(longest.saturating_sub(now));
+            let limit = grace.saturating_add(SHUTDOWN_GRACE);
+            let _one_that_will_not_stop_is_let_go = tokio::time::timeout(limit, async {
+                while self
+                    .children
+                    .lock()
+                    .is_ok_and(|children| live(&children).is_some())
+                {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+            .await;
+        }
+        self.let_go().await;
+    }
+
+    /// Ends what every child left: its session, its container and its own children. Invariant: the
+    /// records go too, since a child may hold this host and a tree goes back as its record drops.
+    async fn let_go(&self) {
+        let left: Vec<super::subagent::ChildRecord> = (self.children.lock())
+            .map(|mut children| children.drain().map(|(_, record)| record).collect())
+            .unwrap_or_default();
+        for record in &left {
+            self.retire_child(&record.session);
+        }
+        let mut families = tokio::task::JoinSet::new();
+        for record in &left {
+            let family = record.family.as_ref().and_then(std::sync::Weak::upgrade);
+            family.map(|family| families.spawn(family.ended()));
+        }
+        while families.join_next().await.is_some() {}
+        let dropped = tokio::task::spawn_blocking(move || drop(left));
+        let _panicked = dropped.await;
+        let endings = self
+            .endings
+            .lock()
+            .map(|mut held| std::mem::take(&mut *held));
+        for ending in endings.unwrap_or_default() {
+            let _what_is_late_goes_on = ending.within(SHUTDOWN_GRACE).await;
+        }
     }
 
     async fn expire_by(self: &Arc<Self>, now: u64, together: bool) -> Vec<String> {
@@ -517,7 +584,7 @@ impl SubagentHost {
         if first && let Err(reason) = self.resume_revocations() {
             (self.options.notice)(&format!("[lease resume refused: {reason}]"), None);
         }
-        let (due, deadline_due): (Vec<String>, Vec<String>) = self
+        let (due, deadline_due): (Vec<(String, ChildExit)>, Vec<String>) = self
             .children
             .lock()
             .map(|children| {
@@ -529,7 +596,11 @@ impl SubagentHost {
                     }
                     if let Some(revoked) = record.lease.revoked.as_ref() {
                         if revoked.due() <= now {
-                            due.push(key.clone());
+                            let exit = match together && revoked.reason == CLOSED {
+                                true => ChildExit::Interrupted,
+                                false => ChildExit::Repossessed,
+                            };
+                            due.push((key.clone(), exit));
                         }
                         continue;
                     }
@@ -546,10 +617,10 @@ impl SubagentHost {
         let mut outcomes = Vec::new();
         if together {
             let mut joins = tokio::task::JoinSet::new();
-            for key in due {
+            for (key, exit) in due {
                 let host = Arc::clone(self);
                 joins.spawn(async move {
-                    let outcome = host.repossess(&key).await;
+                    let outcome = host.repossess(&key, exit).await;
                     (key, outcome)
                 });
             }
@@ -557,8 +628,8 @@ impl SubagentHost {
                 outcomes.extend(joined.ok());
             }
         } else {
-            for key in due {
-                let outcome = self.repossess(&key).await;
+            for (key, exit) in due {
+                let outcome = self.repossess(&key, exit).await;
                 outcomes.push((key, outcome));
             }
         }
@@ -606,7 +677,11 @@ impl SubagentHost {
 
     /// Invariant: nothing below the join runs while the run can still write, and the record
     /// with the kept references is journaled before the child's own record is released.
-    async fn repossess(self: &Arc<Self>, key: &str) -> Result<Option<String>, String> {
+    async fn repossess(
+        self: &Arc<Self>,
+        key: &str,
+        exit: ChildExit,
+    ) -> Result<Option<String>, String> {
         let session = {
             let mut children = self
                 .children
@@ -626,7 +701,20 @@ impl SubagentHost {
             return Err(format!("its run did not stop within {JOIN_MS} ms"));
         }
         let (host, key, at) = (Arc::clone(self), key.to_owned(), self.lease_now());
-        off_executor("lease expiry", move || host.settle_repossessed(&key, at)).await
+        off_executor("lease expiry", move || match exit {
+            ChildExit::Interrupted => host.settle_interrupted(&key),
+            _ => host.settle_repossessed(&key, at),
+        })
+        .await
+    }
+
+    /// Its lease is returned as any other child's, which closes the revocation a load would finish.
+    fn settle_interrupted(&self, key: &str) -> Result<Option<String>, String> {
+        let (_, record, _) = self.retire_as(key, ChildExit::Interrupted, &|_, _| Ok(()))?;
+        if let Some(store) = record.session.store() {
+            self.reaped.keep(record.session_name.clone(), store);
+        }
+        Ok(Some(record.session_name))
     }
 
     fn settle_repossessed(&self, key: &str, at: u64) -> Result<Option<String>, String> {
@@ -636,7 +724,7 @@ impl SubagentHost {
                     Some(format!("history://{}", record.session_name)),
                     candidate.map(|candidate| format!("branch://{}", candidate.branch.as_str())),
                 ];
-                self.journal(&LeaseRecord::Repossessed(Repossession {
+                let journaled = self.journal(&LeaseRecord::Repossessed(Repossession {
                     lease: record.lease.clone(),
                     at,
                     kept: kept
@@ -645,7 +733,10 @@ impl SubagentHost {
                         .filter_map(|url| url.parse().ok())
                         .collect(),
                     disposition: Disposition::Settled,
-                }))
+                }));
+                // A closed session's store takes no more, and the next load completes the line.
+                let closed = self.closed.load(std::sync::atomic::Ordering::SeqCst);
+                journaled.or_else(|refused| closed.then_some(()).ok_or(refused))
             })?;
         if let Some(store) = record.session.store() {
             self.reaped.keep(record.session_name.clone(), store);

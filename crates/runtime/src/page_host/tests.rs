@@ -472,7 +472,7 @@ fn opens_at_once_never_pass_the_cap() -> TestResult {
     let racing: Vec<_> = (0..16u64)
         .map(|page| {
             let (pages, start) = (Arc::clone(&pages), Arc::clone(&start));
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 start.wait();
                 pages.seat("phone", page, "s1").ok()
             })
@@ -494,7 +494,7 @@ fn opens_at_once_never_pass_the_cap() -> TestResult {
     let racing: Vec<_> = (0..16u64)
         .map(|client| {
             let (pages, start) = (Arc::clone(&pages), Arc::clone(&start));
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 start.wait();
                 pages.seat(&format!("client:{client}"), 1, "s1").ok()
             })
@@ -646,7 +646,7 @@ fn a_page_with_no_room_for_input_still_hears_its_device_left() -> TestResult {
     }
     let leaving = {
         let pages = Arc::clone(&pages);
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let all = AcpPageInputParams {
                 peer: Some("phone".to_owned()),
                 all: true,
@@ -708,7 +708,7 @@ fn held<T: Send + 'static>(deliver: impl Fn(T) + Send + 'static) -> Sender<(usiz
     let (tx, rx) = channel::<(usize, T)>();
     let stamped = {
         let (stamp, stamped) = channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let mut free = Instant::now();
             for (bytes, message) in rx {
                 let ms = u64::try_from(bytes).unwrap_or(u64::MAX) / RATE;
@@ -723,7 +723,7 @@ fn held<T: Send + 'static>(deliver: impl Fn(T) + Send + 'static) -> Sender<(usiz
         });
         stamped
     };
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for (lands, message) in stamped {
             std::thread::sleep(lands.saturating_duration_since(Instant::now()));
             deliver(message);
@@ -889,7 +889,7 @@ fn serving(
     let origin = format!("http://{}", listener.local_addr()?);
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let paths = Arc::clone(&seen);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
             let _ = std::io::BufReader::new(&stream).read_line(&mut line);

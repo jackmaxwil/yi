@@ -848,7 +848,7 @@ fn settled_stand_in(
     let record = json!({"data": {"tokens_prompt": 5200, "tokens_completion": 900,
         "native_tokens_reasoning": 900, "total_cost": 0.0004, "provider_name": "Wafer"}});
     let record_body = record.to_string();
-    std::thread::spawn(move || -> std::io::Result<()> {
+    crate::threads::spawn(move || -> std::io::Result<()> {
         answer(&listener, "text/event-stream", &stream_body)?;
         answer(&listener, "application/json", &record_body)
     });
@@ -994,7 +994,7 @@ async fn an_aborted_turn_is_settled_from_the_record() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (go, held) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || -> std::io::Result<()> {
+    crate::threads::spawn(move || -> std::io::Result<()> {
         let chunk =
             json!({"id": "gen-4", "choices": [{"index": 0, "delta": {"reasoning": "hmm"}}]});
         let mut stream = accept_request(&listener)?;

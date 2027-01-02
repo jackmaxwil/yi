@@ -36,16 +36,18 @@ impl Origin {
         );
         let stop = Arc::new(AtomicBool::new(false));
         let (seen, served) = (Arc::clone(&stop), path.clone());
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             for stream in listener.incoming() {
                 if seen.load(Ordering::Relaxed) {
                     return;
                 }
-                if let Ok(stream) = stream {
-                    let _ = answer(stream, &file, &served);
+                match stream {
+                    Ok(stream) => drop(answer(stream, &file, &served)),
+                    // Out of files: an accept tried again at once would spin a core.
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
                 }
             }
-        });
+        })?;
         Ok(Self { addr, path, stop })
     }
 
@@ -73,8 +75,8 @@ fn encode(name: &[u8]) -> String {
         .collect()
 }
 
-/// Writes `html` as `index.html` in a folder named by its content under `~/.yi/visuals`, once,
-/// and returns that file; a client opens it as `file://`, which a Moli page serves from here.
+/// Writes `html` in a folder named by its content under `~/.yi/visuals`, which a Moli page serves.
+/// Written at each showing, so a page still shown is never one the sweep finds unused.
 pub fn page_file(html: &str) -> std::io::Result<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hasher.write(html.as_bytes());
@@ -86,11 +88,11 @@ pub fn page_file(html: &str) -> std::io::Result<PathBuf> {
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir)?;
     let index = dir.join("index.html");
-    if std::fs::read(&index).ok().as_deref() != Some(html.as_bytes()) {
-        let staged = dir.join(format!("index.{}.tmp", std::process::id()));
-        std::fs::write(&staged, html)?;
-        std::fs::rename(&staged, &index)?;
-    }
+    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nth = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staged = dir.join(format!("index.{}-{nth}.tmp", std::process::id()));
+    std::fs::write(&staged, html)?;
+    std::fs::rename(&staged, &index)?;
     Ok(index)
 }
 
@@ -218,6 +220,20 @@ mod tests {
         let mut said = String::new();
         stream.read_to_string(&mut said)?;
         Ok(said)
+    }
+
+    /// Dies with a page shown again left as old as its first showing, which the sweep removes.
+    #[test]
+    fn a_page_shown_again_is_as_new_as_this_showing() -> TestResult {
+        let html = format!("<p>{}</p>", std::process::id());
+        let page = page_file(&html)?;
+        let dir = page.parent().ok_or("no folder")?;
+        let old = std::time::UNIX_EPOCH;
+        std::fs::File::open(dir)?.set_modified(old)?;
+        assert_eq!(page_file(&html)?, page);
+        assert!(std::fs::metadata(dir)?.modified()? > old);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     /// Dies with a page able to read a file beside it (a neighbour, `..`, an encoded `..`),

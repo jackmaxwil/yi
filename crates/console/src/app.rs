@@ -117,6 +117,7 @@ pub struct App {
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
     places: elsewhere::Places,
+    held: detach::Held,
     /// The search under the palette's words; kept between openings, so its asks stay numbered.
     pub(crate) palette_search: Option<Box<crate::search_view::SearchPane>>,
 }
@@ -183,6 +184,7 @@ impl App {
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
             places: elsewhere::Places::default(),
+            held: detach::Held::default(),
             palette_search: None,
         }
     }
@@ -289,6 +291,7 @@ impl App {
         self.pump_handoffs(outbound);
         self.pump_chats(outbound);
         self.pump_panes();
+        self.let_go(outbound, now);
         if self
             .shutdown_at
             .is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(2))
@@ -335,6 +338,7 @@ impl App {
         match event {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
+                self.forget_held();
                 self.state.route = None;
                 // Whoever answers now may be a newer Yi than the one that could not commit.
                 let diffs = self.state.diffs.values_mut();
@@ -483,6 +487,7 @@ impl App {
             | RequestKind::WhoWrote(..)
             | RequestKind::Code(..)
             | RequestKind::CodeChange(_)
+            | RequestKind::Detach(_)
             | RequestKind::Search(..)
             | RequestKind::Edits(_)
             | RequestKind::SearchFile(..)
@@ -542,6 +547,7 @@ impl App {
                         last_ms: 0,
                         pinned: None,
                     });
+                    self.hold(&session);
                     self.bind_pane(pane_id, &session);
                     self.absorb_result(&session, &result);
                     self.apply_launch_mode(outbound, &session);
@@ -947,6 +953,7 @@ mod code;
 pub(crate) mod comment;
 mod commit;
 mod debug;
+mod detach;
 mod diffs;
 pub(crate) mod draft;
 mod editor;

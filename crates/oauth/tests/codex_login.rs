@@ -110,7 +110,7 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     }
 
     let _ = std::fs::remove_file(opener_log());
-    let login = std::thread::spawn(move || {
+    let login = common::threads::spawn(move || {
         flow::login_oauth(
             &spec,
             &flow::LoginOptions {

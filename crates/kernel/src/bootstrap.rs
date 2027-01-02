@@ -74,7 +74,7 @@ pub const DOCUMENT_FORMATS: [&str; 11] = [
     "ods",
     "odp",
 ];
-pub const RUNTIME_READY_CHECK: &str = "import inspect; import rlm; assert callable(rlm.tree); import rlm.mcp as mcp; assert callable(mcp.list_tools); assert callable(mcp.call_tool); assert callable(rlm); assert all(hasattr(rlm, _name) for _name in rlm.__all__); assert not hasattr(rlm, 'rlm'); assert not hasattr(rlm, 'harness'); assert not inspect.iscoroutinefunction(rlm.bash); assert hasattr(rlm.BashHandle, '__await__'); assert not hasattr(rlm, 'background'); from pathlib import Path as _P; assert rlm.RLMSubagent(rlm_child_id='c', active_session_id=None, session_id=None, session_name='kid', session_dir=_P('.'), status='idle').name == 'kid'";
+pub const RUNTIME_READY_CHECK: &str = "import inspect; import rlm; assert callable(rlm.tree); import rlm.mcp as mcp; assert callable(mcp.list_tools); assert callable(mcp.call_tool); import rlm.parent as _parent; assert callable(_parent.watch); assert callable(rlm); assert all(hasattr(rlm, _name) for _name in rlm.__all__); assert not hasattr(rlm, 'rlm'); assert not hasattr(rlm, 'harness'); assert not inspect.iscoroutinefunction(rlm.bash); assert hasattr(rlm.BashHandle, '__await__'); assert not hasattr(rlm, 'background'); from pathlib import Path as _P; assert rlm.RLMSubagent(rlm_child_id='c', active_session_id=None, session_id=None, session_name='kid', session_dir=_P('.'), status='idle').name == 'kid'";
 const BOOTSTRAP_VERSION_FILE: &str = ".bootstrap-version";
 /// `python/yi_runtime` and `python/skills`, deflated by `build.rs`.
 const PYTHON_EMBED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/python.zz"));
@@ -868,7 +868,7 @@ pub fn ensure_kernel_python(options: &BootstrapOptions) -> Result<PathBuf, Strin
     let sweep = options.venv_dir.is_none() && env_path("YI_KERNEL_VENV").is_none();
     if sweep {
         let (current, overlay) = (deps.clone(), overlay.clone());
-        std::thread::spawn(move || {
+        let _the_next_start_tries = std::thread::Builder::new().spawn(move || {
             remove_stale_venvs(&current);
             crate::venv::remove_stale_overlays(&overlay);
         });

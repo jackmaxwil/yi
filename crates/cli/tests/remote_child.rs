@@ -140,6 +140,27 @@ fn a_child_placed_on_a_host_runs_there_over_ssh_and_its_reply_reaches_the_parent
     client.finish()
 }
 
+/// Dies with a far worker never told its parent is there: it could not tell a cut link from a
+/// quiet one, so it ran on, billed, after the parent was gone.
+#[test]
+fn a_parent_tells_its_far_child_it_is_there() -> TestResult {
+    let far = far("yi-remote-ping")?;
+    let heard = far.remote.join("heard");
+    let tee = FAKE_SSH.replace(
+        "exec sh -c \"exec $1",
+        "tee \"$REMOTE_DIR/heard\" | sh -c \"exec $1",
+    );
+    std::fs::write(far.dir.join("bin").join("ssh"), tee)?;
+    let mut client = parent(&far, "")?;
+    let session = new_faux_session(&mut client, &far.dir)?;
+    let admitted = host(&mut client, "run", &session, "rlm.run", far_run("far"));
+    assert!(admitted["result"].is_object(), "{admitted}");
+    settled(&mut client, "far")?;
+    let heard = std::fs::read_to_string(heard)?;
+    assert!(heard.contains("\"_yi/ping\""), "{heard}");
+    client.finish()
+}
+
 /// Dies with any of the first release's refusals admitting a child: a reader on a host, a fork
 /// of this history, a check against this checkout, or a host spelled as an ssh option.
 #[test]

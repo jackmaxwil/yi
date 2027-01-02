@@ -12,7 +12,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,10 +37,22 @@ pub const fn by_test(app: Duration, test: Duration, under_test: bool) -> Duratio
 }
 /// How long one write may block before the connection counts as stuck and is closed.
 const WRITE: Duration = Duration::from_secs(10);
-/// The wait before the first try to connect again, and the longest wait between tries.
-const BACKOFF: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(2));
-/// How often a server that does not come up is started again.
-const START_EVERY: Duration = Duration::from_secs(10);
+/// The wait before the first try to connect again. It doubles until a connection has lasted.
+const BACKOFF: Duration = Duration::from_millis(100);
+/// The longest wait between tries: of this machine's own socket, which costs nothing to try.
+const NEAR: Duration = Duration::from_secs(2);
+/// The longest wait between tries of another machine, and between two starts of a server.
+const LONGEST: Duration = Duration::from_secs(60);
+/// A connection this old was a good one: a relay that accepts and then refuses ends sooner.
+const LASTED: Duration = Duration::from_secs(10);
+/// The first wait before a server that does not come up is started again.
+const START_AFTER: Duration = Duration::from_secs(10);
+/// How long a far server may say nothing at all with a request out: the connection is dead.
+const SILENT: Duration = by_test(
+    Duration::from_secs(30),
+    Duration::from_millis(500),
+    cfg!(test),
+);
 /// The version of the protocol this client speaks, and the only one it takes.
 const PROTOCOL: u64 = 2;
 /// The id of the client's own `initialize`; the model's requests are numbers.
@@ -97,7 +109,17 @@ pub struct UnixLink {
     socket: PathBuf,
     /// Called when nothing listens on the socket, never while the stop marker is there.
     start: Option<Starter>,
-    started: Option<Instant>,
+    /// When it was last started, and how long to wait before the next time.
+    started: Option<(Instant, Duration)>,
+}
+
+/// The wait after a start made `since` the last one, which was told to wait `gap`: a server
+/// that stayed up a good while in between starts the count again.
+fn start_gap(last: Option<(Duration, Duration)>) -> Duration {
+    match last {
+        Some((since, gap)) if since < gap.saturating_mul(2) => gap.saturating_mul(2).min(LONGEST),
+        _ => START_AFTER,
+    }
 }
 
 impl UnixLink {
@@ -114,11 +136,12 @@ impl UnixLink {
         if stop_marker(&self.socket).exists() {
             return Down::Stopped;
         }
-        let due = self.started.is_none_or(|at| at.elapsed() >= START_EVERY);
+        let last = self.started.map(|(at, gap)| (at.elapsed(), gap));
+        let due = last.is_none_or(|(since, gap)| since >= gap);
         let Some(start) = self.start.as_mut().filter(|_| due) else {
             return Down::NoServer;
         };
-        self.started = Some(Instant::now());
+        self.started = Some((Instant::now(), start_gap(last)));
         match start(&self.socket) {
             Ok(()) => Down::NoServer,
             Err(error) => Down::StartFailed(error.to_string()),
@@ -176,6 +199,10 @@ enum Out {
         link: u64,
         why: Down,
     },
+    /// Nobody needs the connection: close it, and connect again when asked.
+    Rest,
+    /// Somebody looks again: connect now.
+    Wake,
     Stop,
 }
 
@@ -206,6 +233,8 @@ impl Client {
             stop: Arc::clone(&stop),
             link: 0,
             said: None,
+            rested: false,
+            heard: Arc::default(),
             waiting: Arc::clone(&waiting),
         };
         let run = move || {
@@ -243,6 +272,17 @@ impl Client {
             })
     }
 
+    /// Lets the connection go until [`Self::wake`] or the next request. The model is not told:
+    /// what it shows stays as it was, and is asked for anew once the connection is back.
+    pub fn rest(&self) {
+        self.out.try_send(Out::Rest).ok();
+    }
+
+    /// Connects now if the client rests or waits between two tries.
+    pub fn wake(&self) {
+        self.out.try_send(Out::Wake).ok();
+    }
+
     /// Asks the thread to stop once it has written what was queued before, and waits up to
     /// `grace` for it; past that, `Drop` raises the flag.
     pub fn close(self, grace: Duration) -> Result<(), StillRunning> {
@@ -274,7 +314,26 @@ impl Drop for Client {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Go,
+    Rest,
     Stop,
+}
+
+/// Why the client stopped writing to a connection.
+enum End {
+    Lost(Down),
+    Rest,
+    Stop,
+}
+
+/// Counts what is read, so a connection that is silent is told from one that is slow.
+struct Heard(Box<dyn Read + Send>, Arc<AtomicUsize>);
+
+impl Read for Heard {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buf);
+        self.1.fetch_add(1, Ordering::Relaxed);
+        read
+    }
 }
 
 type Reader = BufReader<Box<dyn Read + Send>>;
@@ -303,6 +362,9 @@ struct Supervisor {
     link: u64,
     /// The last reason reported for being down, so a retry does not repeat it.
     said: Option<Down>,
+    /// The last connection was let go of with the model untold: it hears so before the next.
+    rested: bool,
+    heard: Arc<AtomicUsize>,
     waiting: Arc<asker::Waiting>,
 }
 
@@ -319,20 +381,50 @@ fn write_line(writer: &mut dyn Write, mut line: String) -> io::Result<()> {
 
 impl Supervisor {
     fn run(mut self) {
-        let mut wait = BACKOFF.0;
+        let mut wait = BACKOFF;
         loop {
+            let longest = self.config.link.far().map_or(NEAR, |_| LONGEST);
             let flow = match self.connect() {
                 Ok(conn) => {
-                    wait = BACKOFF.0;
-                    self.serve(conn)
+                    let up = Instant::now();
+                    let flow = self.serve(conn);
+                    if up.elapsed() >= LASTED {
+                        wait = BACKOFF;
+                    }
+                    flow
                 }
                 Err(why) => self.tell_down(why),
             };
-            if flow == Flow::Stop || self.pause(wait) == Flow::Stop {
+            let flow = match flow {
+                Flow::Go => self.pause(wait),
+                Flow::Rest if self.rest() == Flow::Go => continue,
+                Flow::Rest | Flow::Stop => return,
+            };
+            if flow == Flow::Stop {
                 return;
             }
-            wait = wait.saturating_mul(2).min(BACKOFF.1);
+            wait = wait.saturating_mul(2).min(longest);
         }
+    }
+
+    /// Waits with no connection until someone needs one.
+    fn rest(&mut self) -> Flow {
+        self.rested = true;
+        while !self.stop.load(Ordering::Relaxed) {
+            match self.queue.recv() {
+                Ok(Out::Send(request)) => {
+                    let untold = request.id.map(|id| self.unsent(id));
+                    return match untold {
+                        Some(Err(Closed)) => Flow::Stop,
+                        Some(Ok(())) | None => Flow::Go,
+                    };
+                }
+                Ok(Out::Wake) => return Flow::Go,
+                Ok(Out::Lost { .. } | Out::Rest) => {}
+                Ok(Out::Stop) | Err(_) => return Flow::Stop,
+            }
+        }
+        Flow::Stop
     }
 
     fn tell(&self, event: WireEvent) -> Result<(), Closed> {
@@ -380,7 +472,8 @@ impl Supervisor {
             let (inbox, clock) = (self.inbox.clone(), Arc::clone(&self.clock));
             let (lost, link, close) = (self.lost.clone(), self.link, Arc::clone(&close));
             let waiting = Arc::clone(&self.waiting);
-            let mut reader: Reader = BufReader::with_capacity(64 << 10, read);
+            let read = Heard(read, Arc::clone(&self.heard));
+            let mut reader: Reader = BufReader::with_capacity(64 << 10, Box::new(read));
             Builder::new()
                 .name("yi-wire-read".to_owned())
                 .spawn(move || {
@@ -452,9 +545,9 @@ impl Supervisor {
                     }
                     return Flow::Go;
                 }
-                Ok(Out::Lost { .. }) => {}
+                Ok(Out::Lost { .. } | Out::Rest) => {}
                 Ok(Out::Stop) | Err(RecvTimeoutError::Disconnected) => return Flow::Stop,
-                Err(RecvTimeoutError::Timeout) => return Flow::Go,
+                Ok(Out::Wake) | Err(RecvTimeoutError::Timeout) => return Flow::Go,
             }
         }
         Flow::Stop
@@ -470,6 +563,10 @@ impl Supervisor {
             server,
             latency,
         } = conn;
+        if std::mem::take(&mut self.rested) {
+            self.said = None;
+            self.tell_down(Down::Closed("it was not in use".to_owned()));
+        }
         self.said = None;
         let at = self.now();
         let latency = Some(Millis(
@@ -486,22 +583,33 @@ impl Supervisor {
                 go.send(()).ok();
                 self.write(&mut writer)
             }
-            Err(Closed) => Ok(()),
+            Err(Closed) => End::Stop,
         };
         // Closing the link ends the reader's blocked read; then it is safe to wait for it.
         drop(go);
         close();
         reading.join().ok();
         match end {
-            Ok(()) => Flow::Stop,
-            Err(why) => self.tell_down(why),
+            End::Stop => Flow::Stop,
+            End::Rest => Flow::Rest,
+            End::Lost(why) => self.tell_down(why),
         }
     }
 
-    /// Writes requests until the app stops the client (`Ok`) or the connection is lost.
-    fn write(&mut self, writer: &mut dyn Write) -> Result<(), Down> {
+    /// Writes requests until the app stops the client or rests it, or the connection is lost.
+    fn write(&mut self, writer: &mut dyn Write) -> End {
+        let far = self.config.link.far().is_some();
+        // The first request written since anything was heard, and what had been heard by then.
+        let mut asked: Option<(Instant, usize)> = None;
+        // When all that was written will have reached the server, by [`upload`].
+        let mut arrived = Instant::now();
         let mut poll = self.config.poll.map(|every| (Instant::now(), every));
         while !self.stop.load(Ordering::Relaxed) {
+            let heard = self.heard.load(Ordering::Relaxed);
+            asked = asked.filter(|(_, then)| *then == heard);
+            if far && asked.is_some_and(|(at, _)| at.max(arrived).elapsed() >= SILENT) {
+                return End::Lost(Down::Closed("no answer in time".to_owned()));
+            }
             let next = match poll {
                 Some((due, _)) => {
                     let left = due.saturating_duration_since(Instant::now());
@@ -514,21 +622,31 @@ impl Supervisor {
             };
             match next {
                 Ok(Out::Send(Request { id, line })) => {
+                    // Read again: the wait above may have been long, and much heard in it.
+                    let heard = self.heard.load(Ordering::Relaxed);
+                    let upload = upload(line.len());
                     if let Err(error) = write_line(writer, line) {
                         // A frame cut off mid-write is no frame: told unsent before the loss.
                         if let Some(id) = id {
                             self.unsent(id).ok();
                         }
-                        return Err(Down::Closed(error.to_string()));
+                        return End::Lost(Down::Closed(error.to_string()));
                     }
+                    if id.is_some() {
+                        let same = asked.filter(|(_, then)| *then == heard);
+                        asked = same.or_else(|| Some((Instant::now(), heard)));
+                    }
+                    let from = arrived.max(Instant::now());
+                    arrived = from.checked_add(upload).unwrap_or(from);
                 }
-                Ok(Out::Lost { link, why }) if link == self.link => return Err(why),
-                Ok(Out::Lost { .. }) => {}
-                Ok(Out::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Ok(Out::Lost { link, why }) if link == self.link => return End::Lost(why),
+                Ok(Out::Lost { .. } | Out::Wake) => {}
+                Ok(Out::Rest) => return End::Rest,
+                Ok(Out::Stop) | Err(RecvTimeoutError::Disconnected) => return End::Stop,
                 Err(RecvTimeoutError::Timeout) => {
                     let at = self.now();
                     if self.tell(WireEvent::Poll { at }).is_err() {
-                        return Ok(());
+                        return End::Stop;
                     }
                     // The next poll is a whole interval from now: a missed one is not made up.
                     poll = poll
@@ -536,8 +654,14 @@ impl Supervisor {
                 }
             }
         }
-        Ok(())
+        End::Stop
     }
+}
+
+/// How long `bytes` may take to reach a far server: what is written here may still be in buffers
+/// on its way, at 64 kB a second.
+fn upload(bytes: usize) -> Duration {
+    Duration::from_millis(u64::try_from(bytes / 64).unwrap_or(u64::MAX))
 }
 
 /// The `initialize` line: protocol 2, this client's name and version, and its `_yi/*` revisions.

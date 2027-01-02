@@ -2,7 +2,7 @@ use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Direction;
 
 use super::{App, MouseKind};
-use crate::browser::BrowserPane;
+use crate::browser::{BrowserPane, NotebookPage};
 use crate::model::PaneContent;
 
 impl App {
@@ -136,7 +136,7 @@ impl App {
         true
     }
 
-    /// Only the panes the screen shows: a hidden pane's frames wait in Chrome's unacked queue.
+    /// Only the panes the screen shows: a page behind another tab rests, as no one sees it.
     pub(super) fn pump_browsers(&mut self) {
         if !self
             .state
@@ -149,11 +149,13 @@ impl App {
         let (kitty, cell) = (self.kitty, crate::chrome::cell_pixels());
         let shown = crate::hit::drawn(self);
         let state = &mut self.state;
-        for id in shown {
-            if let Some(PaneContent::Browser(browser)) =
-                state.panes.get_mut(&id).map(|pane| &mut pane.content)
-            {
-                self.dirty |= browser.pump(kitty, cell, &mut state.chrome);
+        for (id, pane) in &mut state.panes {
+            let PaneContent::Browser(browser) = &mut pane.content else {
+                continue;
+            };
+            match shown.contains(id) {
+                true => self.dirty |= browser.pump(kitty, cell, &mut state.chrome),
+                false => browser.rest(),
             }
         }
     }
@@ -213,10 +215,13 @@ impl App {
             };
             let open =
                 matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
-            let fresh = (!open).then(|| match drawn {
-                Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
-                Drawn::Linked(path, _) => crate::browser::picture_html(&path)
-                    .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
+            let fresh = (!open).then(|| {
+                let page = match drawn {
+                    Drawn::Fence(mime, body) => NotebookPage::open(mime, &body, key),
+                    Drawn::Linked(path, _) => crate::browser::picture_html(&path)
+                        .and_then(|html| NotebookPage::open("text/html", &html, key)),
+                };
+                NotebookPage::of(page, key)
             });
             Some((pane, area, fresh))
         })();
@@ -225,7 +230,7 @@ impl App {
             return;
         };
         if let Some(page) = fresh {
-            self.state.chat_page = page.ok().map(|page| (pane, page));
+            self.state.chat_page = Some((pane, page));
             self.dirty = true;
         }
         if !self.kitty {
@@ -265,9 +270,8 @@ impl App {
             return;
         };
         if let Some((mime, body, key)) = fresh {
-            self.state.notebook_page = crate::browser::NotebookPage::open(&mime, &body, key)
-                .ok()
-                .map(|page| (pane, page));
+            let page = NotebookPage::open(&mime, &body, key);
+            self.state.notebook_page = Some((pane, NotebookPage::of(page, key)));
             self.dirty = true;
         }
         if !self.kitty {
@@ -497,6 +501,10 @@ fn newest_page<'p>(written: impl Iterator<Item = (&'p str, u64)>) -> Option<&'p 
 
 #[cfg(test)]
 mod page_tests {
+    use ratatui::layout::Rect;
+
+    use super::*;
+
     #[test]
     fn linked_pages_are_rechecked_when_the_transcript_changes()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -559,6 +567,115 @@ mod page_tests {
             assert!(super::linked_page(&cwd_text, link).is_err(), "{link}");
         }
         std::fs::remove_dir_all(&base)?;
+        Ok(())
+    }
+
+    /// Dies with a page behind another tab drawing frames no one sees, or ended there, which once
+    /// left a dead picture.
+    #[test]
+    fn a_page_no_pane_on_screen_shows_stops_drawing_and_lives_on()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-page-rest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let (shim, log) = (dir.join("engine.sh"), dir.join("log"));
+        let attached = concat!(
+            r#"{"id":1,"result":{"targetId":"T"}}\000"#,
+            r#"{"id":2,"result":{"sessionId":"S"}}\000"#
+        );
+        let script = format!(
+            "#!/bin/sh\nprintf '{attached}'\nexec 3>&1\nexec cat > '{}'\n",
+            log.display()
+        );
+        std::fs::write(&shim, script)?;
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&shim, mode)?;
+        let engine = yi_browser::BrowserEngine::Chrome;
+        let (url, size) = ("http://localhost:1/", (400, 200));
+        let profile = dir.join("profile");
+        let browser =
+            yi_browser::Browser::launch(&shim, engine, &shim, None, &profile, url, size, 1)?;
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/r".to_owned(), theme);
+        app.kitty = true;
+        let pane = app.state.focused_pane_id().ok_or("no pane")?;
+        let rect = Rect::new(0, 0, 40, 20);
+        let page = BrowserPane::driven(browser, rect);
+        if let Some(slot) = app.state.panes.get_mut(&pane) {
+            slot.content = PaneContent::Browser(Box::new(page));
+        }
+        let draws = |log: &std::path::Path| {
+            let told = std::fs::read_to_string(log).unwrap_or_default();
+            let start = told.rfind("Page.startScreencast");
+            start.map(|start| told.rfind("Page.stopScreencast") < Some(start))
+        };
+        for shown in [true, false, true] {
+            app.hits = Some(crate::render::Hits {
+                panes: shown.then_some((pane, rect)).into_iter().collect(),
+                ..crate::render::Hits::default()
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while draws(&log) != Some(shown) {
+                if std::time::Instant::now() > until {
+                    return Err(format!("shown {shown}, drawing {:?}", draws(&log)).into());
+                }
+                app.pump_browsers();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        drop(app);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Dies with a linked page that cannot be drawn read again, and the screen drawn again, on
+    /// every pass of the loop.
+    #[test]
+    fn a_page_that_fails_to_open_is_tried_once() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-page-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let report = std::fs::File::create(dir.join("report.html"))?;
+        report.set_len(8 * 1024 * 1024 + 1)?;
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let root = dir.display().to_string();
+        let mut app = App::new(root, theme);
+        let session = crate::model::SessionId("s-page".to_owned());
+        let mut chat = app.make_chat(&session);
+        let said = serde_json::from_value(serde_json::json!({
+            "type": "message", "id": "a1", "parentId": null, "seq": 1, "timestamp": 1,
+            "message": {"role": "assistant",
+                "content": [{"type": "text", "text": "Written: ![the report](report.html)"}],
+                "api": "faux", "provider": "faux", "model": "faux-1",
+                "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                    "totalTokens": 0, "cost": {"input": 0, "output": 0, "cacheRead": 0,
+                        "cacheWrite": 0, "total": 0}},
+                "stopReason": "stop", "timestamp": 1}
+        }))?;
+        chat.app.apply(yi_tui::Reply::History(vec![said]));
+        if let Some(focused) = app.state.focused_pane_mut() {
+            focused.content = PaneContent::Session {
+                session: Some(session),
+                chat: Some(chat),
+            };
+        }
+        app.state.zone = crate::model::Zone::Panes;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))?;
+        let mut owners = std::collections::HashMap::new();
+        for _ in 0..3 {
+            crate::present(
+                &mut app,
+                &mut terminal,
+                &theme,
+                &mut owners,
+                &mut Vec::new(),
+            )?;
+        }
+        app.dirty = false;
+        app.pump_chat_page();
+        assert!(app.dirty, "the link was not looked at");
+        app.dirty = false;
+        app.pump_chat_page();
+        assert!(!app.dirty, "the page that failed was opened again");
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }

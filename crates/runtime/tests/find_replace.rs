@@ -902,7 +902,7 @@ fn a_preview_waits_for_no_change() -> TestResult {
     let (home, root) = (desk.home.clone(), desk.root.clone());
     let (seen, answered) = std::sync::mpsc::channel();
     let app =
-        std::thread::spawn(move || seen.send(answer(&home, &root, &[file], &EditsAsk::Preview)));
+        crate::threads::spawn(move || seen.send(answer(&home, &root, &[file], &EditsAsk::Preview)));
     let seen = answered.recv_timeout(std::time::Duration::from_secs(10));
     drop(held);
     let _sent = app.join();

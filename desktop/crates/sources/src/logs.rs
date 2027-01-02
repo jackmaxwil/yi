@@ -354,21 +354,24 @@ fn serve(
         Tail::new(places.app, "desktop"),
     ];
     let mut seq = 0_u64;
-    let mut first = true;
+    let (mut first, mut seen) = (true, true);
     loop {
-        let rows: Vec<Row> = tails
-            .iter_mut()
-            .flat_map(|tail| tail.look(clock, &mut seq))
-            .collect();
-        if first {
-            first = false;
-            out.send(FeedEvent::Reset(rows))?;
-        } else {
-            rows.into_iter()
-                .try_for_each(|row| out.send(FeedEvent::Upsert(row)))?;
+        if seen {
+            let rows = tails
+                .iter_mut()
+                .flat_map(|tail| tail.look(clock, &mut seq))
+                .collect::<Vec<Row>>();
+            if std::mem::take(&mut first) {
+                out.send(FeedEvent::Reset(rows))?;
+            } else {
+                rows.into_iter()
+                    .try_for_each(|row| out.send(FeedEvent::Upsert(row)))?;
+            }
         }
-        if let Err(RecvTimeoutError::Disconnected) = cmds.recv_timeout(poll) {
-            return Ok(());
+        match crate::fs::next(cmds, seen, poll) {
+            Ok(SourceCmd::Seen(on)) => seen = on,
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
 }

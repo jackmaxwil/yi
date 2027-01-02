@@ -79,7 +79,6 @@ impl Suggester {
         match tokio::time::timeout(DEADLINE, call).await {
             Ok((reply, usage)) => (reply.map(|text| clean(&text)), usage),
             Err(_) => {
-                signal.cut();
                 let late = format!("no suggestion in {} s", DEADLINE.as_secs());
                 (Err(late), Usage::zero())
             }

@@ -239,8 +239,8 @@ pub(crate) fn stop(home: &Path, at: &Path) -> Result<(Held, Option<Incoming>), S
         }
         if let Some((pid, was)) = Incoming::read(&kept) {
             let signal = match &asked {
-                None => Some("TERM"),
-                Some((since, _)) => (since.elapsed() > GRACE).then_some("KILL"),
+                None => Some(yi_tools::Signal::Term),
+                Some((since, _)) => (since.elapsed() > GRACE).then_some(yi_tools::Signal::Kill),
             };
             if let Some(signal) = signal {
                 let _gone_already = yi_tools::group_signal(signal, pid);

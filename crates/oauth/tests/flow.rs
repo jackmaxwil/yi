@@ -168,7 +168,7 @@ fn concurrent_expired_reads_refresh_once() -> Res {
     for _ in 0..4 {
         let root = root.clone();
         let spec = spec(port);
-        threads.push(std::thread::spawn(move || {
+        threads.push(common::threads::spawn(move || {
             flow::live_oauth(&spec, &Store::open(root), None).map(|live| live.access)
         }));
     }
@@ -188,7 +188,7 @@ fn a_state_mismatch_aborts_the_login() -> Res {
     let (token_port, _) = serve_tokens("{}".to_owned(), 0)?;
     spec.token = format!("http://127.0.0.1:{token_port}/token");
 
-    let login = std::thread::spawn(move || {
+    let login = common::threads::spawn(move || {
         flow::login_oauth(
             &spec,
             &flow::LoginOptions {
@@ -217,7 +217,7 @@ fn a_denial_callback_says_so_instead_of_missing_code() -> Res {
     let mut spec = spec(9);
     spec.login = code_login(port);
 
-    let login = std::thread::spawn(move || {
+    let login = common::threads::spawn(move || {
         flow::login_oauth(
             &spec,
             &flow::LoginOptions {

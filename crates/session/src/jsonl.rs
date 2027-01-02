@@ -168,6 +168,17 @@ fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
         .map_err(|error| storage_error("Failed to publish staged file", path, error))
 }
 
+const LOG_MAX: u64 = 16 * 1024 * 1024;
+
+/// Before an append: a log past 16 MiB becomes `<name>.1`, in place of the one before it.
+pub fn rotate_log(path: &Path) {
+    if fs::metadata(path).is_ok_and(|meta| meta.len() > LOG_MAX) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _the_next_append_tries_again = fs::rename(path, old);
+    }
+}
+
 /// Incident: a pid-only temp name was shared by every writer in the process, so two saves at
 /// once wrote one temp file and the loser's rename failed.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -214,6 +225,24 @@ fn open_lock(path: &Path) -> std::io::Result<fs::File> {
         .create(true)
         .truncate(false)
         .open(path)
+}
+
+/// Deletes the transcript at `path` with its children and its telemetry, the transcript last: what
+/// is found by it is gone by the time it is.
+pub fn delete_session_file(path: &Path) -> Result<(), SessionError> {
+    let held = path.with_extension("");
+    let telemetry = path.with_extension("telemetry.jsonl");
+    let absent = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    };
+    fs::remove_dir_all(&held)
+        .or_else(absent)
+        .map_err(|error| storage_error("Failed to delete its children", &held, error))?;
+    fs::remove_file(&telemetry)
+        .or_else(absent)
+        .map_err(|error| storage_error("Failed to delete its telemetry", &telemetry, error))?;
+    fs::remove_file(path).map_err(|error| storage_error("Failed to delete session", path, error))
 }
 
 pub struct JsonlRepo {
@@ -345,17 +374,10 @@ impl SessionRepo for JsonlRepo {
     }
 
     fn delete(&mut self, id: &str) -> Result<(), SessionError> {
-        if let Some(path) = self.find_session_file(id)? {
-            let held = path.with_extension("");
-            if held.is_dir() {
-                fs::remove_dir_all(&held).map_err(|error| {
-                    storage_error("Failed to delete its children", &held, error)
-                })?;
-            }
-            fs::remove_file(&path)
-                .map_err(|error| storage_error("Failed to delete session", &path, error))?;
+        match self.find_session_file(id)? {
+            Some(path) => delete_session_file(&path),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn fork(

@@ -97,8 +97,9 @@ queries every applicable definition and
 returns `{server, result}` or `{server, error}` per provider instead of choosing one.
 
 Sessions with the same settings share one server a folder and language. An idle server ends after
-ten minutes, and past `lsp.maxServers` the one idle longest makes room. `servers` needs no file and
-lists every server this process runs, in other folders too: its folder and what it said last.
+ten minutes, sooner on a machine short of memory, files or processes, and past `lsp.maxServers` the
+one idle longest makes room. `servers` needs no file and lists every server this process runs, in
+other folders too: its folder and what it said last.
 
 ## Proposals, not mutations
 

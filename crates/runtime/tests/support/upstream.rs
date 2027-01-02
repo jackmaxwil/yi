@@ -146,7 +146,7 @@ pub(crate) fn stand_in(reply: String) -> std::io::Result<(u16, mpsc::Receiver<Va
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (sender, bodies) = mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let mut length = 0usize;

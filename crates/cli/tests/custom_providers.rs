@@ -239,7 +239,7 @@ fn an_anthropic_messages_provider_discovers_its_models_at_v1_models() -> TestRes
 fn a_down_models_endpoint_is_named_instead_of_an_unknown_model() -> TestResult {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let _ = read_request(&mut reader);
@@ -382,7 +382,7 @@ fn an_unreadable_limit_costs_the_limits_and_not_the_model() -> TestResult {
 fn a_model_list_without_a_data_array_is_named() -> TestResult {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let _ = read_request(&mut reader);
@@ -681,7 +681,7 @@ fn refusing_proxy() -> std::io::Result<(String, Seen)> {
     let proxy = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let seen = Seen::default();
     let record = seen.clone();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let request = read_request(&mut reader);

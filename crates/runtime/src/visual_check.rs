@@ -33,6 +33,7 @@ fn open(
         .map_err(|error| format!("not checked: the page could not be written: {error}"))?;
     let profile = yi_browser::profile_dir();
     let engine = BrowserEngine::Moli;
+    let since = yi_tools::runs::now();
     Browser::launch(
         shim,
         engine,
@@ -43,7 +44,10 @@ fn open(
         size,
         scale,
     )
-    .map(|browser| (browser, format!("file://{}", page.display())))
+    .map(|mut browser| {
+        browser.hold_until_exit(|pid| yi_tools::runs::started("page engine", pid, since));
+        (browser, format!("file://{}", page.display()))
+    })
     .map_err(|error| format!("not checked: the page engine did not start: {error}"))
 }
 

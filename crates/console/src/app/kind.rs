@@ -13,6 +13,7 @@ pub enum RequestKind {
     NewSession(PaneId, String),
     Pin(SessionId),
     Resume(SessionId),
+    Detach(SessionId),
     Prompt(super::prompt::Resend),
     Cancel,
     Seen,

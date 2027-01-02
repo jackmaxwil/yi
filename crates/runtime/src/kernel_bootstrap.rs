@@ -151,15 +151,60 @@ pub fn compaction_notice(names: Option<&[String]>) -> String {
     )
 }
 
-pub fn restore_notice_text(restore: &yi_types::kernel::KernelRestoreResult) -> String {
+/// Where a revived state comes from: the age of its save, and the end of the kernel before it when
+/// nobody asked for that end.
+pub(crate) fn provenance(died: Option<&str>, saved_at: Option<std::time::SystemTime>) -> String {
+    let age = (saved_at.and_then(|at| at.elapsed().ok())).map_or_else(
+        || "at an unknown time".to_owned(),
+        |age| {
+            let ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+            yi_types::settle_screen::ago(0, ms)
+        },
+    );
+    match died {
+        Some(died) => format!(
+            "Your IPython kernel is a new one: {died}. Its state was saved {age}; what changed after that save is lost."
+        ),
+        None => format!("Your IPython kernel state was saved {age}."),
+    }
+}
+
+/// What a save that failed is told as, by the next cell of the kernel that could not be saved.
+pub(crate) fn failed_save_note(why: &str) -> String {
+    format!(
+        "[This kernel's state is not being saved: {why}. If it ends, what changed since its last save is lost]"
+    )
+}
+
+fn unsaved_path(save: &std::path::Path) -> std::path::PathBuf {
+    save.with_extension("unsaved")
+}
+
+/// Left beside the save, since the process that ends a kernel may not be the one that starts the
+/// next.
+pub(crate) fn leave_unsaved(save: &std::path::Path, why: &str) {
+    let _the_age_of_the_save_still_says_it = std::fs::write(unsaved_path(save), why);
+}
+
+pub(crate) fn take_unsaved(save: &std::path::Path) -> Option<String> {
+    let path = unsaved_path(save);
+    let why = std::fs::read_to_string(&path).ok()?;
+    let _told_twice_at_worst = std::fs::remove_file(&path);
+    Some(format!(
+        "[The kernel before this one ended without its last save: {why}. What changed after the save before it is lost]"
+    ))
+}
+
+pub fn restore_notice_text(restore: &yi_types::kernel::KernelRestoreResult, from: &str) -> String {
     let mut lines = vec!["<ipython_state_restored>".to_owned()];
+    lines.extend(Some(from.to_owned()).filter(|from| !from.is_empty()));
     if restore.restored.is_empty() {
         lines.push(
-            "Your previous IPython kernel state could not be revived; the kernel is starting fresh, so re-create any variables, imports, or loaded data you need.".to_owned(),
+            "That state could not be revived; the kernel is starting fresh, so re-create any variables, imports, or loaded data you need.".to_owned(),
         );
     } else {
         lines.push(format!(
-            "Your IPython kernel state was revived from your previous session. These names are available again: {}.",
+            "These names are available again: {}.",
             crate::listed::listed(
                 &restore.restored,
                 "restored names",
@@ -241,6 +286,21 @@ pub fn restart_note(lost: Option<&[String]>) -> String {
             names.join(", ")
         ),
     }
+}
+
+/// Renames a save that `fault`, its blobs with it, and says so: the next boot starts empty and
+/// writes its own.
+pub(crate) fn set_save_aside(save: &std::path::Path, fault: &str) -> Result<String, String> {
+    let named = |n: u32| save.with_extension(format!("unreadable-{n}.dill"));
+    let aside = (1..).map(named).find(|path| !path.exists());
+    let aside = aside.ok_or("no free name to set the kernel's save aside")?;
+    let blobs = yi_kernel::snapshot::blobs_dir_for;
+    std::fs::rename(save, &aside).map_err(|error| format!("{}: {error}", save.display()))?;
+    let _a_save_with_no_blobs_has_no_folder = std::fs::rename(blobs(save), blobs(&aside));
+    Ok(format!(
+        "[This session's saved kernel state {fault}, so the kernel started empty. The save was kept at {}]",
+        aside.display()
+    ))
 }
 
 pub type BootFn = dyn Fn(Option<&str>) + Send + Sync;

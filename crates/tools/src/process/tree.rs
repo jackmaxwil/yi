@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use rustix::process::{Pid, Signal};
+
 use super::command;
 
 /// Incident: a `git commit` killed outright at its time limit left `index.lock`, and three
@@ -32,10 +35,16 @@ fn stop(root: u32, reap: impl FnMut()) -> Result<(), String> {
     let mut tree = Tree::new(root);
     // What cannot be read now is read again in the grace, and at its end that is an error.
     let _read_again = tree.look(process_table);
+    stop_all(tree, reap)
+}
+
+/// Asks all of `tree` to stop, and kills what has not in the grace.
+#[cfg(unix)]
+pub(super) fn stop_all(mut tree: Tree, reap: impl FnMut()) -> Result<(), String> {
     if stopped(&mut tree, reap) {
         Ok(())
     } else {
-        end_tree(tree, process_table)
+        end_tree(keeper(), tree, process_table)
     }
 }
 
@@ -74,19 +83,43 @@ fn keeper() -> std::io::Result<Child> {
 #[cfg(unix)]
 const HOLD: Duration = Duration::from_secs(3);
 
-/// Kills what still runs of `tree`, held still first: a runner deaf to the stop begins its next
-/// test beside any look at what there is. All that is held is killed though a `read` fails.
+/// The one that holds programs still, until it cannot be told any more.
+#[cfg(unix)]
+struct Keeper {
+    shell: Child,
+    say: std::process::ChildStdin,
+    said: std::io::BufReader<std::process::ChildStdout>,
+}
+
+#[cfg(unix)]
+impl Keeper {
+    fn of(mut shell: Child) -> Option<Self> {
+        let (say, said) = (shell.stdin.take()?, shell.stdout.take()?);
+        let said = std::io::BufReader::new(said);
+        Some(Self { shell, say, said })
+    }
+
+    fn hold(&mut self, names: &str) -> Option<()> {
+        writeln!(self.say, "{names}").ok()?;
+        let heard = self.said.read_line(&mut String::new()).ok()?;
+        (heard > 0).then_some(())
+    }
+
+    fn end(mut self) -> Option<()> {
+        writeln!(self.say).ok()?;
+        self.shell.wait().ok()?.success().then_some(())
+    }
+}
+
+/// Incident: a runner deaf to the stop began its next test beside any look at what there was, so the
+/// tree is held still first; and with the process table full no shell started to kill it.
 #[cfg(unix)]
 fn end_tree(
+    keeper: std::io::Result<Child>,
     mut tree: Tree,
     mut read: impl FnMut() -> Result<Vec<Row>, String>,
 ) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("/bin/sh: {error}");
-    let mut keeper = keeper().map_err(failed)?;
-    let (Some(mut say), Some(said)) = (keeper.stdin.take(), keeper.stdout.take()) else {
-        return Err("/bin/sh: no pipes".to_owned());
-    };
-    let mut said = std::io::BufReader::new(said);
+    let mut keeper = keeper.ok().and_then(Keeper::of);
     let mut held: Vec<Row> = Vec::new();
     let mut looked = Ok(());
     let mut first = None;
@@ -96,15 +129,12 @@ fn end_tree(
         looked = tree.look(&mut read);
         // Counted from here, as on a loaded machine the first list alone takes seconds.
         let since = *first.get_or_insert_with(Instant::now);
-        let new = tree
-            .rows
-            .iter()
-            .filter(|row| !held.iter().any(|one| one.is(row)));
+        let new = (tree.rows.iter()).filter(|row| !held.iter().any(|one| one.is(row)));
         let mut names: Vec<String> = new.map(|row| row.pid.to_string()).collect();
         // One that starts the next and ends is gone before it is named, so its group is named too.
         // While that has a member its number is given to no other program.
         let begun = !names.is_empty() && tree.group;
-        if begun || (looked.is_err() && group_signal("0", tree.root).is_ok()) {
+        if begun || (looked.is_err() && tree.group && group_runs(tree.root)) {
             names.push(format!("-{}", tree.root));
         }
         if names.is_empty() {
@@ -115,14 +145,26 @@ fn end_tree(
             looked = Err(format!("programs were still being started after {HOLD:?}"));
         }
         quiet = 0;
-        writeln!(say, "{}", names.join(" ")).map_err(failed)?;
-        said.read_line(&mut String::new()).map_err(failed)?;
         held.clone_from(&tree.rows);
+        let told = keeper.as_mut().map(|keeper| keeper.hold(&names.join(" ")));
+        if told.flatten().is_none() {
+            keeper = None;
+            kill_held(&tree, &held);
+        }
     }
-    writeln!(say).map_err(failed)?;
-    let status = keeper.wait().map_err(failed)?;
-    looked?;
-    (status.success().then_some(())).ok_or_else(|| format!("/bin/sh: {status}"))
+    if keeper.is_some_and(|keeper| keeper.end().is_none()) {
+        kill_held(&tree, &held);
+    }
+    looked
+}
+
+/// By the system's own call, which needs no new process.
+#[cfg(unix)]
+fn kill_held(tree: &Tree, held: &[Row]) {
+    if tree.group {
+        let _gone_already = group_signal(Signal::Kill, tree.root);
+    }
+    pid_signal(Signal::Kill, held.iter().map(|row| row.pid));
 }
 
 /// Prints when the process `$p` began, as its system has it.
@@ -136,6 +178,13 @@ pub struct Program {
     began: String,
 }
 
+/// As [`Program::said`] reads it.
+impl std::fmt::Display for Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\n{}", self.pid, self.began)
+    }
+}
+
 impl Program {
     /// Nothing for 0 and 1 too, whose groups are the caller's own and every process there is.
     pub fn new(pid: u32, began: &str) -> Option<Self> {
@@ -147,6 +196,10 @@ impl Program {
     pub fn said(said: &str) -> Option<Self> {
         let (pid, began) = said.split_once('\n')?;
         Self::new(pid.parse().ok()?, began)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 
     /// Whether it still runs: a zombie nobody reaps does not.
@@ -175,8 +228,79 @@ impl Program {
         // Walked first: a killed program's children have another parent.
         let mut tree = descendants(self.pid).unwrap_or_default();
         tree.extend(now.map(|now| now.pid));
-        let _not_a_leader = group_signal("KILL", self.pid);
-        let _gone_already = pid_signal("KILL", &tree);
+        let _not_a_leader = group_signal(Signal::Kill, self.pid);
+        pid_signal(Signal::Kill, tree);
+    }
+}
+
+/// What a program that leads no group of its own started, a kernel: kept from look to look, so
+/// one whose parent has ended since is still found.
+#[cfg(unix)]
+#[derive(Default)]
+pub struct Below(Vec<Row>);
+
+#[cfg(unix)]
+impl Below {
+    /// Looks again below `root`, or below what is known already once `root` is gone.
+    pub fn look(&mut self, root: Option<u32>) -> Result<(), String> {
+        self.0 = self.of(&process_table()?, root);
+        Ok(())
+    }
+
+    fn of(&self, table: &[Row], root: Option<u32>) -> Vec<Row> {
+        let roots = |row: &Row| Some(row.pid) == root || self.0.iter().any(|one| one.is(row));
+        let mut rows = grown(table, roots);
+        rows.retain(|row| Some(row.pid) != root);
+        rows
+    }
+
+    pub fn pids(&self) -> Vec<u32> {
+        self.0.iter().map(|row| row.pid).collect()
+    }
+
+    /// Kills all of it, and looks again: one may have begun another beside the first look.
+    pub fn end(&mut self, root: Option<u32>) {
+        if root.is_none() && self.0.is_empty() {
+            return;
+        }
+        for _look in 0..3 {
+            let looked = self.look(root);
+            if self.0.is_empty() {
+                return;
+            }
+            pid_signal(Signal::Kill, self.pids());
+            if looked.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// The command lines of `pids`, as the system tells them; one that has ended is left out.
+pub fn command_lines(pids: &[u32]) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return (pids.iter())
+        .filter_map(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
+        .map(|line| {
+            let words = String::from_utf8_lossy(&line).replace('\0', " ");
+            words.trim().to_owned()
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    #[cfg(not(target_os = "linux"))]
+    {
+        if pids.is_empty() {
+            return Vec::new();
+        }
+        let named: Vec<String> = pids.iter().map(u32::to_string).collect();
+        let mut ask = command("/bin/ps");
+        ask.args(["-ww", "-o", "args=", "-p", &named.join(",")]);
+        let said = ask.stderr(Stdio::null()).output();
+        let said = said.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        let lines = said.unwrap_or_default();
+        (lines.lines().map(|line| line.trim().to_owned()))
+            .filter(|line| !line.is_empty())
+            .collect()
     }
 }
 
@@ -184,13 +308,13 @@ impl Program {
 /// that joins `tree`, since one whose parent then ends cannot be found any more.
 #[cfg(unix)]
 fn stopped(tree: &mut Tree, mut reap: impl FnMut()) -> bool {
-    if group_signal("TERM", tree.root).is_err() {
+    if tree.group && group_signal(Signal::Term, tree.root).is_err() {
         return false;
     }
     let walked = tree.rows.iter().map(|row| row.pid);
-    let _asked = pid_signal(
-        "TERM",
-        &walked.filter(|pid| *pid != tree.root).collect::<Vec<_>>(),
+    pid_signal(
+        Signal::Term,
+        walked.filter(|pid| !tree.group || *pid != tree.root),
     );
     let until = Instant::now().checked_add(STOP_GRACE);
     loop {
@@ -209,7 +333,7 @@ fn stopped(tree: &mut Tree, mut reap: impl FnMut()) -> bool {
 
 /// The programs a stop is for, as far as a look has found them.
 #[cfg(unix)]
-struct Tree {
+pub(super) struct Tree {
     root: u32,
     /// Whether the group `root` is the command's still: while it has a member its number is given
     /// to no other. Incident: a job begun and orphaned between two looks was taken for a stranger.
@@ -226,6 +350,21 @@ impl Tree {
             group: true,
             rows: Vec::new(),
         }
+    }
+
+    /// `rows`, the group they are of unless that is not the command's own, and all below them.
+    pub(super) fn found(group: Option<u32>, rows: Vec<Row>, table: &[Row]) -> Self {
+        let mut tree = Self {
+            root: group.unwrap_or_default(),
+            group: group.is_some(),
+            rows,
+        };
+        tree.rows = tree.of(table);
+        tree
+    }
+
+    pub(super) fn has(&self, pid: u32) -> bool {
+        self.rows.iter().any(|row| row.pid == pid)
     }
 
     /// Keeps what still runs of it, its group and all below them, as `read` lists what runs.
@@ -259,12 +398,13 @@ pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
 /// One process of the system's table.
 #[cfg(unix)]
 #[derive(Clone)]
-struct Row {
-    pid: u32,
+pub(super) struct Row {
+    pub(super) pid: u32,
     parent: u32,
-    group: u32,
-    /// A number that is higher the later it began, in whole seconds on macOS.
-    began: u64,
+    pub(super) group: u32,
+    /// A number that is higher the later it began: hundredths of a second since the system's own
+    /// start on Linux, whole seconds since 1970 on macOS. Neither moves when the clock is set.
+    pub(super) began: u64,
 }
 
 #[cfg(unix)]
@@ -294,29 +434,35 @@ fn grown(table: &[Row], roots: impl Fn(&Row) -> bool) -> Vec<Row> {
     tree
 }
 
-/// Every visible process but the zombies: a container's pid 1 never reaps one, and it is gone.
+/// What the system says of `pid`, and the letter of its state.
 /// `/proc/<pid>/stat` comm may hold spaces and parens, and is cut at 15 bytes, inside a letter too.
 #[cfg(target_os = "linux")]
-fn process_table() -> Result<Vec<Row>, String> {
+pub(super) fn stat(pid: u32) -> Option<(String, Row)> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.to_owned();
+    let (parent, group) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+    let began = fields.nth(16)?.parse().ok()?;
+    let row = Row {
+        pid,
+        parent,
+        group,
+        began,
+    };
+    Some((state, row))
+}
+
+/// Every visible process but the zombies: a container's pid 1 never reaps one, and it is gone.
+#[cfg(target_os = "linux")]
+pub(super) fn process_table() -> Result<Vec<Row>, String> {
     let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
     let table: Vec<Row> = entries
         .flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse().ok()?;
-            let stat = std::fs::read(entry.path().join("stat")).ok()?;
-            let stat = String::from_utf8_lossy(&stat);
-            let (_, rest) = stat.rsplit_once(") ")?;
-            let mut fields = rest.split_whitespace();
-            let _runs = fields.next().filter(|state| *state != "Z")?;
-            let (parent, group) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
-            let began = fields.nth(16)?.parse().ok()?;
-            Some(Row {
-                pid,
-                parent,
-                group,
-                began,
-            })
-        })
+        .filter_map(|entry| stat(entry.file_name().to_str()?.parse().ok()?))
+        .filter(|(state, _)| state != "Z")
+        .map(|(_, row)| row)
         .collect();
     (!table.is_empty())
         .then_some(table)
@@ -326,7 +472,7 @@ fn process_table() -> Result<Vec<Row>, String> {
 /// macOS has no `/proc`; ps(1) is on every macOS. Slim Linux images that lack
 /// ps are the benchmark target, and those read `/proc` above.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn process_table() -> Result<Vec<Row>, String> {
+pub(super) fn process_table() -> Result<Vec<Row>, String> {
     // The slowest answer seen took 0.44 s.
     const LIMIT: Duration = Duration::from_secs(5);
     let mut ask = command("/bin/ps");
@@ -355,21 +501,34 @@ fn process_table() -> Result<Vec<Row>, String> {
         .ok_or_else(|| "/bin/ps: no process listed".to_owned())
 }
 
-/// `Sun Dec 27 14:46:37 2026` as a number that is higher the later it is.
+/// `Sun Dec 27 14:46:37 2026` in seconds since 1970.
 #[cfg(any(test, not(target_os = "linux")))]
 fn second(lstart: &[&str]) -> Option<u64> {
     let [_, month, day, clock, year] = lstart else {
         return None;
     };
     let month = "JanFebMarAprMayJunJulAugSepOctNovDec".find(month)? / 3;
-    let days = [
-        year.parse().ok()?,
-        u64::try_from(month).ok()?,
-        day.parse().ok()?,
-    ];
+    let month = u64::try_from(month).ok()?.checked_add(1)?;
+    let year = year.parse().ok().filter(|year| *year >= 1970)?;
+    let day = day.parse().ok().filter(|day| *day >= 1)?;
     let clock = clock.split(':').map(|part| part.parse::<u64>().ok());
-    (days.into_iter().map(Some).chain(clock))
-        .try_fold(0_u64, |all, part| all.checked_mul(100)?.checked_add(part?))
+    let days = Some(days_from_civil(year, month, day));
+    // Each part is that many of the one after it: hours of a day, minutes, seconds.
+    (std::iter::once(days).chain(clock).zip([1, 24, 60, 60])).try_fold(0_u64, |all, (part, of)| {
+        all.checked_mul(of)?.checked_add(part?)
+    })
+}
+
+/// The days from 1970 to a date after it.
+pub fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
+    // Hinnant days-from-civil, valid for the post-1970 range Yi uses.
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = adjusted_year / 400;
+    let yoe = adjusted_year % 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// What `ask` prints, or an error when its pipe is not at an end in `limit`.
@@ -379,15 +538,20 @@ fn listed(mut ask: std::process::Command, limit: Duration) -> Result<String, Str
     let mut child = (ask.stderr(Stdio::null()).spawn()).map_err(|error| error.to_string())?;
     let mut pipe = child.stdout.take().ok_or("no pipe")?;
     let (say, said) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let reading = std::thread::Builder::new().spawn(move || {
         let mut text = String::new();
         let read = std::io::Read::read_to_string(&mut pipe, &mut text);
         let _nobody_waits_now = say.send(read.map(|_| text));
     });
+    if let Err(error) = reading {
+        let _asked = child.kill();
+        let _reaped = child.wait();
+        return Err(error.to_string());
+    }
     let Ok(text) = said.recv_timeout(limit) else {
         let _asked = child.kill();
         // One the system does not let go of is not waited for here.
-        std::thread::spawn(move || child.wait());
+        let _else_a_zombie = std::thread::Builder::new().spawn(move || child.wait());
         return Err(format!("no answer in {limit:?}"));
     };
     let status = child.wait().map_err(|error| error.to_string())?;
@@ -461,48 +625,53 @@ pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
         .collect())
 }
 
-/// A walked pid already killed and reaped fails its own operand, so the exit status says nothing.
+/// Nothing for 0 and 1, which a signal takes for the caller's own group and for every process.
+#[cfg(unix)]
+fn numbered(pid: u32) -> Option<Pid> {
+    let pid = i32::try_from(pid).ok().filter(|pid| *pid > 1)?;
+    Pid::from_raw(pid)
+}
+
+/// A walked pid that is gone already takes none, and the others still do.
 /// ponytail: a pid reused inside the walk-to-kill window, now the grace, takes the signal.
 #[cfg(unix)]
-fn pid_signal(signal: &str, pids: &[u32]) -> Result<(), String> {
-    if pids.is_empty() {
-        return Ok(());
+fn pid_signal(signal: Signal, pids: impl IntoIterator<Item = u32>) {
+    for pid in pids.into_iter().filter_map(numbered) {
+        let _gone_already = rustix::process::kill_process(pid, signal);
     }
-    command("/bin/sh")
-        .arg("-c")
-        .arg(r#"s="-$1"; shift; kill "$s" "$@""#)
-        .arg("kill")
-        .arg(signal)
-        .args(pids.iter().map(u32::to_string))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(drop)
-        .map_err(|error| format!("/bin/sh: {error}"))
+}
+
+/// Whether no process has `pid`; one whose state cannot be read is there.
+#[cfg(unix)]
+pub(crate) fn is_gone(pid: u32) -> bool {
+    use rustix::{io::Errno, process::test_kill_process};
+    numbered(pid).is_some_and(|pid| test_kill_process(pid) == Err(Errno::SRCH))
 }
 
 /// Incident: slim images ship no `kill(1)`, and its dropped ENOENT left timed-out `python3`
-/// jobs running. No `libc` (§18.3): the shell's builtin, in the one form dash and bash parse.
+/// jobs running.
 #[cfg(unix)]
-pub fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
-    let status = command("/bin/sh")
-        .args([
-            "-c",
-            r#"kill "-$1" "-$2""#,
-            "kill",
-            signal,
-            &pgid.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| format!("/bin/sh: {error}"))?;
-    if status.success() {
-        return Ok(());
+pub fn group_signal(signal: Signal, pgid: u32) -> Result<(), String> {
+    let group = numbered(pgid).ok_or_else(|| format!("{pgid} is no command's group"))?;
+    rustix::process::kill_process_group(group, signal)
+        .map_err(|error| format!("kill {signal:?} -{pgid}: {error}"))
+}
+
+/// Whether the group `pgid` has a member that runs; true too when that cannot be told.
+#[cfg(unix)]
+pub fn group_runs(pgid: u32) -> bool {
+    members(pgid).map_or(true, |rows| !rows.is_empty())
+}
+
+#[cfg(unix)]
+pub(super) fn members(pgid: u32) -> Result<Vec<Row>, String> {
+    use rustix::{io::Errno, process::test_kill_process_group};
+    // Asked first, as the table costs a process: a zombie still counts here, and not there.
+    if numbered(pgid).is_none_or(|group| test_kill_process_group(group) == Err(Errno::SRCH)) {
+        return Ok(Vec::new());
     }
-    Err(format!("kill -{signal} -{pgid}: {status}"))
+    let table = process_table()?;
+    Ok(table.into_iter().filter(|row| row.group == pgid).collect())
 }
 
 #[cfg(test)]
@@ -671,7 +840,7 @@ mod tests {
             let mut child = command("sleep").arg("5").process_group(0).spawn()?;
             let own = row(child.id(), std::process::id(), child.id(), 1);
             let mut looks = 0;
-            let ended = end_tree(Tree::new(child.id()), || {
+            let ended = end_tree(keeper(), Tree::new(child.id()), || {
                 looks += 1;
                 (looks <= answers)
                     .then(|| vec![own.clone()])
@@ -686,6 +855,36 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a tree left running when no program can be started: the group, and one below it
+    /// that has a group of its own, by the last table that was read.
+    #[test]
+    fn a_tree_is_ended_though_no_shell_can_start() -> Fallible {
+        use std::os::unix::process::CommandExt as _;
+        for answers in [0, usize::MAX] {
+            let mut child = command("sleep").arg("5").process_group(0).spawn()?;
+            let mut apart = command("sleep").arg("5").process_group(0).spawn()?;
+            let own = row(child.id(), std::process::id(), child.id(), 1);
+            let below = row(apart.id(), child.id(), apart.id(), 1);
+            let mut tree = Tree::new(child.id());
+            look(&mut tree, &[&[own.clone(), below.clone()]])?;
+            let mut looks = 0;
+            let none = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+            let ended = end_tree(Err(none), tree, || {
+                looks += 1;
+                let rows = || vec![own.clone(), below.clone()];
+                (looks <= answers).then(rows).ok_or("no ps".to_owned())
+            });
+            let gone = [over(&mut child), over(&mut apart)];
+            for mut left in [child, apart] {
+                let _none_is_left_by_this_test = left.kill();
+                left.wait()?;
+            }
+            assert_eq!(gone, [true, true], "with {answers} answers: {ended:?}");
+            assert_eq!(ended.is_ok(), answers > 0, "{ended:?}");
+        }
+        Ok(())
+    }
+
     /// Dies with a job left that was missing from the list read once all others were held still.
     #[test]
     fn one_look_with_nothing_new_is_not_the_last() -> Fallible {
@@ -695,7 +894,7 @@ mod tests {
         let root = row(shell.id(), std::process::id(), shell.id(), 1);
         let late = row(job.id(), 1, shell.id(), 1);
         let mut looks = 0;
-        let ended = end_tree(Tree::new(shell.id()), || {
+        let ended = end_tree(keeper(), Tree::new(shell.id()), || {
             looks += 1;
             let rows = [root.clone(), late.clone()];
             Ok(rows
@@ -724,7 +923,7 @@ mod tests {
         let mut unseen = command("sleep").arg("5").process_group(group).spawn()?;
         let root = row(shell.id(), std::process::id(), shell.id(), 1);
         let mut slow = Some(HOLD);
-        let ended = end_tree(Tree::new(shell.id()), || {
+        let ended = end_tree(keeper(), Tree::new(shell.id()), || {
             std::thread::sleep(slow.take().unwrap_or_default());
             Ok(vec![root.clone()])
         });
@@ -738,7 +937,7 @@ mod tests {
 
         // No system gives out these numbers, so nothing is told to stop.
         let (mut looks, begun) = (0, Instant::now());
-        let ended = end_tree(Tree::new(5_000_000), || {
+        let ended = end_tree(keeper(), Tree::new(5_000_000), || {
             looks += 1;
             std::thread::sleep(Duration::from_millis(20));
             let new = row(5_000_000 + looks, 1, 5_000_000, u64::from(looks));
@@ -786,6 +985,8 @@ mod tests {
             read.iter().all(Option::is_some) && read.is_sorted(),
             "{read:?}"
         );
+        // `date -u -r 1798761600` on macOS.
+        assert_eq!(read.last(), Some(&Some(1_798_761_600)));
         assert_eq!(second(&["nobody"]), None);
     }
 }

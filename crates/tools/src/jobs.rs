@@ -1,8 +1,10 @@
 mod placed;
 mod poll;
 
-use placed::placed_box;
-pub use placed::{PlacedBox, register_placed_box, unregister_placed_box};
+pub use placed::{
+    PlacedBox, SWEEP_BOUND, SweepOutcome, in_container, register_placed_box, run_sweep,
+    run_sweep_within, unregister_placed_box,
+};
 pub(crate) use poll::poll_job;
 
 use std::collections::HashMap;
@@ -184,6 +186,8 @@ pub struct Jobs {
     settled: Condvar,
     /// Settles so far, moved under `inner` so a waiter on `settled` cannot miss one.
     settles: AtomicU64,
+    /// Set by [`Jobs::kill_running`]: a job started after that sweep would outlive the process.
+    over: AtomicBool,
 }
 
 /// One per process: a backgrounded command outlives the call that started it.
@@ -209,6 +213,9 @@ impl Jobs {
     ) -> JobId {
         let id = self.next.fetch_add(1, Ordering::Relaxed).saturating_add(1);
         let mut jobs = self.lock();
+        if self.over.load(Ordering::SeqCst) {
+            kill.store(true, Ordering::SeqCst);
+        }
         jobs.insert(
             id,
             Job {
@@ -373,12 +380,16 @@ impl Jobs {
         }
     }
 
-    /// Stops every running job before the process that owns their watchdogs exits.
+    /// Stops every running job, and any that starts from now on, before the process that owns their
+    /// watchdogs exits.
     pub fn kill_running(&self) {
-        let ids: Vec<JobId> = (self.lock().iter())
+        let jobs = self.lock();
+        self.over.store(true, Ordering::SeqCst);
+        let ids: Vec<JobId> = (jobs.iter())
             .filter(|(_, job)| state(job) == JobState::Running)
             .map(|(id, _)| JobId(*id))
             .collect();
+        drop(jobs);
         for id in ids {
             let _settled_meanwhile_is_fine = self.kill(id);
         }
@@ -628,7 +639,7 @@ pub fn interpreter() -> &'static str {
     })
 }
 
-type Contained<'a> = (&'a crate::sandbox::Sandbox, Option<&'a crate::SpawnFn>);
+pub type Contained<'a> = (&'a crate::sandbox::Sandbox, Option<&'a crate::SpawnFn>);
 
 fn start(
     shell_command: &str,
@@ -637,7 +648,7 @@ fn start(
     contained: Option<Contained<'_>>,
     reaper: Reaper,
     placed: Option<(&str, &str)>,
-    spill_dir: Option<&Path>,
+    (spill_dir, board): (Option<&Path>, Option<&Path>),
 ) -> Result<
     (
         JobId,
@@ -645,6 +656,9 @@ fn start(
     ),
     String,
 > {
+    if registry().over.load(Ordering::SeqCst) {
+        return Err("Yi is ending, so no new command starts".to_owned());
+    }
     let (sender, receiver) = std::sync::mpsc::channel();
     let live = Arc::new(LiveOutput::default());
     let kill = Arc::new(AtomicBool::new(false));
@@ -688,24 +702,22 @@ fn start(
     if !crate::builtins::read_only_command(shell_command) {
         first_rows = crate::spawn::run_first_use(cwd);
     }
-    let (child, program) = spawn_captured(process, std::process::Stdio::null())?;
-    let id = registry().insert(
-        shell_command,
-        (cwd, spill_dir),
-        reaper,
-        Arc::clone(&live),
-        Arc::clone(&kill),
-    );
-    let spill_dir = spill_dir.map(Path::to_path_buf);
-    std::thread::spawn(move || {
+    let spills = spill_dir.map(Path::to_path_buf);
+    let shown = Arc::clone(&live);
+    // Invariant: its thread is there before the command, so a refused one leaves nothing running.
+    let (begun, given) = std::sync::mpsc::channel::<(std::process::Child, String, _, _)>();
+    let following = std::thread::Builder::new().spawn(move || {
+        let Ok((child, program, noted, id)) = given.recv() else {
+            return;
+        };
         let mut capture = run_child_captured_live(
             child,
             &program,
             None,
             &flag,
             OUTPUT_CAP,
-            Some(live),
-            spill_dir.as_deref(),
+            Some(shown),
+            spills.as_deref(),
         );
         first_rows.extend(after.map(|after| after()).unwrap_or_default());
         if let Ok(capture) = &mut capture {
@@ -718,89 +730,18 @@ fn start(
         {
             run_sweep(sweep);
         }
-        if let Ok(capture) = &capture {
-            registry().finish(id, capture.clone());
-        }
+        drop(noted);
+        let settled = capture.clone().unwrap_or_else(CommandCapture::lost);
+        registry().finish(id, settled);
         let _receiver_may_be_gone = sender.send(capture);
     });
+    following.map_err(|error| format!("the command was not started: {error}"))?;
+    let since = crate::runs::now();
+    let (child, program) = spawn_captured(process, std::process::Stdio::null())?;
+    let noted = crate::runs::command(child.id(), since, board);
+    let id = registry().insert(shell_command, (cwd, spill_dir), reaper, live, kill);
+    let _its_thread_waits_for_it = begun.send((child, program, noted, id));
     Ok((id, receiver))
-}
-
-/// The sweep's result: a timeout is unknown work still running, never a failed exit.
-pub enum SweepOutcome {
-    Completed,
-    TimedOut,
-    Failed(String),
-}
-
-/// What a killed `docker exec` left behind. Incident: an engine asleep answers nothing, so a
-/// sweep on a caller's own thread held a check past the deadline it had just hit.
-pub fn run_sweep_within(sweep: &str, bound: Option<Duration>) -> SweepOutcome {
-    let mut process = command(interpreter());
-    process.arg("-c").arg(sweep);
-    let until = bound.and_then(|bound| std::time::Instant::now().checked_add(bound));
-    let past: CancelFlag =
-        Arc::new(move || until.is_some_and(|until| std::time::Instant::now() >= until));
-    sweep_outcome(crate::process::run_captured(
-        process, None, &past, OUTPUT_CAP,
-    ))
-}
-
-fn sweep_outcome(run: Result<crate::process::CommandCapture, String>) -> SweepOutcome {
-    match run {
-        Ok(capture) if capture.exit_code == Some(0) => SweepOutcome::Completed,
-        Ok(capture) if capture.cancelled => SweepOutcome::TimedOut,
-        Ok(capture) => SweepOutcome::Failed(capture.exit_code.map_or_else(
-            || "failed without an exit code".to_owned(),
-            |code| format!("failed with exit code {code}"),
-        )),
-        Err(error) => SweepOutcome::Failed(format!("could not run: {error}")),
-    }
-}
-
-/// The bound the check path sweeps under, since the sweep runs on the thread that owes an answer.
-pub const SWEEP_BOUND: Duration = Duration::from_secs(5);
-
-pub fn run_sweep(sweep: &str) {
-    run_sweep_within(sweep, None);
-}
-
-/// `docker exec` of `command` under `sh -c` in `cwd` inside `container`, quoted for the host shell,
-/// and the sweep that kills what a killed call left there; a [`register_placed_box`] name runs `boxlite exec`.
-pub fn in_container(container: &str, cwd: &Path, command: &str) -> (String, String) {
-    static CALLS: AtomicU64 = AtomicU64::new(0);
-    let quote = crate::process::quoted;
-    // Invariant: a killed host `docker exec` leaves its process running in the container, and
-    // every descendant inherits this mark; the trailing dash keeps call 1's out of call 12's.
-    let mark = format!(
-        "yi_call={}-{}-",
-        std::process::id(),
-        CALLS.fetch_add(1, Ordering::Relaxed)
-    );
-    let (cwd, name) = (quote(&cwd.to_string_lossy()), quote(container));
-    let sweep = format!(
-        "[ -d /proc/self ] || exit 1; for p in /proc/[0-9]*; do grep -qsF {mark} $p/environ || continue; kill -9 ${{p#/proc/}} || test ! -d \"$p\" || exit 1; done"
-    );
-    if let Some(placed) = placed_box(container) {
-        let prefix = format!(
-            "BOXLITE_API_KEY={} {} --url http://127.0.0.1:{} exec",
-            quote(&placed.key),
-            quote(&placed.program),
-            placed.port
-        );
-        return (
-            format!(
-                "{prefix} -e {mark} -w {cwd} {name} -- sh -c {}",
-                quote(command)
-            ),
-            format!("{prefix} {name} -- sh -c {}", quote(&sweep)),
-        );
-    }
-    let run = format!(
-        "docker exec -e {mark} -w {cwd} {name} sh -c {}",
-        quote(command)
-    );
-    (run, format!("docker exec {name} sh -c {}", quote(&sweep)))
 }
 
 /// A job owned by its caller's handle: never announced by another session's poller and never
@@ -812,34 +753,29 @@ pub fn spawn_job(
     sandbox: Option<&crate::sandbox::Sandbox>,
     spawn: Option<&crate::SpawnFn>,
 ) -> Result<JobId, String> {
-    start(
-        shell_command,
-        cwd,
-        cancelled,
-        sandbox.map(|sandbox| (sandbox, spawn)),
-        Reaper::Handle,
-        None,
-        None,
-    )
-    .map(|(id, _)| id)
+    let contained = sandbox.map(|sandbox| (sandbox, spawn));
+    spawn_job_of(None, shell_command, cwd, cancelled, contained, None)
 }
 
-/// [`spawn_job`] that runs `placed`, an [`in_container`] pair, in the command's stead.
-pub fn spawn_placed_job(
+/// [`spawn_job`] for the family whose `board` this is, and that runs `placed`, an [`in_container`]
+/// pair, in the command's stead.
+pub fn spawn_job_of(
+    board: Option<&Path>,
     shell_command: &str,
     cwd: &Path,
     cancelled: &CancelFlag,
-    placed: (&str, &str),
+    contained: Option<Contained<'_>>,
+    placed: Option<(&str, &str)>,
 ) -> Result<JobId, String> {
-    let placed = Some(placed);
+    let (reaper, kept) = (Reaper::Handle, (None, board));
     start(
         shell_command,
         cwd,
         cancelled,
-        None,
-        Reaper::Handle,
+        contained,
+        reaper,
         placed,
-        None,
+        kept,
     )
     .map(|(id, _)| id)
 }
@@ -855,6 +791,7 @@ pub fn run_or_background(
     placed: Option<(&str, &str)>,
 ) -> Result<Run, String> {
     let begun = std::time::Instant::now();
+    let spills = context.recovery_dir.as_deref();
     let (id, receiver) = start(
         shell_command,
         &context.cwd,
@@ -866,7 +803,7 @@ pub fn run_or_background(
             owner: context.job_owner,
         },
         placed,
-        context.recovery_dir.as_deref(),
+        (spills, spills.and_then(Path::parent)),
     )?;
     let background = background_after.filter(|limit| *limit < timeout);
     match receiver.recv_timeout(background.unwrap_or(timeout)) {
@@ -879,10 +816,16 @@ pub fn run_or_background(
             // Bound first: a job that settled in this instant is announced with its times.
             registry().bind(id, begun, timeout);
             let left = timeout.saturating_sub(begun.elapsed());
-            std::thread::spawn(move || {
+            let limit = std::thread::Builder::new().spawn(move || {
                 registry().wait_settled(Some(id), left);
                 let _settled_or_evicted_meanwhile_is_fine = registry().kill(id);
             });
+            if let Err(error) = limit {
+                let _settled_or_evicted_meanwhile_is_fine = registry().kill(id);
+                return Err(format!(
+                    "the command was ended, as nothing could hold it to its time limit: {error}"
+                ));
+            }
             if let Some(sink) = &context.task_sink {
                 let _row = sink.register_shell(shell_command, id);
             }
@@ -941,7 +884,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(20);
 pub const MAX_TIMEOUT_SECS: u64 = 600;
 
 /// Absent or zero is the default; the ceiling holds whatever the model asks.
-pub(crate) fn clamp_timeout(seconds: Option<u64>) -> Duration {
+pub fn clamp_timeout(seconds: Option<u64>) -> Duration {
     Duration::from_secs(
         seconds
             .filter(|seconds| *seconds > 0)
@@ -1062,6 +1005,50 @@ mod tests {
         );
         registry().kill(id)?;
         registry().release(id)?;
+        Ok(())
+    }
+
+    /// Dies with a command whose end could not be read counted as running for good: here another
+    /// wait takes its exit status while a program it left still holds its output.
+    #[test]
+    fn a_job_whose_end_cannot_be_read_settles() -> Fallible {
+        let dir = Scratch::new("yi-jobs")?;
+        let at = dir.join("pid");
+        let command = format!(
+            "echo $$ > {}.new; mv {0}.new {0}; (sleep 1 &)",
+            at.display()
+        );
+        let id = spawn_job(&command, &dir, &never(), None, None)?;
+        let pid: i32 = poll_until(|| std::fs::read_to_string(&at).ok()?.trim().parse().ok())?;
+        let pid = rustix::process::Pid::from_raw(pid).ok_or("no pid")?;
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty())?;
+        settled(id)?;
+        registry().release(id)?;
+        Ok(())
+    }
+
+    /// Dies with a system that has no thread left taking the whole process down. Run again in a
+    /// process where none can start: a stack of 2^50 bytes fits no address space.
+    #[test]
+    fn a_command_no_thread_can_follow_fails_and_the_process_lives() -> Fallible {
+        const NAME: &str =
+            "jobs::tests::a_command_no_thread_can_follow_fails_and_the_process_lives";
+        const STACK: &str = "1125899906842624";
+        if std::env::var_os("RUST_MIN_STACK").is_some_and(|set| set == STACK) {
+            let refused = spawn_job("sleep 300", &std::env::temp_dir(), &never(), None, None);
+            println!("said: {}", refused.err().ok_or("it started")?);
+            return Ok(());
+        }
+        let mut again = crate::keyless_command(std::env::current_exe()?);
+        again.args(["--exact", NAME, "--nocapture", "--test-threads=1"]);
+        let ran = again.env("RUST_MIN_STACK", STACK).output()?;
+        let told = String::from_utf8_lossy(&ran.stdout).into_owned();
+        let died = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(ran.status.success(), "{told}{died}");
+        assert!(
+            told.contains("said: the command was not started: "),
+            "{told}"
+        );
         Ok(())
     }
 
@@ -1213,11 +1200,14 @@ mod tests {
         let id = registry().insert("true", (cwd, None), reaper, Arc::default(), Arc::default());
         let seen = registry().settles.load(Ordering::SeqCst);
         let (woke, waking) = std::sync::mpsc::channel();
-        std::thread::spawn(move || woke.send(registry().wait_settle(seen)));
+        crate::threads::spawn(move || woke.send(registry().wait_settle(seen)));
         std::thread::sleep(Duration::from_millis(20));
         registry().finish(id, exited());
         assert!(waking.recv_timeout(Duration::from_secs(5))? > seen);
         assert_eq!(registry().take_finished(owner).len(), 1);
+        assert!(registry().running_for(owner), "over before it was told of");
+        registry().mark_announced(id, true);
+        assert!(!registry().running_for(owner), "told, and still held");
         Ok(())
     }
 
@@ -1301,7 +1291,7 @@ mod tests {
         registry().finish(id, exited());
         let held = registry().settles.load(Ordering::SeqCst);
         let (woke, waking) = std::sync::mpsc::channel();
-        std::thread::spawn(move || woke.send(registry().wait_settle(held)));
+        crate::threads::spawn(move || woke.send(registry().wait_settle(held)));
         std::thread::sleep(Duration::from_millis(20));
         registry().set_reported(id, false);
         assert!(waking.recv_timeout(Duration::from_secs(5))? > held);
@@ -1574,15 +1564,15 @@ mod tests {
     #[test]
     fn a_sweep_that_exits_zero_at_the_bound_completed() {
         assert!(matches!(
-            sweep_outcome(Ok(capture(Some(0), true))),
+            placed::sweep_outcome(Ok(capture(Some(0), true))),
             SweepOutcome::Completed
         ));
         assert!(matches!(
-            sweep_outcome(Ok(capture(None, true))),
+            placed::sweep_outcome(Ok(capture(None, true))),
             SweepOutcome::TimedOut
         ));
         assert!(matches!(
-            sweep_outcome(Ok(capture(Some(3), false))),
+            placed::sweep_outcome(Ok(capture(Some(3), false))),
             SweepOutcome::Failed(reason) if reason == "failed with exit code 3"
         ));
     }

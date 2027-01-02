@@ -12,7 +12,7 @@ mod tail;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::draft::{Stamps, kept, stamps, unsaved_under};
@@ -22,8 +22,7 @@ use yi_types::testing::{
     TestsOf, UNBUILT, outline,
 };
 
-pub use book::orphaned;
-use book::{Book, Folder, JOB, Moved, OUTPUT, resolve};
+use book::{Book, Moved, OUTPUT, resolve};
 pub use one::Launch;
 use read::{Event, Reader};
 use runners::{Kind, Marks, NAMED, Pick, Unit};
@@ -48,8 +47,6 @@ pub type Start = Arc<dyn Fn(Launch) -> Result<(), String> + Send + Sync>;
 
 /// Set as the host ends. Held while a job starts, so that each is one the end stops or none.
 static ENDING: Mutex<bool> = Mutex::new(false);
-/// Where this host's runs have their folders, once there is a session that may start one.
-static HOME: OnceLock<PathBuf> = OnceLock::new();
 static BENCHES: Mutex<Option<HashMap<JobOwner, Arc<Bench>>>> = Mutex::new(None);
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -58,7 +55,6 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The tests of the session `owner`, which tells its apps through `tell`.
 pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> {
-    HOME.get_or_init(|| home.to_path_buf());
     let mut benches = locked(&BENCHES);
     let bench = benches.get_or_insert_default().entry(owner);
     Arc::clone(bench.or_insert_with(|| {
@@ -90,14 +86,14 @@ pub(crate) fn runs(command: &str) -> bool {
     benches.iter().any(|bench| {
         let book = locked(&bench.book);
         let dir = book.kept.as_ref();
-        dir.is_some_and(|dir| command.starts_with(&opening(&dir.0)))
+        dir.is_some_and(|dir| command.ends_with(&printing(&dir.folder())))
     })
 }
 
-/// How the job of a run in `dir` begins: it says which process it is.
-fn opening(dir: &Path) -> String {
-    let pid = yi_tools::quoted(&dir.join(JOB).to_string_lossy());
-    format!("p=$$\n{{ echo $p; {}; }} > {pid}\n", yi_tools::BEGAN)
+/// How the job of a run in `dir` ends: what it prints goes to a file there.
+fn printing(dir: &Path) -> String {
+    let output = yi_tools::quoted(&dir.join(OUTPUT).to_string_lossy());
+    format!(" >> {output} 2>&1")
 }
 
 /// The session is over: its run ends with it.
@@ -125,10 +121,10 @@ pub(crate) fn halt() {
     }
 }
 
-/// Removes what the runs left on the disk, those of a session that is over too.
+/// Removes what the runs left on the disk.
 pub(crate) fn tidy() {
-    if let Some(home) = HOME.get() {
-        orphaned(home, std::process::id());
+    for bench in locked(&BENCHES).iter().flat_map(HashMap::values) {
+        locked(&bench.book).kept = None;
     }
 }
 
@@ -416,9 +412,10 @@ impl Bench {
 
     /// A run or a list, on a thread of its own.
     fn go(self: &Arc<Self>, root: PathBuf, goal: Goal<'_>) -> Result<AcpTestsChanged, String> {
-        let begun = self.begin(&root, goal)?;
+        let begun = Arc::new(self.begin(&root, goal)?);
         let (bench, rev, id) = (Arc::clone(self), begun.rev, begun.id);
-        std::thread::spawn(move || {
+        let unrun = Arc::clone(&begun);
+        let running = std::thread::Builder::new().spawn(move || {
             let whole = bench.drive(&root, &begun);
             bench.end(&begun, whole, None);
             let bench = Arc::downgrade(&{ bench });
@@ -430,6 +427,10 @@ impl Bench {
                 std::thread::sleep(EDITED);
             }
         });
+        running.map_err(|error| {
+            self.end(&unrun, false, None);
+            format!("the tests could not be started: {error}")
+        })?;
         Ok(only(rev))
     }
 
@@ -483,7 +484,7 @@ impl Bench {
             return Err(GOING.to_owned());
         }
         let scan = self.scan(root);
-        let dir = Folder::new(&self.home)
+        let dir = book::folder(&self.home)
             .map_err(|error| format!("the run's folder could not be made: {error}"))?;
         let mut book = locked(&self.book);
         if book.over {
@@ -494,10 +495,10 @@ impl Bench {
         }
         self.take(&mut book, root, &scan);
         book.unbuilt();
-        let plan = plan(&book, &scan, root, goal, &dir.0)?;
+        let plan = plan(&book, &scan, root, goal, &dir.folder())?;
         let id = book.run.as_ref().map_or(1, |run| run.id.saturating_add(1));
         book.ask(id, plan.picked, plan.whole, &scan);
-        let at = dir.0.clone();
+        let at = dir.folder();
         book.kept = Some(dir);
         let stop = Arc::new(AtomicBool::new(false));
         book.stop = Some(Arc::clone(&stop));
@@ -668,17 +669,15 @@ impl Bench {
         let printed = || std::fs::metadata(&output).map_or(0, |meta| meta.len());
         // Into a file and not the job's own pipe, which keeps the last 30,000 bytes: a result
         // printed faster than it is read must not be lost.
-        let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
         let command = format!(
-            "{}{}export NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
-            opening(dir),
+            "{}export NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }}{}",
             if unit.kind == Kind::Pytest {
                 capped(FILE)
             } else {
                 String::new()
             },
             step.command,
-            quoted(&output)
+            printing(dir)
         );
         let flag = Arc::clone(stop);
         let cancelled: yi_tools::CancelFlag = Arc::new(move || flag.load(Ordering::SeqCst));
@@ -743,8 +742,6 @@ impl Bench {
                 break state;
             }
         };
-        // Its number may be another program's from here on.
-        let _never_begun = std::fs::remove_file(dir.join(JOB));
         let gone_with_the_session = registry().release(job).ok();
         let capture = gone_with_the_session.and_then(|job| job.capture);
         if let Some(why) = capture.and_then(|capture| capture.kill_error) {
@@ -937,10 +934,10 @@ mod tests {
     fn a_file_ends_at_its_limit_to_the_byte() -> Result<(), Box<dyn std::error::Error>> {
         const LIMIT: u64 = 1 << 20;
         let home = crate::scratch::Scratch::new("yi-tests-limit")?;
-        let dir = super::Folder::new(&home)?;
+        let dir = super::book::folder(&home)?;
         for asked in [LIMIT, LIMIT + 1, LIMIT * 3] {
             let script = format!("{}exec head -c {asked} /dev/zero", super::capped(LIMIT));
-            let at = dir.0.join("held");
+            let at = dir.folder().join("held");
             let held = std::fs::File::create(&at)?;
             let mut shell = yi_tools::keyless_command(yi_tools::jobs::interpreter());
             let ended = shell.args(["-c", &script]).stdout(held).status()?;

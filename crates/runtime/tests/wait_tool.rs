@@ -94,7 +94,7 @@ fn a_held_probe_returns_when_it_is_met_at_its_limit_or_at_an_interrupt() -> Test
     let (context, tool) = (owned(&dir), WaitTool::new(None, Checker::default()));
     let marker = dir.join("green");
     let late = marker.clone();
-    let writer = std::thread::spawn(move || {
+    let writer = crate::threads::spawn(move || {
         std::thread::sleep(Duration::from_millis(1_200));
         std::fs::write(late, "ok")
     });

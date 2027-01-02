@@ -35,3 +35,8 @@ terminal can authorize dropping those variables with `/reload --accept-kernel-lo
 
 Reload waits for running turns and kernel cells to finish. It never interrupts them.
 `--accept-kernel-loss` only consents to losing kernel values, not to stopping active work.
+
+A reload does end the programs in terminals a person opened through the daemon (Desktop, a phone):
+ask first when one may be open. The server's own move onto a new install waits for those, and a
+session's box holds that move too, until the box or its session is closed; `--accept-kernel-loss`
+lets it go. A console waits for its shells and browser panes before it restarts itself.

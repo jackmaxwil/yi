@@ -58,6 +58,7 @@ pub fn wire_turn_checkpoints(
                 flight: Flight::Idle,
                 noticed: false,
                 last: None,
+                fault: Fault::None,
             },
         );
     let capture = capture_hook(session, Arc::clone(&shadow), CheckpointAt::TurnStart);
@@ -93,6 +94,9 @@ fn capture_hook(
         let span = yi_types::trace::span("checkpoint.capture").arg("at", format!("{at:?}"));
         let captured = shadow.get().map(Checkpoints::capture);
         drop(span);
+        if let Some(captured) = &captured {
+            note_fault(&shadow.cwd, captured);
+        }
         let Some(Ok(tree)) = captured else {
             return;
         };
@@ -117,6 +121,41 @@ struct CallCaptures {
     noticed: bool,
     /// The tree the newest per-call capture found: what the files were after the last call.
     last: Option<String>,
+    fault: Fault,
+}
+
+/// Incident: a store whose captures failed said nothing, and undo was missed only when asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fault {
+    None,
+    Untold(String),
+    Told,
+}
+
+fn note_fault(cwd: &Path, captured: &Result<TreeId, yi_tools::CheckpointError>) {
+    let mut trees = calls().lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(tree) = trees.get_mut(cwd) else {
+        return;
+    };
+    tree.fault = match (captured, &tree.fault) {
+        (Ok(_), _) => Fault::None,
+        // A capture stopped for its time has a row of its own.
+        (Err(yi_tools::CheckpointError::Deadline { .. }), _) | (_, Fault::Told) => return,
+        (Err(error), _) => Fault::Untold(error.to_string()),
+    };
+}
+
+/// Why no checkpoint can be taken, once until one is.
+pub(crate) fn take_fault_row(cwd: &Path) -> Option<String> {
+    let mut trees = calls().lock().unwrap_or_else(PoisonError::into_inner);
+    let fault = &mut trees.get_mut(cwd)?.fault;
+    let Fault::Untold(why) = fault.clone() else {
+        return None;
+    };
+    *fault = Fault::Told;
+    Some(format!(
+        "[… no checkpoint was taken, so undo cannot bring this turn's files back: {why}]"
+    ))
 }
 
 /// Whether the project's files differ from what the prompt in hand started on; `None` where
@@ -230,6 +269,9 @@ fn capture_calls(shadow: &Shadow, cwd: &Path, first: String, store: &yi_session:
             .get()
             .map(|checkpoints| checkpoints.own_index().capture_within(SNAPSHOT_KILL));
         let elapsed = begun.elapsed();
+        if let Some(captured) = &captured {
+            note_fault(cwd, captured);
+        }
         if let Some(Ok(tree)) = &captured {
             let data = TreeSnapshot {
                 tree: tree.as_str().to_owned(),

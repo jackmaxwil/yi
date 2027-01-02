@@ -5,6 +5,7 @@ pub(crate) struct CheckShell {
     pub(super) sweep: Option<String>,
     /// A one-shot container is removed after every run, a green one too, not only a killed one.
     pub(super) removes: bool,
+    pub(super) noted: Option<yi_tools::runs::Run>,
 }
 
 /// Runs a check to its capture, holding its lease until then. Invariant: a check past its deadline
@@ -14,8 +15,8 @@ pub(crate) fn captured(
     stdin: Option<Vec<u8>>,
     cancelled: &yi_tools::CancelFlag,
 ) -> Result<yi_tools::CommandCapture, String> {
-    let mut capture =
-        yi_tools::run_captured(shell.command, stdin, cancelled, yi_tools::OUTPUT_CAP)?;
+    let cap = yi_tools::OUTPUT_CAP;
+    let mut capture = yi_tools::run_captured(shell.command, stdin, cancelled, cap)?;
     capture.rows = shell
         .lease
         .map(crate::egress::Lease::revoke)
@@ -23,13 +24,18 @@ pub(crate) fn captured(
     if let (true, Some(sweep)) = (capture.cancelled || shell.removes, &shell.sweep) {
         match yi_tools::jobs::run_sweep_within(sweep, Some(yi_tools::jobs::SWEEP_BOUND)) {
             yi_tools::jobs::SweepOutcome::Completed => {}
-            yi_tools::jobs::SweepOutcome::TimedOut => capture.rows.push(
-                "[… the container sweep did not finish inside SWEEP_BOUND (5 s); what a killed call left may still write the tree]"
-                    .to_owned(),
-            ),
-            yi_tools::jobs::SweepOutcome::Failed(reason) => capture.rows.push(format!(
-                "[… the container sweep {reason}; what a killed call left may still write the tree]"
-            )),
+            failed => {
+                capture.rows.push(match failed {
+                    yi_tools::jobs::SweepOutcome::Failed(reason) => format!(
+                        "[… the container sweep {reason}; what a killed call left may still write the tree]"
+                    ),
+                    _ => "[… the container sweep did not finish inside SWEEP_BOUND (5 s); what a killed call left may still write the tree]"
+                        .to_owned(),
+                });
+                if let Some(noted) = shell.noted {
+                    noted.give_up();
+                }
+            }
         }
     }
     Ok(capture)

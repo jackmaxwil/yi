@@ -15,7 +15,7 @@ use serde_json::Value;
 
 /// A single wire frame is capped; past this the connection is torn down and
 /// re-dialed rather than allocating without bound.
-const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FRAME_BYTES: usize = yi_types::acp_app::LINE_MAX;
 const READ_CHUNK: usize = 64 * 1024;
 const BACKOFF_START: Duration = Duration::from_millis(250);
 const BACKOFF_CAP: Duration = Duration::from_secs(2);
@@ -75,8 +75,8 @@ impl Outbound {
 }
 
 pub struct ClientThreads {
-    pub reader: std::thread::JoinHandle<()>,
-    pub writer: std::thread::JoinHandle<()>,
+    pub reader: Option<std::thread::JoinHandle<()>>,
+    pub writer: Option<std::thread::JoinHandle<()>>,
 }
 
 pub fn events() -> (SyncSender<ClientEvent>, Receiver<ClientEvent>) {
@@ -146,10 +146,10 @@ fn bridge(argv: &[OsString], remote: Option<Arc<dyn Remote>>) -> std::io::Result
     };
     let (near, far) = UnixStream::pair()?;
     let mut up = far.try_clone()?;
-    std::thread::spawn(move || relay(&mut up, &mut stdin));
+    std::thread::Builder::new().spawn(move || relay(&mut up, &mut stdin))?;
     let text = Arc::new(Mutex::new(String::new()));
     let heard = Arc::clone(&text);
-    let errors = std::thread::spawn(move || {
+    let errors = std::thread::Builder::new().spawn(move || {
         let stderr = std::io::BufReader::new(stderr.take(STDERR_CAP));
         for line in std::io::BufRead::lines(stderr).map_while(Result::ok) {
             if let (false, Ok(mut text)) = (line.trim().is_empty(), heard.lock()) {
@@ -157,11 +157,11 @@ fn bridge(argv: &[OsString], remote: Option<Arc<dyn Remote>>) -> std::io::Result
                 text.push('\n');
             }
         }
-    });
+    })?;
     let route = remote.as_ref().and_then(|remote| remote.route());
     let said = Arc::new(Mutex::new(None));
     let tell = Arc::clone(&said);
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         relay(&mut stdout, &far);
         let status = child.wait();
         // An OpenSSH ControlPersist master can inherit stderr and hold it open, so the reason is
@@ -186,7 +186,7 @@ fn bridge(argv: &[OsString], remote: Option<Arc<dyn Remote>>) -> std::io::Result
             *slot = Some(reason);
         }
         let _ = far.shutdown(std::net::Shutdown::Both);
-    });
+    })?;
     Ok(Linked {
         stream: near,
         said: Some(said),
@@ -237,8 +237,9 @@ pub fn spawn_restarting(
         no_restart: Arc::clone(&no_restart),
     };
 
+    let refused = event_tx.clone();
     let reader_shutdown = Arc::clone(&shutdown);
-    let reader = std::thread::spawn(move || {
+    let reader = std::thread::Builder::new().spawn(move || {
         reader_loop(
             &dial,
             &event_tx,
@@ -250,19 +251,33 @@ pub fn spawn_restarting(
     });
 
     let writer_shutdown = Arc::clone(&shutdown);
-    let writer = std::thread::spawn(move || {
+    let writer = std::thread::Builder::new().spawn(move || {
         writer_loop(&line_rx, &stream_rx, &writer_shutdown);
     });
 
+    let (reader, writer) = (started(reader, &refused), started(writer, &refused));
     (outbound, ClientThreads { reader, writer })
+}
+
+/// Without one of its threads a console hears or says nothing, so it ends and says why.
+fn started(
+    thread: std::io::Result<std::thread::JoinHandle<()>>,
+    events: &SyncSender<ClientEvent>,
+) -> Option<std::thread::JoinHandle<()>> {
+    thread
+        .inspect_err(|error| {
+            let _full_queue = events.try_send(ClientEvent::InputClosed(error.to_string()));
+        })
+        .ok()
 }
 
 pub fn spawn_input(
     events: SyncSender<ClientEvent>,
     stop: Arc<AtomicBool>,
-) -> std::thread::JoinHandle<()> {
+) -> Option<std::thread::JoinHandle<()>> {
     use ratatui::crossterm::event as ct_event;
-    std::thread::spawn(move || {
+    let refused = events.clone();
+    let input = std::thread::Builder::new().spawn(move || {
         while !stop.load(Ordering::SeqCst) {
             // Invariant: each check is an idle wakeup, and 50 ms made twenty a second; quitting
             // restores the terminal before it joins this thread, so the check is not quit latency.
@@ -277,7 +292,8 @@ pub fn spawn_input(
                 return;
             }
         }
-    })
+    });
+    started(input, &refused)
 }
 
 fn reader_loop(

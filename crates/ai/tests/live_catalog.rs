@@ -7,6 +7,8 @@ use std::time::Duration;
 use yi_ai::catalog::{Live, SCHEMA};
 #[path = "../../types/tests/support/catalog_cache.rs"]
 mod catalog_cache;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 fn temp(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yi-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -134,15 +136,15 @@ fn a_picker_reads_while_a_refresh_rebuilds_the_catalog() -> Result<(), Box<dyn E
             .success()
     );
     Catalog::touch();
-    let rebuild = std::thread::spawn(Catalog::shared);
+    let rebuild = crate::threads::spawn(Catalog::shared);
     let (send_writer, receive_writer) = mpsc::channel();
     let pipe = path.clone();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let _ = send_writer.send(std::fs::OpenOptions::new().write(true).open(pipe));
     });
     let mut writer = receive_writer.recv_timeout(Duration::from_secs(5))??;
     let (send_picker, receive_picker) = mpsc::channel();
-    let picker = std::thread::spawn(move || {
+    let picker = crate::threads::spawn(move || {
         let _ = send_picker.send(Catalog::shared_cached());
     });
     let during = match receive_picker.recv_timeout(Duration::from_secs(2)) {
@@ -159,7 +161,7 @@ fn a_picker_reads_while_a_refresh_rebuilds_the_catalog() -> Result<(), Box<dyn E
     catalog_cache::write(&dir, "openrouter", &["vendor/newer"], SCHEMA)?;
     Catalog::touch();
     let (send_newer, receive_newer) = mpsc::channel();
-    let newer = std::thread::spawn(move || {
+    let newer = crate::threads::spawn(move || {
         let _ = send_newer.send(Catalog::shared());
     });
     let published = receive_newer.recv_timeout(Duration::from_secs(2));

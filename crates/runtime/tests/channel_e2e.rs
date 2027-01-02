@@ -693,7 +693,9 @@ async fn a_halt_stops_the_adapters_and_a_resume_restores_them() -> TestResult {
     script(
         &adapters,
         "yi-adapter-beat",
-        "i=0; while :; do i=$((i+1)); echo \"{\\\"id\\\":\\\"$$-$i\\\",\\\"data\\\":{\\\"pid\\\":$$}}\"; sleep 0.1; done",
+        // What it started ends by itself in 20 s, whatever becomes of this test.
+        "sleep 20 >&- & echo $! > below; \
+         i=0; while :; do i=$((i+1)); echo \"{\\\"id\\\":\\\"$$-$i\\\",\\\"data\\\":{\\\"pid\\\":$$}}\"; sleep 0.1; done",
     )?;
     adapter::adapters_home(&dir.join("home"));
     let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
@@ -708,11 +710,17 @@ async fn a_halt_stops_the_adapters_and_a_resume_restores_them() -> TestResult {
     );
     let first = pids(&channel).first().cloned().ok_or("no pid")?;
 
+    let below = std::fs::read_to_string(dir.join("below"))?;
+    let below = yi_tools::Program::of(below.trim().parse()?).ok_or("it started nothing")?;
     let halted = service.run("/heartbeat halt")?;
     assert!(halted.contains("1 channel adapter(s) stopped"), "{halted}");
     assert!(
         wait_until(3_000, || !alive(&first)).await,
         "the halt left the adapter running"
+    );
+    assert!(
+        wait_until(3_000, || !below.runs()).await,
+        "the halt left what the adapter had started"
     );
     adapter::ensure("beat://x", &channel, &dir, 1_000, true)?;
     let held = channel.entries().len();

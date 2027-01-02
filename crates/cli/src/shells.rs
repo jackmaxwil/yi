@@ -4,19 +4,32 @@
 use crate::Args;
 
 pub(crate) mod hosts;
+mod start;
 #[cfg(feature = "tui")]
 use crate::{
     Resume, attach_store, build_session, config, default_session_dir, effective_cwd, exit_refused,
     release_lane, session_target,
 };
+use start::ensure_daemon;
+pub use start::mail_starts_daemon;
 
 #[cfg(feature = "tui")]
 pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
     use std::io::IsTerminal;
+    let stop = yi_runtime::stop::Stop::client();
     if !args.headless && !std::io::stdin().is_terminal() {
         eprintln!("error: yi tui needs a terminal (use `yi ask` when piping)");
         return 2;
     }
+    let control = match control(args) {
+        Ok(control) => control,
+        Err(code) => return code,
+    };
+    let script = (args.headless).then(|| load_drive_script(&args.keys, yi_tui::parse_script));
+    let script = match script.transpose() {
+        Ok(script) => script,
+        Err(code) => return code,
+    };
     let runtime = match crate::current_thread() {
         Ok(runtime) => runtime,
         Err(code) => return code,
@@ -59,6 +72,8 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         }
         Err(error) => {
             eprintln!("error: {error}");
+            crate::end_host(runtime, &host, crate::SHUTDOWN_GRACE);
+            release_lane(session.lane().as_deref());
             return 1;
         }
     };
@@ -83,15 +98,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         assist: native_assist(args),
         start_notice: crate::user_config::start_notice(args.headless),
     };
-    let control = match control(args) {
-        Ok(control) => control,
-        Err(code) => return code,
-    };
-    if args.headless {
-        let script = match load_drive_script(&args.keys, yi_tui::parse_script) {
-            Ok(script) => script,
-            Err(code) => return code,
-        };
+    if let Some(script) = script {
         let common = drive_common(args);
         let drive = yi_tui::DriveOptions {
             script,
@@ -123,29 +130,12 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         host,
         ask_rx,
         options,
-        control,
+        (control, &stop),
         config().theme.as_ref(),
     );
     leave_lane(&session);
     print_resume_hint(&session, &session_name);
     code
-}
-
-/// The console's [`yi_console::Restart`]: only an installed console restarts, as only an installed
-/// server hands over, and only onto a file that answers `--version`; `due` records the yes.
-#[cfg(feature = "tui")]
-fn restart_check(due: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> yi_console::Restart {
-    let (installed, due) = (crate::update::runs_installed(), std::sync::Arc::clone(due));
-    std::sync::Arc::new(move || {
-        let boot = yi_runtime::image::boot();
-        boot.stale().filter(|_| installed)?;
-        let path = boot.path.display();
-        let answered = yi_runtime::image::version(&boot.path).map(drop).map_err(|why| {
-            format!("{path} was replaced, but the new file does not start ({why}); this console keeps running")
-        });
-        due.store(answered.is_ok(), std::sync::atomic::Ordering::SeqCst);
-        Some(answered)
-    })
 }
 
 #[cfg(feature = "tui")]
@@ -225,25 +215,6 @@ pub fn serve_flags(args: &Args) -> Vec<String> {
     flags
 }
 
-fn ensure_daemon(flags: &[String], socket: &std::path::Path) {
-    let _span = yi_types::trace::span("console.ensure_daemon");
-    if std::os::unix::net::UnixStream::connect(socket).is_ok() {
-        return;
-    }
-    let _ = std::fs::remove_file(yi_acp::daemon::stopped_marker(socket));
-    if let Err(error) = yi_acp::daemon::spawn_detached(socket, flags) {
-        eprintln!("yi: could not start the daemon: {error}");
-        return;
-    }
-    for _ in 0..600 {
-        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    eprintln!("yi: the daemon did not answer within 3 s; the console will keep retrying");
-}
-
 pub fn daemon_socket(args: &Args) -> std::path::PathBuf {
     (args.socket.clone()).map_or_else(yi_runtime::slash::daemon_socket, std::path::PathBuf::from)
 }
@@ -272,10 +243,14 @@ pub fn run_attach(args: &Args) -> i32 {
             return 1;
         }
     };
-    std::thread::spawn(move || {
+    let typing = std::thread::Builder::new().spawn(move || {
         let _ = pump(std::io::stdin().lock(), &mut up);
         let _ = up.shutdown(std::net::Shutdown::Write);
     });
+    if let Err(error) = typing {
+        eprintln!("yi attach: {error}");
+        return 1;
+    }
     match pump(&stream, std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(error) => {
@@ -663,6 +638,7 @@ fn native_assist(args: &Args) -> Option<(yi_tui::assist::AssistSettings, std::pa
 /// `yi console` — the workspace shell, an ACP client over the serve daemon.
 #[cfg(feature = "tui")]
 pub fn run_console_command(args: &Args) -> i32 {
+    let stop = yi_runtime::stop::Stop::client();
     let console = crate::config().console.clone().unwrap_or_default();
     // A headless drive keeps the title off unless the config asks, so its frames hold still.
     let title = if console.title_intro.unwrap_or(!args.headless) {
@@ -770,7 +746,7 @@ pub fn run_console_command(args: &Args) -> i32 {
             .mode_explicit
             .then(|| yi_runtime::gate::mode_label(args.mode).to_owned()),
         ensure_daemon: ensure,
-        restart: Some(restart_check(&due)),
+        restart: Some(crate::update::restart_check(&due)),
     };
     let control = match control(args) {
         Ok(control) => control,
@@ -797,7 +773,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         };
         return yi_console::run_headless(&options, drive);
     }
-    let code = yi_console::run_console(&options, control);
+    let code = yi_console::run_console(&options, control, &stop);
     if !due.load(std::sync::atomic::Ordering::SeqCst) {
         return code;
     }

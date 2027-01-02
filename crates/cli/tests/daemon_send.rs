@@ -159,6 +159,8 @@ fn a_send_installs_starts_and_records_and_a_rerun_changes_nothing() -> TestResul
     );
     let unit = std::fs::read_to_string(rig.fake("remote/.config/systemd/user/yi.service"))?;
     assert!(unit.contains("ExecStart=%h/.local/bin/yi serve"), "{unit}");
+    // Without it systemd stops the daemon when one command in it runs out of memory.
+    assert!(unit.contains("\nOOMPolicy=continue\n"), "{unit}");
     assert!(
         text.contains("sudo loginctl enable-linger"),
         "the root command is not named: {text}"
@@ -269,7 +271,7 @@ fn an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build()
     // A provider that takes the request and never answers holds the turn open.
     let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = silent.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let held: Vec<_> = silent.incoming().take(4).collect();
         std::thread::sleep(Duration::from_secs(120));
         drop(held);

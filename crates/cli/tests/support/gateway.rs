@@ -20,7 +20,7 @@ pub fn serve(
     let port = listener.local_addr()?.port();
     let seen: Seen = Arc::default();
     let kept = Arc::clone(&seen);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let request = read_request(&mut reader);

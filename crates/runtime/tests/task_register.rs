@@ -257,3 +257,37 @@ async fn retiring_a_session_settles_its_running_shells_killed() -> TestResult {
     let _the_job_is_stopped_with_the_session = yi_tools::jobs::registry().kill(id);
     Ok(())
 }
+
+/// Dies with a session resumed in the process that closed it handed the closed one's board: its
+/// writes were refused, so a job's number was used again and the last run's job read as running.
+#[tokio::test]
+async fn a_resume_in_one_process_numbers_on_and_reads_the_last_runs_job_as_ended() -> TestResult {
+    let (root, _first) = session("resume")?;
+    let mut repo = JsonlRepo::new(root.join("sessions"), root.display().to_string());
+    let mut runs = Vec::new();
+    for run in 0..3 {
+        let store = repo.open("resume")?;
+        let session = attached(&store)?;
+        let held = session.tasks().list().tasks;
+        assert_eq!(held.len(), run, "{held:?}");
+        assert!(held.iter().all(|row| !row.state.is_open()), "{held:?}");
+        let started = yi_tools::run_or_background(
+            "sleep 30",
+            &context(&session, &root),
+            Some(Duration::ZERO),
+            Duration::from_secs(60),
+            None,
+            None,
+        )?;
+        assert!(matches!(started, Run::Backgrounded(_)), "it ended at once");
+        session.retire();
+        yi_runtime::session_store::lock_session(&store).retire();
+        // Whatever still holds the closed one, as its last work does, must not stand in the way.
+        runs.push(session);
+    }
+    let rows = attached(&repo.open("resume")?)?.tasks().list().tasks;
+    let ids: std::collections::BTreeSet<String> =
+        rows.iter().map(|row| format!("{:?}", row.id)).collect();
+    assert_eq!(ids.len(), 3, "{rows:?}");
+    Ok(())
+}

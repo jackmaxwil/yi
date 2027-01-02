@@ -39,7 +39,6 @@ impl LaneBox {
             std::sync::Arc::new(|| None),
         );
         let program = place.program.resolved(lane)?;
-        place.sweep_once();
         notice(&format!(
             "[node: starting a boxlite box of {image}: the first start of an image pulls it, and the spawn waits]"
         ));
@@ -57,8 +56,7 @@ impl LaneBox {
         let dir = place.root.join(format!("{name}-{}", random_hex(4)?));
         std::fs::create_dir_all(dir.join("home"))
             .map_err(|error| format!("{}: {error}", dir.display()))?;
-        let _ = std::fs::write(dir.join("name"), name);
-        let _ = std::fs::write(dir.join("owner.pid"), std::process::id().to_string());
+        super::own(&dir, name)?;
         let live = match place.start(&spec, &dir, None) {
             Ok(live) => live,
             Err((error, serve)) => {
@@ -94,18 +92,34 @@ impl Drop for LaneBox {
     }
 }
 
+/// Ends the one-shot boxes that checks of hosts which are gone left in `root`.
+pub(super) fn sweep_checks(program: &Program, home: &Path, root: &Path) -> Vec<String> {
+    let checks = std::fs::read_dir(root.join("checks")).into_iter().flatten();
+    let gone = checks.flatten().filter_map(|entry| {
+        let (at, id) = (entry.path(), entry.file_name().into_string().ok()?);
+        if super::owner::host_lives(home, id.rsplit_once('-')?.0) {
+            return None;
+        }
+        let name = format!("yi-check-{id}");
+        let rm = ["--home", &text(&at), "rm", "--force", &name].map(str::to_owned);
+        super::run(program, home, &rm, &[], super::CALL)
+            .ok()?
+            .code?;
+        std::fs::remove_dir_all(&at).ok()?;
+        Some(format!("box {name}"))
+    });
+    gone.collect()
+}
+
 /// `boxlite run --rm` of `script` over `dir` in a home of its own, for a check in a tree no live
 /// box mounts, and the sweep that removes the box and the home if the check is killed.
 pub(crate) fn run_once(image: &Image, dir: &Path, script: &str) -> (String, String) {
     static CHECKS: AtomicU64 = AtomicU64::new(0);
     let next = CHECKS.fetch_add(1, Ordering::Relaxed);
-    let name = format!("yi-check-{}-{next}", std::process::id());
     let base = yi_tools::plugin::home().unwrap_or_else(|| dir.to_path_buf());
-    let home = base
-        .join(".yi")
-        .join("place")
-        .join("checks")
-        .join(format!("{}-{next}", std::process::id()));
+    let id = format!("{}-{next}", super::owner::host(&base));
+    let name = format!("yi-check-{id}");
+    let home = base.join(".yi").join("place").join("checks").join(id);
     let program = Program::default()
         .resolved(dir)
         .unwrap_or_else(|_| PROGRAM.to_owned());

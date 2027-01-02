@@ -342,12 +342,12 @@ pub fn listed(changed: &[PutBack]) -> String {
 pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
     let mut held =
         (roots().lock()).map_err(|_| SealBroken::new("the seal's lock is poisoned".to_owned()))?;
+    held.retain(|path, _| path.parent().is_some_and(Path::exists));
     if held.len() > ROOTS_MAX {
         return Err(SealBroken::new(format!(
             "more git files than the seal watches (seal.roots {ROOTS_MAX}); restart Yi to clear retired trees"
         )));
     }
-    held.retain(|path, _| path.parent().is_some_and(Path::exists));
     let mut changed = Vec::new();
     for (path, root) in held.iter_mut() {
         let stuck = |changed: &[PutBack], why: &str| SealBroken {

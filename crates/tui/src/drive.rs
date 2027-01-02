@@ -608,7 +608,7 @@ pub fn run_headless(
         app.set_clock(crate::motion::Clock::Fixed(Instant::now()));
         session.provider().faux_time.freeze();
     }
-    let (ui_rx, cmd_tx, runtime_thread) = crate::app::spawn_runtime_bridge(
+    let bridge = crate::app::spawn_runtime_bridge(
         runtime,
         &session,
         &host,
@@ -616,6 +616,10 @@ pub fn run_headless(
         Duration::from_millis(16),
         start_notice,
     );
+    let (ui_rx, cmd_tx, runtime_thread) = match bridge {
+        Ok(bridge) => bridge,
+        Err(code) => return code,
+    };
     let mut port = Arc::clone(&session);
     app.load_history(&mut port);
     if let Some(prompt) = initial_prompt {

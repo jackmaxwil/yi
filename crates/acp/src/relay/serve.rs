@@ -2,6 +2,7 @@
 //! It holds no keys, stores nothing, and sees only the Noise frames of [`crate::pair`].
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,7 +33,10 @@ pub const LIMITS: Limits = Limits {
     idle: Duration::from_secs(900),
     pairing_bytes: 16 * 1024,
 };
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 const JOIN_LINE: Duration = Duration::from_secs(10);
+/// A last word to a client that reads nothing waits this long, or it held both ends for ever.
+const LAST_WORD: Duration = Duration::from_secs(5);
 
 type Slot = (Purpose, String);
 type Arrival = (TcpStream, Held);
@@ -68,35 +72,50 @@ struct Held(Arc<Relay>, IpAddr);
 impl Drop for Held {
     fn drop(&mut self) {
         let mut board = self.0.board();
-        if let Some(count) = board.open.get_mut(&self.1) {
-            *count = count.saturating_sub(1);
+        if let Entry::Occupied(mut open) = board.open.entry(self.1) {
+            match open.get().checked_sub(1).filter(|left| *left > 0) {
+                Some(left) => drop(open.insert(left)),
+                None => drop(open.remove()),
+            }
         }
     }
 }
 
-/// Serves joins on `listener` until it fails.
+/// Serves joins on `listener` for good.
 pub async fn serve(listener: TcpListener, limits: Limits) -> std::io::Result<()> {
     let relay = Arc::new(Relay {
         limits,
         board: Mutex::default(),
     });
     loop {
-        let (stream, from) = listener.accept().await?;
+        // Incident: one accept refused for want of files ended the relay and every link it carried.
+        let Some((stream, from)) = accepted(listener.accept().await).await else {
+            continue;
+        };
+        super::probed(&stream);
         tokio::spawn(admit(Arc::clone(&relay), stream, from.ip()));
     }
+}
+
+async fn accepted<T>(taken: std::io::Result<T>) -> Option<T> {
+    if let Err(error) = &taken {
+        eprintln!("relay: a connection was not taken: {error}");
+        tokio::time::sleep(ACCEPT_PAUSE).await;
+    }
+    taken.ok()
 }
 
 async fn admit(relay: Arc<Relay>, mut stream: TcpStream, from: IpAddr) {
     let limit = relay.limits.per_address;
     let admitted = {
         let mut board = relay.board();
-        let count = board.open.entry(from).or_default();
-        (*count < limit).then(|| *count = count.saturating_add(1))
+        let count = board.open.get(&from).copied().unwrap_or_default();
+        (count < limit).then(|| board.open.insert(from, count.saturating_add(1)))
     };
-    let Some(()) = admitted else {
+    if admitted.is_none() {
         let why = format!("{limit} connections from {from} are open (limit per_address {limit})");
         return refuse(&mut stream, from, &why).await;
-    };
+    }
     let held = Held(Arc::clone(&relay), from);
     let line = tokio::time::timeout(JOIN_LINE, read_line(&mut stream)).await;
     let Some((role, slot)) = line.ok().and_then(Result::ok).and_then(|line| parse(&line)) else {
@@ -172,10 +191,12 @@ async fn wait(relay: Arc<Relay>, mut host: TcpStream, held: Held, slot: Slot) {
 
 async fn refuse(stream: &mut TcpStream, from: IpAddr, why: &str) {
     eprintln!("relay: refused {from}: {why}");
-    let _ = stream
-        .write_all(format!("{JOIN_REFUSED_PREFIX}{why}\n").as_bytes())
-        .await;
-    let _ = stream.shutdown().await;
+    let said = format!("{JOIN_REFUSED_PREFIX}{why}\n");
+    let said = async {
+        stream.write_all(said.as_bytes()).await?;
+        stream.shutdown().await
+    };
+    let _it_may_read_nothing = tokio::time::timeout(LAST_WORD, said).await;
 }
 
 struct Tally {
@@ -216,8 +237,10 @@ where
         }
     };
     if let Some(why) = &cut {
-        let _ = notice(&mut a_write, why).await;
-        let _ = notice(&mut b_write, why).await;
+        let _one_end_may_read_nothing = tokio::join!(
+            tokio::time::timeout(LAST_WORD, notice(&mut a_write, why)),
+            tokio::time::timeout(LAST_WORD, notice(&mut b_write, why)),
+        );
     }
     cut
 }
@@ -300,7 +323,7 @@ async fn watch(tally: &Tally, idle: Duration) -> String {
 mod tests {
     use super::*;
     use crate::pair::{RELAY_CUT, recv};
-    use crate::relay::{connect, enter};
+    use crate::relay::{WAIT, connect, enter};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -319,6 +342,21 @@ mod tests {
         write.write_all(&vec![7u8; size]).await
     }
 
+    /// Dies with a link to a device that slept or left its network held open for good: the system
+    /// asks after an end that says nothing, and ends the link within two minutes.
+    #[tokio::test]
+    async fn a_silent_link_is_asked_after() -> TestResult {
+        use rustix::net::sockopt;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let link = connect(&listener.local_addr()?.to_string()).await?;
+        assert!(sockopt::get_socket_keepalive(&link)?, "never asked after");
+        let asked = sockopt::get_tcp_keepintvl(&link)?.as_secs()
+            * u64::from(sockopt::get_tcp_keepcnt(&link)?);
+        let dead = sockopt::get_tcp_keepidle(&link)?.as_secs() + asked;
+        assert!(dead <= 120, "noticed after {dead} s");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_second_connection_from_one_address_is_held_and_a_third_is_refused_by_name()
     -> TestResult {
@@ -328,11 +366,11 @@ mod tests {
         let host = (Role::Host, Purpose::Connect);
         let _first = tokio::spawn({
             let url = url.clone();
-            async move { enter(connect(&url).await?, &url, host, "a1", None).await }
+            async move { enter(connect(&url).await?, &url, host, "a1", WAIT).await }
         });
         let second = tokio::spawn({
             let url = url.clone();
-            async move { enter(connect(&url).await?, &url, host, "b2", None).await }
+            async move { enter(connect(&url).await?, &url, host, "b2", WAIT).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         let third = enter(
@@ -340,7 +378,7 @@ mod tests {
             &url,
             (Role::Peer, Purpose::Connect),
             "b2",
-            None,
+            WAIT,
         )
         .await;
         let Err(why) = third else {
@@ -357,7 +395,7 @@ mod tests {
             &url,
             (Role::Peer, Purpose::Connect),
             "b2",
-            None,
+            WAIT,
         )
         .await;
         assert!(
@@ -388,6 +426,43 @@ mod tests {
         assert_eq!(other, Err(want));
         assert!(relay.await?.is_some());
         Ok(())
+    }
+
+    /// Dies with a client that stopped reading holding the cut, and the other end, for ever: the
+    /// relay's last word waited on a full pipe.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_reads_nothing_does_not_hold_the_cut() -> TestResult {
+        let ((mut host, a), (_deaf, b)) = (tokio::io::duplex(1024), tokio::io::duplex(8));
+        let relay = tokio::spawn(pipe(a, b, limits(4, 1000, 1024), Purpose::Connect));
+        frame(&mut host, 20).await?;
+        let cut = tokio::time::timeout(Duration::from_secs(60), relay).await;
+        assert!(cut.map_err(|_| "the cut never ended")??.is_some());
+        Ok(())
+    }
+
+    /// Dies with one accept refused for want of files ending the relay, or tried again at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_accept_pauses_the_relay_and_does_not_end_it() {
+        let since = Instant::now();
+        let refused = Err::<(), _>(std::io::Error::other("Too many open files"));
+        assert!(accepted(refused).await.is_none());
+        assert!(since.elapsed() >= ACCEPT_PAUSE);
+        assert!(accepted(Ok(())).await.is_some());
+    }
+
+    /// Dies with an address kept for ever once it connected: any sweep grew the relay's map.
+    #[tokio::test]
+    async fn an_address_is_forgotten_with_its_last_connection() {
+        let relay = Arc::new(Relay {
+            limits: LIMITS,
+            board: Mutex::default(),
+        });
+        let from = IpAddr::from([127, 0, 0, 1]);
+        relay.board().open.insert(from, 2);
+        drop(Held(Arc::clone(&relay), from));
+        assert_eq!(relay.board().open.get(&from), Some(&1));
+        drop(Held(Arc::clone(&relay), from));
+        assert!(relay.board().open.is_empty());
     }
 
     /// Two frames framed at 500 and `last`+2 bytes, the second answered: 1000 bytes is the cap.

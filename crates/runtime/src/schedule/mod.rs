@@ -14,7 +14,7 @@ pub use clock::Firing;
 pub use cron::{next_run_at_for_schedule, parse_local_ms, parse_schedule, parse_schedule_in};
 pub use kernel::STANDING_PER_SESSION;
 pub use lanes::Scheduler;
-pub use shared::{jobs_path, release_unloaded, schedules_root};
+pub use shared::{armed, jobs_path, release_unloaded, schedules_root};
 pub use zone::Zone;
 
 use cron::{
@@ -373,6 +373,8 @@ pub struct JobStore {
     /// The write error its sessions were last told of, so a ledger that stays unwritable tells
     /// them once; a write that succeeds clears it.
     failed: std::sync::Mutex<Option<String>>,
+    /// The file as last read or written here; a file that differs holds another process's changes.
+    seen: std::sync::Mutex<Option<String>>,
 }
 
 fn lock_or_poisoned<T>(state: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -385,9 +387,9 @@ impl JobStore {
     /// Design §15.2: opens (or seeds) `scheduled-jobs.json`. A corrupt file is
     /// treated as empty rather than blocking every future schedule.
     pub fn open(path: std::path::PathBuf) -> Self {
-        let state = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+        let seen = std::fs::read_to_string(&path).ok();
+        let state = (seen.as_deref())
+            .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
         Self {
             path,
@@ -395,6 +397,7 @@ impl JobStore {
             changed: std::sync::Arc::new(tokio::sync::Notify::new()),
             hub: None,
             failed: std::sync::Mutex::new(None),
+            seen: std::sync::Mutex::new(seen),
         }
     }
 
@@ -421,6 +424,21 @@ impl JobStore {
         lock_or_poisoned(&self.state).clone()
     }
 
+    /// Invariant: with the file locked, a change starts from what is on disk. Incident: two
+    /// processes with one session loaded each claimed the same due job, and it fired twice.
+    fn catch_up(&self, state: &mut ScheduleState) {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return;
+        };
+        let mut seen = lock_or_poisoned(&self.seen);
+        if seen.as_ref() != Some(&text)
+            && let Ok(theirs) = serde_json::from_str(&text)
+        {
+            *state = theirs;
+            *seen = Some(text);
+        }
+    }
+
     /// Every mutation persists (tmp + fsync + rename) before notifying the
     /// timer — the claim-before-deliver contract (§15.2) rides on this ordering.
     pub fn mutate<R>(&self, action: impl FnOnce(&mut ScheduleState) -> R) -> R {
@@ -434,6 +452,8 @@ impl JobStore {
         };
         let (result, ended, failed) = {
             let mut state = lock_or_poisoned(&self.state);
+            let _one_process = yi_session::lock_file(&self.path.with_extension("lock"));
+            self.catch_up(&mut state);
             let before = reading(&state);
             let result = action(&mut state);
             let failed = self.persist(&state);
@@ -480,6 +500,9 @@ impl JobStore {
                 self.path.display()
             )
         });
+        if error.is_none() {
+            *lock_or_poisoned(&self.seen) = Some(text);
+        }
         let told = std::mem::replace(&mut *lock_or_poisoned(&self.failed), error.clone());
         error.filter(|text| told.as_ref() != Some(text))
     }
@@ -950,6 +973,54 @@ impl HeartbeatService {
 
 #[cfg(test)]
 mod tests {
+    /// Dies with one timer firing twice: two processes with one session loaded each held the file
+    /// in memory and claimed the same due job. Two stores on one file are those two processes.
+    #[test]
+    fn a_due_job_is_claimed_by_one_of_two_processes() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{JobStore, claim_due_in_state};
+        let dir = crate::scratch::Scratch::new("yi-two-timers")?;
+        let path = dir.join("scheduled-jobs.json");
+        let mut due = super::new_job(super::JobSpec {
+            id: "hb".to_owned(),
+            session_id: "s".to_owned(),
+            cwd: "/tmp".to_owned(),
+            source: yi_types::schedule::JobSource::Heartbeat,
+            delivery_mode: None,
+            label: None,
+            prompt: "p".to_owned(),
+            schedule: yi_types::schedule::CronSchedule {
+                kind: yi_types::schedule::ScheduleKind::Interval,
+                expression: "every 10m".to_owned(),
+                interval_ms: Some(600_000),
+            },
+            next_run_at: 1,
+            now_ms: 0,
+        });
+        due.next_run_at = Some(1);
+        JobStore::open(path.clone()).mutate(|state| state.jobs.push(due));
+        let stores: Vec<JobStore> = (0..8).map(|_| JobStore::open(path.clone())).collect();
+        let skip = std::collections::HashSet::new();
+        let claimed: usize = std::thread::scope(|scope| {
+            let claims: Vec<_> = (stores.iter().enumerate())
+                .map(|(at, store)| {
+                    let skip = &skip;
+                    scope.spawn(move || {
+                        let id = || format!("dsp-{at}");
+                        store.mutate(|state| claim_due_in_state(state, 2, 2, id, skip).len())
+                    })
+                })
+                .collect();
+            claims
+                .into_iter()
+                .filter_map(|claim| claim.join().ok())
+                .sum()
+        });
+        assert_eq!(claimed, 1);
+        let kept = JobStore::open(path).snapshot();
+        assert_eq!(kept.dispatches.len(), 1, "{:?}", kept.dispatches);
+        Ok(())
+    }
+
     use super::*;
     use crate::scratch::Scratch;
 

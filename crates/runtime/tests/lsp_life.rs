@@ -114,7 +114,7 @@ fn a_cancelled_question_ends_at_once_and_the_server_answers_the_next() -> Done {
     let query = folder.query(Operation::Hover);
     let (asked, flag) = (query.clone(), Arc::clone(&query.cancelled));
     let asking = service.clone();
-    let waiting = std::thread::spawn(move || asking.ask(&asked).err());
+    let waiting = crate::threads::spawn(move || asking.ask(&asked).err());
     until("the hover reaches the server", || {
         folder
             .heard(".fake.methods")
@@ -146,7 +146,7 @@ fn a_question_the_server_never_answers_holds_up_no_other() -> Done {
         "textDocument/definition": [{"result": []}]}))?;
     let stuck = folder.query(Operation::Hover);
     let (asked, asking) = (stuck.clone(), service.clone());
-    let waiting = std::thread::spawn(move || asking.ask(&asked).err());
+    let waiting = crate::threads::spawn(move || asking.ask(&asked).err());
     until("the hover reaches the server", || {
         folder
             .heard(".fake.methods")
@@ -377,7 +377,7 @@ fn a_question_about_problems_of_an_older_text_ends_and_leaves_the_server_the_new
         ..folder.query(Operation::Diagnostics)
     };
     let (asking, query) = (service.clone(), ask(10));
-    let older = std::thread::spawn(move || asking.ask(&query).err());
+    let older = crate::threads::spawn(move || asking.ask(&query).err());
     until("the server has the older text", || {
         let heard = folder.heard(".fake.methods");
         heard.contains(&json!("textDocument/didOpen"))
@@ -418,7 +418,7 @@ fn problems_on_the_disk_and_in_unsaved_words_are_waited_for_in_turn() -> Done {
             ..folder.query(Operation::Diagnostics)
         };
         let asking = service.clone();
-        let agent = std::thread::spawn(move || asking.ask(&agent).map(|answer| answer.text));
+        let agent = crate::threads::spawn(move || asking.ask(&agent).map(|answer| answer.text));
         until("the server has the file", || {
             let heard = folder.heard(".fake.methods");
             heard.contains(&json!("textDocument/didOpen"))
@@ -709,7 +709,7 @@ fn a_file_written_during_a_question_is_asked_about_again() -> Done {
         ..folder.query(Operation::Rename)
     };
     let (asking, held) = (service.clone(), query.clone());
-    let waiting = std::thread::spawn(move || asking.ask(&held).map_err(|why| why.to_string()));
+    let waiting = crate::threads::spawn(move || asking.ask(&held).map_err(|why| why.to_string()));
     until("the rename reaches the server", || {
         (folder.heard(".fake.methods")).contains(&json!("textDocument/rename"))
     })?;
@@ -865,6 +865,31 @@ fn an_idle_server_ends_and_leaves_no_helper_behind() -> Done {
     let (server, helper) = (read(".fake.pid")?, read(".fake.helper")?);
     until("the idle server ends", || !alive(server))?;
     until("its helper ends with it", || !alive(helper))?;
+    Ok(())
+}
+
+/// Dies with a host that runs short stopping kernels, which lose names, while language servers
+/// nobody asks anything wait on.
+#[test]
+fn a_short_host_ends_the_servers_that_rest_and_no_other() -> Done {
+    let folder = Folder::new("short")?;
+    let service = folder.service(json!({"textDocument/hover": [{"echo": true}]}))?;
+    service
+        .ask(&folder.query(Operation::Hover))
+        .map_err(|why| why.to_string())?;
+    let server: u32 = std::fs::read_to_string(folder.root.join(".fake.pid"))?
+        .trim()
+        .parse()?;
+    let hour = Duration::from_secs(3600);
+    assert!(
+        !service.end_idle(hour) && alive(server),
+        "one just asked went"
+    );
+    assert!(
+        service.end_idle(Duration::ZERO),
+        "the one that rests stayed"
+    );
+    until("the resting server ends", || !alive(server))?;
     Ok(())
 }
 
@@ -1129,7 +1154,7 @@ fn one_folder_past_the_limit_is_told_the_limit_while_every_server_works() -> Don
     let service = service.limited(Admission::local(1), Duration::from_secs(600), false);
     let busy = one.query(Operation::Hover);
     let (asked, asking) = (busy.clone(), service.clone());
-    let waiting = std::thread::spawn(move || asking.ask(&asked).err());
+    let waiting = crate::threads::spawn(move || asking.ask(&asked).err());
     until("the first server works", || {
         one.heard(".fake.methods")
             .contains(&json!("textDocument/hover"))

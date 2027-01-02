@@ -324,7 +324,7 @@ impl SubagentHost {
                 }
                 _ => {
                     drop(children);
-                    Self::retire_child(&session);
+                    self.retire_child(&session);
                     return Err("it was stopped while its next run was being built".to_owned());
                 }
             }
@@ -332,7 +332,8 @@ impl SubagentHost {
         self.options.family_live.enroll(&session);
         // A queued or woken receipt is owed a turn: what the dead run never drained moves on.
         session.adopt_pending(&dead);
-        Self::retire_child(&dead);
+        // Not retired: the next run has its id, so what is kept under it is this child's still.
+        self.ending(dead.unload());
         // A request parked on the dead session is refused by name, never answered by this one.
         if let Ok(mut desk) = self.mail.lock() {
             desk.drop_respondent(&name, "respawned");
@@ -444,6 +445,9 @@ impl SubagentHost {
                 "child \"{name}\" cannot be continued: its transcript is gone; brief a new child"
             )
         })?;
+        if let Ok(mut desk) = self.mail.lock() {
+            desk.number_past(&store);
+        }
         let ask = ask_of(&contract, &limits)?;
         let check = super::optional_string(&contract.kwargs, "check")?;
         self.admits_one(check.as_deref())?;

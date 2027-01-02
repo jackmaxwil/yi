@@ -61,7 +61,7 @@ fn kernels_computing_the_card_at_once_all_read_it() -> TestResult {
     let boots: Vec<_> = (0..8)
         .map(|_| {
             let home = home.clone();
-            std::thread::spawn(move || node::card(&home).map(|card| card.slots))
+            crate::threads::spawn(move || node::card(&home).map(|card| card.slots))
         })
         .collect();
     let mut slots = Vec::new();

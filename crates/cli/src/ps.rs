@@ -53,6 +53,8 @@ pub(crate) fn run(args: &Args) -> i32 {
                 "pid": ps.get("pid"),
                 "version": ps.get("version"),
                 "socket": ps.get("socket"),
+                "keeps": ps.get("keeps"),
+                "stays": ps.get("stays"),
             })
         });
         let lanes_json: Vec<Value> = lanes
@@ -125,6 +127,11 @@ fn print_rows(
                 "daemon    pid {pid}  yi {version}  {}  stop: yi kill",
                 yi_runtime::lane::land::tilde(socket)
             );
+            let keeps = ps.get("keeps").and_then(Value::as_array);
+            let keeps = keeps.into_iter().flatten().chain(ps.get("stays"));
+            for why in keeps.filter_map(Value::as_str) {
+                println!("kept up   {why}");
+            }
         }
         None => println!(
             "daemon    not running  {}",

@@ -134,6 +134,33 @@ async fn a_child_cut_off_with_yi_runs_on_after_the_restart_as_the_child_it_was()
     Ok(())
 }
 
+/// Dies with a plain follow-up refused until a deadline is named, to a child that only ended
+/// because Yi was stopped.
+#[tokio::test]
+async fn a_child_a_stop_of_yi_ended_carries_on_at_a_plain_follow_up() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-stop")?;
+    let before = rig.start(&rig.root.join("yi"))?;
+    before.queue(vec![call("sleep 20"), done("never seen")])?;
+    let asked = json!({"name": "porter", "role": "worker"});
+    before
+        .host
+        .spawn("port the panes".to_owned(), object(asked))?;
+    let host = Arc::clone(&before.host);
+    let busy = move || host.status()["members"][0]["tools"].as_u64() > Some(0);
+    assert!(support::wait_until(12_000, busy).await);
+    assert_eq!(before.host.end().await, ["porter"]);
+    let state = rig.crash("after")?;
+
+    let after = rig.start(&state)?;
+    after.queue(vec![done("ported")])?;
+    assert_eq!(send(&after, "carry on", json!({}))?["state"], "woken");
+    assert!(after.reaches("porter", "finished").await);
+    let kept = transcript(&after)?;
+    let told = kept.matches("the parent closed").count();
+    assert_eq!(told, 1, "the old stop was read to it again: {kept}");
+    Ok(())
+}
+
 /// Dies with two follow-ups sent at once to a child no one holds building it twice, two writers on
 /// one transcript.
 #[tokio::test]

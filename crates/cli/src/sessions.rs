@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use yi_runtime::session_store::{
     BranchBounds, EntryOrder, EntryQuery, JsonlRepo, SessionMetadata, SessionRepo, lock_session,
-    validate_session_id,
 };
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Content, UserContent};
@@ -51,12 +50,14 @@ pub fn run(subcommand: &str, options: &Options) -> i32 {
             if let Some(why) = live(&options.socket, id) {
                 return fail(&why);
             }
-            match repo
-                .delete(id)
-                .map_err(|error| error.to_string())
-                .and_then(|()| remove_board(&options.session_dir, id))
-            {
-                Ok(()) => {
+            match yi_runtime::retention::delete_session(&options.session_dir, crate::home(), id) {
+                Ok(board) => {
+                    drop_row(&options.socket, id);
+                    if board == yi_runtime::retention::Board::InUse {
+                        eprintln!(
+                            "kept the board of {id}: a running Yi still writes there, and the sweep removes it after"
+                        );
+                    }
                     if options.json {
                         crate::print_json(serde_json::to_string(&json!({ "removed": id })));
                     } else {
@@ -88,25 +89,25 @@ fn live(socket: &Path, id: &str) -> Option<String> {
     running.then(|| format!("session {id} is live; stop it first with `yi kill {id}`"))
 }
 
-pub(crate) fn board_dir(session_dir: &Path, id: &str) -> PathBuf {
-    session_dir.join("family").join(id)
+/// The daemon's row for `id`: a running one owns its ledger, and a stopped one left just the file.
+fn drop_row(socket: &Path, id: &str) {
+    let Some(mut ledger) = yi_runtime::slash::read_daemon_ledger(socket) else {
+        return;
+    };
+    if ledger.sessions.remove(id).is_none() {
+        return;
+    }
+    if crate::ps::reachable(socket) {
+        let asked = json!({ "sessionId": id });
+        let _it_stays_listed = crate::ps::ask(socket, "session/delete", asked, crate::ps::ANSWER);
+    } else if let Ok(rows) = serde_json::to_vec(&ledger) {
+        let path = yi_runtime::slash::daemon_ledger_path(socket);
+        let _it_stays_listed = yi_runtime::replace_file(&path, &rows);
+    }
 }
 
-fn remove_board(session_dir: &Path, id: &str) -> Result<(), String> {
-    validate_session_id(id).map_err(|error| error.to_string())?;
-    let kernel = session_dir.join("kernels").join(id);
-    let clock = yi_runtime::schedule::schedules_root(session_dir).join(id);
-    let gone = |result: std::io::Result<()>| match result {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
-    };
-    [board_dir(session_dir, id), kernel, clock]
-        .into_iter()
-        .try_for_each(|dir| gone(std::fs::remove_dir_all(dir)))?;
-    let mail = |ext| session_dir.join(format!("channels/mail-{id}.{ext}"));
-    ["jsonl", "json", "lock"]
-        .into_iter()
-        .try_for_each(|ext| gone(std::fs::remove_file(mail(ext))))
+pub(crate) fn board_dir(session_dir: &Path, id: &str) -> PathBuf {
+    session_dir.join("family").join(id)
 }
 
 fn split_subcommand(subcommand: &str) -> (&str, Option<&str>) {

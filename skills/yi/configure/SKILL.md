@@ -138,6 +138,7 @@ list` shows what is trusted; `yi trust revoke` takes it back.
 | Where does Yi keep things? | `yi debug paths` |
 | Why did that skill appear? | its line names the words that matched; `yi debug skills` lists every skill and its file |
 | What did this session cost? | `yi stats` |
+| What is using the disk? | `yi gc` lists what Yi keeps, `yi gc --fix` removes what nothing uses any more; it also runs by itself each hour. Child branches (`yi/<id>`), lane pools and child trees whose repository is not where it was, Docker images and transcripts are only listed with their sizes: a branch or a tree may be the one copy of a child's work, so ask before deleting one |
 | Can I get my files back? | `yi undo` restores what the last turn changed |
 
 Type these as they stand: extra words after `yi` are taken as a question for

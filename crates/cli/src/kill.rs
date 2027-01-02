@@ -41,7 +41,11 @@ pub(crate) fn run(args: &Args) -> i32 {
 }
 
 pub(crate) fn stop_daemon(socket: &Path, force: bool) -> i32 {
+    let pid = yi_acp::daemon::holder(socket);
     if !crate::ps::reachable(socket) {
+        if let Some(pid) = pid {
+            return stop_ending(socket, pid, force);
+        }
         println!("no yi daemon is running");
         if socket.exists() {
             println!(
@@ -52,21 +56,24 @@ pub(crate) fn stop_daemon(socket: &Path, force: bool) -> i32 {
         return engine_note();
     }
     let before = crate::ps::query(socket, crate::ps::ANSWER);
-    if let Err(why) = crate::ps::ask(
+    let asked = crate::ps::ask(
         socket,
         "_yi/shutdown",
         json!({"force": force}),
         crate::ps::ANSWER,
-    ) {
+    );
+    if let (Err(_), true, Some(pid)) = (&asked, force, pid) {
+        return kill_stuck(socket, pid);
+    }
+    if let Err(why) = asked {
         eprintln!("error: {why}");
         return 1;
     }
-    if !wait_gone(socket, EXIT_WAIT) {
-        eprintln!(
-            "error: the daemon at {} did not stop within 20 s; `yi kill --force` takes its workers out at once",
-            socket.display()
-        );
-        return 1;
+    if !wait_gone(socket, pid, EXIT_WAIT) {
+        if let (true, Some(pid)) = (force, pid) {
+            return kill_stuck(socket, pid);
+        }
+        return still_there(socket);
     }
     let sessions = count(before.as_ref(), "sessions");
     let workers = count(before.as_ref(), "workers");
@@ -85,15 +92,63 @@ fn count(before: Option<&Value>, key: &str) -> usize {
         .map_or(0, Vec::len)
 }
 
-fn wait_gone(socket: &Path, within: Duration) -> bool {
+/// A daemon that took its socket away and is saving what its workers hold.
+fn stop_ending(socket: &Path, pid: u32, force: bool) -> i32 {
+    if force {
+        return kill_stuck(socket, pid);
+    }
+    if !wait_gone(socket, Some(pid), EXIT_WAIT) {
+        return still_there(socket);
+    }
+    println!("stopped the daemon at {}", socket.display());
+    engine_note()
+}
+
+fn still_there(socket: &Path) -> i32 {
+    eprintln!(
+        "error: the daemon at {} did not stop within 20 s; `yi kill --force` takes its workers out at once",
+        socket.display()
+    );
+    1
+}
+
+/// Ends a daemon that answers nobody, by the number in its lock file: [`yi_acp::daemon::holder`]
+/// gives none that another program has by now. Its workers end as their daemon is gone.
+fn kill_stuck(socket: &Path, pid: u32) -> i32 {
+    let _marked = std::fs::write(yi_acp::daemon::stopped_marker(socket), b"");
+    let raw = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw);
+    let sent = raw.map(|pid| rustix::process::kill_process(pid, rustix::process::Signal::Kill));
+    if !matches!(sent, Some(Ok(()))) || !wait_gone(socket, Some(pid), EXIT_WAIT) {
+        eprintln!(
+            "error: the daemon at {} (pid {pid}) could not be killed",
+            socket.display()
+        );
+        return 1;
+    }
+    println!(
+        "killed the daemon at {} (pid {pid}), which did not answer",
+        socket.display()
+    );
+    engine_note()
+}
+
+/// Gone is a socket nobody answers on and a lock `pid` no longer holds: a daemon takes its socket
+/// away first and saves after that.
+fn wait_gone(socket: &Path, pid: Option<u32>, within: Duration) -> bool {
+    let gone = || {
+        let ends = pid.is_some() && yi_acp::daemon::holder(socket) == pid;
+        !ends && !crate::ps::reachable(socket)
+    };
     let deadline = Instant::now() + within;
     while Instant::now() < deadline {
-        if !crate::ps::reachable(socket) {
+        if gone() {
             return true;
         }
         std::thread::sleep(TICK);
     }
-    !crate::ps::reachable(socket)
+    gone()
 }
 
 fn engine_note() -> i32 {

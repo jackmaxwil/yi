@@ -417,6 +417,7 @@ impl ChildTree {
     /// until here.
     fn retire(self) {
         yi_tools::forget_first_use(&self.path);
+        crate::lsp_service::leave(&self.path);
         retire_at(&self.pool, &self.path);
     }
 }
@@ -591,6 +592,20 @@ impl SettledTree {
     }
 }
 
+/// Whether an ignored path, as git names it, is a folder its project's own build makes again.
+pub(super) fn is_rebuilt(path: &str) -> bool {
+    let name = (path.strip_suffix('/')).and_then(|path| path.rsplit('/').next());
+    let rebuilt = [
+        "target",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        "dist",
+        "build",
+    ];
+    name.is_some_and(|name| rebuilt.contains(&name))
+}
+
 /// The scratch files the child lacks, named so the model can ask for one back.
 fn left_out_row(state: &ParentState, tree: &ChildTree) -> Vec<String> {
     let short = tree.base.short();
@@ -601,16 +616,8 @@ fn left_out_row(state: &ParentState, tree: &ChildTree) -> Vec<String> {
             state.left_out
         ));
     }
-    let rebuilt = [
-        "target/",
-        "node_modules/",
-        ".venv/",
-        "__pycache__/",
-        "dist/",
-        "build/",
-    ];
     let scratch: Vec<&String> = (state.ignored.iter())
-        .filter(|path| !rebuilt.iter().any(|name| path.ends_with(name)))
+        .filter(|path| !is_rebuilt(path))
         .filter(|path| !tree.path().join(path.as_str()).exists())
         .collect();
     if !scratch.is_empty() {

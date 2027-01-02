@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, WaitId, WaitidOptions, kill_process, kill_process_group};
+use rustix::process::{Pid, WaitId, WaitidOptions};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{WeakSender, error::TrySendError as Refused};
@@ -35,9 +35,6 @@ const INPUT_MAX: usize = 64 * 1024;
 const WRITE_QUEUE: usize = 64;
 /// The widest and tallest a shell is sized.
 const WIDEST: u16 = 1000;
-const TICK: Duration = Duration::from_millis(10);
-/// Ticks a hung-up session has to leave its terminal before it is killed.
-const GRACE_TICKS: u32 = 30;
 const RETRY: Duration = Duration::from_millis(50);
 /// Not allowed, as the pairing verbs refuse.
 const REFUSED: i64 = -32002;
@@ -91,6 +88,8 @@ struct State {
     eof: bool,
     closed: bool,
     watchers: Vec<Watcher>,
+    /// When it last wrote, which a shell nobody types into does only for its own programs.
+    wrote: Option<Instant>,
 }
 
 struct Watcher {
@@ -115,6 +114,7 @@ impl State {
     }
 
     fn take(&mut self, bytes: &[u8]) {
+        self.wrote = Some(Instant::now());
         self.ring.extend(bytes);
         let over = self.ring.len().saturating_sub(RING);
         self.ring.drain(..over);
@@ -220,32 +220,56 @@ fn login_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
-/// Every process whose session is `shell`'s: the shell, its jobs in front and behind, and what
-/// they started. The list is `/proc` where there is one and `ps` where there is not.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "macOS has no /proc: the process list is ps by absolute path, read and nothing else"
-)]
-fn members(shell: Pid) -> Vec<Pid> {
-    let listed: Vec<String> = match std::fs::read_dir("/proc") {
-        Ok(entries) => entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect(),
-        Err(_) => {
-            let ps = Command::new("/bin/ps").args(["-axo", "pid="]).output();
-            let text = ps.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-            let text = text.unwrap_or_default();
-            text.split_whitespace().map(str::to_owned).collect()
+impl Terminals {
+    /// How many shells run a program, in front or behind; a new server could hold none of them.
+    pub(super) fn running(&self) -> usize {
+        let open = lock(&self.open);
+        if open.is_empty() {
+            return 0;
         }
-    };
-    let pids = listed.iter().filter_map(|pid| pid.parse::<i32>().ok());
-    pids.filter_map(Pid::from_raw)
-        .filter(|pid| rustix::process::getsid(Some(*pid)).ok() == Some(shell))
-        .collect()
+        let pids = yi_runtime::hangup::processes();
+        open.values().filter(|shell| shell.runs(&pids)).count()
+    }
+
+    /// Hangs up the shell that has been quiet longest of those nobody watches and that run
+    /// nothing. Incident: shells left by threads long closed filled the host's limit, for good.
+    fn make_room(&self) {
+        let pids = yi_runtime::hangup::processes();
+        let quiet = {
+            let open = lock(&self.open);
+            let idle = open.iter().filter(|(_, shell)| {
+                let state = lock(&shell.shared.state);
+                let mut watchers = state.watchers.iter();
+                !watchers.any(|watcher| watcher.sink.upgrade().is_some())
+            });
+            let idle = idle.filter(|(_, shell)| !shell.runs(&pids));
+            let quiet = idle.min_by_key(|(_, shell)| lock(&shell.shared.state).wrote);
+            quiet.map(|(key, _)| key.clone())
+        };
+        if let Some(quiet) = quiet {
+            end(&self.open, |key, _| *key == quiet);
+        }
+    }
+
+    /// Hangs up every shell at once: each waits out a grace, and one after another could outlast
+    /// the daemon's own end.
+    pub(super) fn hang_up(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        let gone = std::mem::take(&mut *lock(&self.open));
+        let hang_up = |shell| std::thread::Builder::new().spawn(move || drop(shell));
+        (gone.into_values())
+            .filter_map(|shell| hang_up(shell).ok())
+            .collect()
+    }
 }
 
 impl Terminal {
+    /// Whether it runs a program, in front or behind.
+    fn runs(&self, pids: &[Pid]) -> bool {
+        let shell = Pid::from_child(&self.child);
+        let members = yi_runtime::hangup::members(shell, pids);
+        members.iter().any(|pid| *pid != shell)
+    }
+
     /// `yi __pty <shell>` in `cwd`: the shim makes the shell a session leader on the PTY.
     #[expect(
         clippy::disallowed_methods,
@@ -338,36 +362,14 @@ impl Terminal {
         self.shared.wake.notify_one();
         after.unwrap_or(start).clamp(start, head)
     }
-
-    fn wait_for_eof(&self, ticks: u32) {
-        let mut waited = 0_u32;
-        while !lock(&self.shared.state).eof && waited < ticks {
-            std::thread::sleep(TICK);
-            waited = waited.saturating_add(1);
-        }
-    }
 }
 
 impl Drop for Terminal {
-    /// Incident: a command that ignores its hangup outlives the connection that started it, in
-    /// front or behind (`&`), so the whole session is hung up and then killed, not one group.
     fn drop(&mut self) {
-        let shell = Pid::from_child(&self.child);
-        // Invariant: the shell is not reaped yet, so a process that reads as its session is one
-        // of its own. One that took a session of its own (setsid) is no longer, and is left.
-        let signal = |signal: Signal| {
-            let _gone = kill_process_group(shell, signal);
-            for pid in members(shell) {
-                let _gone = kill_process(pid, signal);
-            }
-        };
-        signal(Signal::Hup);
-        self.wait_for_eof(GRACE_TICKS);
-        signal(Signal::Kill);
-        let _dead = self.child.kill();
-        let _reaped = self.child.wait();
+        let eof = || lock(&self.shared.state).eof;
+        yi_runtime::hangup::end(&mut self.child, eof);
         // The reader ends once nothing holds the terminal, so the last output is sent first.
-        self.wait_for_eof(GRACE_TICKS);
+        yi_runtime::hangup::grace(eof);
         lock(&self.shared.state).closed = true;
         self.shared.wake.notify_one();
     }
@@ -572,6 +574,9 @@ impl Supervisor {
         }
         if asked.after.is_some() {
             return Err(ended());
+        }
+        if lock(&self.terminals.open).len() >= IN_ALL {
+            self.terminals.make_room();
         }
         if let Some(full) = self.pty_full(&key) {
             return Err((REFUSED, full));

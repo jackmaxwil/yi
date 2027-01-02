@@ -278,25 +278,36 @@ fn a_save_through_a_link_writes_the_file_it_names() -> TestResult {
     Ok(())
 }
 
-/// Dies with drafts kept for ever, or a sweep that takes one a person may still come back to.
+/// Dies with unsaved words swept for their age: they have no other copy, and one whose file is
+/// gone least of all. A draft goes once its file says the same and no one touched it for a month.
 #[test]
-fn a_draft_nobody_touched_for_a_month_goes_and_a_newer_one_stays() -> TestResult {
+fn a_draft_goes_only_when_its_file_says_the_same() -> TestResult {
     let day = std::time::Duration::from_secs(24 * 60 * 60);
-    for (idle, stays) in [(day * 29, true), (day * 31, false)] {
+    let same = |desk: &Desk, text: &str| std::fs::write(desk.root.join(FILE), text);
+    let gone = |desk: &Desk, _: &str| std::fs::remove_file(desk.root.join(FILE));
+    let other = |_: &Desk, _: &str| Ok(());
+    type Then = fn(&Desk, &str) -> std::io::Result<()>;
+    for (what, then, days, stays) in [
+        ("in its file", same as Then, 31, false),
+        ("in its file, newer", same, 29, true),
+        ("unsaved", other, 400, true),
+        ("its file gone", gone, 400, true),
+    ] {
         let desk = Desk::new(TEXT.as_bytes())?;
         let mut app = App::open(&desk);
         app.type_over("limit", "mine");
         app.settle(&desk);
+        then(&desk, &app.now)?;
         let kept = std::fs::read_dir(drafts_dir(&desk.home))?.next();
         let kept = kept.ok_or("no draft")??.path();
         #[expect(
             clippy::disallowed_methods,
             reason = "the sweep reads real ages, so the fixture sets real ones"
         )]
-        let then = std::time::SystemTime::now() - idle;
-        std::fs::File::open(&kept)?.set_modified(then)?;
+        let at = std::time::SystemTime::now() - day * days;
+        std::fs::File::open(&kept)?.set_modified(at)?;
         let _swept = yi_runtime::retention::sweep(&desk.home, false);
-        assert_eq!(kept.join("draft.json").is_file(), stays, "{idle:?} idle");
+        assert_eq!(kept.join("draft.json").is_file(), stays, "{what}");
     }
     Ok(())
 }
@@ -504,7 +515,7 @@ fn a_file_opens_beside_a_long_change_and_never_sees_half_a_save() -> TestResult 
     let asked = |ask: DraftAsk| {
         let (home, root) = (desk.home.clone(), desk.root.clone());
         let (seen, answered) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let _gone = seen.send(answer(&home, &root, FILE, ask));
         });
         answered

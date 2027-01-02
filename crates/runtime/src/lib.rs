@@ -29,6 +29,7 @@ pub mod find;
 pub mod gate;
 pub mod goal;
 pub mod handoff;
+pub mod hangup;
 pub mod harness;
 pub mod health;
 pub mod history;
@@ -77,6 +78,7 @@ pub mod ride;
 pub mod rollup;
 pub mod rules;
 pub mod run_close;
+pub mod runs;
 pub mod schedule;
 pub mod schema;
 #[cfg(test)]
@@ -92,8 +94,9 @@ pub mod skills;
 pub mod slash;
 pub mod spec;
 pub mod spend;
+pub mod stop;
 pub mod subagent;
-pub use subagent::tree::discard_session_forks;
+pub use subagent::tree::{discard_session_forks, held_forks, release_forks};
 pub mod suggest;
 pub mod tailnet;
 pub mod task;
@@ -102,6 +105,9 @@ pub mod telemetry;
 #[path = "../tests/support/archive.rs"]
 mod test_archive;
 pub mod testing;
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 pub mod timeline;
 pub mod title;
 pub mod todo;
@@ -138,6 +144,7 @@ pub use kernel_doctor::{
 };
 pub use mailbox::ParentLink;
 pub use permission::{AskOutcome, Asker, PermissionAsk, PermissionBroker};
+pub use place::{forget as remove_resting_box, forget_all as remove_resting_boxes};
 pub use provider::{
     CATALOG_PROVIDERS, DEFAULT_REFRESH_HOURS, MODELS_DEV, ProviderStream, available_models,
     catalog_age, catalog_cache_dir, catalog_is_stale, catalog_list_url, catalog_needs_credential,
@@ -146,6 +153,7 @@ pub use provider::{
     set_custom_providers, unlisted_providers, usable_routes, warm_routes,
 };
 pub use rewind::{BranchStub, Rewound, ensure_idle, rewind_to, summarize_branch};
+pub use session::ending::Ending;
 pub use session::{AgentSession, SessionConfig, SessionError, Status, next_event};
 pub use show::{ShowAsk, Shower, tool as show_tool};
 pub use skills::{Skill, skills_catalog};
@@ -230,6 +238,11 @@ pub use yi_tools::{
     Change, ChangeKind, Converter, Documents, builtin_tools, builtin_tools_with,
     discover_exec_tools, edit_file, list_files,
 };
+
+/// A job of this owner's runs still or has a result to tell: unloading its session would lose it.
+pub fn jobs_running(owner: yi_tools::jobs::JobOwner) -> bool {
+    yi_tools::jobs::registry().running_for(owner)
+}
 
 /// Every job running in this process but a test run's, which [`testing::live`] tells of.
 pub fn running_jobs() -> Vec<String> {

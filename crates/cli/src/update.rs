@@ -137,6 +137,28 @@ fn serve_from(binary: &Path) {
     }
 }
 
+/// The console's [`yi_console::Restart`]: only an installed console restarts, as only an installed
+/// server hands over, and only onto a file that answers `--version`; `due` records the yes.
+#[cfg(feature = "tui")]
+pub(crate) fn restart_check(
+    due: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> yi_console::Restart {
+    let (installed, due) = (runs_installed(), std::sync::Arc::clone(due));
+    std::sync::Arc::new(move |now| {
+        let boot = yi_runtime::image::boot();
+        boot.stale().filter(|_| installed)?;
+        if !now {
+            return Some(Ok(()));
+        }
+        let path = boot.path.display();
+        let answered = yi_runtime::image::version(&boot.path).map(drop).map_err(|why| {
+            format!("{path} was replaced, but the new file does not start ({why}); this console keeps running")
+        });
+        due.store(answered.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        Some(answered)
+    })
+}
+
 /// Whether this process runs the installed binary: only that server replaces itself when its
 /// file changes, so a development build under a running test server changes nothing.
 pub(crate) fn runs_installed() -> bool {
@@ -373,7 +395,8 @@ pub(crate) fn newest_fixes() -> Option<Result<yi_runtime::health::Fixes, String>
     const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
     runs_installed().then(|| {
         let (send, answer) = std::sync::mpsc::channel();
-        std::thread::spawn(move || send.send(fixes_from(&http_get)));
+        let asking = std::thread::Builder::new().spawn(move || send.send(fixes_from(&http_get)));
+        asking.map_err(|error| error.to_string())?;
         (answer.recv_timeout(WAIT))
             .unwrap_or_else(|_| Err(format!("no answer in {} s", WAIT.as_secs())))
     })

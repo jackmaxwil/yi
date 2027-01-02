@@ -197,6 +197,29 @@ fn kill_stops_the_daemon_and_force_skips_the_settle() -> TestResult {
     Ok(())
 }
 
+/// Dies with `yi kill --force` giving up on the one daemon it is for: one that answers nobody.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn force_kills_a_daemon_that_answers_nobody() -> TestResult {
+    let workspace = Workspace::new("kill-stuck")?;
+    let (dir, root) = (&workspace.0, workspace.project());
+    let (daemon, socket) = spawn_daemon(dir)?;
+    let mut daemon = crate::reaped::Reaped(daemon);
+    let pid = daemon.0.id();
+    crate::serve_signals::signal(&pid.to_string(), "STOP")?;
+    let sock = socket.display().to_string();
+    let args = ["kill", "--force", "--socket", &sock];
+    let (code, stdout, stderr) = text(&at(&dir.join("home"), dir, &root, &args)?);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(&format!("(pid {pid}), which did not answer")),
+        "{stdout}"
+    );
+    let code = crate::serve_signals::exit_within(&mut daemon.0, Duration::from_secs(5))?;
+    assert_eq!(code, None, "killed, not ended");
+    Ok(())
+}
+
 #[test]
 fn sessions_rm_refuses_a_live_session_and_names_kill() -> TestResult {
     let workspace = Workspace::new("kill-rm-live")?;
@@ -240,6 +263,96 @@ fn sessions_rm_refuses_a_live_session_and_names_kill() -> TestResult {
     assert!(stdout.contains(&format!("removed {session}")), "{stdout}");
     let _ = daemon.kill();
     Ok(())
+}
+
+/// Every path under `dirs` named by `id`, and the daemon's ledger where it still names it.
+fn named_by(id: &str, dirs: &[PathBuf], socket: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let (mut found, mut stack) = (Vec::new(), dirs.to_vec());
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().contains(id) {
+                found.push(path);
+            } else if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    let ledger = socket.with_extension("ledger.json");
+    if std::fs::read_to_string(&ledger).is_ok_and(|rows| rows.contains(id)) {
+        found.push(ledger);
+    }
+    Ok(found)
+}
+
+/// Dies with the app's delete leaving what the command's takes: the kernel, the board and its
+/// spills, the mail, the clocks and the daemon's own row stayed for good.
+#[test]
+fn a_delete_in_the_app_or_the_command_leaves_nothing_of_the_session() -> TestResult {
+    let workspace = Workspace::new("delete-all")?;
+    let (dir, root) = (&workspace.0, workspace.project());
+    let home = dir.join("home");
+    let sessions = dir.join("sessions");
+    let places = [sessions.clone(), home.join(".yi")];
+    let (mut daemon, socket) = spawn_daemon(dir)?;
+    let sock = socket.display().to_string();
+    let outcome = (|| -> TestResult {
+        let mut client = DaemonClient::connect(&socket)?;
+        client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+        for way in ["in the app", "by the command", "with the daemon stopped"] {
+            let id = new_session(&mut client, "new", &root)?;
+            let ask = json!([{"type": "text", "text": "keep me"}]);
+            client.send(
+                "p",
+                "session/prompt",
+                json!({"sessionId": id, "prompt": ask}),
+            )?;
+            client.read_until(|frame| {
+                frame.pointer("/params/update/state") == Some(&json!("idle"))
+            })?;
+            for side in ["kernels", "schedules", "family"] {
+                let side = sessions.join(side).join(&id);
+                std::fs::create_dir_all(&side)?;
+                std::fs::write(side.join("left"), "x")?;
+            }
+            std::fs::create_dir_all(home.join(".yi/spills").join(&id))?;
+            let before = named_by(&id, &places, &socket)?;
+            assert!(before.len() >= 6, "it kept little to remove: {before:?}");
+            let board = std::fs::File::open(sessions.join("family").join(&id))?;
+            if board.try_lock().is_ok() {
+                return Err("the sweep may take the board of a running session".into());
+            }
+            if way == "in the app" {
+                let said = client.request("d", "session/delete", json!({"sessionId": id}))?;
+                assert!(said["error"].is_null(), "{said}");
+            } else {
+                let kill = match way {
+                    "by the command" => vec!["kill", &id],
+                    _ => vec!["kill"],
+                };
+                for verb in [kill, vec!["sessions", "rm", &id]] {
+                    let args = [&verb[..], &["--socket", &sock][..]].concat();
+                    let (code, _, stderr) = text(&at(&home, dir, &root, &args)?);
+                    assert_eq!(code, 0, "{verb:?}: {stderr}");
+                }
+            }
+            // The ledger is written by a thread of its own, after the answer.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let left = named_by(&id, &places, &socket)?;
+                if left.is_empty() {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("{way}, left {left:?}").into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(())
+    })();
+    let _ = (daemon.kill(), daemon.wait());
+    outcome
 }
 
 #[test]
@@ -288,7 +401,7 @@ fn silent_daemon(tag: &str) -> Result<(Workspace, std::process::Child, PathBuf),
     let home = workspace.0.join("home");
     let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = silent.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let held: Vec<_> = silent.incoming().take(8).collect();
         std::thread::sleep(Duration::from_secs(120));
         drop(held);

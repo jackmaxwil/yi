@@ -14,8 +14,8 @@ pub(super) fn wire_fetch(
     log: Arc<crate::fetch::FetchLog>,
     checkpoint_show: Arc<dyn crate::fetch::CheckpointShow>,
 ) -> Arc<crate::fetch::Resolver> {
-    let transcripts = crate::fetch::SessionTranscripts::new(
-        Arc::clone(host),
+    let transcripts = crate::fetch::SessionTranscripts::within(
+        Arc::downgrade(host),
         wiring.sessions_dir.clone(),
         &wiring.cwd,
     );
@@ -34,7 +34,7 @@ pub(super) fn wire_fetch(
     .with_kernel_variables(wiring.kernels.clone())
     .with_transcripts(transcripts)
     .with_family_dir(wiring.family_dir())
-    .with_member_trees(Arc::clone(host) as Arc<dyn crate::fetch::MemberTrees>)
+    .with_member_trees(Arc::new(Arc::downgrade(host)))
     .with_home(wiring.home.clone())
     .with_screen(session.screeners())
     .with_tool_index(Arc::new(crate::tools::SessionToolIndex::new(

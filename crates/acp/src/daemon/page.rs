@@ -72,6 +72,14 @@ impl Supervisor {
         }
     }
 
+    /// Incident: a worker ended by a swap kept its permits, and a few swaps left no language server
+    /// room to start.
+    pub(super) fn keep_serving_permits(&mut self) {
+        let serving = self.workers.values().filter_map(|worker| worker.child.id());
+        self.lsp_permits
+            .keep_processes(&serving.collect::<Vec<u32>>());
+    }
+
     fn lsp_permit(&mut self, client: ClientId, id: Option<Value>, frame: Value) {
         let Some(id) = id else { return };
         let asked: yi_types::acp_method::AcpLspPermitParams =
@@ -84,6 +92,7 @@ impl Supervisor {
         let result = match asked.action.as_str() {
             "acquire" => {
                 let limit = asked.max_servers.unwrap_or(8);
+                self.keep_serving_permits();
                 match self.lsp_permits.acquire(asked.owner, asked.root, limit) {
                     Ok(()) => yi_types::acp_method::AcpLspPermitResult {
                         admitted: true,
@@ -228,6 +237,7 @@ mod tests {
             child,
             stdin,
             generation: 0,
+            idle: Default::default(),
         };
         supervisor.workers.insert("/repo".to_owned(), worker);
         supervisor
@@ -274,6 +284,16 @@ mod tests {
         assert!(handles(yi_types::acp_method::LSP_PERMIT_METHOD));
         supervisor.handle_worker_closed("/b".to_owned());
         assert!(supervisor.lsp_permits.is_empty());
+
+        // A worker a swap took away ends with no close to count, and its permit ends with it.
+        let swapped = supervisor
+            .lsp_permits
+            .acquire("lsp:1:1".into(), "/c".into(), 1);
+        assert!(swapped.is_ok());
+        supervisor.lsp_permit(7, Some(json!(5)), call(5, "b", "/b", "acquire"));
+        let admitted: Value = serde_json::from_str(&heard.try_recv().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(admitted["result"]["admitted"], true, "{admitted}");
         Ok(())
     }
 

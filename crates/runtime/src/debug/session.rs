@@ -439,7 +439,7 @@ impl Debugger {
         let (run, inputs, cancel) = (self.run, self.inputs.clone(), Arc::clone(&self.cancel));
         let (place, tools) = (self.place.clone(), self.tools);
         // A build takes as long as it takes, so it never holds the thread people's asks come to.
-        std::thread::spawn(move || {
+        let building = std::thread::Builder::new().spawn(move || {
             let said = inputs.clone();
             let site = Site {
                 home: &place.home,
@@ -458,6 +458,9 @@ impl Debugger {
             let plan = plan.map(Box::new);
             let _debugger_gone = inputs.send(Input::Planned { run, plan });
         });
+        if let Err(error) = building {
+            self.fail(&format!("the build could not be started: {error}"));
+        }
     }
 
     pub(super) fn planned(&mut self, run: u32, plan: Result<Box<Plan>, Refused>) {

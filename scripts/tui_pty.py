@@ -19,7 +19,6 @@ Example:
 import argparse
 import atexit
 import shutil
-import tempfile
 import unicodedata
 import fcntl
 import os
@@ -31,6 +30,8 @@ import struct
 import sys
 import termios
 import time
+
+from scratch_home import temp_dir
 
 
 ORB_COLS, ORB_ROWS = 10, 5
@@ -356,7 +357,7 @@ def main() -> int:
     yi_args = [a for a in options.args if a != "--"]
     home = options.home
     if not home:
-        home = tempfile.mkdtemp(prefix="yi-pty-home-")
+        home = str(temp_dir("yi-pty-home-"))
         atexit.register(shutil.rmtree, home, True)
     if not os.path.isabs(home):
         parser.error(f"--home must be absolute, not {home!r}: a relative HOME plants "
@@ -373,6 +374,8 @@ def main() -> int:
     fcntl.ioctl(fd, termios.TIOCSWINSZ,
                 struct.pack("HHHH", options.rows, options.cols, 0, 0))
 
+    # Written as it comes, so a caller can wait on what the child has drawn.
+    raw = open(options.raw, "wb", buffering=0) if options.raw else None
     out = bytearray()
     bounds = []
     start = time.time()
@@ -409,6 +412,8 @@ def main() -> int:
             except OSError:
                 break
             out += chunk
+            if raw:
+                raw.write(chunk)
             bounds.append(len(out))
             for _ in range(chunk.count(b"\x1b[6n")):
                 os.write(fd, b"\x1b[%d;1R" % options.rows)
@@ -446,9 +451,8 @@ def main() -> int:
         except ProcessLookupError:
             pass
 
-    if options.raw:
-        with open(options.raw, "wb") as handle:
-            handle.write(out)
+    if raw:
+        raw.close()
     text = out.decode("utf-8", "replace")
     plain = re.sub(r"\x1b_G[^\x1b]*\x1b\\", "<kitty-image>", text)
     plain = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[<>=()78]|\x1b\\", "", plain)

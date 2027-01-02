@@ -60,6 +60,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 /// message on its way.
 pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
     crate::chat::composer::secret::forget(win);
+    crate::chat::composer::image::sweep(win);
     acts::tick(win, tx) | again::tick(win) | back::tick(win)
 }
 

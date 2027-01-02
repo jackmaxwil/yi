@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -81,6 +81,9 @@ impl Page for Script {
     }
     fn resize(&mut self, (w, h): (u32, u32), scale: u32) {
         self.say(format!("resize {w}x{h}@{scale}"));
+    }
+    fn draw(&mut self, on: bool) {
+        self.say(format!("draw {on}"));
     }
     fn text(&mut self, text: &str) {
         self.say(format!("text {text}"));
@@ -378,6 +381,51 @@ fn a_missing_chrome_is_a_status_with_where_it_looked() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// Dies with a profile a crash of the app leaves for good: Yi sweeps only what lies in its own
+/// profile folder under a name that says whose it was.
+#[test]
+fn a_browsers_profile_is_named_as_the_one_sweep_of_them_reads_it() -> Result<(), Box<dyn Error>> {
+    let dir = scratch("profile")?;
+    let (shim, said) = (dir.join("shim.sh"), dir.join("said"));
+    // A line an earlier run left names that run's process.
+    let _ = std::fs::remove_file(&said);
+    let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n", said.display());
+    std::fs::write(&shim, script)?;
+    let mut perms = std::fs::metadata(&shim)?.permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&shim, perms)?;
+    let installed = Chrome::installed();
+    let home = std::env::var_os("HOME").ok_or("no home")?;
+    assert_eq!(
+        installed.profiles,
+        yi_browser::profile_root(Path::new(&home))
+    );
+    let chrome = Chrome {
+        yi: shim,
+        engine: yi_browser::BrowserEngine::Chrome,
+        chrome: Some(PathBuf::from("/bin/sh")),
+        profiles: dir.clone(),
+    };
+    let page = chrome.launch("about:blank", (10, 10), 1);
+    let (line, until) = (said, Instant::now() + Duration::from_secs(20));
+    let mut said = String::new();
+    let whole = |said: &str| said.contains("--user-data-dir=") && said.ends_with('\n');
+    while !whole(&said) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+        said = std::fs::read_to_string(&line).unwrap_or_default();
+    }
+    drop(page);
+    let profile = said.split("--user-data-dir=").nth(1).ok_or("no profile")?;
+    let profile = profile.split_whitespace().next().ok_or("no profile")?;
+    let ours = format!("{}-", std::process::id());
+    let name = Path::new(profile).file_name().and_then(|n| n.to_str());
+    assert!(
+        name.is_some_and(|name| name.starts_with(&ours)),
+        "no sweep can tell whose {name:?} was"
+    );
+    Ok(())
+}
+
 /// What `yi __fds` printed when a GUI app's Metal cache sat on descriptor 4.
 const REFUSED: &str = "error: __fds: file descriptors 3 and 4 were already open";
 
@@ -525,5 +573,30 @@ fn real_chrome_shows_a_local_page_on_the_screen() -> Result<(), Box<dyn Error>> 
     drop(cmds);
     source.join().map_err(|_| "the source died")??;
     seen.map_err(|_| format!("no 400 by 240 frame; last {:?}", shown.lock().ok()))?;
+    Ok(())
+}
+
+/// Dies with a page behind a tab drawing sixty frames a second, or with one closed there.
+#[test]
+fn a_page_no_one_sees_stops_drawing_and_lives_on() -> Result<(), Box<dyn Error>> {
+    let script = Script::default();
+    let (sender, _inbox) = inbox(|| {});
+    let (cmds, rx) = mpsc::channel();
+    let page = script.clone();
+    // It was hidden before its page was asked for: it starts resting.
+    cmds.send(SourceCmd::Seen(false))?;
+    cmds.send(SourceCmd::Resize {
+        cols: 400,
+        rows: 300,
+    })?;
+    let cmds = run(cmds, web::OPEN, Some("localhost:5173"));
+    cmds.send(SourceCmd::Seen(true))?;
+    cmds.send(SourceCmd::Seen(false))?;
+    let cmds = run(cmds, web::RELOAD, None);
+    drop(cmds);
+    let launch = move |_: &str, _: (u32, u32), _: u32| Ok::<_, Missing>(page.clone());
+    serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)?;
+    let calls = script.calls.lock().map(|c| c.clone()).unwrap_or_default();
+    assert_eq!(calls, ["draw false", "draw true", "draw false", "reload"]);
     Ok(())
 }

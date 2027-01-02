@@ -191,7 +191,8 @@ struct Record {
     model: String,
 }
 
-/// The record of a process yi started that is still alive; a dead one is removed as read.
+/// The record of a process yi started that is still alive; a dead one is removed as read, and so
+/// is one whose number another program has since.
 fn read_record(home: &Path, engine: Engine) -> Option<Record> {
     let path = record_path(home, engine);
     let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
@@ -200,7 +201,12 @@ fn read_record(home: &Path, engine: Engine) -> Option<Record> {
         port: u16::try_from(value.get("port")?.as_u64()?).ok()?,
         model: value.get("model")?.as_str()?.to_owned(),
     };
-    if alive(record.pid) {
+    let runs = match value.get("program").and_then(Value::as_str) {
+        Some(said) => yi_tools::Program::said(said).is_some_and(|program| program.runs()),
+        // An older Yi's record has the number alone.
+        None => alive(record.pid),
+    };
+    if runs {
         return Some(record);
     }
     let _ = std::fs::remove_file(path);
@@ -338,7 +344,8 @@ pub fn start(
     let extra = configured.and_then(|e| e.args.clone()).unwrap_or_default();
     let launch = launch(home, engine, &model, port, &extra)?;
     let pid = spawn(home, engine, &launch)?;
-    let record = json!({"pid": pid, "port": port, "model": model});
+    let program = yi_tools::Program::of(pid).map(|program| program.to_string());
+    let record = json!({"pid": pid, "port": port, "model": model, "program": program});
     std::fs::write(record_path(home, engine), record.to_string())
         .map_err(|error| format!("{}: {error}", record_path(home, engine).display()))?;
     let key = engine.config_key();
@@ -369,12 +376,7 @@ pub fn spawn(home: &Path, engine: Engine, launch: &Launch) -> Result<u32, String
         .stdout(log)
         .stderr(err)
         .process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{program}: {error}"))?;
-    let pid = child.id();
-    std::thread::spawn(move || child.wait());
-    Ok(pid)
+    yi_tools::spawn_reaped(&mut command).map_err(|error| format!("{program}: {error}"))
 }
 
 /// Waits on the engine's own model list, the readiness every engine answers alike.

@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use yi_types::url::Url;
 
 use super::{FetchError, Resolver, Transcript, Transcripts};
+use crate::subagent::SubagentHost;
 use crate::wall::Wall;
 
 pub struct SessionTranscripts {
-    host: Arc<crate::subagent::SubagentHost>,
+    host: Box<dyn Fn() -> Option<Arc<SubagentHost>> + Send + Sync>,
     sessions_dir: Option<PathBuf>,
     cwd: String,
     /// Invariant: a history wall names sessions by id, so a name, another spelling of one, is
@@ -16,17 +17,30 @@ pub struct SessionTranscripts {
 }
 
 impl SessionTranscripts {
-    pub fn new(
-        host: Arc<crate::subagent::SubagentHost>,
+    pub fn new(host: Arc<SubagentHost>, sessions_dir: Option<PathBuf>, cwd: &Path) -> Self {
+        Self::within(Weak::new(), sessions_dir, cwd).over(move || Some(Arc::clone(&host)))
+    }
+
+    /// For the resolver `host` holds itself, which would else keep each other for good.
+    pub(crate) fn within(
+        host: Weak<SubagentHost>,
         sessions_dir: Option<PathBuf>,
         cwd: &Path,
     ) -> Self {
         Self {
-            host,
+            host: Box::new(move || host.upgrade()),
             sessions_dir,
             cwd: cwd.to_string_lossy().into_owned(),
             names: true,
         }
+    }
+
+    fn over(
+        mut self,
+        host: impl Fn() -> Option<Arc<SubagentHost>> + Send + Sync + 'static,
+    ) -> Self {
+        self.host = Box::new(host);
+        self
     }
 
     pub fn walled_by(mut self, wall: &Wall) -> Self {
@@ -37,18 +51,17 @@ impl SessionTranscripts {
 
 impl Transcripts for SessionTranscripts {
     fn open(&self, agent: &str) -> Option<Transcript> {
-        if let Some(live) = self.host.transcript(agent) {
-            return Some(Transcript::Live(live));
-        }
-        if let Some(kept) = self.host.kept_transcript(agent) {
-            return Some(Transcript::Kept(kept));
-        }
-        if let Some(store) = self
-            .host
-            .trail(agent)
-            .and_then(|file| yi_session::open_shared(&file))
-        {
-            return Some(Transcript::Kept(store));
+        if let Some(host) = (self.host)() {
+            if let Some(live) = host.transcript(agent) {
+                return Some(Transcript::Live(live));
+            }
+            if let Some(kept) = host.kept_transcript(agent) {
+                return Some(Transcript::Kept(kept));
+            }
+            let trail = host.trail(agent);
+            if let Some(store) = trail.and_then(|file| yi_session::open_shared(&file)) {
+                return Some(Transcript::Kept(store));
+            }
         }
         let dir = self.sessions_dir.clone()?;
         let mut repo = yi_session::JsonlRepo::new(dir.clone(), self.cwd.clone());

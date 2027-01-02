@@ -808,3 +808,53 @@ fn a_save_its_worker_did_not_answer_is_asked_again() -> Check {
     assert_eq!(again.first().ok_or("dropped")?["params"]["do"], "save");
     Ok(())
 }
+
+/// Dies with the files and the search of every thread ever deleted held until the app quits, or
+/// with words no server has lost with their thread.
+#[test]
+fn a_deleted_threads_files_go_with_it_but_never_words_no_server_has() -> Check {
+    use crate::reduce::searches::{Query, SearchAct, SearchMsg};
+    let listed = |app: &mut App, rows: Value| {
+        let list = json!({"sessions": rows});
+        app.0.wire.merge(&list, Some("/repo"));
+        app.0.wire.merge(&list, Some("/repo"));
+    };
+    for typed in [false, true] {
+        let mut app = opened()?;
+        listed(&mut app, json!([{"sessionId": "s", "cwd": "/repo"}]));
+        let want = SearchAct::Want(Query::default());
+        let want = SearchMsg::Act(id().thread, want);
+        step(&mut app.0, Msg::Search(want));
+        if typed {
+            app.act(2_000, DraftAct::Type("fn mine() {}\n".to_owned()))?;
+        }
+        listed(&mut app, json!([{"sessionId": "s", "cwd": "/repo"}]));
+        assert!(app.draft().is_ok(), "the thread is still listed");
+        // A folder the server could not find is answered with no rows, as an empty one is.
+        listed(&mut app, json!([]));
+        assert!(app.0.wire.gone.is_empty(), "no row says nothing is there");
+        listed(&mut app, json!([{"sessionId": "s", "cwd": "/repo"}]));
+        listed(&mut app, json!([{"sessionId": "other", "cwd": "/repo"}]));
+        assert_eq!(app.draft().is_ok(), typed);
+        assert!(app.0.wire.searches.get(&id().thread).is_none());
+    }
+    Ok(())
+}
+
+/// Dies with a living session's shells closed and its pictures deleted, because one list passed
+/// over it: its file could not be read at that moment.
+#[test]
+fn one_list_without_a_thread_lets_go_of_nothing_but_two_in_a_row_do() -> Check {
+    let mut app = opened()?;
+    let mut lists = |names: &[&str]| {
+        for name in names {
+            let list = json!({"sessions": [{"sessionId": name, "cwd": "/repo"}]});
+            app.0.wire.merge(&list, Some("/repo"));
+        }
+        (app.0.wire.gone.contains(&id().thread), app.draft().is_ok())
+    };
+    assert_eq!(lists(&["s", "other"]), (false, true));
+    assert_eq!(lists(&["s", "other"]), (false, true), "counted across");
+    assert_eq!(lists(&["other"]), (true, false));
+    Ok(())
+}

@@ -255,7 +255,7 @@ fn states_answers_while_a_child_is_being_built() -> Result<(), Box<dyn Error>> {
         .build()?;
     let handle = runtime.handle().clone();
     let builder = Arc::clone(&host);
-    let spawning = std::thread::spawn(move || {
+    let spawning = crate::threads::spawn(move || {
         let _context = handle.enter();
         let mut kwargs = Map::new();
         kwargs.insert("name".to_owned(), Value::String("slow".to_owned()));
@@ -264,7 +264,7 @@ fn states_answers_while_a_child_is_being_built() -> Result<(), Box<dyn Error>> {
     entered.recv_timeout(Duration::from_secs(10))?;
     let (answered_tx, answered) = std::sync::mpsc::channel();
     let reader = Arc::clone(&host);
-    std::thread::spawn(move || answered_tx.send(reader.states().len()));
+    crate::threads::spawn(move || answered_tx.send(reader.states().len()));
     let seen = answered.recv_timeout(Duration::from_secs(5));
     // The name is held while the build runs, so a second spawn cannot take it.
     let _context = runtime.enter();

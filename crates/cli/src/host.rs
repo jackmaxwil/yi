@@ -17,25 +17,50 @@ d="$HOME/.local/bin"; mkdir -p "$d"; t="$d/.yi.new.$$"
 cat > "$t"; chmod 755 "$t"; mv -f "$t" "$d/yi"
 "$d/yi" --version"#;
 
-/// `$1` is a word more for `yi serve`: `--relay` from yi-host, nothing from `send`.
-const SERVICE: &str = r#"set -e
+/// Ahead of [`UNIT`], to write the file again with the word it was written with.
+const AS_WRITTEN: &str = r#"grep -qs -- --relay "$HOME/.config/systemd/user/yi.service" "$HOME/Library/LaunchAgents/yi.daemon.plist" && set -- --relay
+p="$HOME/Library/LaunchAgents/yi.daemon.plist"; before="$(cksum "$p" 2>/dev/null)""#;
+
+/// Behind it: launchd reads a file once, when it is loaded; systemd was told to read it again.
+const IF_STALE: &str = r#"
+p="$HOME/Library/LaunchAgents/yi.daemon.plist"
+[ "$before" = "$(cksum "$p" 2>/dev/null)" ] || echo stale"#;
+
+/// `$1` is a word more for `yi serve`: `--relay` from yi-host, nothing from `send`. Incident: a
+/// cell killed for its memory stopped the whole service, which is systemd's default `OOMPolicy`.
+const UNIT: &str = r#"set -e
 case "$(uname -s)" in
 Linux)
   u="$HOME/.config/systemd/user"; mkdir -p "$u"
   printf '%s\n' '[Unit]' 'Description=Yi session daemon' '[Service]' \
-    'ExecStart=%h/.local/bin/yi serve'"${1:+ $1}" 'Restart=on-failure' '[Install]' 'WantedBy=default.target' \
+    'ExecStart=%h/.local/bin/yi serve'"${1:+ $1}" 'Restart=on-failure' \
+    'OOMPolicy=continue' 'KillMode=mixed' '[Install]' 'WantedBy=default.target' \
     > "$u/yi.service"
-  systemctl --user daemon-reload
-  systemctl --user enable --now yi.service
-  [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ] \
-    || loginctl enable-linger >/dev/null 2>&1 || true ;;
+  systemctl --user daemon-reload ;;
 Darwin)
   a="$HOME/Library/LaunchAgents"; mkdir -p "$a"; p="$a/yi.daemon.plist"
   printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
     '<key>Label</key><string>yi.daemon</string><key>ProgramArguments</key><array>' \
     "<string>$HOME/.local/bin/yi</string>" "<string>serve</string>${1:+<string>$1</string>}</array>" \
-    '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>' > "$p"
-  launchctl bootstrap "gui/$(id -u)" "$p" 2>/dev/null || launchctl bootstrap "user/$(id -u)" "$p" ;;
+    '<key>RunAtLoad</key><true/>' \
+    '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict></dict></plist>' > "$p" ;;
+esac"#;
+
+/// A clean stop leaves launchd's service loaded with nothing running, so its process is asked for.
+const START: &str = r#"set -e
+case "$(uname -s)" in
+Linux)
+  systemctl --user enable --now yi.service
+  [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ] \
+    || loginctl enable-linger >/dev/null 2>&1 || true ;;
+Darwin)
+  p="$HOME/Library/LaunchAgents/yi.daemon.plist"; u="$(id -u)"
+  if ! launchctl list yi.daemon >/dev/null 2>&1; then
+    launchctl bootstrap "gui/$u" "$p" 2>/dev/null || launchctl bootstrap "user/$u" "$p"
+  elif ! launchctl list yi.daemon | grep -q '"PID"'; then
+    launchctl kickstart "gui/$u/yi.daemon" 2>/dev/null || launchctl kickstart "user/$u/yi.daemon"
+  fi
+  n=0; until launchctl list yi.daemon 2>/dev/null | grep -q '"PID"' || [ "$n" -ge 20 ]; do sleep 0.25; n=$((n+1)); done ;;
 esac"#;
 
 /// The service first, so nothing starts the old daemon again under its old words; launchd refuses
@@ -52,7 +77,7 @@ v=$("$HOME/.local/bin/yi" --version 2>/dev/null) && echo "yi=$v"
 case "$(uname -s)" in
 Linux) echo "service=$(systemctl --user is-active yi.service 2>/dev/null)"
   echo "linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" ;;
-Darwin) launchctl list yi.daemon >/dev/null 2>&1 && echo service=active ;;
+Darwin) launchctl list yi.daemon 2>/dev/null | grep -q '"PID"' && echo service=active ;;
 esac
 p="$HOME/.yi/toolchain.pid"
 if [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null; then echo toolchain=building
@@ -160,7 +185,8 @@ pub(crate) fn restart_here(socket: &Path) -> Result<String, String> {
     if crate::ps::reachable(socket) && crate::kill::stop_daemon(socket, false) != 0 {
         return Err("the daemon already running here did not stop".to_owned());
     }
-    here(SERVICE, "--relay")?;
+    here(UNIT, "--relay")?;
+    here(START, "")?;
     let probe = read_probe("this machine", &here(PROBE, "")?, String::new())?;
     if !probe.service {
         return Err("the user service is not running".to_owned());
@@ -430,7 +456,8 @@ fn install(dest: &str, bytes: &[u8], release: bool) -> Result<(), String> {
 
 /// The check runs on a second connection, so a service that died with the first one shows.
 fn probe_service(dest: &str, first: &Probe) -> Result<(), String> {
-    ssh(dest, SERVICE, None, false)?;
+    ssh(dest, UNIT, None, false)?;
+    ssh(dest, START, None, false)?;
     let after = probe(dest)?;
     if after.host_key != first.host_key {
         return Err(format!(
@@ -469,7 +496,45 @@ fn upgrade(name: &str, binary: Option<&str>) -> Result<i32, String> {
     for (n, line) in said.lines().enumerate() {
         row(if n == 0 { "Hand over" } else { "" }, line.trim());
     }
+    row("Service file", &refresh(&dest)?);
     Ok(0)
+}
+
+/// Writes the service file as this yi has it. Loading it again on a Mac stops the daemon, so that
+/// is done only while nothing is owed there; until then the old file's words hold.
+fn refresh(dest: &str) -> Result<String, String> {
+    let script = format!("{AS_WRITTEN}\n{UNIT}{IF_STALE}");
+    if ssh(dest, &script, None, false)?.trim() != "stale" {
+        // A server older than the watcher left as it handed over, and systemd ended the new one
+        // with it. Nothing happens where the service runs.
+        ssh(dest, START, None, false)?;
+        return Ok("current".to_owned());
+    }
+    let status = ssh(dest, r#""$HOME/.local/bin/yi" ps --json"#, None, false)?;
+    match owed_there(&status) {
+        Some(owed) => Ok(format!(
+            "written; read when that Mac next logs in, as {owed}"
+        )),
+        None => {
+            ssh(dest, STOP, None, false)?;
+            ssh(dest, START, None, false)?;
+            Ok("written and loaded".to_owned())
+        }
+    }
+}
+
+/// What keeps the daemon whose `yi ps --json` this is from a restart; a status that does not say
+/// counts.
+fn owed_there(status: &str) -> Option<String> {
+    let status: serde_json::Value = serde_json::from_str(status).unwrap_or_default();
+    let owes = status
+        .pointer("/daemon/keeps")
+        .and_then(|keeps| keeps.as_array());
+    match owes.map(Vec::as_slice) {
+        Some([]) => None,
+        Some([first, ..]) => Some(format!("it has work: {}", first.as_str().unwrap_or("?"))),
+        None => Some("its daemon does not say what it has to do".to_owned()),
+    }
 }
 
 fn remove(name: &str) -> Result<i32, String> {
@@ -669,5 +734,82 @@ fn spawn(
     match wrote {
         Err(error) if output.status.success() => Err(format!("ssh {dest}: {error}")),
         _ => Ok(output),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a Mac's service that starts a daemon every ten seconds for good beside the one
+    /// that took over, with one that starts again what a person stopped, or with one that failed
+    /// left down. The script runs in a home of its own, so no real service is touched.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the script under test is sh's, and plutil reads what launchd would"
+    )]
+    fn a_service_starts_again_only_after_a_failure() -> Result<(), Box<dyn std::error::Error>> {
+        let home = crate::plan::scratch::Scratch::new("yi-unit")?;
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin)?;
+        let run = |os: &str, script: &str| -> Result<String, Box<dyn std::error::Error>> {
+            for (tool, says) in [("uname", os), ("systemctl", ""), ("launchctl", "")] {
+                let at = bin.join(tool);
+                std::fs::write(&at, format!("#!/bin/sh\necho {says}\n"))?;
+                let all = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                std::fs::set_permissions(&at, all)?;
+            }
+            let out = Command::new("/bin/sh")
+                .args(["-c", script, "yi-host", "--relay"])
+                .env("HOME", &*home)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()?;
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        };
+        let plist = home.join("Library/LaunchAgents/yi.daemon.plist");
+        run("Darwin", UNIT)?;
+        let text = std::fs::read_to_string(&plist)?;
+        let kept = "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>";
+        assert!(text.contains(kept), "{text}");
+        if Path::new("/usr/bin/plutil").exists() {
+            let lint = Command::new("/usr/bin/plutil")
+                .arg("-lint")
+                .arg(&plist)
+                .output()?;
+            assert!(
+                lint.status.success(),
+                "{}",
+                String::from_utf8_lossy(&lint.stdout)
+            );
+        }
+        let again = format!("{AS_WRITTEN}\n{UNIT}{IF_STALE}");
+        assert_eq!(run("Darwin", &again)?, "", "nothing changed");
+        std::fs::write(&plist, text.replace(kept, "<key>KeepAlive</key><true/>"))?;
+        assert_eq!(run("Darwin", &again)?, "stale");
+        assert_eq!(
+            std::fs::read_to_string(&plist)?,
+            text,
+            "its relay word was lost"
+        );
+        run("Linux", UNIT)?;
+        let unit = std::fs::read_to_string(home.join(".config/systemd/user/yi.service"))?;
+        for word in ["serve --relay", "Restart=on-failure", "KillMode=mixed"] {
+            assert!(unit.contains(word), "{word}: {unit}");
+        }
+        for (status, owed) in [
+            (r#"{"daemon": {"keeps": []}}"#, false),
+            (r#"{"daemon": {"keeps": ["1 connected client(s)"]}}"#, true),
+            (r#"{"daemon": {"pid": 1}}"#, true),
+            ("", true),
+        ] {
+            assert_eq!(owed_there(status).is_some(), owed, "{status}");
+        }
+        Ok(())
     }
 }

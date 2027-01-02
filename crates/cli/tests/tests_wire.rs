@@ -194,6 +194,14 @@ fn stuck(play: &Play) -> Result<PathBuf, Box<dyn Error>> {
     Ok(pids)
 }
 
+/// Two processes, each of which says its number in `pids` and ends by itself.
+fn two(pids: &Path) -> String {
+    format!(
+        "sleep 60 & printf '%s\\n' $! $$ >> '{}'; wait",
+        pids.display()
+    )
+}
+
 fn started(pids: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(pids).unwrap_or_default();
     text.lines().map(str::to_owned).collect()
@@ -209,8 +217,8 @@ fn ended(dir: &Scratch, pids: &Path) -> TestResult {
     let left = || started(pids).into_iter().any(|pid| alive(&pid));
     wait("a process of the run is still there", || !left())?;
     wait("the run's folder is still there", || {
-        std::fs::read_dir(dir.join("home/.yi/test-runs"))
-            .is_ok_and(|mut left| left.next().is_none())
+        let rows = std::fs::read_dir(dir.join("home/.yi/runs"));
+        rows.is_ok_and(|rows| (rows.flatten()).all(|row| row.path().extension().is_none()))
     })
 }
 
@@ -485,16 +493,25 @@ fn a_commit_leaves_a_run_alone_and_a_piece_put_back_marks_its_results() -> TestR
 }
 
 /// Dies with a run shown as going for good in every app, or its processes and its folder left,
-/// once the worker that had it was killed.
+/// once the worker that had it was killed; or with a command it had started left.
 #[test]
 fn a_worker_that_is_killed_leaves_no_run_behind() -> TestResult {
     let dir = Scratch::new("yi-tests-dead")?;
     let play = Play::new(&dir, &["go"])?;
     let pids = stuck(&play)?;
+    // Linux's sandbox lets a command make no new file in a folder that holds the home.
+    let others = dir.join("tmp/others");
+    let feed = play.root.with_file_name("feed");
+    play.stand_in(&feed, &two(&others))?;
     let (_daemon, socket) = serve(&dir, &play)?;
     let mut mac = App::new(&socket, &play.root)?;
     let mut phone = App::beside(&mac, &socket, &play.root)?;
     phone.until(Bench::synced)?;
+    let feed = json!({"address": format!("exec://{}?every=1h", feed.display()), "prompt": "p", "label": "l"});
+    let feed = json!({"sessionId": mac.session, "verb": "rlm_heartbeat.create", "payload": feed});
+    let fed = phone.client.request("feed", "_yi/host", feed)?;
+    assert!(fed.get("error").is_none(), "{fed}");
+    wait("no command", || started(&others).len() == 2)?;
     mac.press(TestsAsk::Run(TestsOf::All))?;
     begun(&pids)?;
     phone.until(Bench::going)?;
@@ -507,7 +524,53 @@ fn a_worker_that_is_killed_leaves_no_run_behind() -> TestResult {
         app.until(|bench| bench.synced() && !bench.going())?;
         assert_eq!(app.state("TestAddWrong"), Some(TestState::Idle));
     }
+    wait("the command or what it ran is still there", || {
+        !started(&others).iter().any(|pid| alive(pid))
+    })?;
     ended(&dir, &pids)
+}
+
+/// Dies with a command or an adapter that a killed Yi ran going on once another has started.
+#[test]
+fn the_next_yi_ends_what_a_killed_one_had() -> TestResult {
+    let dir = Scratch::new("yi-runs-dead")?;
+    let pids = dir.join("pids");
+    let adapters = dir.join("home/.yi/adapters");
+    std::fs::create_dir_all(&adapters)?;
+    let adapter = adapters.join("yi-adapter-beat");
+    std::fs::write(&adapter, format!("#!/bin/sh\n{}\n", two(&pids)))?;
+    let all = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&adapter, all)?;
+    let todo = |args| json!({"tool": "todo", "args": args});
+    let calls = [
+        todo(json!({"op": "set", "todos": ["wait for the beat"]})),
+        todo(json!({"op": "block", "id": "t1", "on": "beat://x", "note": "a beat"})),
+        json!({"tool": "bash", "args": {"command": two(&pids)}}),
+    ];
+    let script = crate::acp_protocol::faux_script(&dir, &calls)?;
+    let flags = ["--model", "faux/faux-1", "--yolo", "--faux", &script];
+    dir.home()?;
+    let yi = || {
+        let command = crate::yi_bin::yi_command(&dir.join("home"));
+        crate::acp_protocol::AcpClient::spawn_in(command, &dir, &flags)
+    };
+    let mut first = yi()?;
+    let session = crate::acp_protocol::new_faux_session(&mut first, &dir)?;
+    let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]});
+    first.send(
+        &json!({"jsonrpc": "2.0", "id": "p", "method": "session/prompt", "params": prompt}),
+    )?;
+    wait("no command or no adapter", || started(&pids).len() == 4)?;
+    // Ended by a signal that it cannot catch.
+    drop(first);
+    let left = |pids: &Path| started(pids).iter().any(|pid| alive(pid));
+    assert!(
+        left(&pids),
+        "all of it ended with its host, so this shows nothing"
+    );
+    let mut next = yi()?;
+    crate::acp_protocol::new_faux_session(&mut next, &dir)?;
+    wait("some of it outlived its host and the next", || !left(&pids))
 }
 
 /// Dies with the terminal showing a run, and a Stop that does nothing, of a worker that was killed.

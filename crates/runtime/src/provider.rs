@@ -16,7 +16,7 @@ use yi_types::model::{Effort, LlmContext, Model};
 
 mod codex;
 #[path = "discover.rs"]
-mod discover;
+pub(crate) mod discover;
 pub use discover::{
     available_models, dynamic_model_count, listed_models, pickable_models, pickable_models_cached,
     proxy_from_env, resolve_model, select_model, unlisted_providers, usable_routes, warm_routes,

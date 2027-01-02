@@ -153,6 +153,11 @@ pub(crate) fn hand(
     output
 }
 
+/// A session that has gone is woken by none of its hand-offs, so their end answers as unknown.
+pub(crate) fn forget(session_id: &str) {
+    held().retain(|_, held| held.session != session_id);
+}
+
 pub fn done(session_id: &str, done: AcpHandoffDone) -> Result<(), DoneError> {
     let unknown = DoneError::Unknown {
         handoff: done.handoff,

@@ -477,7 +477,7 @@ impl LaneHandle {
             .with_lane(|lane| Ok(lane.branch().to_string()))
             .inspect_err(|_| self.release_poller())?;
         let handle = Arc::clone(self);
-        std::thread::spawn(move || {
+        let landing = std::thread::Builder::new().spawn(move || {
             if let Err(error) = handle.land_blocking(&title) {
                 let text = landing_failed(&error.to_string());
                 (handle.steer)(
@@ -487,6 +487,10 @@ impl LaneHandle {
             }
             handle.release_poller();
         });
+        landing.map_err(|error| {
+            self.release_poller();
+            LaneError::Forge(format!("the landing could not be started: {error}"))
+        })?;
         Ok(format!(
             "landing {branch}: pushing in the background; the status row follows it"
         ))
@@ -499,12 +503,15 @@ impl LaneHandle {
             return;
         }
         let handle = Arc::clone(self);
-        std::thread::spawn(move || {
+        let following = std::thread::Builder::new().spawn(move || {
             if matches!(handle.refresh(), Ok(Landing::Open { .. })) {
                 handle.poll_until_merged();
             }
             handle.release_poller();
         });
+        if following.is_err() {
+            self.release_poller();
+        }
     }
 
     /// Invariant: a merge, never a rebase on a branch that may be pushed. A conflict

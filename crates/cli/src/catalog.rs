@@ -70,7 +70,7 @@ pub(crate) fn spawn_refresh(
         let session = (target == provider).then(|| key.map(|secret| secret.expose().to_owned()));
         let target = target.to_owned();
         let proxy = proxy.cloned();
-        std::thread::spawn(move || {
+        let _the_next_session_tries = std::thread::Builder::new().spawn(move || {
             let key =
                 session.unwrap_or_else(|| yi_ai_key(&target).map(|key| key.expose().to_owned()));
             let _next_session_reads_it =

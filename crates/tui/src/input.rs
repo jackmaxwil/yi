@@ -387,9 +387,13 @@ fn attach_clipboard_image(app: &mut App, say_none: bool) {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let refused = tx.clone();
+    let reading = std::thread::Builder::new().spawn(move || {
         let _ = tx.send(crate::clipboard::read_image());
     });
+    if let Err(error) = reading {
+        let _ = refused.send(Err(format!("the clipboard was not read: {error}")));
+    }
     app.clip_read = Some((rx, say_none));
 }
 
@@ -409,7 +413,11 @@ fn enter(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) {
         }
         Effect::Hold => {}
         Effect::Send | Effect::Restore | Effect::Pass => {
-            if let Some((text, images)) = app.composer.take_message() {
+            // Invariant: one too large for the daemon stays in the box, as it was typed.
+            let over = app.pane.then(|| app.composer.size());
+            if let Some(why) = over.and_then(yi_types::acp_app::over_line) {
+                app.notice(why);
+            } else if let Some((text, images)) = app.composer.take_message() {
                 submit_line(app, cmd_tx, text, images);
             }
         }
@@ -760,7 +768,55 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{Slash, slash_line};
+    use super::{Slash, enter, slash_line};
+    use crate::app::{App, Command};
+
+    /// Dies with a prompt of four large pictures kept for the next link and sent again at every
+    /// one, or with the words and the pictures gone from the box.
+    #[test]
+    fn a_console_prompt_too_large_for_one_line_stays_in_the_box() {
+        let theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
+        let options = crate::TuiOptions {
+            model: crate::model::model_or_stub("faux", "faux-1"),
+            session_name: String::new(),
+            cwd: "/tmp".to_owned(),
+            lane: None,
+            context_window: 128_000,
+            session_dir: String::new(),
+            keys: Vec::new(),
+            initial_prompt: None,
+            pace: 0,
+            follow: yi_types::config::FollowMode::default(),
+            subagent_linger: std::time::Duration::from_secs(20),
+            assist: None,
+            start_notice: None,
+        };
+        let mut app = App::new(options, theme, crate::keymap::default_keymap(), 80);
+        app.set_pane();
+        let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        app.composer.set_text("größer, bitte ");
+        for _ in 0..4 {
+            app.composer.attach_image(crate::clipboard::ClipImage {
+                mime_type: "image/png".to_owned(),
+                data: "A".repeat(9_000_000),
+            });
+        }
+        let typed = app.composer_text();
+        enter(&mut app, &tx);
+        assert!(sent.try_recv().is_err(), "it was sent");
+        assert_eq!(app.composer_text(), typed);
+        let why = "Not sent: this message is 34.4 MiB and one holds 32 MiB at most";
+        assert!(
+            matches!(app.history.last(), Some(crate::cell::Cell::Notice { text }) if text == why)
+        );
+        app.composer.backspace();
+        enter(&mut app, &tx);
+        assert!(
+            matches!(sent.try_recv(), Ok(Command::PromptImages(text, images))
+                if text.starts_with("größer") && images.len() == 3),
+            "three fit"
+        );
+    }
 
     fn command(text: &str) -> Option<String> {
         match slash_line(text.to_owned()) {

@@ -228,7 +228,7 @@ fn reused_socket(
     let port = listener.local_addr()?.port();
     let accepted = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&accepted);
-    let server = std::thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         let Ok((first, _)) = listener.accept() else {
             return;
         };
@@ -237,7 +237,7 @@ fn reused_socket(
         crate::loopback::read_request(&mut first);
         let _ = first.get_mut().write_all(event_reply().as_bytes());
         crate::loopback::read_request(&mut first);
-        let handler = std::thread::spawn(move || on_reused(first));
+        let handler = crate::threads::spawn(move || on_reused(first));
         for later in listener.incoming().flatten() {
             count.fetch_add(1, Ordering::SeqCst);
             let mut later = BufReader::new(later);

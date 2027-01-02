@@ -1,7 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -13,15 +11,15 @@ use crate::bootstrap::{BootstrapOptions, ProgressFn, ensure_kernel_python};
 use crate::connection::{has_resolved_ports, make_connection, random_hex, read_connection_info};
 pub use crate::date::civil_from_days;
 use crate::framing::{build_message, encode};
+pub use crate::host::{CRASHED, HostFuture, HostHandlers, HostReply, KILLED, KernelEnd};
 use crate::reduce::CellState;
+use crate::spawn::spawn_kernel_process;
 use crate::{
     DEFAULT_MAX_OUTPUT_CHARS, HOST_REQUEST_DISPOSE_TIMEOUT_MS, KERNEL_ABORT_GRACE_MS,
     KERNEL_BUSY_AFTER_INTERRUPT_MESSAGE, KERNEL_BUSY_INTERRUPT_INTERVAL_MS,
-    KERNEL_BUSY_REUSE_WAIT_MS, KERNEL_SHUTDOWN_TIMEOUT_MS, PORTS_RESOLVE_TIMEOUT_MS,
-    SNAPSHOT_DISPOSE_TIMEOUT_MS,
+    KERNEL_BUSY_REUSE_WAIT_MS, KERNEL_END_TIMEOUT_MS, KERNEL_SHUTDOWN_TIMEOUT_MS,
+    PORTS_RESOLVE_TIMEOUT_MS, SAVE_LIMIT,
 };
-
-const FAULTHANDLER_EXEC_LINE: &str = "--IPKernelApp.exec_lines=[\"__import__('faulthandler').enable(getattr(__import__('sys').stderr, '_original_stdstream_copy', 2), all_threads=False)\"]";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExecuteError {
@@ -64,19 +62,6 @@ impl AbortFlag {
             notified.await;
         }
     }
-}
-
-pub type HostReply = Result<Map<String, Value>, String>;
-pub type HostFuture = Pin<Box<dyn Future<Output = HostReply> + Send>>;
-
-/// Host-side dispatch for `host.request` comms (design §9.2). Returning `None`
-/// means the type is not registered and errors rather than replying.
-pub trait HostHandlers: Send + Sync {
-    fn dispatch(&self, request_type: &str, payload: Map<String, Value>) -> Option<HostFuture>;
-
-    /// A handle a kernel opened dies with the kernel, so whatever the host is
-    /// holding for it is dropped here; a host holding nothing needs no body.
-    fn retire(&self) {}
 }
 
 /// Where and how the kernel namespace is persisted (design §9). Only
@@ -159,6 +144,12 @@ pub(crate) struct Inner {
     pub(crate) active: Mutex<Option<Active>>,
     pub(crate) idle_notify: Notify,
     pub(crate) exited: Mutex<bool>,
+    /// False from a spawn until the process is reaped and the host has let its side go.
+    pub(crate) gone: tokio::sync::watch::Sender<bool>,
+    pub(crate) pid: Mutex<Option<u32>>,
+    pub(crate) exit_signal: Mutex<Option<i32>>,
+    /// Why Yi ended a kernel it had not asked to go: a channel to it had closed.
+    pub(crate) deaf: Mutex<Option<String>>,
     pub(crate) exit_notify: Notify,
     pub(crate) channels: Mutex<Option<Channels>>,
     pub(crate) connection: Mutex<Option<ConnectionInfo>>,
@@ -173,8 +164,8 @@ pub(crate) struct Inner {
     pub(crate) snapshot_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) checkpoints: crate::snapshot::Checkpoints,
     pub(crate) wrap: Option<(String, Vec<String>)>,
-    /// A lock the kernel process holds for as long as it lives, a node slot (D285).
-    pub(crate) held: Mutex<Option<std::fs::File>>,
+    /// What is held for as long as the kernel process lives, made once it has its number.
+    pub(crate) held: Mutex<Option<crate::pump::Hold>>,
     pub(crate) cell_reply: tokio::sync::watch::Sender<crate::snapshot::CellReply>,
 }
 
@@ -211,76 +202,6 @@ pub(crate) fn now_iso() -> String {
     let minute = (seconds % 3_600) / 60;
     let second = seconds % 60;
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
-}
-
-/// Incident: ipykernel imports debugpy after IOPub is up, debugpy's `platform.processor()` forks a
-/// child that never exits under Rosetta, and `kernel_info` times out; a failed import is debugging off.
-fn shadow_debugpy(
-    connection_path: &std::path::Path,
-    existing: Option<std::ffi::OsString>,
-) -> Option<std::ffi::OsString> {
-    let dir = connection_path.parent()?;
-    let stub = "raise ImportError('yi kernel does not load debugpy')\n";
-    std::fs::write(dir.join("debugpy.py"), stub).ok()?;
-    let rest = existing
-        .iter()
-        .flat_map(std::env::split_paths)
-        .collect::<Vec<_>>();
-    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest)).ok()
-}
-
-fn spawn_kernel_process(
-    inner: &Arc<Inner>,
-    python: &std::path::Path,
-    connection_path: &std::path::Path,
-) -> Result<tokio::process::Child, String> {
-    let mut command = match &inner.wrap {
-        Some((program, prefix)) => {
-            let mut command = tokio::process::Command::new(program);
-            command.args(prefix).arg(python);
-            command
-        }
-        None => tokio::process::Command::new(python),
-    };
-    command
-        .args(["-m", "ipykernel_launcher", "-f"])
-        .arg(connection_path)
-        // Incident: every cell, Yi's own included, landed in the user's ~/.ipython history.
-        .args([
-            "--HistoryManager.enabled=False",
-            "--InteractiveShell.cache_size=0",
-            // Incident: a kernel killed by SIGSEGV left no Python line in its stderr. ipykernel
-            // points fd 2 at a pipe its own thread drains, so the dump goes to the saved copy.
-            FAULTHANDLER_EXEC_LINE,
-        ])
-        // ipykernel's parent poller exits the kernel if this pid dies
-        // (covers SIGKILL of the owner).
-        .env("JPY_PARENT_PID", std::process::id().to_string())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(cwd) = &inner.cwd {
-        command.current_dir(cwd);
-    }
-    for variable in yi_types::child_dropped_vars() {
-        command.env_remove(variable);
-    }
-    for (key, value) in &inner.env {
-        command.env(key, value);
-    }
-    let existing = inner
-        .env
-        .iter()
-        .find(|(key, _)| key == "PYTHONPATH")
-        .map(|(_, value)| std::ffi::OsString::from(value))
-        .or_else(|| std::env::var_os("PYTHONPATH"));
-    if let Some(path) = shadow_debugpy(connection_path, existing) {
-        command.env("PYTHONPATH", path);
-    }
-    command
-        .spawn()
-        .map_err(|error| format!("failed to spawn ipykernel: {error}"))
 }
 
 impl Inner {
@@ -481,6 +402,10 @@ impl KernelManager {
                 active: Mutex::new(None),
                 idle_notify: Notify::new(),
                 exited: Mutex::new(false),
+                gone: tokio::sync::watch::Sender::new(true),
+                pid: Mutex::new(None),
+                exit_signal: Mutex::new(None),
+                deaf: Mutex::new(None),
                 exit_notify: Notify::new(),
                 channels: Mutex::new(None),
                 connection: Mutex::new(None),
@@ -502,14 +427,34 @@ impl KernelManager {
     }
 
     /// Invariant: dropped when the process is reaped, a crash included, or with the manager.
-    pub fn hold_until_exit(&self, lock: Option<std::fs::File>) {
+    pub fn hold_until_exit<T: Send + 'static>(&self, hold: impl FnOnce(u32) -> T + Send + 'static) {
         if let Ok(mut held) = self.inner.held.lock() {
-            *held = lock;
+            *held = Some(Box::new(|pid| Box::new(hold(pid))));
         }
     }
 
     pub fn is_running(&self) -> bool {
         self.inner.state() == Lifecycle::Running
+    }
+
+    /// The kernel process, until it is reaped.
+    pub fn pid(&self) -> Option<u32> {
+        self.inner.pid.lock().ok().and_then(|pid| *pid)
+    }
+
+    /// Whether the kernel process ended, by itself when nothing here disposed of it.
+    pub fn exited(&self) -> bool {
+        self.inner.exited.lock().is_ok_and(|exited| *exited)
+    }
+
+    /// Why the kernel is gone, when nothing here disposed of it.
+    pub fn death(&self) -> Option<String> {
+        self.exited().then(|| self.inner.why_ended())
+    }
+
+    /// The signal that ended the kernel process, once it has ended by one.
+    pub fn exit_signal(&self) -> Option<i32> {
+        (self.inner.exit_signal.lock().ok()).and_then(|signal| *signal)
     }
 
     pub fn wrap(&self) -> Option<&(String, Vec<String>)> {
@@ -570,7 +515,7 @@ impl KernelManager {
         }
         let child = spawn_kernel_process(inner, &python, &connection.path)?;
         let child_tasks = crate::pump::spawn_child_tasks(inner, child);
-        let mut tasks = vec![child_tasks.monitor, child_tasks.stderr];
+        let mut tasks = vec![child_tasks.stderr];
         let kill_tx = child_tasks.kill_tx;
 
         let fail = |tasks: &mut Vec<tokio::task::JoinHandle<()>>, error: String| {
@@ -615,7 +560,14 @@ impl KernelManager {
         };
         let (shell_tx, shell_rx) = mpsc::unbounded_channel::<Vec<Vec<u8>>>();
         let (control_tx, control_rx) = mpsc::unbounded_channel::<Vec<Vec<u8>>>();
-        tasks.push(crate::pump::spawn_control_task(inner, control, control_rx));
+        // Weak, so that a start given up half way still drops the last sender and ends the process.
+        let kill = kill_tx.downgrade();
+        tasks.push(crate::pump::spawn_control_task(
+            inner,
+            control,
+            control_rx,
+            kill.clone(),
+        ));
 
         let closed = |error: &str| self.translate_socket_closure(error);
         let probed = crate::pump::probe_ready(inner, (&mut shell, &mut iopub), &info, &closed);
@@ -628,9 +580,9 @@ impl KernelManager {
         if inner.stale(generation) {
             return Err("Kernel start superseded".to_owned());
         }
-        tasks.push(crate::pump::spawn_iopub_task(inner, iopub));
+        tasks.push(crate::pump::spawn_iopub_task(inner, iopub, kill.clone()));
 
-        tasks.push(crate::pump::spawn_shell_task(inner, shell, shell_rx));
+        tasks.push(crate::pump::spawn_shell_task(inner, shell, shell_rx, kill));
         if let Ok(mut slot) = inner.channels.lock() {
             *slot = Some(Channels {
                 shell_tx,
@@ -745,6 +697,10 @@ impl KernelManager {
             return Err(ExecuteError::ShutDown);
         }
         let internal = options.internal;
+        if !internal {
+            // A save that waited out this cell would end as one that took too long.
+            self.inner.clear_snapshot_timer();
+        }
         let span = yi_types::trace::span("kernel.execute").arg("internal", internal);
         let result = self.execute_inner(code, options).await;
         drop(span);
@@ -954,7 +910,18 @@ impl KernelManager {
         true
     }
 
+    /// Ends the kernel at once and saves nothing: its start was given up.
+    pub fn abandon(&self) {
+        self.inner.set_state(Lifecycle::Shutdown);
+        self.inner.cleanup_resources();
+    }
+
     pub async fn dispose(&self) {
+        self.dispose_within(SAVE_LIMIT).await;
+    }
+
+    /// Saves what the last checkpoint missed in at most `save`, then ends the kernel.
+    pub async fn dispose_within(&self, save: std::time::Duration) {
         let inner = &self.inner;
         // Captured before any await: teardowns and newer starts bump the counter.
         let generation = inner.start_generation.load(Ordering::SeqCst);
@@ -962,8 +929,10 @@ impl KernelManager {
         // hang dispose; the debounced on-disk copy is the fallback past that bound.
         if inner.snapshot.is_some() && self.is_running() && inner.checkpoints.flush_owed() {
             inner.clear_snapshot_timer();
-            let deadline = std::time::Duration::from_millis(SNAPSHOT_DISPOSE_TIMEOUT_MS);
-            let _ = tokio::time::timeout(deadline, self.snapshot_state()).await;
+            if (tokio::time::timeout(save, self.snapshot_state()).await).is_err() {
+                let why = format!("its last save took longer than {} s", save.as_secs());
+                inner.checkpoints.failed(&why);
+            }
         }
         if inner.stale(generation) {
             // Superseded mid-flush: the newer owner already cleaned this kernel.
@@ -987,6 +956,12 @@ impl KernelManager {
         if !inner.stale(generation) {
             inner.cleanup_resources();
         }
+        let mut gone = inner.gone.subscribe();
+        let limit = std::time::Duration::from_millis(KERNEL_END_TIMEOUT_MS);
+        let _a_program_the_system_holds_is_left = tokio::time::timeout(limit, async {
+            let _gone = gone.wait_for(|gone| *gone).await;
+        })
+        .await;
     }
 }
 
@@ -1000,8 +975,9 @@ fn aborted_result() -> ExecuteResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{KernelManager, KernelOptions, shadow_debugpy};
+    use super::{KernelManager, KernelOptions};
     use crate::scratch::Scratch;
+    use crate::spawn::shadow_debugpy;
 
     #[test]
     fn the_debugpy_shadow_imports_as_an_error_ahead_of_any_existing_path()

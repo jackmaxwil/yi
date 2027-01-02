@@ -80,14 +80,10 @@ pub async fn run(
     let mut pending = Vec::new();
     let mut blobs = super::Blobs::new();
     'read: loop {
-        let chunk = tokio::select! {
-            biased;
-            _ = wait_stop(out.stop) => break,
-            chunk = recv.data() => chunk,
-            _ = beat.tick() => {
-                send.send_data(beat_frame(), false).map_err(|error| error.to_string())?;
-                continue;
-            }
+        let heartbeat = || drop(send.send_data(beat_frame(), false));
+        let chunk = part(out.stop, out.limit, recv.data(), &mut beat, heartbeat);
+        let Some(chunk) = chunk.await? else {
+            break;
         };
         let Some(chunk) = chunk else {
             return Err("cursor stream closed before the turn ended".to_owned());
@@ -151,6 +147,20 @@ async fn bounded<T>(
         () = wait_stop(stop) => Ok(None),
         () = tokio::time::sleep(limit) => Err(format!("cursor {what} timed out after {limit:?}")),
     }
+}
+
+/// The stream's next part, or `None` once stopped. Our own beats go out meanwhile and prove
+/// nothing, so a host silent for the model's read limit ends the turn.
+async fn part<T>(
+    stop: &super::StopFn,
+    limit: std::time::Duration,
+    next: impl std::future::Future<Output = T>,
+    beat: &mut tokio::time::Interval,
+    heartbeat: impl FnMut(),
+) -> Result<Option<T>, String> {
+    let heard = async { Ok(beating(next, beat, heartbeat).await) };
+    (bounded(stop, "stream", limit, heard).await)
+        .map_err(|_| crate::request::read_timeout_notice(limit, 1))
 }
 
 /// Incident: only the read loop beat, so a long tool went silent on the wire. A failed beat
@@ -396,7 +406,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{beating, bounded, ended_ok, wait_stop};
+    use super::{beating, bounded, ended_ok, part, wait_stop};
     use crate::cursor::StopFn;
 
     #[test]
@@ -444,6 +454,27 @@ mod tests {
         )
         .await;
         assert_eq!(quiet, Ok(None));
+    }
+
+    /// Dies when a cursor host that goes silent mid-stream holds the turn for ever: the
+    /// heartbeats kept the read loop turning and nothing counted the silence.
+    #[tokio::test]
+    async fn a_silent_stream_ends_at_the_models_read_limit() {
+        let running: StopFn = Arc::new(|| false);
+        let second = std::time::Duration::from_secs(1);
+        let mut beat = tokio::time::interval(second / 10);
+        let silent = part(
+            &running,
+            second,
+            std::future::pending::<()>(),
+            &mut beat,
+            || {},
+        );
+        let ended = tokio::time::timeout(second * 30, silent).await;
+        assert!(
+            matches!(&ended, Ok(Err(why)) if why.contains("after 1 s (the model's readTimeoutSecs")),
+            "{ended:?}"
+        );
     }
 
     #[tokio::test]

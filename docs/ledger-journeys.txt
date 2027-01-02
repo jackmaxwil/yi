@@ -984,6 +984,13 @@ daemon (ACP-router supervisor + worker/root) | `serve_signals::a_sigterm_mid_tur
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_client_that_comes_while_a_daemon_ends_gets_the_next_one` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_daemon_that_ran_out_of_files_answers_again_once_it_has_some` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::idle_workers_end_then_the_daemon_and_what_runs_is_kept` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_job_due_tomorrow_keeps_the_daemon` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_request_to_a_stopped_session_starts_a_daemon` (T2)
+daemon on another host | `serve_signals::the_process_a_service_started_stays_for_the_daemon_after_it` (T2)
+kill and ps | `kill_ps::force_kills_a_daemon_that_answers_nobody` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
@@ -1150,5 +1157,22 @@ kernel + ipython + rlm() subagents | `child_continue::a_child_whose_connection_d
 context P1–P19; prefix-aligned P7 | `compaction_answer::an_answer_past_the_limit_is_followed_by_a_compaction` (T1)
 context P1–P19; prefix-aligned P7 | `compaction_kept::an_edit_right_after_a_compaction_needs_no_read` (T1)
 spec (harness-run requirements check) | `ask_drive::a_run_that_cannot_write_is_not_held_for_a_spec`
+daemon (ACP-router supervisor + worker/root) | `serve_handover::a_terminal_running_a_program_holds_an_automatic_upgrade_and_not_an_asked_one` (T2)
+kill and ps | `client_signals::each_signal_ends_an_ask_and_its_command` (T2)
+console terminal pane | `serve_handover::an_installed_console_with_a_shell_open_waits_to_restart` (T2)
+daemon (ACP-router supervisor + worker/root) | `tests_wire::a_worker_that_is_killed_leaves_no_run_behind` (T2)
+daemon (ACP-router supervisor + worker/root) | `tests_wire::the_next_yi_ends_what_a_killed_one_had` (T2)
+daemon (ACP-router supervisor + worker/root) | `container_root::the_container_of_a_killed_yi_is_removed_once_docker_answers` (T1)
+kernel + ipython + rlm() subagents | `session_ends::nothing_a_session_held_is_left_by_any_end_of_it`
+permission modes/rules, deterministic auto | `session_ends::a_looser_mode_lets_the_cell_and_the_job_it_found_finish`
+`yi gc` and the retention sweep | `retention::what_can_be_made_again_goes_after_its_days_unless_it_is_in_use`
+`yi gc` and the retention sweep | `retention::what_a_dead_process_was_making_goes_and_nothing_else`
+`yi gc` and the retention sweep | `retention::a_sessions_folders_go_only_once_the_session_is_gone`
+`yi gc` and the retention sweep | `lanes::an_idle_slot_goes_once_main_has_its_work`
+`yi gc` and the retention sweep | `child_forks::a_tree_and_a_pool_stay_when_their_repository_is_not_there`
+`yi gc` and the retention sweep | `kill_ps::a_delete_in_the_app_or_the_command_leaves_nothing_of_the_session`
+daemon (ACP-router supervisor + worker/root) | `session_ends::a_worker_told_to_leave_ends_its_jobs_first_and_itself_in_time` (T2)
+kernel + ipython + rlm() subagents | `lsp_life::a_short_host_ends_the_servers_that_rest_and_no_other`
+dill snapshot | `snapshot_e2e::a_killed_kernels_successor_says_so`
 project search and replace | `search_wire::the_palette_finds_a_line_opens_it_and_hands_its_words_to_the_search_pane` (T2)
 console editor and viewers | `chrome::an_empty_screen_shows_each_action_once`

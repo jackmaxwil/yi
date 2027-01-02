@@ -381,6 +381,15 @@ impl App {
         self.editors().any(Editor::owed)
     }
 
+    /// Whether a pane holds what ends with this process: a live shell, or a browser's page.
+    pub fn holds_restart(&self) -> bool {
+        self.state.panes.values().any(|pane| match &pane.content {
+            PaneContent::Terminal(pty) => pty.watching().is_none() && !pty.exited(),
+            PaneContent::Browser(_) => true,
+            _ => false,
+        })
+    }
+
     pub fn flush_drafts(&mut self, outbound: &Outbound) {
         let now = Instant::now();
         for editor in self.editors() {

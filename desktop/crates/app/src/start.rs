@@ -14,11 +14,12 @@ use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
 use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
-use yd_core::ids::{FeedId, SettingKey};
+use yd_core::ids::{FeedId, Millis, SettingKey};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL_ASKS;
+use yd_core::reduce::step::detach::LEFT;
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
 use yd_core::wire::client::{Client, Clock, Config, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
@@ -27,6 +28,7 @@ use yd_sources::browser::{self, Chrome};
 use yd_sources::pty::{self, Screen, Spawn};
 use yd_sources::{registry, server};
 use yd_ui::disk::Disk;
+use yd_ui::shown::{self, Resting};
 use yd_ui::term::view::state::Shells;
 use yd_ui::theme;
 use yd_ui::win::{Hub, Win, dispatch, hand_over};
@@ -67,6 +69,9 @@ const ASKS: usize = 256;
 pub struct Running {
     client: Option<Client>,
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
+    resting: Resting,
+    /// Since when nobody sees a window and no thread works, and whether the client rests by now.
+    idle: (Option<Millis>, bool),
     /// Each started source's thread, so quitting can wait for it to stop its child.
     threads: Vec<JoinHandle<Option<()>>>,
     pending: Vec<Msg>,
@@ -315,6 +320,18 @@ pub fn settle(win: &mut Win) -> bool {
     any
 }
 
+/// Rests the connection while no window is in sight and no thread works, and takes it up again.
+pub fn rest(win: &Win) {
+    let Some(running) = running(win) else { return };
+    let (Ok(hub), Ok(mut run)) = (win.hub.try_borrow(), running.try_borrow_mut()) else {
+        return;
+    };
+    let now = (run.clock)();
+    let mut windows = hub.model.grid.windows.iter();
+    let seen = windows.any(|window| shown::seen(&hub, window.id));
+    run.rest(!seen && hub.model.wire.unused(now), now);
+}
+
 /// The file whose words the server does not have, after giving it a moment to take them.
 pub fn unkept(win: &mut Win) -> Option<(String, u64)> {
     hand_over(win, GRACE)
@@ -327,6 +344,11 @@ pub fn quit(win: &mut Win) {
     dispatch(win, Msg::Command(Route::Wire, Run::new(CANCEL_ASKS)));
     settle_files(win);
     let Some(running) = running(win) else { return };
+    // Nobody steps the model any more: a source that waited for room could not stop its child.
+    let inbox = win.hub.try_borrow_mut().ok();
+    if let Some(inbox) = inbox.and_then(|mut hub| hub.take_inbox()) {
+        std::thread::spawn(move || inbox.discard());
+    }
     if let Ok(mut run) = running.try_borrow_mut() {
         // Dropping an ask channel ends its source: a shell is hung up, a watcher stops.
         run.sources.clear();
@@ -364,6 +386,8 @@ impl Running {
         Self {
             client: None,
             sources: HashMap::new(),
+            resting: Resting::default(),
+            idle: (None, false),
             threads: Vec::new(),
             pending: Vec::new(),
             inbox,
@@ -377,6 +401,10 @@ impl Running {
     pub fn carry(&mut self, effect: Effect) {
         match effect {
             Effect::Wire(request) => {
+                // Incident: the app's own poll began the wait again, so the link never rested.
+                if self.idle.1 {
+                    self.idle = (None, false);
+                }
                 let id = request.id.clone();
                 let sent = self.client.as_ref().map(|client| client.send(request));
                 if let (Some(id), Some(Err(_)) | None) = (id, sent) {
@@ -408,9 +436,31 @@ impl Running {
         })
     }
 
+    /// Lets the connection go once the app was `quiet` for [`LEFT`], so it holds no daemon up;
+    /// a window in sight takes it up again.
+    fn rest(&mut self, quiet: bool, now: Millis) {
+        let Some(client) = &self.client else { return };
+        let (idle, rests) = &mut self.idle;
+        if !quiet {
+            if std::mem::take(rests) {
+                client.wake();
+            }
+            *idle = None;
+            return;
+        }
+        let since = *idle.get_or_insert(now);
+        if !*rests && now.0.saturating_sub(since.0) >= LEFT.0 {
+            client.rest();
+            *rests = true;
+        }
+    }
+
     /// Hands `ask` to the source of `feed`, starting it on its first ask.
     fn ask(&mut self, feed: FeedId, ask: SourceCmd) {
         let close = ask == SourceCmd::Close;
+        if self.resting.note(feed, &ask) && !self.sources.contains_key(&feed) {
+            return;
+        }
         let sent = match self.sources.get(&feed) {
             Some(tx) => tx.try_send(ask),
             None => Err(TrySendError::Disconnected(ask)),
@@ -426,6 +476,9 @@ impl Running {
         if let Some(ask) = ask.filter(|_| !close) {
             match self.spawn(feed) {
                 Ok((tx, thread)) => {
+                    if self.resting.has(feed) {
+                        tx.try_send(SourceCmd::Seen(false)).ok();
+                    }
                     tx.try_send(ask).ok();
                     self.threads.retain(|thread| !thread.is_finished());
                     self.threads.push(thread);
@@ -560,10 +613,8 @@ mod tests {
     use std::error::Error;
     use std::time::Instant;
 
-    use yd_core::feed::{FILES, REPORT};
-    use yd_core::ids::Millis;
-
     use super::*;
+    use yd_core::feed::{FILES, REPORT};
 
     #[test]
     fn the_socket_is_the_flag_else_the_setting_else_the_daemons() {
@@ -715,6 +766,76 @@ mod tests {
             heard.try_recv().is_ok(),
             "the quick source finished before quit returned"
         );
+        Ok(())
+    }
+
+    /// Dies with a quit that leaves a browser or a shell behind, its thread waiting for room.
+    #[test]
+    fn a_source_with_more_to_say_than_the_inbox_holds_still_ends_at_quit()
+    -> Result<(), Box<dyn Error>> {
+        let mut win = crate::root::init();
+        let (sender, inbox) = inbox(|| {});
+        let clock: Clock = std::sync::Arc::new(|| Millis(0));
+        let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock);
+        let (done, ended) = std::sync::mpsc::channel();
+        let feed = sender.feed(FILES);
+        running.threads.push(std::thread::spawn(move || {
+            for _ in 0..yd_core::inbox::BOUND * 3 {
+                feed.send(FeedEvent::Status(FeedStatus::Live)).ok();
+            }
+            done.send(()).ok()
+        }));
+        {
+            let mut hub = win.hub.try_borrow_mut()?;
+            hub.set_inbox(inbox);
+            let started = hub.panes.get_mut::<Started>(None).ok_or("no slot")?;
+            started.0 = Some(Rc::new(RefCell::new(running)));
+        }
+        quit(&mut win);
+        ended.try_recv()?;
+        Ok(())
+    }
+
+    /// Dies with an app that holds a daemon up for ever, or one that lets go of running work.
+    #[test]
+    fn the_connection_rests_ten_minutes_after_the_last_look_and_is_back_on_the_next()
+    -> Result<(), Box<dyn Error>> {
+        let win = crate::root::init();
+        let (sender, _inbox) = inbox(|| {});
+        let clock: Clock = std::sync::Arc::new(|| Millis(0));
+        let mut run = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());
+        let config = Config {
+            link: Box::new(UnixLink::new(PathBuf::from("/nowhere/daemon.sock"), None)),
+            poll: None,
+            client: APP,
+        };
+        run.client = Some(Client::spawn(config, sender, clock)?);
+        run.rest(true, Millis(1));
+        run.rest(true, LEFT);
+        assert!(!run.idle.1, "let go before ten minutes");
+        run.rest(false, LEFT);
+        run.rest(true, Millis(LEFT.0 + 1));
+        run.rest(true, Millis(LEFT.0 * 2));
+        assert!(!run.idle.1, "work in between starts the wait again");
+        run.rest(true, Millis(LEFT.0 * 2 + 1));
+        assert!(run.idle.1, "still connected after ten minutes");
+        run.rest(false, Millis(LEFT.0 * 3));
+        assert!(!run.idle.1, "a window in sight takes it up again");
+        // The app lists its threads every five seconds for as long as it is connected.
+        let list = || {
+            Effect::Wire(yd_core::wire::request::Request::call(
+                1,
+                "session/list",
+                serde_json::json!({}),
+            ))
+        };
+        for at in (0..=LEFT.0).step_by(5_000) {
+            run.carry(list());
+            run.rest(true, Millis(LEFT.0 * 4 + at));
+        }
+        assert!(run.idle.1, "its own poll kept it connected");
+        run.carry(list());
+        assert!(!run.idle.1, "a request takes it up again");
         Ok(())
     }
 

@@ -36,7 +36,7 @@ fn serve_once(status: &str, body: &str) -> std::io::Result<(u16, std::thread::Jo
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (status, body) = (status.to_owned(), body.to_owned());
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let Ok((stream, _)) = listener.accept() else {
             return String::new();
         };

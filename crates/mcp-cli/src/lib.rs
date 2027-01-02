@@ -13,6 +13,9 @@ pub mod output;
 pub mod profiles;
 pub mod sessions;
 pub mod stdio;
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 pub mod tokens;
 
 use std::path::PathBuf;
@@ -87,7 +90,7 @@ fn auth_for(spec: &McpServerSpec, profile_name: Option<&str>) -> Result<Option<S
     let Some(profile) = profiles.get(name, url) else {
         return Ok(None);
     };
-    let agent = yi_oauth::tls::agent().build();
+    let agent = http::agent(http::SILENCE);
     oauth::access_token(&agent, &profile, &token_store()).map(Some)
 }
 

@@ -10,12 +10,17 @@ const ANSWER_ECHO_BYTES: usize = 4096;
 pub(crate) const HELD: &str = "The answer is held, not shown. Fix what this names, then call `answer` with `summary` and a `patch` of the draft rows below, with only `summary`, or with a new `text`.";
 pub(crate) const GUIDE: &str = "# answer\n\nThe last call of a turn: `summary` is the reply's first line, the status the user reads first, and `text` the rest. A summary alone is a whole reply.\n\nIt is checked before anyone sees it: open todos, numbers no tool printed, an open plan step. A refusal holds the draft and prints its numbered rows: do the missing work, then call `answer` with `summary` and a `patch` of those rows, in the line edits `edit` takes (`PUT 2.=2:` then `+the new row`), or with only `summary` to submit it as it is. Do not resend the whole answer. An accepted or held call is a normal outcome, not a tool failure. Nothing after an accepted answer reaches the user.\n\nWhen a job or a watcher returns after the answer, the answer is held the same way: patch the rows it made wrong, or pass only `summary` to end the turn silently.";
 
-pub(crate) struct AnswerTool {
+struct AnswerTool {
     handle: AnswerHandle,
 }
 
-pub(crate) fn tool(handle: AnswerHandle) -> Arc<dyn Tool> {
-    Arc::new(AnswerTool { handle })
+pub(crate) type HandleFn = dyn Fn() -> Option<AnswerHandle> + Send + Sync;
+
+/// The tool as its session holds it, so it holds the session by name alone.
+struct AnswerCall(Arc<HandleFn>);
+
+pub(crate) fn tool(handle: Arc<HandleFn>) -> Arc<dyn Tool> {
+    Arc::new(AnswerCall(handle))
 }
 
 /// The draft's numbered rows, and past the cap the file that has them all. Incident: `write` and
@@ -112,7 +117,7 @@ impl AnswerTool {
     }
 }
 
-impl Tool for AnswerTool {
+impl Tool for AnswerCall {
     fn name(&self) -> &str {
         "answer"
     }
@@ -142,11 +147,15 @@ impl Tool for AnswerTool {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
+        let Some(handle) = (self.0)() else {
+            return error_output("The session has closed.");
+        };
+        let this = AnswerTool { handle };
         let summary = input.get("summary").and_then(Value::as_str);
         let line = summary.unwrap_or_default().trim();
         let given = input.get("text").and_then(Value::as_str).map(str::trim_end);
         let given = given.filter(|text| !text.is_empty());
-        let mut held = self.handle.held();
+        let mut held = this.handle.held();
         if let Some(patch) = patch_of(&input) {
             let patched = match held {
                 Some(held) if given.is_none() => held.patched(patch),
@@ -159,7 +168,7 @@ impl Tool for AnswerTool {
             };
         }
         if let Some(held) = held.take_if(|held| held.delivered()) {
-            return self.edit(line, given.is_some(), held);
+            return this.edit(line, given.is_some(), held);
         }
         let (draft, stands) = match (given, held) {
             (Some(text), _) => (text.to_owned(), false),
@@ -175,17 +184,17 @@ impl Tool for AnswerTool {
             (None, None) => return error_output("No draft is held: pass the answer as `text`."),
         };
         if stands {
-            return self.stand(line, &draft);
+            return this.stand(line, &draft);
         }
         let reply = crate::session::headed(line, &draft);
-        let Some(refusal) = self.handle.judge(&reply) else {
-            self.handle.accept(reply);
+        let Some(refusal) = this.handle.judge(&reply) else {
+            this.handle.accept(reply);
             return outcome_output("Answer delivered; the turn ends.", "accepted");
         };
         let dir = context.recovery_dir.as_deref();
         let view = dir.and_then(|dir| hold_file(&draft, dir, context.transcript.as_deref()));
         let shown = format!("{refusal}\n{HELD}\n{}", view.unwrap_or_default());
-        self.handle.hold(draft);
+        this.handle.hold(draft);
         outcome_output(shown.trim_end().to_owned(), "held")
     }
 }

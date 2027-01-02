@@ -253,6 +253,26 @@ pub fn finish() {
     }
 }
 
+fn known() -> Vec<Arc<Shared>> {
+    (locked(&SERVICES).iter())
+        .filter_map(|(_, _, service)| service.upgrade())
+        .collect()
+}
+
+/// [`LspService::end_idle`] of every session's servers.
+pub(crate) fn end_idle(least: Duration) -> bool {
+    let services = known().into_iter().map(|shared| LspService { shared });
+    services.fold(false, |any, service| service.end_idle(least) || any)
+}
+
+/// Ends what serves the folder `root`, which is being handed back or removed.
+pub(crate) fn leave(root: &Path) {
+    let known = known();
+    for shared in known {
+        LspService { shared }.end(root, None);
+    }
+}
+
 /// Every one is asked to stop before any is waited for, so they take the time of the slowest.
 fn stop_all(slots: impl Iterator<Item = Arc<Mutex<Slot>>>) {
     let mut handles: Vec<Handle> = slots
@@ -412,6 +432,11 @@ impl LspService {
 
     /// Ends the folder's server of this name, or all of them; the next question starts it anew.
     pub fn restart(&self, root: &Path, name: Option<&str>) {
+        let root = self.end(root, name);
+        self.tell(&Moved::ready(&root));
+    }
+
+    fn end(&self, root: &Path, name: Option<&str>) -> PathBuf {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut old = Vec::new();
         locked(&self.shared.slots).retain(|(at, server, _), slot| {
@@ -420,7 +445,7 @@ impl LspService {
             !ends
         });
         stop_all(old.into_iter());
-        self.tell(&Moved::ready(&root));
+        root
     }
 
     fn tell(&self, moved: &Moved) {
@@ -768,7 +793,7 @@ impl LspService {
         let command = launch::prepare(language, root, home, walls)?;
         let permit = match self.shared.admission.admit(root) {
             Ok(permit) => permit,
-            Err(why) if self.make_room(key) => self
+            Err(why) if self.end_longest_idle(Some(key), Duration::ZERO) => self
                 .shared
                 .admission
                 .admit(root)
@@ -781,6 +806,16 @@ impl LspService {
         let (to, inbox) = actor::channel();
         let generation = actor::generation(&self.shared.serial);
         let serial = generation.0;
+        let (begun, given) = std::sync::mpsc::channel::<(Actor, _)>();
+        let thread = std::thread::Builder::new().spawn(move || {
+            if let Ok((actor, _noted_until_it_is_gone)) = given.recv() {
+                actor.run(&inbox);
+            }
+        });
+        let thread = thread.map_err(|why| {
+            Refusal::Failed(format!("{} could not start: {why}", language.server()))
+        })?;
+        let since = yi_tools::runs::now();
         let server = yi_lsp::server::start(
             language.clone(),
             command,
@@ -794,6 +829,7 @@ impl LspService {
             Refusal::Failed(format!("{} could not start: {why}", language.server()))
         })?;
         let pid = server.child.id();
+        let noted = yi_tools::runs::started("language server", pid, since);
         let heard = Arc::clone(&self.shared.tell);
         let tell: Tell = Arc::new(move |moved| {
             let heard = locked(&heard).clone();
@@ -803,7 +839,7 @@ impl LspService {
         });
         let limits = (self.shared.idle, self.shared.start);
         let (actor, shown) = Actor::new(server, root.clone(), tell, limits, permit);
-        let thread = std::thread::spawn(move || actor.run(&inbox));
+        let _its_thread_waits_for_it = begun.send((actor, noted));
         Ok(Handle {
             to,
             shown,
@@ -822,10 +858,20 @@ impl LspService {
         })
     }
 
+    /// Ends each server nobody asked anything for `least`, and says whether there was one: a
+    /// server that starts again has lost nothing but the time.
+    pub fn end_idle(&self, least: Duration) -> bool {
+        let mut any = false;
+        while self.end_longest_idle(None, least) {
+            any = true;
+        }
+        any
+    }
+
     /// Ends this process's server that has waited longest with nothing to do; false when all work.
-    fn make_room(&self, but: &Key) -> bool {
+    fn end_longest_idle(&self, but: Option<&Key>, least: Duration) -> bool {
         let slots: Vec<_> = (locked(&self.shared.slots).iter())
-            .filter(|(key, _)| *key != but)
+            .filter(|(key, _)| Some(*key) != but)
             .map(|(_, slot)| Arc::clone(slot))
             .collect();
         let mut idle: Vec<(Option<Instant>, Arc<Mutex<Slot>>)> = Vec::new();
@@ -837,7 +883,8 @@ impl LspService {
                 (shown.busy, shown.used)
             };
             drop(held);
-            idle.extend((busy == 0).then_some((used, slot)));
+            let rested = used.is_none_or(|used: Instant| used.elapsed() >= least);
+            idle.extend((busy == 0 && rested).then_some((used, slot)));
         }
         let oldest = idle.into_iter().min_by_key(|(used, _)| *used);
         let Some((_, slot)) = oldest else {

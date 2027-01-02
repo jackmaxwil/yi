@@ -1002,7 +1002,7 @@ async fn a_walled_command_reads_its_familys_spill_and_no_dir_made_while_it_runs(
     std::fs::write(&own_spill, "OWN SPILL\n")?;
     let late = family_spills(&root.join("home"), "late").join("9999.txt");
     let plant = late.clone();
-    let planter = std::thread::spawn(move || {
+    let planter = crate::threads::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(800));
         let made = plant.parent().map(std::fs::create_dir_all);
         (

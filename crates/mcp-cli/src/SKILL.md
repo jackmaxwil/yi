@@ -48,6 +48,9 @@ the entry name when `@session` is omitted.
 
 Sessions are never auto-removed.
 
+A server that says nothing for 900 s ends the command (`server said nothing for 900 s`, or
+`timed out` over HTTP); progress messages from it count as words.
+
 ## Discovering and calling tools
 
 ```bash

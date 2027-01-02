@@ -33,6 +33,7 @@
 //! the repossession needs a road from the host into the engine's journal, which F3a owns.
 
 use crate::repo::init_repo;
+use crate::retention::{DAY, HOUR, age_all, age_dir, none_wrong};
 use crate::scratch;
 use crate::support;
 use scratch::Scratch;
@@ -266,13 +267,20 @@ fn a_resumed_session_reclaims_its_slot_with_its_work_and_an_orphan_blocks_others
     Ok(())
 }
 
-#[test]
-fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResult {
+fn session_in(lane: Lane, pool: &Pool) -> yi_runtime::AgentSession {
+    let (events, _keep) = tokio::sync::broadcast::channel(16);
+    let steer: std::sync::Arc<yi_runtime::lane::land::SteerFn> = std::sync::Arc::new(|_, _| {});
+    session_with(LaneHandle::new(
+        Some(lane),
+        Some(pool.clone()),
+        None,
+        events,
+        steer,
+    ))
+}
+
+fn session_with(lane: std::sync::Arc<LaneHandle>) -> yi_runtime::AgentSession {
     use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
-    let rig = Rig::new("retire")?;
-    let pool = rig.pool(2)?;
-    let lane = pool.claim("s-evict", ClaimBase::Main)?;
-    let slot = lane.slot();
     let session = AgentSession::new(
         SessionConfig {
             system_prompt: "sys".to_owned(),
@@ -282,13 +290,23 @@ fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResu
         },
         std::sync::Arc::new(ProviderStream::new(None)),
     );
-    session.set_lane(LaneHandle::new(
-        Some(lane),
-        Some(pool.clone()),
-        None,
-        session.events_sender(),
-        std::sync::Arc::new(|_, _| {}),
-    ));
+    session.set_lane(lane);
+    session
+}
+
+#[test]
+fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResult {
+    let rig = Rig::new("retire")?;
+    let pool = rig.pool(2)?;
+    let lane = pool.claim("s-evict", ClaimBase::Main)?;
+    let slot = lane.slot();
+    let session = session_in(lane, &pool);
+    use yi_session::SessionRepo as _;
+    let mut repo = yi_session::JsonlRepo::new(rig.root.join("sessions"), "/tmp/yi-lanes-test");
+    session.attach_store(repo.create(yi_session::CreateOptions {
+        id: Some("s-evict".to_owned()),
+        ..yi_session::CreateOptions::default()
+    })?)?;
     let lane_of = session.lane_handle();
     session.set_environment(std::sync::Arc::new(move || {
         lane_of().map(|_| String::new())
@@ -297,6 +315,58 @@ fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResu
     drop(session);
     let back = pool.claim("s-evict", ClaimBase::Main)?;
     assert_eq!(back.slot(), slot);
+    Ok(())
+}
+
+/// Dies with the thread every session of a worker shares waiting for the pool's lock, which a
+/// landing holds for as long as it runs, because one session of the folder was closed.
+#[tokio::test]
+async fn closing_a_session_while_the_pool_is_locked_holds_up_nobody() -> TestResult {
+    let rig = Rig::new("locked")?;
+    let pool = rig.pool(2)?;
+    let lane = pool.claim("s-shut", ClaimBase::Main)?;
+    let slot = lane.slot();
+    let dir = lane.path().parent().ok_or("no pool")?.to_path_buf();
+    let session = session_in(lane, &pool);
+    let landing = yi_session::lock_file(&dir.join("pool.lock"))?;
+    let held = std::time::Duration::from_secs(3);
+    let landing = tokio::task::spawn_blocking(move || {
+        std::thread::sleep(held);
+        drop(landing);
+    });
+    let asked = std::time::Instant::now();
+    let ending = session.retire();
+    let took = asked.elapsed();
+    assert!(took < held / 2, "the close waited {took:?} for the pool");
+    landing.await?;
+    ending.within(std::time::Duration::from_secs(30)).await;
+    let back = pool.claim("s-shut", ClaimBase::Main)?;
+    assert_eq!(back.slot(), slot, "the lane was not handed back");
+    Ok(())
+}
+
+/// Dies with the thread every session of a worker shares waiting for a push, which may take half
+/// an hour, because the session that lands was closed.
+#[test]
+fn closing_a_session_that_is_landing_holds_up_nobody() -> TestResult {
+    let rig = Rig::new("landing-close")?;
+    let pool = rig.pool(1)?;
+    let lane = pool.claim("s-lands", ClaimBase::Main)?;
+    let began = lane.path().join("began");
+    let push = ["sh", "-c", "touch began; sleep 5"].map(str::to_owned);
+    let (handle, _steers) = handle_for(Some(lane), Some(push.to_vec()));
+    let session = session_with(std::sync::Arc::clone(&handle));
+    handle.land("A title")?;
+    while !began.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let asked = std::time::Instant::now();
+    let _ending = session.retire();
+    let took = asked.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(3),
+        "{took:?} for the push"
+    );
     Ok(())
 }
 
@@ -1254,7 +1324,7 @@ fn two_lands_share_one_poller() -> TestResult {
     assert!(until(|| pushing.exists()), "the first push never started");
     let (tx, rx) = std::sync::mpsc::channel();
     let second = std::sync::Arc::clone(&handle);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let _ = tx.send(second.land("Title").map_err(|error| error.to_string()));
     });
     let refused = rx.recv_timeout(std::time::Duration::from_secs(60));
@@ -1974,6 +2044,40 @@ mod accept {
             "",
             "the pin went with the acceptance"
         );
+        Ok(())
+    }
+
+    /// Dies with the merge a closed plan was trying kept for good, or an open plan's, a fresh one
+    /// or one no plan is known for taken.
+    #[test]
+    fn a_staging_lane_goes_once_its_plan_is_closed() -> TestResult {
+        let (rig, parent) = Rig::fixture("stage-sweep", Dirt::Clean)?;
+        let bench = bench(&rig, parent.clone(), "yi/cand-green")?;
+        let head = sha(&parent, "HEAD")?;
+        lost_staging(&bench, head.as_str())?;
+        let state = (0..3)
+            .map(|n| bench.pool.dir().join(format!("{n}.json")))
+            .find(|at| std::fs::read_to_string(at).is_ok_and(|text| text.contains("stage-lost")))
+            .ok_or("no staging slot")?;
+        let plans = parent.join(".yi/plans");
+        let shown = |closed: bool, age| -> Result<bool, Box<dyn Error>> {
+            if closed {
+                bench.owner(Op::Fail {
+                    label: TodoLabel::new(LABEL)?,
+                    cause: "the owner failed it".to_owned(),
+                    disposition: Some(Choice::Discarded),
+                })?;
+            }
+            age_dir(&state, age)?;
+            drop(yi_runtime::retention::sweep(&rig.home, false));
+            Ok(!git(&parent, &["branch", "--list", "yi/stage-lost"])?.is_empty())
+        };
+        assert!(shown(false, 2 * DAY)?, "no plan is known for it");
+        std::fs::create_dir_all(plans.parent().ok_or("no parent")?)?;
+        std::os::unix::fs::symlink(bench.store.dir(), &plans)?;
+        assert!(shown(false, 2 * DAY)?, "its plan is open");
+        assert!(shown(true, HOUR)?, "it was just used");
+        assert!(!shown(false, 2 * DAY)?, "its plan is closed");
         Ok(())
     }
 
@@ -3034,7 +3138,7 @@ fn a_stale_fetch_does_not_hold_the_claim() -> TestResult {
         "http://127.0.0.1:{}/repo.git",
         listener.local_addr()?.port()
     );
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let _held = listener.accept();
         std::thread::sleep(std::time::Duration::from_secs(20));
     });
@@ -4047,14 +4151,15 @@ fn gc_removes_a_merged_slot_with_a_stale_git_lock() -> TestResult {
     std::fs::remove_file(&refuse)?;
 
     let (cargo, warm) = fake_warmer(&rig)?;
-    let mut warmer = yi_tools::command("/bin/sh")
-        .arg(&cargo)
-        .args(warm)
-        .current_dir(&path)
-        .spawn()?;
+    let mut warmer = std::os::unix::process::CommandExt::process_group(
+        yi_tools::command("/bin/sh").arg(&cargo).args(warm),
+        0,
+    )
+    .current_dir(&path)
+    .spawn()?;
     let warmer_pid = warmer.id();
     let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let _ = stopped_tx.send(warmer.wait());
     });
     state.warm = Some(yi_types::lane::WarmReceipt {
@@ -4068,6 +4173,7 @@ fn gc_removes_a_merged_slot_with_a_stale_git_lock() -> TestResult {
     let stopped = stopped_rx
         .recv_timeout(std::time::Duration::from_secs(2))
         .is_ok();
+    let left = yi_tools::group_runs(warmer_pid);
     if !stopped {
         yi_tools::command("kill")
             .arg(warmer_pid.to_string())
@@ -4076,6 +4182,8 @@ fn gc_removes_a_merged_slot_with_a_stale_git_lock() -> TestResult {
     let state: yi_types::lane::SlotState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
     assert!(!path.exists(), "{report}");
     assert!(stopped, "gc removed the tree under its live warmer");
+    let all = yi_tools::end_group(warmer_pid, std::time::Duration::ZERO);
+    assert!(!left, "gc left what the warmer had started: {all:?}");
     assert!(state.session.is_none(), "gc left a session on a gone slot");
     assert!(state.warm.is_some_and(|warm| warm.pid.is_none()));
     assert!(
@@ -4625,5 +4733,47 @@ fn the_content_comparison_holds_at_its_path_limit_and_steps_aside_one_past() -> 
         integrated(&rig.repo, "at-cap", "trunk")?,
         Some(Rung::SameContent)
     );
+    Ok(())
+}
+
+/// Dies with slots no one uses kept for good, or with one taken that is in use, was used this
+/// week, or holds work `main` lacks or a file git ignores that no build makes again.
+#[test]
+fn an_idle_slot_goes_once_main_has_its_work() -> TestResult {
+    let rig = Rig::new("slot-sweep")?;
+    let pool = rig.pool(7)?;
+    let names = [
+        "s-done", "s-new", "s-ahead", "s-dirty", "s-env", "s-named", "s-held",
+    ];
+    let mut lanes = Vec::new();
+    for name in names {
+        lanes.push(pool.claim(name, ClaimBase::Main)?);
+    }
+    let at: Vec<PathBuf> = lanes.iter().map(|lane| lane.path().to_path_buf()).collect();
+    std::fs::write(at[2].join("work.txt"), "only here\n")?;
+    git(&at[2], &["add", "work.txt"])?;
+    git(&at[2], &["commit", "-q", "-m", "work"])?;
+    std::fs::write(at[3].join("README.md"), "not committed\n")?;
+    std::fs::write(rig.repo.join(".git/info/exclude"), "*target/\n.env\n")?;
+    for (n, kept) in [(0, "a/target/x"), (4, ".env"), (5, "my_target/x")] {
+        let path = at[n].join(kept);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+        std::fs::write(path, "only here\n")?;
+    }
+    let held = lanes.pop();
+    lanes.clear();
+    for (n, path) in at.iter().enumerate() {
+        let days = if n == 1 { 13 } else { 15 };
+        age_dir(&path.with_extension("json"), days * DAY)?;
+    }
+    let person = rig.root.join("person");
+    let path = person.to_string_lossy().into_owned();
+    git(&rig.repo, &["worktree", "add", "-q", "-b", "merged", &path])?;
+    age_all(&person, 400 * DAY)?;
+    let stays = [false, true, true, true, true, true, true];
+    let mut cases: Vec<(PathBuf, bool)> = at.into_iter().zip(stays).collect();
+    cases.push((person, true));
+    none_wrong(&rig.home, &cases)?;
+    drop(held);
     Ok(())
 }

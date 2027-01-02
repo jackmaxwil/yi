@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// A parent's word to its child's worker on another host that it is there; it takes no params.
+pub const PING_METHOD: &str = "_yi/ping";
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ChildId(pub String);
 

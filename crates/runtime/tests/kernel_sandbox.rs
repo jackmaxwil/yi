@@ -155,7 +155,7 @@ async fn a_kernel_reaches_loopback_and_no_other_kernels_key() -> TestResult {
     let second = service(project.clone(), home.clone(), sandbox.clone(), None);
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let _ = std::io::Write::write_all(&mut &stream, b"HOST");
         }
@@ -222,20 +222,16 @@ async fn a_link_planted_at_the_kernels_own_directory_grants_nothing() -> TestRes
     .stdout
     .trim()
     .to_owned();
-    let plant = format!(
-        "import subprocess\nsubprocess.Popen(['/bin/sh', '-c', 'for i in $(seq 400); do [ -e \"$0/connection.json\" ] || {{ ln -s \"$1\" \"$0\"; exit; }}; sleep 0.05; done', r'{own}', r'{}'], start_new_session=True)",
-        target.display()
-    );
-    cell(&kernel, plant).await?;
-    kernel.kill().await;
+    kernel.kill("the test ended it").await;
+    // What a kernel started ends with it now, so the test plants what a process that got away would.
     let own = PathBuf::from(own);
     for _ in 0..100 {
-        if own.is_symlink() {
+        if !own.exists() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let planted = own.is_symlink();
+    std::os::unix::fs::symlink(&target, &own)?;
     let escape = target.join("escape.txt");
     let code = format!(
         "try:\n    open(r'{}', 'w').write('x')\n    print('wrote')\nexcept OSError as e:\n    print('denied', e.errno)",
@@ -247,8 +243,8 @@ async fn a_link_planted_at_the_kernels_own_directory_grants_nothing() -> TestRes
     let _ = std::fs::remove_dir_all(&target);
     let next = next?.result.stdout;
     assert!(
-        planted && !escaped && next.contains("denied 1"),
-        "planted {planted}, escaped {escaped}: {next}"
+        !escaped && next.contains("denied 1"),
+        "escaped {escaped}: {next}"
     );
     Ok(())
 }

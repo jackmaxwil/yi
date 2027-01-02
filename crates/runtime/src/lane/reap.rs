@@ -8,6 +8,7 @@ use super::{
     ClaimBase, Head, LIST_BUDGET, LaneError, Pool, STATUS, Sha, SlotIndex, git, git_capture, head,
 };
 
+const SLOT_IDLE: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
 const INTEGRATED_WALK_MAX: usize = 256;
 const INTEGRATED_PATHS_MAX: usize = 1024;
 
@@ -655,22 +656,9 @@ impl Pool {
                 Err(why) => format!("kept {shown}: {why}"),
                 // Incident: sixty worktrees' own `target/` directories filled a 1.8 TB disk. Git
                 // removes ignored files with a clean tree and refuses the rest.
-                Ok(rung) => match (|| {
-                    if let Some(slot) = slot {
-                        self.stop_warmer(slot)?;
-                    }
-                    let path = tree.path.to_string_lossy();
-                    if tree.locked && slot.is_some() {
-                        git(&self.repo, &["worktree", "unlock", &path])?;
-                    }
-                    git(&self.repo, &["worktree", "remove", &path])?;
-                    if let Some(slot) = slot {
-                        self.clear_session(slot)?;
-                    }
-                    Ok::<(), LaneError>(())
-                })()
-                .map(drop)
-                .map_err(|error| error.to_string())
+                Ok(rung) => match self
+                    .take_away(&tree, slot)
+                    .map_err(|error| error.to_string())
                 {
                     Ok(()) => format!("removed {shown} (merged: {rung})"),
                     Err(why) => format!("kept {shown}: {why}"),
@@ -678,6 +666,69 @@ impl Pool {
             });
         }
         Ok(lines)
+    }
+
+    /// The caller holds the slot, and [`Pool::judge`] said yes under that hold.
+    fn take_away(&self, tree: &Tree, slot: Option<SlotIndex>) -> Result<(), LaneError> {
+        if let Some(slot) = slot {
+            self.stop_warmer(slot)?;
+        }
+        let path = tree.path.to_string_lossy();
+        if tree.locked && slot.is_some() {
+            git(&self.repo, &["worktree", "unlock", &path])?;
+        }
+        git(&self.repo, &["worktree", "remove", &path])?;
+        match slot {
+            Some(slot) => self.clear_session(slot),
+            None => Ok(()),
+        }
+    }
+
+    /// Invariant: the sweep removes a slot of Yi's own, once no session took it for two weeks and
+    /// `main` has its work, and never a person's work tree, as [`Pool::gc`] may.
+    pub(crate) fn retire_slot(home: &Path, path: &Path, dry_run: bool) -> Result<(), String> {
+        let said = |error: LaneError| error.to_string();
+        let pool = Self::open(home, path, u8::MAX).map_err(said)?;
+        let real = |path: &Path| path.canonicalize().map_err(|error| error.to_string());
+        let (name, at) = (path.file_name().unwrap_or_default(), real(path)?);
+        let slot = name.to_string_lossy().parse::<SlotIndex>();
+        let slot = slot.map_err(|error| error.to_string())?;
+        if real(&pool.slot_path(slot))? != at {
+            return Err("it is not in its repository's pool".to_owned());
+        }
+        let used = std::fs::metadata(pool.state_path(slot)).and_then(|meta| meta.modified());
+        if !used.is_ok_and(|at| at.elapsed().is_ok_and(|idle| idle > SLOT_IDLE)) {
+            return Err("it was used in the last two weeks".to_owned());
+        }
+        let _pool = pool.lock().map_err(said)?;
+        let (_held, holder) = pool.probe(slot).map_err(said)?;
+        if holder.is_some() {
+            return Err("a live session holds it".to_owned());
+        }
+        let base = pool.trunk().ok_or("no main to judge against")?;
+        let listing = git(&pool.repo, &["worktree", "list", "--porcelain"]).map_err(said)?;
+        let tree = (parse(&listing).into_iter().skip(1))
+            .find(|tree| real(&tree.path).is_ok_and(|path| path == at))
+            .ok_or("git does not list it")?;
+        let here = std::env::current_dir().and_then(|here| here.canonicalize());
+        let here = here.unwrap_or_default();
+        let _in_main = pool.judge(&tree, base.as_str(), &here, true, true)?;
+        // Git calls a tree clean with these in it, and its remove takes them along.
+        let status =
+            git(&at, &["status", "--porcelain", "-z", "--ignored=matching"]).map_err(said)?;
+        let extra = super::fork::parent_state(&status).ok_or("git's word on it is unreadable")?;
+        if let Some(path) = (extra.skipped.iter()).find(|path| !super::fork::is_rebuilt(path)) {
+            return Err(format!("only it has {path}"));
+        }
+        match dry_run {
+            true => Ok(()),
+            false => pool.take_away(&tree, Some(slot)).map_err(said),
+        }
+    }
+
+    /// `main` as last fetched, or the local one.
+    pub(crate) fn trunk(&self) -> Option<Sha> {
+        self.local_main(std::time::Instant::now().checked_add(LIST_BUDGET)?)
     }
 
     fn judge(

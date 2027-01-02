@@ -850,8 +850,7 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
 #[test]
 fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
     let (context, session) = (context(), SessionRules::new());
-    let targets =
-        ["seals/0f3e", "test-runs/7-1/job"].map(|at| PathBuf::from("/Users/user/.yi").join(at));
+    let targets = ["seals/0f3e", "runs/7-1"].map(|at| PathBuf::from("/Users/user/.yi").join(at));
     let [write, run] = [&targets[..1], &targets[1..]].map(|targets| ToolCall {
         tool_name: "write",
         reads_only: false,

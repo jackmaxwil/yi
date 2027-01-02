@@ -15,6 +15,7 @@ use yi_types::search::BUSY;
 
 use crate::AcpState;
 use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_frame};
+use crate::owes::{Allowed, BOX, Reader};
 
 mod trial;
 
@@ -50,6 +51,8 @@ pub(crate) struct Swaps {
     pub(crate) versions: HashMap<ClientId, String>,
     /// Set while a `/update` child runs; a second one is refused rather than run beside it.
     pub(crate) updating: Arc<std::sync::atomic::AtomicBool>,
+    /// The signals this server was sent, for a wait that reads no input.
+    pub(crate) stop: Option<yi_runtime::stop::Stop>,
 }
 
 impl Swaps {
@@ -136,16 +139,26 @@ fn executable(path: &str) -> Result<PathBuf, String> {
 /// Worker stderr lands here, owner-only beside the socket; /dev/null kept a worker's dying words.
 pub(crate) fn open_log(socket: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    let path = socket.with_extension("worker.log");
+    yi_runtime::session_store::rotate_log(&path);
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(socket.with_extension("worker.log"))
+        .open(path)
 }
 
 pub(crate) fn worker_log(socket: &std::path::Path) -> Stdio {
     open_log(socket).map_or_else(|_| Stdio::null(), Stdio::from)
 }
+
+/// What a Yi that is gone had running, in the daemon's own log.
+pub(crate) fn told(ended: &[String]) {
+    if !ended.is_empty() {
+        eprintln!("ended what a dead Yi left: {}", ended.join(", "));
+    }
+}
+
 impl Supervisor {
     /// Invariant: the binary a root was last replaced with outranks the server's own image path,
     /// which would bring the superseded worker back.
@@ -212,6 +225,7 @@ impl Supervisor {
             child,
             stdin,
             generation,
+            idle: Default::default(),
         };
         self.workers.insert(root.to_owned(), worker);
         self.swap.begun.insert(root.to_owned(), Instant::now());
@@ -221,6 +235,7 @@ impl Supervisor {
         let Some(worker) = self.workers.get_mut(root) else {
             return false;
         };
+        worker.idle.written();
         let mut payload = line.into_bytes();
         payload.push(b'\n');
         worker.stdin.write_all(&payload).await.is_ok()
@@ -232,6 +247,10 @@ impl Supervisor {
         self.workers
             .get(root)
             .is_some_and(|worker| worker.generation == generation)
+    }
+
+    pub(crate) fn swapping(&self, root: &str) -> bool {
+        self.swap.active.contains_key(root)
     }
 
     pub(crate) fn swap_refusal(&self, root: &str) -> Option<String> {
@@ -471,10 +490,14 @@ impl Supervisor {
         let said = swap
             .slash
             .then(|| format!("project {root} restarted on {label}"));
-        if let Some(mut child) = swap.retiring.take() {
+        let retiring = swap.retiring.take();
+        let gone = retiring.and_then(|mut child| {
+            let pid = child.id();
             let _reaped = child.start_kill();
-        }
+            pid
+        });
         let trial = swap.trial.take();
+        self.reap_worker(gone);
         // Invariant: the server's own build is no override, since a successor never has this pin.
         if std::fs::canonicalize(self.swap.image.spawned()).is_ok_and(|own| own == binary) {
             self.swap.binaries.remove(root);
@@ -644,16 +667,21 @@ impl Supervisor {
         Some((worker.generation, pid))
     }
 
-    /// A worker died with nobody asking for it: what its tests had running is ended, and its apps
+    pub(crate) fn reap_worker(&self, pid: Option<u32>) {
+        if let Some(pid) = pid {
+            let home = self.options.home.clone();
+            let _the_hourly_sweep_tries = std::thread::Builder::new()
+                .spawn(move || told(&yi_runtime::runs::reap_host(&home, pid)));
+        }
+    }
+
+    /// A worker died with nobody asking for it: what it had running is ended, and its apps
     /// resume as after a swap, or each would show for good what it was doing.
     pub(crate) fn tell_crashed(&mut self, root: &str, gone: Option<(u64, Option<u32>)>) {
         let Some((generation, pid)) = gone else {
             return;
         };
-        if let Some(pid) = pid {
-            let home = self.options.home.clone();
-            let _ends = std::thread::spawn(move || yi_runtime::testing::orphaned(&home, pid));
-        }
+        self.reap_worker(pid);
         // One that dies as it loads, and again, would be started by its own apps without end.
         const LOADED: Duration = Duration::from_secs(3);
         let begun = self.swap.begun.remove(root);
@@ -698,71 +726,6 @@ impl Supervisor {
 }
 
 impl AcpState {
-    /// Every reason this worker may not be replaced, named; empty means it may.
-    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool, carry: bool) -> Vec<String> {
-        let mut blockers: Vec<String> = self
-            .building
-            .keys()
-            .map(|id| format!("session {id} is still starting"))
-            .collect();
-        for (id, handle) in &self.sessions {
-            let session = &handle.session;
-            let running = session.status() == yi_runtime::Status::Running;
-            if running || session.settling() || handle.checks.is_open() {
-                blockers.push(format!("session {id} is running a turn"));
-            }
-            if !crate::update::queued(&handle.prompts).is_empty() {
-                blockers.push(format!("session {id} has a queued prompt"));
-            }
-            if yi_runtime::debug::live(session.job_owner()) {
-                blockers.push(format!("session {id} is debugging a program"));
-            }
-            if !carry && session.pending_count() > 0 {
-                blockers.push(format!("session {id} has pending session input"));
-            }
-            if yi_runtime::testing::live(session.job_owner()) {
-                blockers.push(format!("session {id} is running tests"));
-            }
-            if let Some(kernel) = session.kernel_service() {
-                for why in kernel.reload_blockers(accept_kernel_loss) {
-                    blockers.push(format!("session {id} {why}"));
-                }
-            }
-            if let Some(child) = handle
-                .host
-                .children_view()
-                .into_iter()
-                .find(|child| child.update.status == yi_types::subagent::ChildStatus::Running)
-            {
-                blockers.push(format!(
-                    "session {id} has a running child {}",
-                    child.update.id.as_str()
-                ));
-            }
-        }
-        for job in yi_runtime::running_jobs() {
-            blockers.push(format!("a job is running: {job}"));
-        }
-        if Arc::strong_count(&self.changing) > 1 {
-            blockers.push("a replace or an undo over several files is running".to_owned());
-        }
-        for top in yi_runtime::commit::running() {
-            blockers.push(format!("a commit or push is running in {}", top.display()));
-        }
-        let asking = self
-            .pending
-            .lock()
-            .map(|asks| asks.as_ref().is_some_and(|asks| !asks.is_empty()))
-            .unwrap_or(true);
-        if asking {
-            blockers.push("a permission ask is in flight".to_owned());
-        }
-        if Arc::strong_count(&self.merging) > 1 {
-            blockers.push("a merge is running".to_owned());
-        }
-        blockers
-    }
-
     /// Invariant: an open checked loop owns its session's pause, and its end lifts it.
     fn pause_wakes(&self, on: bool) {
         for handle in self.sessions.values().filter(|h| !h.checks.is_open()) {
@@ -782,7 +745,11 @@ impl AcpState {
         if inventory {
             self.pause_wakes(false);
         }
-        let blockers = self.replace_blockers(accept_loss, carry);
+        let allowed = Allowed {
+            loss: accept_loss,
+            carry,
+        };
+        let blockers = self.owes(Reader::Upgrade, allowed);
         if !blockers.is_empty() || inventory {
             let prepared = blockers.is_empty();
             return json!({"prepared": prepared, "blockers": blockers, "sessions": []});
@@ -798,7 +765,7 @@ impl AcpState {
             }
         }
         // A wake can start a turn before the pause or, uncarried, during a dispose, so ask again.
-        let mut blockers = self.replace_blockers(accept_loss, carry);
+        let mut blockers = self.owes(Reader::Upgrade, allowed);
         let mut input = serde_json::Map::new();
         for (id, handle) in self.sessions.iter().filter(|_| carry) {
             if handle.session.pending_count() != 0 {
@@ -815,12 +782,18 @@ impl AcpState {
         json!({"prepared": true, "blockers": [], "sessions": sessions,"input":input})
     }
 
-    /// Every blocker but another session's: a job or a permission ask belongs to the worker.
+    /// Every blocker but another session's, as a job or a permission ask belongs to the worker, and
+    /// but a box, which this worker keeps for the session it loads again.
     fn reload_blockers(&self, id: &str, accept: bool) -> Vec<String> {
         let mine = format!("session {id} ");
-        let blockers = self.replace_blockers(accept, false).into_iter();
+        let allowed = Allowed {
+            loss: accept,
+            carry: false,
+        };
+        let blockers = self.owes(Reader::Upgrade, allowed).into_iter();
         blockers
             .filter(|why| why.starts_with(&mine) || !why.starts_with("session "))
+            .filter(|why| !why.ends_with(BOX))
             .collect()
     }
 
@@ -858,7 +831,7 @@ impl AcpState {
             ));
         }
         self.user_cells.close(&id);
-        self.drop_session(&id);
+        self.let_go(&id, false);
         self.open_later(&id)
             .map_err(|why| (crate::INTERNAL_ERROR, why))?;
         let exe = std::env::current_exe()

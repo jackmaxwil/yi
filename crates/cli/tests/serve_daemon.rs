@@ -308,7 +308,7 @@ fn a_hanging_model_list_does_not_hold_up_session_new_or_list() -> TestResult {
     let port = listener.local_addr()?.port();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let (seen_tx, seen_rx) = std::sync::mpsc::channel::<()>();
-    let server = std::thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let request = crate::loopback::read_request(&mut reader);
@@ -636,6 +636,8 @@ fn two_clients_both_stream_one_session() -> TestResult {
     let (mut daemon, socket) = spawn_daemon(&dir)?;
 
     let outcome = (|| -> TestResult {
+        let full = std::fs::File::create(socket.with_extension("worker.log"))?;
+        full.set_len(16 * 1024 * 1024 + 1)?;
         let mut first = DaemonClient::connect(&socket)?;
         first.request("i1", "initialize", json!({"protocolVersion": 2}))?;
         let session_id = new_session(&mut first, "n1", &root)?;
@@ -663,6 +665,8 @@ fn two_clients_both_stream_one_session() -> TestResult {
         second.read_until(is_chunk)?;
         use std::os::unix::fs::PermissionsExt;
         let log = std::fs::metadata(socket.with_extension("worker.log"))?;
+        assert!(log.len() < 1024 * 1024, "a full log is still appended to");
+        assert!(socket.with_extension("worker.log.1").is_file());
         assert_eq!(
             log.permissions().mode() & 0o777,
             0o600,
@@ -1576,7 +1580,7 @@ fn prompting_a_session_after_the_daemon_was_killed_resumes_and_answers() -> Test
             let dir = dir.to_path_buf();
             std::sync::Arc::new(move || {
                 if let Ok((mut child, _)) = spawn_daemon(&dir) {
-                    std::thread::spawn(move || {
+                    crate::threads::spawn(move || {
                         let _ = child.wait();
                     });
                 }

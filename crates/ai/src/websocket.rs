@@ -41,24 +41,32 @@ static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
     clippy::disallowed_methods,
     reason = "a held socket's age is measured against the server's own limits"
 )]
-fn clock() -> SystemTime {
+pub(crate) fn clock() -> SystemTime {
     SystemTime::now()
 }
 
-fn within(since: SystemTime, limit: Duration) -> bool {
+pub(crate) fn within(since: SystemTime, limit: Duration) -> bool {
     since.elapsed().is_ok_and(|elapsed| elapsed < limit)
 }
 
+pub(crate) fn close_idle() {
+    if let Ok(mut idle) = IDLE.lock() {
+        idle.retain(|held| {
+            within(held.since, IDLE_LIMIT) && within(held.connection.opened, AGE_LIMIT)
+        });
+    }
+}
+
 pub fn take_idle(key: &str) -> Option<Connection> {
+    close_idle();
     let mut idle = IDLE.lock().ok()?;
-    idle.retain(|held| within(held.since, IDLE_LIMIT) && within(held.connection.opened, AGE_LIMIT));
     let at = idle.iter().position(|held| held.key == key)?;
     Some(idle.swap_remove(at).connection)
 }
 
 pub fn keep_idle(key: String, connection: Connection) {
+    close_idle();
     if let Ok(mut idle) = IDLE.lock() {
-        idle.retain(|held| within(held.since, IDLE_LIMIT));
         idle.push(Idle {
             key,
             since: clock(),
@@ -338,7 +346,6 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
 pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::thread;
 
     pub(crate) fn read_head(stream: &mut std::net::TcpStream) -> String {
         let mut data = Vec::new();
@@ -354,7 +361,7 @@ pub(crate) mod tests {
     fn handshake_and_frame_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let server = thread::spawn(move || {
+        let server = crate::threads::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let head = read_head(&mut socket);
             let key = head

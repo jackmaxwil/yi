@@ -49,11 +49,16 @@ pub fn objects(
         .collect();
     let fed = child.stdin.take();
     // Invariant: git answers while it still reads, so its input is fed beside the read.
-    let feeding = std::thread::spawn(move || {
+    let feeding = std::thread::Builder::new().spawn(move || {
         if let Some(mut stdin) = fed {
             let _a_git_that_stopped_reading_fails_below = stdin.write_all(input.as_bytes());
         }
     });
+    let feeding = feeding.map_err(|error| {
+        let _ = child.kill();
+        let _ = child.wait();
+        failed(error)
+    })?;
     let output = child.wait_with_output().map_err(failed)?;
     let _the_feed_ends_with_the_child = feeding.join();
     let mut rest = output.stdout.as_slice();

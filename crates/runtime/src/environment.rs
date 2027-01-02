@@ -577,7 +577,7 @@ pub fn hook(
     let deadline = session.deadline();
     let kernel = session.kernel_state_handle();
     let spec = session.spec_handle();
-    let secrets = session.secret_broker().ok();
+    let secrets = session.secret_broker.clone();
     let clock = Mutex::new(None);
     let summary = GitSummary::new(cwd.clone(), session.tree_generation());
     let contained = (wiring.wall.image.as_ref()).map(|image| {
@@ -610,7 +610,7 @@ pub fn hook(
             lines.push(format!("todos: {}", crate::todo::text::env_line(&list)));
         }
         if let Some(line) = secrets
-            .as_ref()
+            .held()
             .and_then(|broker| broker.names().ok())
             .and_then(|names| {
                 if names.is_empty() {

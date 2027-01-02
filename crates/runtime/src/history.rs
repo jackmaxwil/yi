@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
@@ -112,7 +113,7 @@ pub fn find_session(sessions_dir: &Path, cwd: &Path, id: &str) -> Option<PathBuf
     mine.or_else(|| in_any_repo(sessions_dir, id))
 }
 
-fn in_any_repo(sessions_dir: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn in_any_repo(sessions_dir: &Path, id: &str) -> Option<PathBuf> {
     (session_dirs(sessions_dir).iter())
         .flat_map(|dir| jsonl_files(dir))
         .find(|file| carries(file, id))
@@ -288,7 +289,13 @@ pub struct Corpus {
     dirs: Mutex<BTreeMap<PathBuf, Belongs>>,
     files: Mutex<BTreeMap<PathBuf, Arc<Slot<Vec<Unit>>>>>,
     indexes: Mutex<BTreeMap<Vec<PathBuf>, Held>>,
+    /// The repository all of it is about.
+    repo: Mutex<Option<PathBuf>>,
+    searches: AtomicU64,
 }
+
+/// How long a repository's text is kept after the last search of it.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 
 type Key = Vec<(PathBuf, Option<Stamp>)>;
 type Held = Arc<Mutex<Option<(Key, Arc<Index>)>>>;
@@ -333,6 +340,10 @@ pub fn all_sessions(sessions_dir: &Path) -> RepoSessions {
 impl Corpus {
     pub fn sessions(&self, sessions_dir: &Path, cwd: &Path) -> RepoSessions {
         let repo = repo_of(cwd);
+        let asked = self.repo.lock().map(|mut held| held.replace(repo.clone()));
+        if asked.is_ok_and(|before| before.is_some_and(|before| before != repo)) {
+            self.clear();
+        }
         let mut found = RepoSessions::default();
         for dir in session_dirs(sessions_dir) {
             let cached = self
@@ -351,6 +362,33 @@ impl Corpus {
             }
         }
         found
+    }
+
+    fn clear(&self) {
+        (self.dirs.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        (self.files.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        (self.indexes.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Lets go of the text once `kept` passes with no other search. Incident: the text of every
+    /// session of every repository ever searched was kept for the life of the process.
+    fn drop_when_idle(self: &Arc<Self>, kept: std::time::Duration) {
+        let before = self.searches.fetch_add(1, Ordering::Relaxed);
+        let corpus = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(kept).await;
+            if let Some(corpus) = corpus.upgrade()
+                && corpus.searches.load(Ordering::Relaxed) == before.wrapping_add(1)
+            {
+                corpus.clear();
+            }
+        });
     }
 
     /// Invariant: the map lock is held only to find a file's slot, so a cold parse blocks the
@@ -564,6 +602,7 @@ pub fn register(registry: &mut crate::kernel::HostRegistry, sessions_dir: PathBu
                 .ok_or_else(|| "history.search requires a \"query\" argument".to_owned())?
                 .to_owned();
             let (offset, limit) = page_of(&payload);
+            corpus.drop_when_idle(KEPT);
             tokio::task::spawn_blocking(move || {
                 let found = corpus.sessions(&sessions_dir, &cwd);
                 let index = corpus.index(&found.files);
@@ -739,6 +778,36 @@ mod tests {
         let reply = search_reply(&index, "Résumé", 0, 8, 0);
         assert_eq!(reply["total"], 1, "{reply:?}");
         assert_eq!(reply["hits"][0]["snippet"], "le résumé du noyau a échoué");
+        Ok(())
+    }
+
+    /// Dies with the text of a repository searched once kept for the life of the process.
+    #[tokio::test]
+    async fn a_corpus_holds_one_repository_and_only_while_it_is_searched()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = Scratch::new("yi-history-kept")?;
+        let sessions = root.join("sessions");
+        let corpus = Arc::new(Corpus::default());
+        let held = || corpus.files.lock().map_or(0, |files| files.len());
+        for (n, name) in ["one", "zwei ö"].iter().enumerate() {
+            let cwd = root.join(name);
+            fs::create_dir_all(&cwd)?;
+            session(&sessions, &cwd, &format!("s-{n}"), &[user("alpha")]);
+            let found = corpus.sessions(&sessions, &cwd);
+            assert_eq!(found.files.len(), 1);
+            corpus.index(&found.files);
+            assert_eq!(
+                held(),
+                1,
+                "the last repository's text is kept beside this one's"
+            );
+        }
+        corpus.drop_when_idle(std::time::Duration::ZERO);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while held() > 0 {
+            assert!(std::time::Instant::now() < until, "idle, and kept");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         Ok(())
     }
 

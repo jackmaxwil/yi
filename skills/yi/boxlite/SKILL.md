@@ -43,8 +43,11 @@ can answer, the call is refused and says what to change. In yolo mode the person
 asks, so a wider box starts without one. Do not retry a refused call wider; narrow it
 or tell the user what the box needs.
 
-A session holds at most 4 boxes. Every box is removed when the session ends, and a box a crashed
-session left is removed by the next one. Call `down()` yourself as soon as the work is done.
+A session holds at most 4 boxes. An idle session's boxes are stopped with their files kept, and the
+next call starts them again; a program that ran in one has to be started again. Every box is removed
+when the session is closed, and a box a crashed session left is removed by the next one. A box that
+is running or stopped keeps its session's Yi process up and makes an automatic upgrade wait, so call
+`down()` as soon as the work is done.
 
 ## Before the first call
 

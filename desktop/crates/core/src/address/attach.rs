@@ -44,6 +44,8 @@ pub const COMMANDS: &[Command] = &[
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Attached {
     pub things: Vec<Thing>,
+    /// What was taken off by hand and not yet looked at: a picture kept for it goes too.
+    pub dropped: Vec<Address>,
 }
 
 impl Attached {
@@ -70,7 +72,10 @@ pub enum AttachMsg {
 pub fn step(attached: &mut Attached, change: AttachMsg) -> Vec<Effect> {
     match change {
         AttachMsg::Toggle(thing) => match attached.number(&thing.address) {
-            Some(_) => attached.things.retain(|t| t.address != thing.address),
+            Some(_) => {
+                attached.things.retain(|t| t.address != thing.address);
+                attached.dropped.push(thing.address);
+            }
             None if attached.is_full() => {}
             None => attached.things.push(thing),
         },
@@ -143,6 +148,18 @@ pub fn blocks(attached: &[Thing]) -> Vec<Value> {
         blocks.push(json!({"type": "text", "text": text}));
     }
     blocks
+}
+
+/// Why `text` and `things` cannot go in one message; none when they can.
+pub fn over<'a>(text: &str, things: impl IntoIterator<Item = &'a Thing>) -> Option<String> {
+    let blocks = things
+        .into_iter()
+        .flat_map(|t| blocks(std::slice::from_ref(t)));
+    let words = Value::from(text).to_string().len();
+    let size = blocks.fold(words, |sum, block| {
+        sum.saturating_add(block.to_string().len().saturating_add(1))
+    });
+    yi_types::acp_app::over_line(size)
 }
 
 #[cfg(test)]
@@ -219,6 +236,29 @@ mod tests {
         let first = thing("yi://lines/src/lib.rs#L1", "a line", None)?;
         toggle(&mut model, &first);
         assert_eq!(model.attached.things.len(), 11);
+        Ok(())
+    }
+
+    /// Dies with a message the server will not take sent all the same, or one that fits refused.
+    #[test]
+    fn a_message_is_refused_one_byte_past_what_a_line_holds() -> Check {
+        let most = yi_types::acp_app::LINE_MAX - 1024;
+        let picture = Thing {
+            image: Some(Inline {
+                mime: "image/png".to_owned(),
+                data: "A".repeat(most / 2),
+            }),
+            ..thing("yi://file/tmp/u.png", "ü.png", None)?
+        };
+        let room = blocks(std::slice::from_ref(&picture));
+        let room: usize = room.iter().map(|block| block.to_string().len() + 1).sum();
+        let words = "A".repeat(most - room - 2);
+        assert_eq!(over(&words, [&picture]), None);
+        let line =
+            json!([{"type": "text", "text": words}, &blocks(std::slice::from_ref(&picture))]);
+        assert!(line.to_string().len() < yi_types::acp_app::LINE_MAX);
+        let why = "Not sent: this message is 32.1 MiB and one holds 32 MiB at most";
+        assert_eq!(over(&format!("{words}A"), [&picture]).as_deref(), Some(why));
         Ok(())
     }
 

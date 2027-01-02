@@ -2,13 +2,13 @@
 //! the texts made ready to draw, kept so a view finds its text again.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use rune_kit::syntax::{Highlighter, Paint, Syntax};
 
 use super::doc::{Cols, Doc, Lang, LineNo};
+use crate::kept::Kept;
 
 /// Invariant: `rune_kit::syntax` colours only the first 128 KiB of one source (its
 /// `MAX_SOURCE`), cut at a line end; a longer source is lexed here in pieces of this size.
@@ -22,8 +22,8 @@ const OVERLAPS: [usize; 4] = [40, 48, 192, 768];
 /// the UI thread; a longer text draws plain until a worker has coloured it.
 pub const INLINE_MAX: usize = 64 * 1024;
 
-/// Texts kept ready to draw: the open files of a few panes.
-const KEPT: usize = 8;
+/// Bytes of text kept ready to draw: the open files of a few panes.
+const KEPT: usize = 16 * 1024 * 1024;
 
 /// A coloured run of one line.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -213,7 +213,7 @@ pub struct Loaded {
     pub colours: Pending,
 }
 
-struct Kept {
+struct Ready {
     id: String,
     stamp: u64,
     digest: u64,
@@ -221,8 +221,7 @@ struct Kept {
 }
 
 thread_local! {
-    /// Invariant: at most `KEPT` texts, oldest first; a view cannot keep one itself.
-    static LOADED: RefCell<VecDeque<Kept>> = const { RefCell::new(VecDeque::new()) };
+    static LOADED: RefCell<Kept<Ready>> = const { RefCell::new(Kept::new(KEPT, 64 * 1024)) };
 }
 
 /// The text `id` ready to draw, made once and found again while it is the same text. `stamp`
@@ -232,8 +231,7 @@ pub fn load(id: &str, stamp: u64, text: &str, lang: Lang, wake: Option<Wake>) ->
         let Ok(mut kept) = kept.try_borrow_mut() else {
             return fresh(text, lang, digest(id, text, lang), wake);
         };
-        let at = kept.iter().position(|entry| entry.id == id);
-        if let Some(entry) = at.and_then(|at| kept.get_mut(at)) {
+        if let Some(entry) = kept.find(|entry| entry.id == id) {
             if entry.stamp == stamp {
                 return entry.loaded.clone();
             }
@@ -246,15 +244,13 @@ pub fn load(id: &str, stamp: u64, text: &str, lang: Lang, wake: Option<Wake>) ->
         }
         let digest = digest(id, text, lang);
         let loaded = fresh(text, lang, digest, wake);
-        if kept.len() >= KEPT {
-            kept.pop_front();
-        }
-        kept.push_back(Kept {
+        let ready = Ready {
             id: id.to_owned(),
             stamp,
             digest,
             loaded: loaded.clone(),
-        });
+        };
+        kept.push(text.len(), ready);
         loaded
     })
 }
@@ -280,7 +276,7 @@ mod tests {
 
     use rune_kit::syntax::Syntax;
 
-    use super::{Colours, Pending, RUNE_CAP, Wake, load};
+    use super::{Colours, KEPT, Pending, RUNE_CAP, Wake, load};
     use crate::code::doc::{Doc, Lang, LineNo};
     use crate::code::view::sample;
 
@@ -467,13 +463,14 @@ mod tests {
         let changed = load("test:kept", 3, "let a = 2;\n", Lang::RUST, None);
         assert_eq!(changed.doc.text(), "let a = 2;\n");
         assert_ne!(changed.doc.rev(), first.doc.rev());
-        for i in 0..20 {
+        crate::kept::turn();
+        for i in 0..KEPT / (64 * 1024) {
             load(&format!("test:other-{i}"), 0, "x", Lang::PLAIN, None);
         }
         let back = load("test:kept", 3, "let a = 2;\n", Lang::RUST, None);
         assert!(
             !Arc::ptr_eq(&changed.doc, &back.doc),
-            "only a few texts are kept"
+            "only so many bytes of text are kept"
         );
         Ok(())
     }

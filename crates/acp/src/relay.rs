@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use yi_types::pairing_wire::{
     JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_PURPOSE_PAIR, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST,
     JOIN_ROLE_PEER, join_line,
@@ -28,6 +29,13 @@ pub struct Waits {
 pub const DEFAULT: &str = "relay.example.invalid:7421";
 pub const LISTEN: &str = "0.0.0.0:7421";
 const CONNECT: Duration = Duration::from_secs(10);
+/// How long a host waits for a peer: past the relay's own limit, so a live relay speaks first.
+pub(crate) const WAIT: Duration = LIMITS.idle.saturating_add(Duration::from_secs(30));
+const LOOK: Duration = Duration::from_secs(15);
+/// How long a link says nothing before its end is asked for, and how far apart; with [`PROBES`]
+/// unanswered it is dead within two minutes.
+const PROBED_AFTER: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(15));
+const PROBES: u32 = 3;
 const LINE: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,7 +74,7 @@ pub async fn join(
     url: &str,
     (role, purpose): (Role, Purpose),
     id: &str,
-    wait: Option<Duration>,
+    wait: Duration,
 ) -> Result<TcpStream, String> {
     enter(connect(url).await?, url, (role, purpose), id, wait).await
 }
@@ -76,7 +84,7 @@ pub async fn connect(url: &str) -> Result<TcpStream, String> {
     let fix = format!(
         "the public relay name waits on the the infra repository deployment; set `relay.url` to a relay this machine can reach (the built-in one is {DEFAULT})"
     );
-    tokio::time::timeout(CONNECT, TcpStream::connect(url))
+    let stream = tokio::time::timeout(CONNECT, TcpStream::connect(url))
         .await
         .map_err(|_| {
             format!(
@@ -84,7 +92,20 @@ pub async fn connect(url: &str) -> Result<TcpStream, String> {
                 CONNECT.as_secs()
             )
         })?
-        .map_err(|error| format!("cannot reach the relay at {url}: {error}; {fix}"))
+        .map_err(|error| format!("cannot reach the relay at {url}: {error}; {fix}"))?;
+    probed(&stream);
+    Ok(stream)
+}
+
+/// Has the system ask whether the other end is still there. Incident: a laptop that slept or left
+/// its network said nothing, and its link was held open for it for good.
+pub(crate) fn probed(stream: &TcpStream) {
+    use rustix::net::sockopt;
+    let (quiet, apart) = PROBED_AFTER;
+    let _system_default = sockopt::set_socket_keepalive(stream, true)
+        .and_then(|()| sockopt::set_tcp_keepidle(stream, quiet))
+        .and_then(|()| sockopt::set_tcp_keepintvl(stream, apart))
+        .and_then(|()| sockopt::set_tcp_keepcnt(stream, PROBES));
 }
 
 /// Joins `id` over a stream [`connect`] opened.
@@ -93,24 +114,37 @@ pub async fn enter(
     url: &str,
     (role, purpose): (Role, Purpose),
     id: &str,
-    wait: Option<Duration>,
+    wait: Duration,
 ) -> Result<TcpStream, String> {
     let line = join_line(role.word(), purpose.word(), id);
     stream
         .write_all(line.as_bytes())
         .await
         .map_err(|error| format!("{url}: {error}"))?;
-    let answer = match wait {
-        Some(wait) => tokio::time::timeout(wait, read_line(&mut stream))
-            .await
-            .map_err(|_| format!("nobody joined at the relay within {} s", wait.as_secs()))??,
-        None => read_line(&mut stream).await?,
-    };
+    let answer = within(wait, read_line(&mut stream))
+        .await
+        .ok_or_else(|| format!("nobody joined at the relay within {} s", wait.as_secs()))??;
     match answer.strip_prefix(JOIN_REFUSED_PREFIX) {
         _ if answer == JOIN_OK => Ok(stream),
         Some(why) => Err(format!("the relay at {url} refused: {why}")),
         None => Err(format!("the relay at {url} answered `{answer}`")),
     }
+}
+
+/// Invariant: the wall clock ends a wait too, since a monotonic one stops while the machine sleeps
+/// and the link it waits on is dead by the time it wakes.
+async fn within<T>(wait: Duration, work: impl Future<Output = T>) -> Option<T> {
+    let ends = Instant::now().checked_add(wait)?;
+    let wall =
+        crate::daemon::now_ms().saturating_add(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
+    let mut work = std::pin::pin!(work);
+    while Instant::now() < ends && crate::daemon::now_ms() < wall {
+        let look = Instant::now().checked_add(LOOK).unwrap_or(ends).min(ends);
+        if let Ok(done) = tokio::time::timeout_at(look, work.as_mut()).await {
+            return Some(done);
+        }
+    }
+    None
 }
 
 /// Invariant: read a byte at a time, since the other end's first frame follows the line at once.

@@ -65,14 +65,21 @@ pub fn resolve_model(provider: &str, id: &str) -> Option<Model> {
     })
 }
 
+/// [`select_model`] as far as it can answer without an engine to start or a server to ask.
+pub(crate) fn known_model(provider: &str, id: &str) -> Option<Result<Model, String>> {
+    (resolve_model(provider, id).map(Ok))
+        .or_else(|| (!dynamic_provider(provider)).then(|| Err(unknown(provider, id))))
+}
+
+fn unknown(provider: &str, id: &str) -> String {
+    format!("unknown model {provider}/{id} (use provider/id)")
+}
+
 pub fn select_model(provider: &str, id: &str) -> Result<Model, String> {
-    if let Some(model) = resolve_model(provider, id) {
-        return Ok(model);
+    if let Some(known) = known_model(provider, id) {
+        return known;
     }
-    if !dynamic_provider(provider) {
-        return Err(format!("unknown model {provider}/{id} (use provider/id)"));
-    }
-    let unknown = || format!("unknown model {provider}/{id} (use provider/id)");
+    let unknown = || unknown(provider, id);
     let listed =
         discover_models(provider).map(|models| models.iter().find(|m| m.id == id).cloned());
     if let Ok(Some(model)) = listed {
@@ -202,7 +209,7 @@ fn cached_models(catalog: &Catalog) -> Vec<Model> {
 /// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
 pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
     if dynamic_provider_ids().any(expired) {
-        std::thread::spawn(warm_routes);
+        let _the_next_picker_tries = std::thread::Builder::new().spawn(warm_routes);
     }
     crate::subagent::models::usable_models(
         cached_models(&Catalog::shared_cached()),
@@ -494,7 +501,7 @@ mod tests {
         let opened = std::sync::Arc::clone(&release);
         let (started, requests) = std::sync::mpsc::channel();
         let (resume, proceed) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let request = counted.fetch_add(1, Ordering::SeqCst).saturating_add(1);
                 let mut stream = stream;
@@ -531,7 +538,7 @@ mod tests {
         let (config, _) = yi_types::config::parse(&raw).unwrap();
         install(config.providers.as_ref().unwrap());
         let (send_first, first) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let _ = send_first.send(dynamic_model_count("sharegw"));
         });
         for _ in 0..100 {
@@ -541,7 +548,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let (send_second, second) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let _ = send_second.send(dynamic_model_count("sharegw"));
         });
         std::thread::sleep(Duration::from_millis(200));

@@ -250,7 +250,7 @@ mod tests {
             return Ok(());
         };
         const RESPONSE: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"busy","data":{"waiting":["session 1 is running a turn"]}}}"#;
-        let handle = std::thread::spawn(move || {
+        let handle = crate::threads::spawn(move || {
             let Ok((mut stream, _)) = listener.accept() else {
                 return String::new();
             };

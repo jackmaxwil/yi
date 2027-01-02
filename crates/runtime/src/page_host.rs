@@ -730,6 +730,7 @@ fn launch(
     let size = (side(ask.width, 390), side(ask.height, 700));
     let scale = ask.scale.unwrap_or(1).clamp(1, SHARPEST);
     let profile = yi_browser::profile_dir();
+    let since = yi_tools::runs::now();
     let mut browser = Browser::launch_with(
         shim,
         engine,
@@ -742,6 +743,7 @@ fn launch(
         &[],
     )
     .map_err(|error| format!("page: {} did not start: {error}", program.display()))?;
+    browser.hold_until_exit(|pid| yi_tools::runs::started("page engine", pid, since));
     if ask.phone {
         browser.router.phone();
     }

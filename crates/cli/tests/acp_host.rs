@@ -1501,6 +1501,12 @@ fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
     }
     assert!(unloaded, "the owner stayed loaded");
     result_of(&host(&mut client, "h2", &owner, "tree.head", mine.clone())?)?;
+    let asked = client.request("exit", yi_types::acp_app::PREPARE_EXIT_METHOD, json!({}))?;
+    let owes = json!(asked).to_string();
+    assert!(
+        owes.contains("the forked tree mine is held"),
+        "an idle worker would end and take it: {owes}"
+    );
     let other = second_session(&mut client, "n-other", &dir)?;
     let refused = host(&mut client, "h3", &other, "tree.head", mine.clone())?;
     assert_eq!(
@@ -1536,6 +1542,28 @@ fn a_deleted_sessions_fork_is_discarded_with_it() -> TestResult {
     )?;
     assert_eq!(result_of(&again)?["name"], "mine", "{again}");
     client.finish()
+}
+
+/// Dies with a fork's work left uncommitted in a slot nothing names once the worker that held the
+/// fork has shut down.
+#[test]
+fn a_fork_left_at_shutdown_has_its_work_on_its_branch() -> TestResult {
+    let dir = scratch_repo("yi-host-endfork")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let owner = new_faux_session(&mut client, &dir)?;
+    let name = json!({"name": "mine"});
+    result_of(&host(&mut client, "fork", &owner, "tree.fork", name)?)?;
+    let git = |args: &[&str]| crate::acp_protocol::git_in(&dir, args);
+    let trees = git(&["worktree", "list", "--porcelain"])?;
+    let (_, slot) = trees.rsplit_once("worktree ").ok_or("no worktree")?;
+    let slot = Path::new(slot.lines().next().ok_or("no path")?);
+    assert_ne!(slot, dir.canonicalize()?, "no slot was made: {trees}");
+    std::fs::write(slot.join("größe.txt"), "done\n")?;
+    client.finish()?;
+    let held = git(&["log", "--all", "--format=%h", "--", "größe.txt"])?;
+    assert!(!held.trim().is_empty(), "the work is on no branch");
+    Ok(())
 }
 
 /// The `next` a cut row names, read past its `the rest: ` label.

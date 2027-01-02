@@ -12,7 +12,9 @@ use yi_types::model::{Effort, Model};
 use crate::ext::Host;
 use crate::provider::ProviderStream;
 mod answer;
+mod choose;
 pub(crate) mod deadline;
+pub mod ending;
 mod hooks;
 mod projection;
 mod prompt;
@@ -83,7 +85,9 @@ struct Shared {
     tools: Mutex<Vec<Arc<dyn yi_loop::AgentTool>>>,
     status: Mutex<Status>,
     last_usage: Mutex<Option<Usage>>,
-    store: Mutex<Option<yi_session::SharedSession>>,
+    store: Arc<Mutex<Option<yi_session::SharedSession>>>,
+    /// Where this session's own spend is also charged: a child's goes on its parent's bill.
+    bill: Arc<OnceLock<Arc<crate::subagent::AttributeFn>>>,
     screen: crate::classifier::Screeners,
     store_error: Mutex<Option<String>>,
     /// A failed save of the conversation, the one store error the surfaces show.
@@ -91,7 +95,7 @@ struct Shared {
     events: broadcast::Sender<AgentEvent>,
     tree_generation: Arc<std::sync::atomic::AtomicU64>,
     idle: tokio::sync::Notify,
-    signal: InterruptSignal,
+    signal: Arc<InterruptSignal>,
     on_turn_start: Mutex<Option<Arc<TurnHook>>>,
     on_turn_end: Mutex<Option<Arc<TurnHook>>>,
     coupling: Mutex<Option<TurnCoupling>>,
@@ -127,11 +131,15 @@ struct Shared {
     /// it, and a run start whose signal reset erased the interrupt drops it.
     resume: std::sync::atomic::AtomicBool,
     stops: std::sync::atomic::AtomicU64,
+    /// How often a model was chosen: one that was still asked for gives way to a later choice.
+    choices: std::sync::atomic::AtomicU64,
+    /// The number of the choice still asked for; 0 is none.
+    asking: std::sync::atomic::AtomicU64,
     /// The running run took a prompt that runs on its own.
     alone: std::sync::atomic::AtomicBool,
     runs: std::sync::atomic::AtomicU64,
     job_owner: yi_tools::jobs::JobOwner,
-    retired: std::sync::atomic::AtomicBool,
+    retired: tokio::sync::watch::Sender<bool>,
     /// Invariant: true from a run's AgentEnd until its end capture is stored. The session is
     /// idle across it, so a reader that must see every entry the run wrote waits it out.
     settling: std::sync::atomic::AtomicBool,
@@ -210,7 +218,8 @@ pub struct AgentSession {
     pub(crate) front: crate::show::FrontEnd,
     kernel: Arc<Mutex<Option<Arc<crate::kernel::KernelService>>>>,
     lsp: Mutex<Option<Arc<crate::lsp_tool::LspTool>>>,
-    secret_broker: Mutex<Option<Arc<crate::secret::SecretBroker>>>,
+    pub(crate) secret_broker: crate::secret::BrokerSlot,
+    pub(crate) place: std::sync::OnceLock<crate::place::Place>,
     on_attach: Mutex<Vec<Box<hooks::LedgerFold>>>,
 }
 
@@ -239,14 +248,15 @@ impl AgentSession {
                 tools: Mutex::new(Vec::new()),
                 status: Mutex::new(Status::Idle),
                 last_usage: Mutex::new(None),
-                store: Mutex::new(None),
+                store: Arc::default(),
+                bill: Arc::default(),
                 screen: crate::classifier::Screeners::default(),
                 store_error: Mutex::new(None),
                 save_failure: Mutex::new(None),
                 events,
                 tree_generation: Arc::default(),
                 idle: tokio::sync::Notify::new(),
-                signal: InterruptSignal::default(),
+                signal: Arc::default(),
                 on_turn_start: Mutex::new(None),
                 environment: Mutex::new(None),
                 mcp_tail: Mutex::new(None),
@@ -277,10 +287,12 @@ impl AgentSession {
                 paused: false.into(),
                 resume: false.into(),
                 stops: 0.into(),
+                choices: 0.into(),
+                asking: 0.into(),
                 alone: false.into(),
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
-                retired: false.into(),
+                retired: tokio::sync::watch::Sender::new(false),
                 settling: false.into(),
                 ended: Mutex::new(Vec::new()),
                 reactor: Mutex::new(tokio::runtime::Handle::try_current().ok()),
@@ -301,10 +313,8 @@ impl AgentSession {
             front: crate::show::FrontEnd::default(),
             kernel: Arc::new(Mutex::new(None)),
             lsp: Mutex::new(None),
-            secret_broker: Mutex::new(
-                yi_tools::plugin::home()
-                    .and_then(|home| crate::secret::SecretBroker::spawn(&home).ok().map(Arc::new)),
-            ),
+            secret_broker: crate::secret::BrokerSlot::default(),
+            place: std::sync::OnceLock::new(),
             on_attach: Mutex::new(Vec::new()),
         };
         session
@@ -326,9 +336,8 @@ impl AgentSession {
     }
 
     pub fn store_id_hook(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
-            store_of(&shared).map(|store| yi_session::lock_session(&store).metadata().id.clone())
+        self.later(|shared| {
+            store_of(shared).map(|store| yi_session::lock_session(&store).metadata().id.clone())
         })
     }
 
@@ -354,9 +363,8 @@ impl AgentSession {
     }
 
     fn prompt_source(&self) -> PromptSource {
-        let shared = Arc::clone(&self.shared);
         let fallback = self.config.system_prompt.clone();
-        Arc::new(move || assembled_prompt(&shared, &fallback, Host::system_prompt))
+        self.later(move |shared| assembled_prompt(shared, &fallback, Host::system_prompt))
     }
 
     pub fn set_request_shape(&self, shape: RequestShape) {
@@ -398,8 +406,7 @@ impl AgentSession {
     pub fn todos_handle(
         &self,
     ) -> Arc<dyn Fn() -> Option<Arc<crate::todo::TodoStore>> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             shared
                 .todos
                 .lock()
@@ -421,8 +428,7 @@ impl AgentSession {
     }
 
     pub fn spec_handle(&self) -> crate::spec::SpecHandle {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             shared
                 .spec
                 .lock()
@@ -442,8 +448,7 @@ impl AgentSession {
     pub fn lane_handle(
         &self,
     ) -> Arc<dyn Fn() -> Option<Arc<crate::lane::land::LaneHandle>> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || shared.lane.lock().ok().and_then(|slot| slot.clone()))
+        self.later(|shared| shared.lane.lock().ok().and_then(|slot| slot.clone()))
     }
 
     pub fn set_turn_start_hook(&self, hook: Arc<TurnHook>) {
@@ -771,6 +776,8 @@ impl AgentSession {
     }
 
     pub fn set_model(&self, model: Model) {
+        // Invariant: first, so a model asked for before this one never takes its place.
+        (self.shared.choices).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let current = self.model();
         if current.provider == model.provider && current.id == model.id {
             return;
@@ -847,7 +854,7 @@ impl AgentSession {
     /// In-memory usage aggregates; an attached store gains a
     /// `child_usage_attributed` record.
     pub fn attribute_child_usage(&self, child: &Usage) {
-        attribute_to_shared(&self.shared, child);
+        (self.attribution_handle())(child);
     }
 
     pub fn messages(&self) -> Vec<AgentMessage> {
@@ -880,32 +887,6 @@ pub(crate) fn host_text(source: yi_types::message::HostSource, text: &str) -> Ag
 /// [`yi_types::message::Attribution::User`], so no `user://` address serves a host-written one.
 pub fn user_input(text: &str) -> AgentMessage {
     AgentMessage::user_input(UserContent::Text(text.to_owned()), 0)
-}
-
-fn attribute_to_shared(shared: &Arc<Shared>, child: &Usage) {
-    if let Some(bill) = shared.bills_to() {
-        bill(child);
-    }
-    if let Ok(mut messages) = shared.messages.lock()
-        && let Some(AgentMessage::Assistant { usage, .. }) = messages
-            .iter_mut()
-            .rev()
-            .find(|message| matches!(message, AgentMessage::Assistant { .. }))
-    {
-        yi_context::attribution::attribute_child_usage(usage, child);
-    }
-    let store = shared.store.lock().ok().and_then(|slot| slot.clone());
-    if let Some(store) = store {
-        let recorded = crate::spend::append_main_usage(
-            &store,
-            yi_context::attribution::CHILD_USAGE_CAUSE.to_owned(),
-            child.clone(),
-            None,
-        );
-        if let Err(error) = recorded {
-            record_store_error(shared, &error);
-        }
-    }
 }
 
 /// Invariant: `notify_waiters` stores no permit, so this registers before `poll` reads state.

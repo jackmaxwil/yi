@@ -286,17 +286,6 @@ pub(super) fn civil_of(ms: u64) -> Civil {
     }
 }
 
-fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
-    // Hinnant days-from-civil, valid for the post-1970 range Yi uses.
-    let adjusted_year = if month <= 2 { year - 1 } else { year };
-    let era = adjusted_year / 400;
-    let yoe = adjusted_year % 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 fn matches_cron_fields(civil: &Civil, fields: &CronFields) -> bool {
     let weekday = fields.day_of_week.contains(&civil.weekday)
         || (civil.weekday == 0 && fields.day_of_week.contains(&7));
@@ -411,6 +400,6 @@ fn wall_ms(text: &str) -> Option<u64> {
     if year < 1970 {
         return None;
     }
-    let days = days_from_civil(year, month, day);
+    let days = yi_tools::days_from_civil(year, month, day);
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000)
 }

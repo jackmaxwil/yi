@@ -271,3 +271,30 @@ async fn an_open_turn_previews_nothing_and_says_why() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with a store no capture can use saying nothing: the user learns of it at their undo.
+#[tokio::test]
+async fn a_checkpoint_that_cannot_be_taken_is_told_once() -> TestResult {
+    let run = session(&["file-0.txt", "file-1.txt", "file-2.txt"]).await?;
+    run.turn("file-0.txt", 1).await?;
+    let store = std::fs::read_dir(run.home.join(".yi/checkpoints"))?
+        .next()
+        .ok_or("no store")??
+        .path();
+    for entry in std::fs::read_dir(&store)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with("index") && !name.contains(".lock") {
+            std::fs::write(store.join(format!("{name}.lock")), "")?;
+        }
+    }
+    for n in 1..3 {
+        run.session.prompt(&format!("write file-{n}.txt"))?;
+        run.session.wait_idle().await;
+    }
+    let told = crate::undo_to::tool_results(&run.store())?;
+    let told: Vec<&String> = (told.iter())
+        .filter(|text| text.contains("no checkpoint was taken") && text.contains(".lock"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    Ok(())
+}

@@ -32,12 +32,17 @@ mod spill;
 mod steer;
 mod syntax;
 pub mod task;
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 mod tool;
 mod values;
 
 use std::sync::Arc;
 
-pub use builtins::{BashTool, WriteTool, command_segments, list_files, wall_refusal, walled};
+pub use builtins::{
+    BashTool, WriteTool, command_segments, list_files, timed_out_note, wall_refusal, walled,
+};
 pub use checkpoint::{Change, ChangeKind, CheckpointError, Checkpoints, TreeId, copy_index};
 pub use diff::{GitPatch, patch};
 pub use document::{Converter, DEFAULT_TIMEOUT, Documents, INPUT_CEILING};
@@ -52,9 +57,10 @@ pub use orient::{
     SemanticProvider, defined_name, schema as get_context_schema,
 };
 pub use process::{
-    BEGAN, CommandCapture, HostRefused, OUTPUT_CAP, Program, command, cwds_of, descendants,
-    edit_file, end_group, git_root, group_signal, host_command, host_path, keyless_command,
-    person_git, quoted, run_captured, run_captured_until, run_locked, run_told, spill_path,
+    BEGAN, Below, CommandCapture, HostRefused, OUTPUT_CAP, Program, Signal, command, command_lines,
+    cwds_of, days_from_civil, descendants, edit_file, end_group, git_root, group_runs,
+    group_signal, host_command, host_path, keyless_command, person_git, quoted, run_captured,
+    run_captured_until, run_locked, run_told, runs, spawn_reaped, spill_path,
 };
 pub use redact::{Redactor, SecretHit, find_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};

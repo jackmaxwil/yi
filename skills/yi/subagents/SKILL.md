@@ -126,4 +126,6 @@ if this session dies, and its result, status and asks reach you as any child's d
 
 - A failure quotes ssh's own words. Batch mode never prompts, so a missing key or an unknown host
   key is the person's to set up: tell them, never work around it.
+- The link is kept alive while the child works. Cut with no goodbye (a lost network, a closed lid),
+  the child ends itself there within 15 minutes and stops being billed; what it had sent is here.
 - Its branch stays on that machine, so `merge_worktree` has nothing here to merge.

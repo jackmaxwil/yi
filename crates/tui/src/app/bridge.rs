@@ -13,6 +13,9 @@ use super::{AskRequest, Command, UiEvent};
 use crate::port::Reply;
 
 const QUIT_GRACE: Duration = Duration::from_secs(3);
+/// The children's end, the runtime's, and the join between them.
+pub(super) const QUIT_LIMIT: Duration =
+    Duration::from_secs(SHUTDOWN_GRACE.as_secs() + QUIT_GRACE.as_secs() + 2);
 
 /// One bus into the UI queue, the parent's or a child's. A lagged receiver reports the gap
 /// and keeps going, as the ACP forwarder does; only a closed bus or a gone UI ends it.
@@ -106,7 +109,11 @@ pub(crate) fn spawn_runtime_bridge(
     ask_rx: Receiver<AskRequest>,
     roster_every: Duration,
     start_notice: Option<String>,
-) -> Bridge {
+) -> Result<Bridge, i32> {
+    let refused = |error: std::io::Error| {
+        eprintln!("error: the session's threads did not start: {error}");
+        1
+    };
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
     let handle = runtime.handle().clone();
@@ -128,13 +135,14 @@ pub(crate) fn spawn_runtime_bridge(
     }
 
     let ask_tx = ui_tx.clone();
-    std::thread::spawn(move || {
+    let asking = std::thread::Builder::new().spawn(move || {
         for ask in ask_rx {
             if ask_tx.send(UiEvent::Ask(ask)).is_err() {
                 break;
             }
         }
     });
+    asking.map_err(refused)?;
 
     let roster_tx = ui_tx.clone();
     let roster_host = Arc::clone(host);
@@ -166,7 +174,7 @@ pub(crate) fn spawn_runtime_bridge(
     let driver_session = Arc::clone(session);
     let driver_host = Arc::clone(host);
     let reply_tx = ui_tx.clone();
-    let runtime_thread = std::thread::spawn(move || {
+    let runtime_thread = std::thread::Builder::new().spawn(move || {
         runtime.block_on(async move {
             while let Some(command) = cmd_rx.recv().await {
                 match command {
@@ -288,5 +296,6 @@ pub(crate) fn spawn_runtime_bridge(
         // runtime waited out the cell (up to its 600 s ceiling) before the process exited.
         runtime.shutdown_timeout(QUIT_GRACE);
     });
-    (ui_rx, cmd_tx, runtime_thread)
+    let runtime_thread = runtime_thread.map_err(refused)?;
+    Ok((ui_rx, cmd_tx, runtime_thread))
 }

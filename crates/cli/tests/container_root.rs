@@ -32,6 +32,8 @@ exec)
     shift
     cd "$dir" && exec "$@" ;;
 version) echo 27.0.0 ;;
+run) echo cafe01 ;;
+rm) if [ -e "$(dirname "$0")/asleep" ]; then echo "the engine is asleep" >&2; exit 1; fi ;;
 image) echo sha256:present ;;
 esac
 exit 0
@@ -187,6 +189,65 @@ fn ran(lane: &Path) -> Vec<String> {
 
 const BASH: &str = "echo \"${yi_call:-HOST} bash\" >> ran.txt";
 const CHECK: &str = "echo \"${yi_call:-HOST} spec\" >> ran.txt; grep -qs hi out.txt && echo 'ok 1 - R1 x' || echo 'not ok 1 - R1 x'";
+
+/// Dies with the container of a Yi that was killed left running, or forgotten because docker did
+/// not answer the first Yi that asked it.
+#[test]
+fn the_container_of_a_killed_yi_is_removed_once_docker_answers() -> TestResult {
+    let rig = rig("killed")?;
+    let bash = json!({"tool": "bash", "args": {"command": "sleep 30"}});
+    let script = crate::acp_protocol::faux_script(&rig.dir, &[bash])?;
+    let mut ask = rig.yi()?;
+    ask.args(["ask", "--model", "faux/faux-1", "--faux", &script]);
+    ask.args(["--isolation", "container:alpine:3.20", "--session-dir"]);
+    ask.arg(&rig.sessions).arg("go").current_dir(&rig.project);
+    let begun = std::time::Instant::now();
+    let wait = |what: &str, there: &dyn Fn() -> bool| -> TestResult {
+        while !there() {
+            if begun.elapsed() > std::time::Duration::from_secs(60) {
+                return Err(what.to_owned().into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    let logged = |call: &str| {
+        let calls = std::fs::read_to_string(rig.bin.join("calls")).unwrap_or_default();
+        calls.lines().any(|line| line.starts_with(call))
+    };
+    let noted = || {
+        let rows = std::fs::read_dir(rig.home.join(".yi/runs"));
+        (rows.into_iter().flatten().flatten())
+            .any(|row| std::fs::read_to_string(row.path()).is_ok_and(|row| row.contains("cafe01")))
+    };
+    let quiet = std::process::Stdio::null;
+    let ask = ask.stdout(quiet()).stderr(quiet()).spawn()?;
+    let ask = crate::reaped::Reaped(ask);
+    wait("nothing ran in the container", &|| logged("docker exec"))?;
+    assert!(noted(), "no row names the container");
+    // Ended by a signal that it cannot catch.
+    drop(ask);
+    rig.calls()?;
+    std::fs::write(rig.bin.join("asleep"), "")?;
+    let next = || -> Result<_, Box<dyn Error>> {
+        let flags = ["--model", "faux/faux-1"];
+        let mut next = crate::acp_protocol::AcpClient::spawn_in(rig.yi()?, &rig.dir, &flags)?;
+        crate::acp_protocol::new_faux_session(&mut next, &rig.dir)?;
+        Ok(next)
+    };
+    let first = next()?;
+    wait("the next Yi left it alone", &|| {
+        logged("docker rm -f cafe01")
+    })?;
+    drop(first);
+    assert!(
+        noted(),
+        "docker did not answer, and the container was forgotten"
+    );
+    std::fs::remove_file(rig.bin.join("asleep"))?;
+    let _second = next()?;
+    wait("its row was kept", &|| !noted())
+}
 
 /// Dies with noclip taking a container session's commands, or its file tools, to this machine.
 #[test]

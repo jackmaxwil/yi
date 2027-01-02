@@ -76,7 +76,7 @@ impl Gauge {
         if due {
             let cell = Arc::clone(self);
             let provider = provider.to_owned();
-            std::thread::spawn(move || {
+            let asking = std::thread::Builder::new().spawn(move || {
                 let result = yi_runtime::quota_view::gauge(&provider);
                 let mut state = cell.lock();
                 state.fetching = false;
@@ -88,6 +88,9 @@ impl Gauge {
                 drop(state);
                 cell.changed.store(true, Ordering::Relaxed);
             });
+            if asking.is_err() {
+                self.lock().fetching = false;
+            }
         }
         held
     }
@@ -140,12 +143,16 @@ impl QuotaPage {
         let slot: Slot = Arc::new(Mutex::new(None));
         let writer = Arc::clone(&slot);
         let (current, args) = (self.current.clone(), self.args.clone());
-        std::thread::spawn(move || {
+        let asking = std::thread::Builder::new().spawn(move || {
             let outcome = yi_runtime::quota_view::collect(&current, &args);
             if let Ok(mut guard) = writer.lock() {
                 *guard = Some(outcome);
             }
         });
+        if let Err(error) = asking {
+            self.error = Some(error.to_string());
+            return;
+        }
         self.error = None;
         self.busy = Some(slot);
     }

@@ -24,7 +24,7 @@ const UNKNOWN: i64 = -32601;
 
 /// Every thread's debugger that a pane showed.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Debugs(BTreeMap<ThreadId, DebugHeld>);
+pub struct Debugs(pub(super) BTreeMap<ThreadId, DebugHeld>);
 
 impl Debugs {
     pub fn get(&self, thread: &ThreadId) -> Option<&DebugHeld> {

@@ -470,6 +470,13 @@ fn marker_value(stdout: &str) -> Option<serde_json::Value> {
     (value.get("error").is_none()).then_some(value)
 }
 
+fn marker_error(stdout: &str) -> String {
+    (marker_line(stdout))
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .and_then(|value| value.get("error")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "its answer could not be read".to_owned())
+}
+
 pub fn parse_snapshot_result(stdout: &str, path: &Path) -> Option<KernelSnapshotResult> {
     let mut result: KernelSnapshotResult = serde_json::from_value(marker_value(stdout)?).ok()?;
     result.path = path.to_string_lossy().into_owned();
@@ -520,6 +527,8 @@ pub(crate) struct Checkpoints {
     /// may miss a mutation no cell named; the dispose flush owes a full pass.
     partial: std::sync::atomic::AtomicBool,
     sources: std::sync::Mutex<Vec<String>>,
+    /// Why saves fail since the last that committed, and whether a cell was told.
+    fault: std::sync::Mutex<Option<(String, bool)>>,
 }
 
 impl Checkpoints {
@@ -532,18 +541,28 @@ impl Checkpoints {
     }
 
     fn sources(&self) -> Vec<String> {
-        self.sources
-            .lock()
-            .map(|sources| sources.clone())
-            .unwrap_or_default()
+        (self.sources.lock()).map_or_else(|_| Vec::new(), |held| held.clone())
+    }
+
+    /// The first failed save since one that committed is what somebody has to hear of.
+    pub(crate) fn failed(&self, why: &str) {
+        if let Ok(mut fault) = self.fault.lock() {
+            fault.get_or_insert_with(|| (why.to_owned(), false));
+        }
+    }
+
+    fn committed(&self) {
+        if let Ok(mut fault) = self.fault.lock() {
+            *fault = None;
+        }
     }
 
     /// Invariant: a cell's source leaves only once a pass that read it committed; an aborted
     /// debounce pass must leave it for the next one.
-    fn forget(&self, count: usize) {
+    fn forget(&self, read: usize) {
         if let Ok(mut held) = self.sources.lock() {
-            let count = count.min(held.len());
-            held.drain(..count);
+            let read = read.min(held.len());
+            held.drain(..read);
         }
     }
 
@@ -597,6 +616,19 @@ impl KernelManager {
         self.is_running() && (checkpoints.behind() || checkpoints.lossy.load(Ordering::SeqCst))
     }
 
+    /// Why the kernel's state is not being saved, once for each time the saves begin to fail.
+    pub fn take_save_fault(&self) -> Option<String> {
+        let mut fault = self.inner.checkpoints.fault.lock().ok()?;
+        let (why, told) = fault.as_mut()?;
+        (!std::mem::replace(told, true)).then(|| why.clone())
+    }
+
+    /// Why the last save failed, told or not; none once one committed.
+    pub fn save_fault(&self) -> Option<String> {
+        let fault = self.inner.checkpoints.fault.lock().ok()?;
+        fault.as_ref().map(|(why, _)| why.clone())
+    }
+
     /// Whether the last written snapshot could hold the whole namespace.
     pub fn checkpoint_state(&self) -> SnapshotState {
         if self.is_running() {
@@ -609,6 +641,10 @@ impl KernelManager {
     /// A cell that ran at all may have bound names, failed or not, so it checkpoints.
     pub(crate) fn after_user_cell(&self, code: &str, result: &Result<ExecuteResult, ExecuteError>) {
         if result.is_err() {
+            // Its start took away the save an earlier cell is still owed.
+            if self.inner.checkpoints.behind() {
+                self.schedule_snapshot();
+            }
             return;
         }
         let checkpoints = &self.inner.checkpoints;
@@ -651,6 +687,7 @@ impl KernelManager {
         }
         let checkpoints = &self.inner.checkpoints;
         let seen = checkpoints.cells.load(Ordering::SeqCst);
+        let sources = checkpoints.sources();
         let full = !bounded
             || seen.saturating_sub(checkpoints.full_at.load(Ordering::SeqCst))
                 >= FULL_SNAPSHOT_EVERY;
@@ -660,7 +697,6 @@ impl KernelManager {
             // debounce bound makes every later pass full, and each one times out too.
             checkpoints.full_at.fetch_max(seen, Ordering::SeqCst);
         }
-        let sources = checkpoints.sources();
         let code = build_snapshot_code(
             &config.path,
             config.max_bytes.unwrap_or(DEFAULT_SNAPSHOT_MAX_BYTES),
@@ -675,22 +711,24 @@ impl KernelManager {
         let parsed = match result {
             Ok(result) if result.status == ExecuteStatus::Ok => {
                 parse_snapshot_result(&result.stdout, &config.path)
+                    .ok_or_else(|| marker_error(&result.stdout))
             }
-            Ok(result) => {
-                let timed_out = result.status == ExecuteStatus::Aborted;
-                let detail = cell_detail(result);
-                self.inner.diagnostic(&format!(
-                    "state snapshot {}: {detail}",
-                    if timed_out { "timed out" } else { "failed" }
-                ));
-                None
-            }
-            Err(error) => {
-                self.inner
-                    .diagnostic(&format!("state snapshot error: {error}"));
-                None
-            }
+            Ok(result) if result.status == ExecuteStatus::Aborted => Err(format!(
+                "it took longer than {} s",
+                SNAPSHOT_EXECUTION_TIMEOUT_MS / 1_000
+            )),
+            Ok(result) => Err(cell_detail(result)),
+            Err(error) => Err(error.to_string()),
         };
+        match &parsed {
+            Ok(_) => checkpoints.committed(),
+            Err(why) => {
+                self.inner
+                    .diagnostic(&format!("state snapshot failed: {why}"));
+                checkpoints.failed(why);
+            }
+        }
+        let parsed = parsed.ok();
         let lossy = match &parsed {
             Some(parsed) => {
                 checkpoints.forget(sources.len());

@@ -3,7 +3,7 @@
 use std::error::Error;
 
 use rune::{Key, Runtime};
-use yd_core::address::thing::Thing;
+use yd_core::address::thing::{Inline, Thing};
 use yd_core::address::uri::Address;
 use yd_core::kind::Kind;
 use yd_ui::theme::scale::phone;
@@ -186,6 +186,49 @@ fn a_message_with_something_attached_waits_and_comes_back_with_it() -> Check {
     assert_eq!(words(&rt, BOX)?, FIRST);
     assert_eq!(rt.state.hub.try_borrow()?.model.attached.things.len(), 1);
     assert!(sent.borrow().is_empty(), "nothing was asked of the server");
+    Ok(())
+}
+
+/// Dies with four large pictures sent in one line: the server closes the connection over it.
+#[test]
+fn a_message_too_large_for_one_line_stays_in_the_box_with_its_pictures() -> Check {
+    fn attached(hub: &mut Hub) {
+        two_prompts(hub);
+        // The head of a one-pixel PNG, and as much after it as Yi takes of one picture.
+        let head = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+        for n in 0..4 {
+            let data = format!("{head}{}", "A".repeat(9_000_000));
+            let image = Inline::new("image/png", data).ok();
+            if let Ok(address) = Address::new(Kind::File, format!("/tmp/größe{n}.png")) {
+                hub.model.attached.things.push(Thing {
+                    label: format!("größe{n}.png"),
+                    address,
+                    excerpt: None,
+                    image,
+                });
+            }
+        }
+    }
+    let mut rt = draw(attached, SIZE)?;
+    let sent = sent(&rt)?;
+    says(&mut rt, FIRST)?;
+    assert!(asked(&sent, "session/prompt").is_empty(), "it was sent");
+    assert_eq!(words(&rt, BOX)?, FIRST);
+    let why = "Not sent: this message is 34.4 MiB and one holds 32 MiB at most";
+    assert_eq!(words(&rt, "chat-0.composer.unattached")?, why);
+    let things = |rt: &Runtime<Win>| -> Result<usize, Box<dyn Error>> {
+        Ok(rt.state.hub.try_borrow()?.model.attached.things.len())
+    };
+    assert_eq!(things(&rt)?, 4);
+    rt.update(|win: &mut Win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.attached.things.pop();
+        }
+    });
+    key(&mut rt, Key::Enter, false);
+    settle(&mut rt, 30, 0.016);
+    assert_eq!(asked(&sent, "session/prompt").len(), 1, "three fit");
+    assert_eq!((things(&rt)?, words(&rt, BOX)?), (0, String::new()));
     Ok(())
 }
 

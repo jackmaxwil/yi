@@ -71,7 +71,7 @@ fn serve_once(
 ) -> Result<(u16, std::thread::JoinHandle<String>), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let Ok((stream, _)) = listener.accept() else {
             return String::new();
         };

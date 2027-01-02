@@ -18,9 +18,11 @@ use std::time::{Duration, Instant};
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, SourceCmd, Table};
+use yd_core::grid::step::GridMsg;
 use yd_core::ids::{FeedId, Millis, RowId, ThreadId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::Run;
 use yd_core::reduce::turns::{CallId, ToolCall};
 use yd_core::row::{Row, Rows};
@@ -826,7 +828,9 @@ fn every_panel_a_phone_says_its_host_serves_has_a_source() {
 #[test]
 fn a_phone_opens_browser_from_all_and_the_host_opens_the_page() -> Check {
     let at = files_project("browser")?;
-    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?
+        // A method the recording names is never refused, so the page is open until it is closed.
+        .with("_yi/page_open", json!({}), json!({}));
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
     press(&mut app, "narrow.bar.all")?;
@@ -842,6 +846,25 @@ fn a_phone_opens_browser_from_all_and_the_host_opens_the_page() -> Check {
             call["method"] == "_yi/page_open" && call["params"]["url"] == "https://example.com/"
         })
     })?;
+    let closed = |host: &Host| {
+        let heard = host.heard();
+        heard.iter().any(|call| call["method"] == "_yi/page_close")
+    };
+    let pane = {
+        let hub = app.state.hub.try_borrow()?;
+        let mut panes = hub.model.grid.panes.iter();
+        panes
+            .find(|pane| pane.kind == PaneKind::Web)
+            .ok_or("no Browser pane")?
+            .id
+    };
+    assert!(!closed(&host), "the page ended under its pane");
+    dispatch(&mut app.state, Msg::Grid(GridMsg::Close(pane)));
+    until(
+        &mut app,
+        "the page ends on the host with its last pane",
+        |_| closed(&host),
+    )?;
     Ok(())
 }
 

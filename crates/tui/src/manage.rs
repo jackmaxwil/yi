@@ -269,12 +269,16 @@ impl ManagePage {
     fn spawn(&mut self, label: String, job: impl FnOnce() -> Outcome + Send + 'static) {
         let slot: Slot = Arc::new(Mutex::new(None));
         let writer = Arc::clone(&slot);
-        std::thread::spawn(move || {
+        let working = std::thread::Builder::new().spawn(move || {
             let outcome = job();
             if let Ok(mut guard) = writer.lock() {
                 *guard = Some(outcome);
             }
         });
+        if let Err(error) = working {
+            self.error = Some(format!("{label}: {error}"));
+            return;
+        }
         self.error = None;
         self.busy = Some((label, slot));
     }

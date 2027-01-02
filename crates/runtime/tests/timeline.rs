@@ -1478,7 +1478,7 @@ fn typing_goes_on_while_a_save_is_recorded() -> TestResult {
     let mut wrote = |_: &yi_runtime::draft::Saved| {
         let (home, root, edit) = (desk.home.clone(), desk.root.clone(), edit.clone());
         let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let _nobody_waits =
                 tell.send(yi_runtime::draft::answer(&home, &root, "src/b.rs", edit));
         });

@@ -64,5 +64,9 @@ async fn an_exited_kernel_reads_shut_down_while_its_stderr_drains()
         reported.contains("unexpected exit signal: 9 (SIGKILL)"),
         "{reported}"
     );
+    assert!(
+        reported.contains("killed, most likely for memory"),
+        "{reported}"
+    );
     Ok(())
 }

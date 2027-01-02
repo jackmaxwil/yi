@@ -209,7 +209,7 @@ fn the_no_lane_assign_forks_once_for_a_tree_however_many_ask() -> TestResult {
     let asking: Vec<_> = (0..8)
         .map(|_| {
             let cwd = repo.project.clone();
-            std::thread::spawn(move || GitLane::assign_for(None, &cwd))
+            crate::threads::spawn(move || GitLane::assign_for(None, &cwd))
         })
         .collect();
     let mut answers = Vec::new();

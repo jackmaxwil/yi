@@ -77,14 +77,14 @@ fn in_flight(
     let counts = Count::default();
     let returned = counts.clone();
     let together = Arc::new(Barrier::new(width));
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { break };
             counts.accepts.fetch_add(1, Ordering::SeqCst);
             let reply = reply.clone();
             let counts = counts.clone();
             let together = Arc::clone(&together);
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 let Ok(cloned) = stream.try_clone() else {
                     return;
                 };
@@ -128,7 +128,7 @@ impl Count {
 fn once(bytes: Vec<u8>) -> std::io::Result<(u16, std::thread::JoinHandle<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let Ok((stream, _)) = listener.accept() else {
             return;
         };
@@ -257,7 +257,7 @@ fn eight_concurrent_streams_then_eight_more_reuse_eight() -> TestResult {
         let mut threads = Vec::new();
         for _ in 0..8 {
             let model = Arc::clone(&model);
-            threads.push(std::thread::spawn(move || {
+            threads.push(crate::threads::spawn(move || {
                 let opened = drain(|| {
                     yi_ai::openai_responses::stream(
                         &model,
@@ -712,11 +712,11 @@ fn scripted(replies: Vec<Vec<u8>>) -> std::io::Result<(u16, Count)> {
     let counts = Count::default();
     let returned = counts.clone();
     let replies = Arc::new(replies);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { break };
             let (counts, replies) = (counts.clone(), Arc::clone(&replies));
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 let Ok(cloned) = stream.try_clone() else {
                     return;
                 };

@@ -14,6 +14,7 @@ use yi_types::subagent::{ChildExit, FailClass};
 use crate::session::AgentSession;
 
 const STDERR_CHARS_MAX: usize = 2_000;
+const PING_EVERY: Duration = Duration::from_secs(15);
 const CANCEL_POLL: Duration = Duration::from_millis(200);
 /// Invariant: the worker stops its turn, commands and boxes when its input closes; this is how
 /// long it gets to do so before the ssh client is killed.
@@ -177,6 +178,7 @@ impl Placement {
             child: child.to_owned(),
             mirrored: HashSet::new(),
             remote: None,
+            ping: tokio::time::interval(PING_EVERY),
         };
         let ended = link.run(stdout, &self.cwd, brief, requested).await;
         drop(link.stdin.take());
@@ -245,6 +247,7 @@ struct Link {
     child: String,
     mirrored: HashSet<String>,
     remote: Option<String>,
+    ping: tokio::time::Interval,
 }
 
 impl Link {
@@ -255,6 +258,13 @@ impl Link {
         let mut line = frame.to_string();
         line.push('\n');
         stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
+    }
+
+    /// Invariant: the far worker ends itself once these stop, so they go out while an ask waits too.
+    async fn ping(&mut self) -> bool {
+        let method = yi_types::subagent::PING_METHOD;
+        self.send(&json!({"jsonrpc": "2.0", "method": method}))
+            .await
     }
 
     async fn request(&mut self, id: &str, method: &str, params: Value) -> bool {
@@ -288,6 +298,10 @@ impl Link {
             }
             let line = tokio::select! {
                 line = lines.next_line() => line,
+                _ = self.ping.tick() => match self.ping().await {
+                    true => continue,
+                    false => return Ended::Closed,
+                },
                 () = tokio::time::sleep(CANCEL_POLL) => continue,
             };
             let Ok(Some(line)) = line else {
@@ -371,7 +385,7 @@ impl Link {
     }
 
     /// The remote worker's ask, put to the person through this child's own broker.
-    async fn ask(&self, id: &str, params: &Value, requested: u64) -> Value {
+    async fn ask(&mut self, id: &str, params: &Value, requested: u64) -> Value {
         let option = |kind: &str| {
             let options = params["options"].as_array().into_iter().flatten();
             options
@@ -381,7 +395,7 @@ impl Link {
         let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
         let (title, description) = (text("title"), text("description"));
         let (session, child) = (Arc::clone(&self.session), self.child.clone());
-        let allowed = tokio::task::spawn_blocking(move || {
+        let mut allowed = tokio::task::spawn_blocking(move || {
             let Some(broker) = session.permission_broker() else {
                 return false;
             };
@@ -398,10 +412,15 @@ impl Link {
             };
             broker.confirm(&ask).allows()
         });
-        let chosen = option(match allowed.await.unwrap_or(false) {
-            true => "allow_once",
-            false => "reject_once",
-        });
+        let allowed = loop {
+            tokio::select! {
+                allowed = &mut allowed => break allowed.unwrap_or(false),
+                _ = self.ping.tick() => {
+                    let _a_closed_link_is_read_next = self.ping().await;
+                }
+            }
+        };
+        let chosen = option(if allowed { "allow_once" } else { "reject_once" });
         let outcome = match chosen {
             Some(option_id) => json!({"outcome": "selected", "optionId": option_id}),
             None => json!({"outcome": "cancelled"}),

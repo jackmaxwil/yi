@@ -694,7 +694,7 @@ pub fn check_daily(
         sessions.to_path_buf(),
         version.to_owned(),
     );
-    Some(std::thread::spawn(move || {
+    let check = std::thread::Builder::new().spawn(move || {
         let mut state = read_state(&home);
         // Read again under the lock: a check that just ended elsewhere already counted this day.
         if now.saturating_sub(state.checked_ms) >= DAY_MS {
@@ -717,7 +717,8 @@ pub fn check_daily(
             write_state(&home, &state);
         }
         drop(lock);
-    }))
+    });
+    check.ok()
 }
 
 fn notice(row: &Row) -> String {

@@ -40,7 +40,7 @@ fn sidecar_on(
 ) -> std::io::Result<(u16, std::thread::JoinHandle<Vec<String>>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let mut seen = Vec::new();
         for body in bodies {
             let Ok((stream, _)) = listener.accept() else {
@@ -85,7 +85,7 @@ fn counting_sidecar(
     let port = listener.local_addr()?.port();
     let requests = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&requests);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else {
                 break;
@@ -852,7 +852,7 @@ fn a_dead_endpoint_costs_one_attempt_and_the_rest_name_the_cause() -> TestResult
     let port = listener.local_addr()?.port();
     let attempts = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&attempts);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else {
                 break;

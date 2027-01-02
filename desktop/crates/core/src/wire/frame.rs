@@ -26,7 +26,7 @@ use crate::wire::shapes::{AcpConfigOption, AcpStopReason};
 
 /// The most bytes one frame may hold: what Yi's own console reads. A prompt is one entry
 /// in one frame, and two images of the largest size Yi takes are more than half of this.
-pub const MAX_FRAME: u64 = 32 << 20;
+pub const MAX_FRAME: u64 = yi_types::acp_app::LINE_MAX as u64;
 /// The most characters of a server's error message this app keeps.
 const MAX_MESSAGE: usize = 512;
 

@@ -52,7 +52,14 @@ service (`yi.service`) on Linux and a LaunchAgent (`yi.daemon`) on macOS.
 - `upgrade` sends this laptop's version and hands the running server over; a session mid-turn
   holds it, and the rows name each one it waits on. The server moves by itself when they finish,
   so the person does not rerun it. A refusal (a kernel variable that cannot be saved) is printed
-  as the host said it.
+  as the host said it. It does end a program left running in a terminal on that host.
+  It also writes the service file again. A Mac reads the new file only when the service is loaded
+  again, which ends the daemon, so that is done when `yi ps` there names nothing that keeps it, and
+  the row says so when it waits.
+- A daemon without a service (one a console, `yi attach` or a mailed request started) ends by itself
+  10 minutes after nothing is left to do. `yi ps` names what keeps one up in `kept up` rows: a
+  client, a job set for later, a box, a program in a terminal, an unread request. A daemon that is
+  not running is not a fault: the next client starts it.
 - `checkout`, run in a git checkout, gives the host its own clone from a git bundle of the current
   branch and `origin/main`, at `~/yi-work/<folder>`; `origin` keeps its URL without the credential,
   and the clone is recorded under the checkout's workspace id. A branch made there comes back with
@@ -70,5 +77,10 @@ service (`yi.service`) on Linux and a LaunchAgent (`yi.daemon`) on macOS.
   was sent. A name stays tied to the machine it was first sent to; pick another `--name`.
 - `stops at logout; sudo loginctl enable-linger <user> keeps it`: the host does not let a user
   service outlive logout without root. Only someone with root runs that command; Yi never does.
+- A command or a cell that runs out of memory on a Linux host is killed alone, and the daemon and
+  its other sessions go on. A daemon placed before this rule still stops with it: `upgrade` writes
+  the service file again.
+- A second `yi serve` process beside the daemon is the one the service manager started: it stays to
+  tell the manager whether a daemon still answers. Leave it; `yi kill` stops both.
 - `not running`: the service failed to start; `systemctl --user status yi.service` on the host
   says why.

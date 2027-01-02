@@ -56,13 +56,14 @@ pub fn doctor_boot(home: &Path, fix: bool) -> Result<(bool, String), String> {
         None => return Err("venv not built; `yi doctor --fix` builds it".to_owned()),
     };
     let home = home.to_path_buf();
-    let timings = std::thread::spawn(move || {
+    let booting = std::thread::Builder::new().spawn(move || {
         tokio::runtime::Runtime::new()
             .map_err(|error| error.to_string())?
             .block_on(boot_once(python, home))
-    })
-    .join()
-    .map_err(|_| "kernel boot thread panicked".to_owned())??;
+    });
+    let timings = (booting.map_err(|error| error.to_string())?)
+        .join()
+        .map_err(|_| "kernel boot thread panicked".to_owned())??;
     Ok((fixed, format!("{build} · {timings}")))
 }
 
@@ -81,6 +82,8 @@ async fn boot_once(python: PathBuf, home: PathBuf) -> Result<String, String> {
         wrap: None,
         connection_dir: None,
     })?;
+    let since = yi_tools::runs::now();
+    manager.hold_until_exit(move |pid| yi_tools::runs::started("kernel", pid, since));
     manager.start().await?;
     let start_ms = started.elapsed().as_millis();
     let cell = std::time::Instant::now();

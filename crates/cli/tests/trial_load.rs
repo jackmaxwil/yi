@@ -93,7 +93,7 @@ fn a_held_replace_answers_with_what_it_waits_on_and_swaps_when_the_turn_ends() -
     let home = dir.home()?;
     let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = silent.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let held: Vec<_> = silent.incoming().take(4).collect();
         std::thread::sleep(Duration::from_secs(120));
         drop(held);

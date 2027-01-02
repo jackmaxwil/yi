@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, SourceCmd};
@@ -18,7 +18,7 @@ use yd_core::ids::FeedId;
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::row::{Row, Value};
 
-use crate::fs::{MAX_TEXT, Mirror, POLL, inside, moved, prefix};
+use crate::fs::{MAX_TEXT, Mirror, POLL, inside, moved, next, prefix};
 
 pub const FEED: FeedId = CHANGES;
 
@@ -30,6 +30,8 @@ const GIT: &[&str] = &[
 ];
 /// The longest a `git` run may take before it and its group are killed.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a run whose output ended is asked whether it is over: it nearly always is.
+const REAP: Duration = Duration::from_millis(2);
 /// The most output one run may give: the patch of a whole working tree.
 const MAX_OUTPUT: usize = 32 << 20;
 
@@ -54,14 +56,22 @@ pub(crate) fn git(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, G
         .find(|bin| Path::new(bin).exists())
         .ok_or(GitError::NoGit)?;
     #[allow(clippy::disallowed_methods, reason = "the git spawn")]
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .arg("-C")
         .arg(root)
         // Incident: a folder's own `core.fsmonitor` ran as soon as the app looked at it.
         .args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C");
+    ended(command, input, TIMEOUT)
+}
+
+/// What `command` wrote given `input`; it and its group are killed when its output takes longer
+/// than `limit`, and when it runs on for as long again after that.
+fn ended(mut command: Command, input: &[u8], limit: Duration) -> Result<Vec<u8>, GitError> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -80,13 +90,21 @@ pub(crate) fn git(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, G
         let read = stdout.map(|o| o.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut out));
         let _ = done.send(read.map(|r| r.map(|_| out)));
     });
-    let out = match got.recv_timeout(TIMEOUT) {
+    let out = match got.recv_timeout(limit) {
         Ok(Some(Ok(out))) if out.len() <= MAX_OUTPUT => out,
         Ok(Some(Ok(_))) => return Err(stop(&mut child, GitError::TooLong)),
         Ok(_) | Err(RecvTimeoutError::Disconnected) => Vec::new(),
         Err(RecvTimeoutError::Timeout) => return Err(stop(&mut child, GitError::Timeout)),
     };
-    let status = child.wait().map_err(GitError::Start)?;
+    // Incident: one that closed its output and ran on held its feed for good.
+    let until = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait().map_err(GitError::Start)? {
+            Some(status) => break status,
+            None if Instant::now() >= until => return Err(stop(&mut child, GitError::Timeout)),
+            None => thread::sleep(REAP),
+        }
+    };
     if status.success() {
         Ok(out)
     } else {
@@ -113,11 +131,13 @@ pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let mut root: Option<PathBuf> = None;
     let mut mirror = Mirror::default();
     let mut commits = commits::Commits::default();
+    let mut seen = true;
     loop {
-        if let Some(root) = &root {
+        if let Some(root) = root.as_ref().filter(|_| seen) {
             publish(&out, &mut mirror, root, &commits)?;
         }
-        match cmds.recv_timeout(POLL) {
+        match next(&cmds, seen, POLL) {
+            Ok(SourceCmd::Seen(on)) => seen = on,
             Ok(SourceCmd::Root(folder)) => {
                 if moved(&mut root, folder) {
                     mirror.clear(&out)?;
@@ -498,13 +518,40 @@ mod tests {
     use std::error::Error;
 
     use super::*;
-    use crate::fs::tests::{old_git, scratch, sh};
+    use crate::fs::tests::{old_git, scratch, sh, told};
 
     const PATCH: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-one\n+uno\n two\n@@ -9,1 +9,2 @@\n nine\n+ten\n";
 
     const TWELVE: [&str; 12] = [
         "one", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
     ];
+
+    /// Dies with the Changes pane stuck for good: nothing waited for had an end.
+    #[test]
+    fn a_run_that_ends_its_output_and_goes_on_is_stopped() -> Result<(), Box<dyn Error>> {
+        let (done, got) = channel();
+        thread::spawn(move || {
+            #[allow(clippy::disallowed_methods, reason = "a stand-in for git")]
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exec >&-; exec sleep 60"]);
+            let said = ended(command, b"", Duration::from_millis(200));
+            let _ = done.send(matches!(said, Err(GitError::Timeout)));
+        });
+        assert!(got.recv_timeout(Duration::from_secs(30))?, "not stopped");
+        Ok(())
+    }
+
+    #[test]
+    fn a_repository_no_one_sees_runs_no_git_until_someone_does() -> Result<(), Box<dyn Error>> {
+        if old_git()? {
+            return Ok(());
+        }
+        let unseen = [SourceCmd::Seen(false), SourceCmd::Root(repo("unseen")?)];
+        assert_eq!(told(run, CHANGES, unseen.clone())?, 0, "git ran unseen");
+        let back = unseen.into_iter().chain([SourceCmd::Seen(true)]);
+        assert_ne!(told(run, CHANGES, back)?, 0, "not read once seen");
+        Ok(())
+    }
 
     /// A repository with one commit, one file changed and one file new.
     fn repo(name: &str) -> Result<PathBuf, Box<dyn Error>> {

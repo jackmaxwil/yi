@@ -13,7 +13,7 @@ mod tests;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -29,6 +29,7 @@ use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
+use yd_ui::kept::Kept;
 use yd_ui::kit::segmented::{segmented, segmented_wide};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
@@ -228,6 +229,13 @@ pub struct File {
 }
 
 impl File {
+    /// About what it takes to keep: its lines' text and, for each, the record around it.
+    fn bytes(&self) -> usize {
+        let hunks = self.diff.iter().flat_map(|diff| &diff.hunks);
+        let lines = hunks.flat_map(|hunk| &hunk.lines);
+        lines.map(|line| line.text.len().saturating_add(96)).sum()
+    }
+
     /// A file of a commit's patch, as git counts it.
     fn of(diff: FileDiff) -> File {
         File {
@@ -241,14 +249,15 @@ impl File {
     }
 }
 
-/// How many parsed lists are kept: a chat's edits, its last turn's, its open commit, the folder's
-/// and the uncommitted, twice over.
-const KEPT: usize = 10;
+/// Bytes of parsed lists kept: a chat's edits, its last turn's, its open commit, the folder's and
+/// the uncommitted, several times over.
+const KEPT: usize = 32 * 1024 * 1024;
 
 type Files = Rc<[Rc<File>]>;
 
 thread_local! {
-    static PARSED: RefCell<VecDeque<(u64, Files)>> = const { RefCell::new(VecDeque::new()) };
+    static PARSED: RefCell<Kept<(u64, Files)>> =
+        const { RefCell::new(Kept::new(KEPT, 64 * 1024)) };
 }
 
 /// The files `parse` makes, made once for as long as `what` they come from hashes the same.
@@ -257,18 +266,16 @@ fn parsed(what: impl Hash, parse: impl FnOnce() -> Vec<File>) -> Files {
     let mut hasher = DefaultHasher::new();
     what.hash(&mut hasher);
     let key = hasher.finish();
-    let found = |kept: &VecDeque<(u64, Files)>| {
-        let files = kept.iter().find(|(of, _)| *of == key);
+    let found = |kept: &mut Kept<(u64, Files)>| {
+        let files = kept.find(|(of, _)| *of == key);
         files.map(|(_, files)| Rc::clone(files))
     };
-    if let Some(files) = PARSED.with_borrow(found) {
+    if let Some(files) = PARSED.with_borrow_mut(found) {
         return files;
     }
     let files: Files = parse().into_iter().map(Rc::new).collect();
-    PARSED.with_borrow_mut(|kept| {
-        kept.truncate(KEPT - 1);
-        kept.push_front((key, Rc::clone(&files)));
-    });
+    let bytes = files.iter().map(|file| file.bytes()).sum();
+    PARSED.with_borrow_mut(|kept| kept.push(bytes, (key, Rc::clone(&files))));
     files
 }
 

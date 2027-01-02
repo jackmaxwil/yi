@@ -85,16 +85,20 @@ impl AgentSession {
         let spills = self.shared.spills.lock().ok().and_then(|dir| dir.clone());
         let selector = self.selector.lock().ok().and_then(|slot| slot.clone());
         let (rules, wall, store) = (self.rules_engine(), self.wall(), self.store_handle());
-        let (shared, ext) = (Arc::clone(&self.shared), self.ext_hook());
+        let (shared, ext) = (Arc::downgrade(&self.shared), self.ext_hook());
+        let owner = self.job_owner();
         let task_sink = self.task_sink();
-        let secret = self.secret_broker.lock().ok().and_then(|slot| slot.clone());
+        let secret = self.secret_broker.clone();
         let handoff = Arc::clone(&self.front.handoff);
         let desk = self.desk.lock().ok().and_then(|desk| desk.clone());
         tools.into_iter().map(move |tool| {
             let cancelled = cancel.clone().unwrap_or_else(|| {
-                let shared = Arc::clone(&shared);
+                let shared = std::sync::Weak::clone(&shared);
                 // The deadline cancels like Esc, a last word early: bash dies, the cell stops.
-                Arc::new(move || shared.signal.is_fired() || shared.last_word_due())
+                Arc::new(move || {
+                    (shared.upgrade())
+                        .is_none_or(|shared| shared.signal.is_fired() || shared.last_word_due())
+                })
             });
             let adapter =
                 crate::tools::ToolAdapter::new(tool, cwd.clone(), cancelled, permission.clone());
@@ -107,7 +111,7 @@ impl AgentSession {
                     .with_spills(spills.clone())
                     .with_selector(selector.clone())
                     .with_transcript(store.clone())
-                    .with_job_owner(shared.job_owner)
+                    .with_job_owner(owner)
                     .with_task_sink(task_sink.clone())
                     .with_extensions(Some(ext.clone()))
                     .with_secret_broker(secret.clone())
