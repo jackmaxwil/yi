@@ -323,7 +323,8 @@ fn attach_all(win: &mut Win, pane: PaneId) {
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     }
     let all = added.saturating_add(left);
-    let note = (left > 0).then(|| format!("{added} of {all} attached"));
+    let note = (left > 0)
+        .then(|| format!("{added} of {all} attached: a message holds {MAX_ATTACHED} things"));
     with(win, |hub| {
         asked_mut(hub, pane).map(|asked| asked.note = note)
     });

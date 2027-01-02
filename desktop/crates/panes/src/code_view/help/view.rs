@@ -2,18 +2,20 @@
 //! parts), and the bars above the text (the folder's question, a name to fill in, what was found).
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::{
     Align, Cursor, Cx, El, KeyEvent, PointerButton, PointerEvent, ScrollSpec, Side, Span, TextEdit,
     Tx, col, rich, row, spacer, text,
 };
-use yd_core::ids::PaneId;
+use yd_core::command::tools::lsp;
+use yd_core::ids::{CommandId, PaneId};
 use yd_core::reduce::langs::{Ask, Found, Help, Item, Offer, tone};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::X;
 use yd_ui::code::edit::mark as mark_key;
-use yd_ui::code::hover::{Card, FADE, card, sheet};
+use yd_ui::code::hover::{Card, FADE, Link, card, sheet};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
@@ -22,7 +24,9 @@ use yd_ui::win::{Hub, Win};
 use super::super::bars::{bar, words_field};
 use super::super::edit::{editing, id_of, text_of, typing};
 use super::super::head::sign;
-use super::{Fill, Shows, close, fill, filled, help_of, hold, list_keys, take, take_row, with};
+use super::{
+    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, with,
+};
 use crate::lsp::marks::{origin_of, wavy};
 
 /// Rows of a list that are drawn; the row under them says when there are more.
@@ -225,6 +229,21 @@ fn carded(
 ) -> El {
     let id = pane.pane;
     let (origin, markdown) = origin_of(said.unwrap_or_default());
+    // The links of the card over a file that is only read.
+    let link = |name, label: &str, command: CommandId| Link {
+        id: name,
+        label: label.to_owned(),
+        press: Some(Rc::new(move |win: &mut Win, tx: &mut Tx| {
+            _ = ask(win, id, command, at..at, tx);
+        })),
+    };
+    let fix = problem.map(|_| link("fix", "Quick fix", lsp::QUICK_FIX));
+    let known = said.map(|_| {
+        [
+            link("definition", "Go to definition", lsp::DEFINITION),
+            link("references", "Find references", lsp::REFERENCES),
+        ]
+    });
     let problem = problem.map(|item| {
         let words = item.kind.as_deref().unwrap_or("problem");
         (words, tone(item.kind.as_deref()), item.text.as_str())
@@ -232,10 +251,10 @@ fn carded(
     let shown = Card {
         problem,
         markdown: &markdown,
-        links: Vec::new(),
+        links: fix.into_iter().chain(known.into_iter().flatten()).collect(),
         origin: origin.as_deref().filter(|_| problem.is_none()),
     };
-    // The card stays while the pointer is on it, so its words can be scrolled.
+    // The card stays while the pointer is on it, so its links can be reached.
     let stays = move |win: &mut Win, over: bool, tx: &mut Tx| {
         hold(win, id, over.then_some(at), tx);
     };

@@ -643,9 +643,9 @@ fn a_list_of_fixes_goes_as_the_text_is_typed_into() -> Check {
     Ok(())
 }
 
-/// Dies with a card that runs past the pane, or that cuts its words.
+/// Dies with a card that runs past the pane, or whose links go out of reach under its words.
 #[test]
-fn a_long_card_scrolls() -> Check {
+fn a_long_card_scrolls_over_its_links() -> Check {
     let mut desk = Desk::open(|_, host| {
         let docs: Vec<String> = (0..150)
             .map(|n| format!("Paragraph {n} é of the docs."))
@@ -658,8 +658,13 @@ fn a_long_card_scrolls() -> Check {
     })?;
     desk.press_line(3)?;
     desk.runs(lsp::EXPLAIN)?;
-    let [_, _, _, h] = desk.rect("code-0.hover").ok_or("no card")?;
+    let [_, y, _, h] = desk.rect("code-0.hover").ok_or("no card")?;
     assert!(h < 260.0, "{h} high");
+    for end in ["definition", "references"] {
+        let key = format!("code-0.hover.link-{end}");
+        let [_, link, _, tall] = desk.rect(&key).ok_or("no links")?;
+        assert!(link > y && link + tall <= y + h, "the links stay");
+    }
     assert!(desk.says("Paragraph 149"), "nothing is cut");
     Ok(())
 }

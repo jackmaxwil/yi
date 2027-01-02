@@ -211,7 +211,7 @@ fn attach_all_stops_at_twelve_and_says_so() -> Check {
     answer_with(&mut rt, many.collect());
     pressed(&mut rt, "code-0.refs.attach-all")?;
     assert_eq!(rt.state.hub.try_borrow()?.model.attached.things.len(), 12);
-    assert!(has(&rt, "12 of 15 attached"));
+    assert!(has(&rt, "12 of 15 attached: a message holds 12 things"));
     Ok(())
 }
 

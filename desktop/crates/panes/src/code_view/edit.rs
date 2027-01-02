@@ -74,6 +74,8 @@ pub const CARET_COMMAND: Command = command(CARET, "Add Caret", "alt+cmd+down", "
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
+/// How long the pane says that undo skips an edit.
+const SKIPS: u64 = 8_000;
 /// The least width of a file that keeps a column for breakpoints when it has none.
 const ROOMY: f32 = 320.0;
 
@@ -121,6 +123,8 @@ pub struct Editor {
     /// How tall that viewport is, and how tall it was when a match was last brought into it.
     pub(super) tall: Rc<Cell<f32>>,
     pub(super) shown_in: f32,
+    /// Until when the pane says that undo skips some of the person's edits.
+    pub(super) skips: Option<Millis>,
     changed: RefCell<Option<Changed>>,
     pub(super) signs: Signs,
     pub(super) owed: Owed,
@@ -267,6 +271,7 @@ pub fn start(
     };
     let was = state.on.replace(on.clone());
     let row = code_line(&hub.model.tokens).line_px();
+    let until = Millis(hub.model.now.0.saturating_add(SKIPS));
     drop(hub);
     let same = was
         .as_ref()
@@ -296,6 +301,7 @@ pub fn start(
         }
     }
     if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
+        let mut lost = 0;
         if own {
             put(edit, &text);
         } else {
@@ -307,7 +313,7 @@ pub fn start(
                 &text,
                 first,
             );
-            steps::take_in(edit, &text);
+            lost = steps::take_in(edit, &text);
             if same && now != first {
                 let by = (now as f32 - first as f32) * row;
                 tx.scroll_by_f64(format!("{}.code", key_of(pane)), None, Some(f64::from(by)));
@@ -318,7 +324,10 @@ pub fn start(
             edit.set_caret(byte);
         }
         // A text taken in leaves the revision the last search is known by as it was.
-        with(win, pane, |editor| _ = editor.found.take());
+        with(win, pane, |editor| {
+            editor.found.take();
+            editor.skips = (lost > 0).then_some(until).or(editor.skips);
+        });
     }
     true
 }
@@ -521,7 +530,8 @@ pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
 }
 
-/// Takes the server's words into the editors and sends what is due. A window's `poll` calls it after its drain; the view runs again when it returns true.
+/// Takes the server's words into the editors and sends what is due. A window's `poll` calls it
+/// after its drain; the view runs again when it returns true.
 pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     begin::went(win, tx);
@@ -567,6 +577,12 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         changed |= help::follow(win, pane, tx);
         find::follow(win, pane, tx);
         changed |= owed(win, pane, tx, now);
+        if let Some(until) = with(win, pane, |editor| editor.skips).flatten() {
+            match until.0.saturating_sub(now.0) {
+                0 => changed |= with(win, pane, |editor| editor.skips = None).is_some(),
+                left => tx.wake_after(Duration::from_millis(left)),
+            }
+        }
     }
     changed |= help::send(win, tx, now);
     let due = win.hub.try_borrow().ok();

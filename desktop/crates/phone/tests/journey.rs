@@ -1667,7 +1667,7 @@ fn language_help_is_in_reach_above_the_phones_keyboard() -> Check {
     phone.help_key("rename")?;
     phone.rests();
     phone.typed(".help.field", "né")?;
-    phone.press(".help.rename")?;
+    phone.runtime.key(KeyEvent::from(Key::Enter));
     phone.until("the name is changed", |_, model| {
         draft(model).is_some_and(|draft| draft.text == "é.último\n// né\n")
     })?;
