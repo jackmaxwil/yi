@@ -1577,8 +1577,8 @@ async fn a_receive_wakes_on_the_mail_not_on_a_poll() -> TestResult {
     Ok(())
 }
 
-/// A family whose one child asks its parent a question with `ask_user`, then answers; the
-/// parent's mail rides its own queue, as the root's does.
+/// A family whose one child, wired in Auto as `yi` wires one, asks its parent with `ask_user`,
+/// then answers; the parent's mail rides its own queue, as the root's does.
 type AskingFamily = (Scratch, Arc<SubagentHost>, yi_session::SharedSession);
 
 fn asking_family(parent: &Arc<AgentSession>) -> std::io::Result<AskingFamily> {
@@ -1612,9 +1612,17 @@ fn asking_family(parent: &Arc<AgentSession>) -> std::io::Result<AskingFamily> {
                 thinking_level: build.thinking,
                 tool_execution: ExecutionMode::Sequential,
             };
-            let mut child = AgentSession::new(config, provider);
-            let ask = yi_runtime::ask_user::AskUserTool::default().asking(Some(build.link));
-            child.use_tools(vec![Arc::new(ask)], std::env::temp_dir(), None);
+            let mut child = AgentSession::new(config, Arc::clone(&provider));
+            let cwd = std::env::temp_dir();
+            let (events, _) = tokio::sync::broadcast::channel(4);
+            let auto = yi_permission::PermissionMode::Auto;
+            let broker = yi_runtime::PermissionBroker::new(auto, cwd.clone(), vec![], None, events);
+            let mut wiring = crate::wiring::root_wiring(provider, &cwd);
+            wiring.broker = Some(Arc::new(broker));
+            wiring.parent_link = Some(build.link);
+            let mut tools = Vec::new();
+            yi_runtime::ask_user::wire(&wiring, &mut tools);
+            child.use_tools(tools, cwd, None);
             Ok(child)
         }),
         notice: yi_runtime::wiring::lifecycle_notice(parent),
