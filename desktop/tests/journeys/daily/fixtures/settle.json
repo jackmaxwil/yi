@@ -75,7 +75,7 @@
    "expect": {
     "contains": [
      "0 of 1 settled",
-     "Use both"
+     "Both"
     ],
     "holds": {
      "README": "seed 日 theirs\n"

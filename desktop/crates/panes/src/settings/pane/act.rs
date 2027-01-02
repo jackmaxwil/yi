@@ -3,7 +3,7 @@
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use yd_core::command::table::{Route, Run};
-use yd_core::ids::{PaneId, SettingKey, TabId};
+use yd_core::ids::{PaneId, SettingKey};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -17,8 +17,6 @@ use yd_core::wire::request::RequestId;
 use yd_ui::grid_view::picker::SHOW_SETTINGS;
 use yd_ui::menu::command_box;
 use yd_ui::win::{Win, dispatch, field as field_of};
-
-use crate::settings::text;
 
 use super::state::{Part, State, Tab, Words};
 use super::{bind, file};
@@ -43,7 +41,6 @@ fn kept(win: &Win, pane: PaneId, part: Part) -> Option<String> {
     let state = hub.panes.get::<State>(Some(pane));
     match part {
         Part::Search => Some(state.map(|state| state.search.clone()).unwrap_or_default()),
-        Part::Text => Some(text::shown(&hub.model, state)),
         Part::Row | Part::Add => None,
     }
 }
@@ -59,19 +56,10 @@ pub fn edit(win: &mut Win, pane: PaneId, part: Part) -> &mut TextEdit {
     own
 }
 
-/// Sets `key` (`None` puts the default back) from a control: the text view is written again
-/// from the model.
+/// Sets `key` from its control; `None` puts the default back.
 pub fn set(win: &mut Win, pane: PaneId, key: &SettingKey, value: Option<SettingValue>) {
-    with_state(win, pane, |state| {
-        state.draft = None;
-        state.heard = None;
-    });
-    apply(win, pane, key, value);
-}
-
-/// Sets `key` from a line of the text view, which keeps the text as it was typed.
-pub fn set_from_text(win: &mut Win, pane: PaneId, key: &SettingKey, value: SettingValue) {
-    apply(win, pane, key, Some(value));
+    let problem = put(win, key, value);
+    with_state(win, pane, |state| state.problem = problem);
 }
 
 /// Sets `key`, keeps it in the app's file when it is the app's own, and has the state it
@@ -85,11 +73,6 @@ pub fn put(win: &mut Win, key: &SettingKey, value: Option<SettingValue>) -> Opti
         .and_then(|mut hub| file::keep(&mut hub, key).err());
     bind::apply(win, key.as_str());
     failed.map(|why| format!("{key} was not saved: {why}", key = key.as_str()))
-}
-
-fn apply(win: &mut Win, pane: PaneId, key: &SettingKey, value: Option<SettingValue>) {
-    let problem = put(win, key, value);
-    with_state(win, pane, |state| state.problem = problem);
 }
 
 fn clear_search(win: &mut Win, pane: PaneId) {
@@ -118,7 +101,7 @@ fn leave(win: &mut Win, pane: PaneId, to: impl FnOnce(&mut State)) {
     clear_search(win, pane);
     field(win, pane, Part::Add).clear();
     with_state(win, pane, |state| {
-        (state.confirm, state.problem) = (None, None);
+        (state.sure, state.problem, state.opens) = (false, None, None);
         to(state);
     });
     let refused = win.hub.try_borrow().ok();
@@ -136,10 +119,8 @@ pub fn group(win: &mut Win, pane: PaneId, name: &str) {
     });
 }
 
-pub fn tab(win: &mut Win, pane: PaneId, which: TabId) {
-    if let Some(tab) = Tab::of(which) {
-        leave(win, pane, |state| state.tab = tab);
-    }
+pub fn tab(win: &mut Win, pane: PaneId, tab: Tab) {
+    leave(win, pane, |state| state.tab = tab);
 }
 
 /// Back to the list of groups, where the pane is one column.
@@ -158,7 +139,7 @@ pub fn show(win: &mut Win, tx: &mut Tx, tab: Tab) {
         pane.map(|pane| pane.id)
     });
     if let Some(pane) = pane {
-        self::tab(win, pane, tab.id());
+        self::tab(win, pane, tab);
     }
 }
 
@@ -167,17 +148,12 @@ pub fn reset(win: &mut Win, pane: PaneId, keys: Vec<SettingKey>) {
     keys.iter().for_each(|key| set(win, pane, key, None));
 }
 
-/// The press on "Reset these" waiting for its second.
-pub const RESET: &str = "reset";
-
 /// [`reset`] once the button was pressed twice: it takes back everything listed.
 pub fn reset_these(win: &mut Win, pane: PaneId, keys: Vec<SettingKey>) {
-    let sure = win.hub.try_borrow().ok().is_some_and(|hub| {
-        let state = hub.panes.get::<State>(Some(pane));
-        state.is_some_and(|state| state.confirm.as_deref() == Some(RESET))
-    });
+    let mut sure = false;
     with_state(win, pane, |state| {
-        state.confirm = (!sure).then(|| RESET.to_owned());
+        sure = state.sure;
+        state.sure = !sure;
     });
     if sure {
         reset(win, pane, keys);
@@ -344,13 +320,13 @@ fn sent(win: &mut Win, pane: PaneId, row: &Setting) {
 fn add(win: &mut Win, pane: PaneId, row: &Setting, words: &str) {
     let words = words.trim();
     if words.is_empty() {
-        return say(win, pane, "Type an entry first, then Add".to_owned());
+        return say(win, pane, "Type one first".to_owned());
     }
     // A program's arguments may say the same thing twice; any other list holds it once.
     let program = row.key.as_str() == "lanes.land" || row.key.as_str().ends_with(".args");
     let held = listed(row).filter(|_| !program).unwrap_or_default();
     if held.iter().any(|entry| entry == words) {
-        return say(win, pane, format!("“{words}” is in the list already"));
+        return say(win, pane, format!("“{words}” is already there"));
     }
     sent(win, pane, row);
     relist(win, pane, &row.key, |list| {
@@ -407,7 +383,7 @@ pub(super) fn give_back(win: &mut Win, pane: PaneId) {
     let typed = typed.join(", ");
     let why = match why {
         Some(why) => format!("{why}. Not saved: {typed}"),
-        None => format!("No answer came, and Settings do not show it saved: {typed}"),
+        None => format!("No answer. It may not be saved: {typed}"),
     };
     let mut busy = true;
     with_state(win, pane, |state| {
@@ -457,8 +433,7 @@ pub fn commit(win: &mut Win, pane: PaneId, key: &SettingKey) {
             state.base.clone_from(&row.value);
         });
         if stale {
-            let why = "This was changed elsewhere since you opened it. Press Save again to put yours in its place.";
-            return say(win, pane, why.to_owned());
+            return say(win, pane, "Changed elsewhere. Save again?".to_owned());
         }
         sent(win, pane, &row);
     }

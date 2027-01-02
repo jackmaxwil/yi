@@ -182,9 +182,7 @@ impl Desk {
 fn only_what_is_ticked_is_sent() -> Check {
     let mut desk = Desk::mac()?;
     let words = desk.words();
-    for said in ["2 of 4 pieces", "1 of 2 pieces", "Yi is still editing"] {
-        assert!(words.contains(said), "{said} is not in {words}");
-    }
+    assert!(words.contains("Editing"), "{words}");
     desk.tap("foot.commit")?;
     let (sent, _) = desk.asked("_yi/commit")?;
     assert!(sent.contains("Limit uploads to 30 a minute per user"));
@@ -195,7 +193,6 @@ fn only_what_is_ticked_is_sent() -> Check {
     desk.tap(&format!("tick.{UPLOAD}:0"))?;
     desk.tap(&format!("tick.{UPLOAD}:1"))?;
     desk.tap("tick.src/middleware/rate_limit.rs")?;
-    assert!(desk.words().contains("1 of 4 pieces"), "{}", desk.words());
     desk.tap("foot.commit")?;
     let (sent, _) = desk.asked("_yi/commit")?;
     let pieces = r#""pieces":[{"path":"src/routes/upload.rs","id":"f2","hunks":["h2"]}]"#;
@@ -203,27 +200,11 @@ fn only_what_is_ticked_is_sent() -> Check {
     Ok(())
 }
 
-/// Dies with work thrown away on one press, or another piece than the one asked about put back.
+/// Dies with a second press asked for a piece, or another piece than the one pressed put back.
 #[test]
-fn putting_back_asks_first_and_names_the_piece() -> Check {
+fn one_press_reverts_the_piece_it_is_on() -> Check {
     let mut desk = Desk::mac()?;
-    let put = |desk: &Desk, at: usize| -> Result<(f32, f32), Box<dyn Error>> {
-        let all = desk.rt.elements();
-        let mut hits = all
-            .iter()
-            .filter(|e| !e.exiting && e.text.as_deref() == Some("Put back"));
-        let [x, y, w, h] = hits.nth(at).ok_or("no second Put back")?.rect;
-        Ok((x + w / 2.0, y + h / 2.0))
-    };
-    // The second piece's own, then the question's yes under it.
-    for at in [1, 2] {
-        let (x, y) = put(&desk, at)?;
-        assert!(desk.asked("_yi/revert_hunk").is_err(), "sent on one press");
-        desk.rt.pointer_move(x, y);
-        desk.rt.pointer_down(x, y);
-        desk.rt.pointer_up(x, y);
-        desk.pass();
-    }
+    desk.tap(&format!("acts.{UPLOAD}:1.back"))?;
     let (sent, _) = desk.asked("_yi/revert_hunk")?;
     assert!(
         sent.contains(UPLOAD) && sent.contains(r#""id":"h2""#),
@@ -232,10 +213,10 @@ fn putting_back_asks_first_and_names_the_piece() -> Check {
     Ok(())
 }
 
-/// Dies with a line's "Put these lines back" aimed at the folder's list while the pane shows what
-/// is uncommitted: its question stood in no view, and the piece it found could be another.
+/// Dies with a line's menu aimed at the folder's list while the pane shows what is uncommitted:
+/// the piece it found could be another.
 #[test]
-fn a_lines_put_back_asks_under_its_uncommitted_piece() -> Check {
+fn a_lines_menu_reverts_its_uncommitted_piece() -> Check {
     use yd_core::address::uri::Address;
     use yd_core::kind::Kind;
     let mut desk = Desk::mac()?;
@@ -262,15 +243,8 @@ fn a_lines_put_back_asks_under_its_uncommitted_piece() -> Check {
         let back = found(&desk, path, n)??;
         desk.rt.update(|win, tx| super::super::offer(win, tx, back));
         desk.pass();
-        let words = desk.words();
-        assert!(
-            words.contains("Put these lines back as they were?"),
-            "{words}"
-        );
-        assert!(desk.asked("_yi/revert_hunk").is_err(), "sent unasked");
-        let hub = desk.rt.state.hub.try_borrow()?;
-        let state = hub.panes.get::<State>(Some(SCENE_PANE)).ok_or("none")?;
-        assert_eq!(state.put_back.as_deref(), Some(id));
+        let (sent, _) = desk.asked("_yi/revert_hunk")?;
+        assert!(sent.contains(&format!(r#""id":"{id}""#)), "{sent}");
     }
     Ok(())
 }
@@ -300,7 +274,6 @@ fn the_message_is_typed_and_committed_from_the_keys() -> Check {
     press(&mut desk.rt, Key::Text("a".into()), true);
     desk.rt.ime(Ime::Commit("Größe 日本".into()));
     desk.pass();
-    assert!(!desk.words().contains("Drafted by Yi"));
     press(&mut desk.rt, Key::Enter, true);
     let (sent, _) = desk.asked("_yi/commit")?;
     assert!(sent.contains("Größe 日本"), "{sent}");
@@ -375,7 +348,7 @@ fn an_older_host_is_said_in_plain_words() -> Check {
     let unknown = r#"{"code":-32601,"message":"Method not found"}"#;
     desk.model(|model| _ = stand_in::answer(model, &[asked], "error", unknown))?;
     assert!(
-        desk.words().contains("This computer's Yi is older"),
+        desk.words().contains("Update Yi on this computer"),
         "{}",
         desk.words()
     );
@@ -396,11 +369,8 @@ fn a_phone_commits_from_the_sheet() -> Check {
     let mut desk = Desk::phone()?;
     assert!(!desk.has("foot.sheet"), "the sheet came up by itself");
     desk.tap("foot.open")?;
-    let words = desk.words();
-    for said in ["rate-limit-uploads", "routes/upload.rs"] {
-        assert!(words.contains(said), "{said} is not in {words}");
-    }
-    assert_eq!(desk.says("foot.title").as_deref(), Some("Commit"));
+    let branch = desk.says("foot.branch");
+    assert_eq!(branch.as_deref(), Some("rate-limit-uploads"));
     desk.tap("foot.commit")?;
     let (_, asked) = desk.asked("_yi/commit")?;
     desk.answer(
@@ -423,24 +393,14 @@ fn a_phone_commits_from_the_sheet() -> Check {
     Ok(())
 }
 
-/// Dies with a message or list too long for the phone pushing Commit off its window.
+/// Dies with a message too long for the phone pushing Commit off its window.
 #[test]
-fn a_long_message_and_list_keep_commit_in_the_window() -> Check {
+fn a_long_message_keeps_commit_in_the_window() -> Check {
     let mut desk = Desk::phone()?;
     let id = desk.thread()?;
-    let file = |n: u32| {
-        format!(
-            r#"{{"path":"src/{n}.rs","state":"new","id":"f{n}","added":1,"removed":0,"patch":""}}"#
-        )
-    };
-    let files: Vec<String> = (0..60).map(file).collect();
-    let all = format!(r#"{{"id":"60","files":[{}]}}"#, files.join(","));
-    // A clean folder first: what comes after it is ticked.
-    desk.looks([r#"{"id":"0","files":[]}"#, &all])?;
     let long = CommitAct::Write("One more line of a long message.\n".repeat(200));
     desk.model(|model| _ = step(model, Msg::Commit(id, long)))?;
     desk.tap("foot.open")?;
-    assert!(desk.words().contains("59.rs"), "{}", desk.words());
     let all = desk.rt.elements();
     let at = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
     let sheet = at("changes-0.foot.sheet").ok_or("no sheet")?.rect;
@@ -462,10 +422,7 @@ fn a_picked_view_stays() -> Check {
     };
     assert_eq!(scope(&desk)?, Some((id.clone(), super::Scope::Uncommitted)));
     desk.click("This turn")?;
-    assert!(
-        desk.words()
-            .contains("Yi has changed no files in this turn.")
-    );
+    assert!(desk.words().contains("No changes"), "{}", desk.words());
     desk.now += 4_000;
     desk.pass();
     let (_, asked) = desk.asked("_yi/changes")?;
@@ -496,9 +453,9 @@ fn the_branch_is_read_afresh_as_it_is_picked() -> Check {
     Ok(())
 }
 
-/// Dies with a sum of nothing drawn as a dot with no words after it.
+/// Dies with Commit pressed to no end when nothing is ticked.
 #[test]
-fn nothing_ticked_is_said_with_no_sum() -> Check {
+fn nothing_ticked_leaves_commit_off() -> Check {
     for phone in [false, true] {
         let mut desk = if phone { Desk::phone()? } else { Desk::mac()? };
         let id = desk.thread()?;
@@ -511,7 +468,8 @@ fn nothing_ticked_is_said_with_no_sum() -> Check {
                 .filter(|file| commit.picks.file(file) != Tick::Off);
             Ok(on.map(|file| file.path.clone()).collect::<Vec<_>>())
         };
-        for path in ticked(&desk)? {
+        let all = ticked(&desk)?;
+        for path in all.clone() {
             let whole = CommitAct::Tick(path, None);
             desk.model(|model| drop(step(model, Msg::Commit(id.clone(), whole))))?;
         }
@@ -520,11 +478,19 @@ fn nothing_ticked_is_said_with_no_sum() -> Check {
             let whole = CommitAct::Tick(path, None);
             desk.model(|model| drop(step(model, Msg::Commit(id.clone(), whole))))?;
         }
-        let words = desk.words();
-        assert!(
-            words.lines().any(|line| line == "0 files"),
-            "{phone}: {words}"
-        );
+        desk.tap(if phone { "foot.open" } else { "foot.commit" })?;
+        assert!(desk.asked("_yi/commit").is_err() && !desk.has("foot.sheet"));
+        if !phone {
+            desk.tap("foot.message")?;
+            press(&mut desk.rt, Key::Enter, true);
+            desk.pass();
+            assert!(desk.words().contains("Nothing ticked"), "{}", desk.words());
+            let path = all.first().cloned().ok_or("no file")?;
+            let tick = CommitAct::Tick(path, None);
+            desk.model(|model| drop(step(model, Msg::Commit(id.clone(), tick))))?;
+            desk.pass();
+            assert!(!desk.words().contains("Nothing ticked"), "{}", desk.words());
+        }
     }
     Ok(())
 }
@@ -546,8 +512,7 @@ fn main_is_brought_in_from_every_scope() -> Check {
             desk.rt.invalidate();
             desk.pass();
             let words = desk.words();
-            let told = words.matches("main clashes in 3 files, 2 to settle.");
-            assert_eq!(told.count(), 1, "{phone} {scope:?}: {words}");
+            assert_eq!(words.matches("2 left").count(), 1, "{scope:?}: {words}");
             assert_eq!(words.matches("src/part_1.rs").count(), 1, "{words}");
             assert_eq!(desk.has("foot"), scope == super::Scope::Uncommitted);
         }
@@ -580,14 +545,14 @@ const AWAY: &str = r#"{"id": "away", "branch": "wörk", "note": "This chat is in
   {"path": "gone.rs", "state": "deleted", "id": "g", "added": 0, "removed": 1, "patch": "", "note": "Deleted."},
   {"path": "new.rs", "state": "new", "id": "n", "added": 1, "removed": 0, "patch": "", "note": "New."}]}"#;
 
-/// Dies when a person cannot read which branch a commit lands on and where a push of it goes, or
-/// that the list covers more than the chat's folder, on either app.
+/// Dies when a person cannot read that the list covers more than the chat's folder, on either app,
+/// or on a phone which branch a commit lands on and where else a push of it goes.
 #[test]
 fn both_apps_say_where_the_work_goes() -> Check {
     for (mut desk, opens) in [(Desk::mac()?, false), (Desk::phone()?, true)] {
         let id = desk.thread()?;
         desk.looks([r#"{"id":"0","files":[]}"#, AWAY])?;
-        let told = "On wörk · pushes to team/日本 · 2 commits not pushed. This chat is in süb; what shows here is the whole repository's.";
+        let told = "This chat is in süb; what shows here is the whole repository's.";
         assert!(desk.words().contains(told), "{}", desk.words());
         assert!(
             desk.words()
@@ -598,7 +563,8 @@ fn both_apps_say_where_the_work_goes() -> Check {
         })?;
         if opens {
             desk.tap("foot.open")?;
-            assert!(desk.words().contains(told), "{}", desk.words());
+            let branch = desk.says("foot.branch");
+            assert_eq!(branch.as_deref(), Some("wörk → team/日本/wörk"));
         }
         desk.tap("foot.commit")?;
         let (sent, _) = desk.asked("_yi/commit")?;
@@ -613,25 +579,21 @@ fn both_apps_say_where_the_work_goes() -> Check {
 fn a_file_without_pieces_is_put_back_whole() -> Check {
     let mut desk = Desk::mac()?;
     desk.looks([r#"{"id":"0","files":[]}"#, AWAY])?;
-    let press = |desk: &mut Desk, at: usize| -> Result<usize, Box<dyn Error>> {
-        let all = desk.rt.elements();
-        let hits = all
-            .iter()
-            .filter(|e| !e.exiting && e.text.as_deref() == Some("Put back"));
-        let hits: Vec<[f32; 4]> = hits.map(|e| e.rect).collect();
-        let [x, y, w, h] = *hits.get(at).ok_or("no Put back")?;
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
-        desk.rt.pointer_move(x, y);
-        desk.rt.pointer_down(x, y);
-        desk.rt.pointer_up(x, y);
-        desk.pass();
-        Ok(hits.len())
-    };
     // The mode, the picture and the deleted file have one; the new file has no version to go to.
-    assert_eq!(press(&mut desk, 2)?, 3);
+    for (path, has) in [("run 日本.sh", true), ("a.png", true), ("new.rs", false)] {
+        assert_eq!(desk.has(&format!("row.{path}.back")), has, "{path}");
+    }
+    desk.tap("row.gone.rs.back")?;
     assert!(desk.asked("_yi/revert_hunk").is_err(), "sent on one press");
-    assert!(desk.words().contains("Put this file back as it was?"));
-    assert_eq!(press(&mut desk, 3)?, 4);
+    assert!(desk.words().contains("Revert?"));
+    desk.click("Branch")?;
+    desk.click("Uncommitted")?;
+    assert!(
+        !desk.words().contains("Revert?"),
+        "the question outlived its view"
+    );
+    desk.tap("row.gone.rs.back")?;
+    desk.click("Revert")?;
     let (sent, _) = desk.asked("_yi/revert_hunk")?;
     assert!(
         sent.contains(r#""path":"gone.rs""#) && sent.contains(r#""id":"g""#),
@@ -646,7 +608,7 @@ fn a_draft_is_stopped_from_its_own_button() -> Check {
     let mut desk = Desk::mac()?;
     desk.tap("foot.draft")?;
     desk.asked("_yi/commit_message")?;
-    assert!(desk.words().contains("Stop drafting"), "{}", desk.words());
+    assert!(desk.has("foot.drafting") && desk.words().contains("Stop"));
     desk.tap("foot.draft")?;
     desk.asked("_yi/commit_stop")?;
     Ok(())
@@ -660,7 +622,7 @@ fn no_draft_is_offered_over_a_persons_words() -> Check {
         if desk.has("foot.open") {
             desk.tap("foot.open")?;
         }
-        assert!(desk.words().contains("Draft again"), "{}", desk.words());
+        assert!(desk.words().contains("Draft"), "{}", desk.words());
         for (words, offered) in [("Größe", false), ("", true)] {
             let write = CommitAct::Write(words.to_owned());
             let id = id.clone();

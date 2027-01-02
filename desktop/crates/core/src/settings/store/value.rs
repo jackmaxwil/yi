@@ -27,7 +27,7 @@ pub fn to_json(value: &SettingValue) -> Value {
     }
 }
 
-/// A value as the text view writes it.
+/// A value as JSON text.
 pub fn written(value: &SettingValue) -> String {
     to_json(value).to_string()
 }

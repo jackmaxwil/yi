@@ -23,7 +23,7 @@ use yd_ui::theme::look::{colour, white};
 use yd_ui::theme::scale;
 use yd_ui::win::{Win, dispatch};
 
-use super::bar::{SWITCH_FROM, bar, note};
+use super::bar::{bar, note};
 use crate::design::{handles, pane as design};
 pub use sample::Sample;
 use yd_ui::states::status::{Status, view as state_view};
@@ -155,10 +155,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let tokens = pane.tokens();
     let fallback = State::default();
     let state = pane.state::<State>().unwrap_or(&fallback);
-    // Invariant: both layout reads are made on every run, whatever the body turns out to be.
-    let wide = cx
-        .layout_size(&key)
-        .is_some_and(|size| size[0] >= SWITCH_FROM);
     let over = handles::layer(pane, cx, &key, &state.screen);
     let window = pane.model().grid.home_of(pane.pane);
     let small = window.is_some_and(|window| narrow::of(pane.hub, window).is_some());
@@ -222,7 +218,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(bar(pane, &key, row, wide, small))
+        .child(bar(pane, &key, row, small))
         .children(note(tokens, &key, said_line))
         .child(body)
         .children((small && designing).then(|| {

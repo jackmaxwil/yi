@@ -1,12 +1,11 @@
-//! The side panel: threads, variables, watches, call stack and breakpoints, and the rule in its
-//! foot.
+//! The side panel: threads, variables, watches, call stack and breakpoints.
 
-use rune::{Cursor, El, TextCase, TextStyle, Tx, col, el, row, text};
+use rune::{Cursor, El, TextCase, TextStyle, Tx, col, row, text};
 use yd_core::feed::Table;
 use yd_core::ids::RowId;
 use yd_core::list::ListDesc;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::debug::{DebugAsk, DebugField, DebugState, DebugView, more};
+use yd_core::reduce::debug::{DebugAsk, DebugField, DebugState, DebugView};
 use yd_core::row::Rows;
 use yd_ui::list::state::Lists;
 use yd_ui::list::view::{on_page, part};
@@ -24,12 +23,10 @@ use crate::debugger::rows;
 
 pub const WIDTH: f32 = 252.0;
 const HEADING_H: f32 = 24.0;
-/// Three facts and the space round them, which stand under an open row until it is measured.
-const FACTS_H: f32 = 64.0;
-/// The rule the pane states (record 6.2): said in the foot of the side panel.
-pub const RULE: &str = "The agent can read this state. It cannot step.";
-/// What brings the next rows of a list that is cut.
-const NEXT: &str = "press for the next";
+/// The space round the buttons under an open row, until it is measured.
+const ROUND_H: f32 = 12.0;
+/// Characters of a cut that stand on one line of the panel.
+const ONE_LINE: usize = 38;
 const HEADING: TextStyle = TextStyle {
     weight: 500.0,
     tracking: 0.57,
@@ -110,17 +107,13 @@ fn field(pane: &PaneCx<'_>, view: &DebugView, name: &str) -> Option<El> {
     let typing = pane.state::<Typing>();
     match name {
         WATCH_PART if typing.is_some_and(|typing| typing.watch.is_some()) => {
-            Some(typed(pane, WATCH, "Change the watch", "Nothing removes it"))
+            Some(typed(pane, WATCH, "Change the watch", ""))
         }
-        WATCH_PART => Some(typed(pane, WATCH, "Add a watch", "Watch an expression")),
+        WATCH_PART => Some(typed(pane, WATCH, "Add a watch", "Expression")),
         BREAKPOINTS_PART => {
             let (on, label, hint) = match typing?.mark.clone()?.now(view)? {
-                DebugField::Print(on) => (
-                    on,
-                    "What to print",
-                    "Prints this and runs on; {name} is its value",
-                ),
-                DebugField::Condition(on) => (on, "When to stop", "Stops only when this is true"),
+                DebugField::Print(on) => (on, "What to print", "left = {left}"),
+                DebugField::Condition(on) => (on, "When to stop", "left == 0"),
                 _ => return None,
             };
             let line = format!("{label}, line {}", on.line);
@@ -130,11 +123,17 @@ fn field(pane: &PaneCx<'_>, view: &DebugView, name: &str) -> Option<El> {
     }
 }
 
-/// The `[…]` rows of the list `name`, each with what a press on it asks, when more can come.
+/// How much of a list the host sent shows, when more can come.
+fn more(shown: usize, total: Option<u64>, noun: &str) -> Option<String> {
+    let total = total.filter(|total| u64::try_from(shown).is_ok_and(|shown| shown < *total))?;
+    Some(format!("{shown} of {total} {noun} · show more"))
+}
+
+/// The cut rows of the list `name`, each with what a press on it asks, when more can come.
 fn cuts(view: &DebugView, name: &str) -> Vec<(String, DebugAsk)> {
     let state = &view.state;
     match name {
-        STACK_PART => more(state.frames.len(), state.frames_total, "frames", NEXT)
+        STACK_PART => more(state.frames.len(), state.frames_total, "frames")
             .map(|said| (said, DebugAsk::Frames))
             .into_iter()
             .collect(),
@@ -145,7 +144,7 @@ fn cuts(view: &DebugView, name: &str) -> Vec<(String, DebugAsk)> {
                     "" => "values".to_owned(),
                     of => format!("values of {of}"),
                 };
-                let said = more(shown, total, &noun, NEXT)?;
+                let said = more(shown, total, &noun)?;
                 Some((said, DebugAsk::Expand { id }))
             })
             .collect(),
@@ -214,8 +213,7 @@ fn section(
     };
     let key = format!("{key}.{}", at.name);
     let rows = u16::try_from(drawn.len()).unwrap_or(u16::MAX);
-    let always = matches!(at.name, WATCH_PART | BREAKPOINTS_PART);
-    if (rows == 0 && !always) || (at.name == THREADS_PART && rows < 2) {
+    if (rows == 0 && at.name != WATCH_PART) || (at.name == THREADS_PART && rows < 2) {
         return None;
     }
     let tall = HIT.of(tokens).max(tokens.row);
@@ -223,16 +221,11 @@ fn section(
     let state = state.and_then(|lists| lists.list(at.name));
     let open = |row: &RowId| drawn.find(row).is_some();
     let detail = match state.filter(|state| state.open().is_some_and(open)) {
-        Some(state) => state.detail().unwrap_or(FACTS_H + tall),
+        Some(state) => state.detail().unwrap_or(ROUND_H + tall),
         None => 0.0,
     };
     // The room the rows want, so spare height stays at the foot of the panel as the mockup has it.
     let wants = f32::from(rows) * tall + detail;
-    let none = (rows == 0 && at.name == BREAKPOINTS_PART).then(|| {
-        let said = text("Press beside a line number to set one.").font(LABEL);
-        let said = said.color(colour(tokens.faint)).wrap();
-        row().w_full().px(tokens.gutter).py(4.0).child(said)
-    });
     let list = (rows > 0).then(|| {
         let draw = if whole { on_page } else { part };
         let list = draw(pane, PaneKind::Debugger, at.name, at.desc, Some(&drawn));
@@ -249,16 +242,15 @@ fn section(
         false => cuts(view, at.name),
     };
     let field = field(pane, view, at.name);
-    // The words of a cut take two lines at this width.
-    let under = usize::from(none.is_some() || field.is_some());
-    let lines = cuts.len().saturating_mul(2).saturating_add(under);
+    let long = cuts.iter().filter(|cut| cut.0.chars().count() > ONE_LINE);
+    let under = long.count().saturating_add(usize::from(field.is_some()));
+    let lines = cuts.len().saturating_add(under);
     let lines = f32::from(u16::try_from(lines).unwrap_or(u16::MAX));
     let extra = HEADING_H + lines * tall;
     let section = col()
         .key(format!("{key}.section"))
         .w_full()
         .child(heading(pane, &key, at.title))
-        .children(none)
         .children(list)
         .children(
             cuts.into_iter()
@@ -294,21 +286,9 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView, whole: bool) -> El {
     }
     let sections = sections.into_iter();
     let sections = sections.filter_map(|at| section(pane, key, view, at, whole));
-    let dot = el().size(7.0, 7.0).radius(3.5).fill(colour(tokens.accent));
-    let rule = text(RULE).font(META).color(colour(tokens.faint)).truncate();
-    let rule = row()
-        .key(format!("{key}.footer"))
-        .w_full()
-        .h(tokens.row)
-        .px(8.0)
-        .gap(6.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], colour(white(tokens.inner_lines)))
-        .child(dot)
-        .child(rule);
     let panel = col().key(format!("{key}.side"));
     if whole {
-        return panel.w_full().children(sections).child(rule);
+        return panel.w_full().children(sections);
     }
     panel
         .w(WIDTH)
@@ -316,5 +296,4 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView, whole: bool) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], colour(white(tokens.inner_lines)))
         .clip_rounded(0.0)
         .child(col().w_full().grow(1.0).min_h(0.0).children(sections))
-        .child(rule)
 }

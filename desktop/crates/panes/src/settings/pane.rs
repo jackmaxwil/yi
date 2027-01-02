@@ -1,4 +1,4 @@
-//! Settings pane: groups, setting rows, search, and the same settings as text.
+//! Settings pane: groups, setting rows and search.
 
 pub mod act;
 pub mod bind;
@@ -17,7 +17,7 @@ mod update;
 
 use std::io::Write as _;
 
-use rune::{Cx, El, Icon, Tx, col, el, row};
+use rune::{Cx, El, Tx, col, el, row};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{self, PANE_ALWAYS, SETTING_COPY, SETTING_RESET};
@@ -31,24 +31,20 @@ use yd_core::pane::{Opens, PaneKind};
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{MANAGE_READ, SETTINGS_READ};
 use yd_core::settings::store;
-use yd_ui::chrome::tabs::{FILE, SLIDERS, Tab, Tabs};
+use yd_core::wire::frame::Kept;
+use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::picker;
-use yd_ui::kit::icons::LOWER;
-use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick::Finder;
-use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
+use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::colour;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use self::state::{Part, State, Tab as Which};
-use crate::settings::text;
 use yd_ui::states::status::bar;
 
 use super::states::WORDS;
 use crate::copy::empty::{SERVER, down};
-
-static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7"/>"#);
 
 pub const DEF: PaneDef = PaneDef {
     kind: PaneKind::Settings,
@@ -57,7 +53,7 @@ pub const DEF: PaneDef = PaneDef {
     commands: &[],
     settings: &[],
     tabs: Some(tabs),
-    on_tab: Some(on_tab),
+    on_tab: Some(|_, _, _| {}),
     finder: Some(Finder::Keyed(thing_at)),
 };
 
@@ -120,13 +116,41 @@ pub fn pane_word(win: &mut Win, _: &mut Tx, command: CommandId, target: &Target)
     true
 }
 
+/// Its one tab, kept so that Close Tab closes the pane: one that keeps no tabs hears nothing.
+fn tabs(_: &PaneCx<'_>) -> Tabs {
+    let mut tab = Tab::of(PaneKind::Settings);
+    tab.fixed = true;
+    Tabs {
+        tabs: vec![tab],
+        ..Tabs::default()
+    }
+}
+
 /// The groups a reader meets first, in this order; the rest follow as they were declared.
 const FIRST: [&str; 3] = ["Appearance", "Layout", "Motion"];
 
-/// Every setting with each group's rows together. Incident: in declaration order the list
-/// opened on a pane's own setting and split Appearance in two round the server's.
+/// Read from config.json and on no page: limits nobody sets by hand, and switches that newer
+/// settings replaced.
+const FILE_ONLY: [&str; 12] = [
+    "classifier.allowAt",
+    "classifier.allowDestructiveAt",
+    "classifier.askAt",
+    "classifier.askTimeoutSecs",
+    "classifier.screenAt",
+    "classifier.screenMaxChars",
+    "classifier.timeoutMs",
+    "classifier.url",
+    "lsp.maxServers",
+    "lsp.multiServer",
+    "classifier.approve",
+    "theme.toolColor",
+];
+
+/// Every setting a page shows, each group's rows together. Incident: in declaration order the
+/// list opened on a pane's own setting and split Appearance in two round the server's.
 pub fn listed(model: &yd_core::model::Model) -> Vec<yd_core::settings::schema::Setting> {
     let mut rows = store::all(model);
+    rows.retain(|row| !FILE_ONLY.contains(&row.key.as_str()));
     let mut seen: Vec<String> = FIRST.iter().map(|name| (*name).to_owned()).collect();
     for row in &rows {
         if !seen.iter().any(|name| *name == row.group) {
@@ -137,62 +161,7 @@ pub fn listed(model: &yd_core::model::Model) -> Vec<yd_core::settings::schema::S
     rows
 }
 
-/// The chosen group, every setting, and the ones that differ, each counted from the rows.
-fn tabs(pane: &PaneCx<'_>) -> Tabs {
-    let rows = listed(pane.model());
-    let fresh = State::default();
-    let state = pane.state::<State>().unwrap_or(&fresh);
-    let count = |n: usize| u32::try_from(n).ok();
-    let tab = |which: Which, icon: &'static Icon, title: String, count: Option<u32>| Tab {
-        id: which.id(),
-        icon,
-        title,
-        count,
-        meta: String::new(),
-        // The cross on All and Changed goes back to the group's tab, which has none.
-        fixed: matches!(
-            which,
-            Which::Group | Which::Plugins | Which::Mcp | Which::Providers | Which::Update
-        ),
-        preview: false,
-        dot: false,
-    };
-    let title = |which: Which| which.title().to_owned();
-    let group = state
-        .group_in(&rows)
-        .unwrap_or_else(|| PaneKind::Settings.title().to_owned());
-    Tabs {
-        tabs: vec![
-            tab(Which::Group, &SLIDERS, group, None),
-            tab(Which::All, &FILE, "All".to_owned(), count(rows.len())),
-            tab(Which::Plugins, &FILE, title(Which::Plugins), None),
-            tab(Which::Mcp, &FILE, title(Which::Mcp), None),
-            tab(Which::Providers, &FILE, title(Which::Providers), None),
-            tab(Which::Update, &LOWER, title(Which::Update), None),
-            tab(
-                Which::Changed,
-                &CHECK,
-                "Changed".to_owned(),
-                count(store::browse::changed(&rows)),
-            ),
-        ],
-        active: Some(state.tab.id()),
-        adds: false,
-        tool: None,
-    }
-}
-
-/// A press on a tab brings it in front. The cross the bar draws on a tab sends it back to
-/// the group; the group's own tab stays, and there is no `+`.
-fn on_tab(win: &mut Win, pane: PaneId, ask: TabAsk) {
-    match ask {
-        TabAsk::Show(tab) => act::tab(win, pane, tab),
-        TabAsk::Close(tab) if tab != Which::Group.id() => act::tab(win, pane, Which::Group.id()),
-        TabAsk::Close(_) | TabAsk::New => {}
-    }
-}
-
-/// Asks Yi for the Plugins and MCP rows when one of those tabs is in front and none came.
+/// Asks Yi for the Plugins and MCP rows when one of those pages is in front and none came.
 fn read_manage(model: &Model, key: &str, shown: bool) -> Option<El> {
     let Link::Up { since, .. } = &model.wire.link else {
         return None;
@@ -234,12 +203,12 @@ fn read_local(model: &Model, key: &str) -> Option<El> {
         .then(|| el().key(key).on_layout_tx(read))
 }
 
-/// The least the rows keep beside the groups and the text; a narrower pane draws one column.
-const ROWS: f32 = 330.0;
+/// The least the rows keep beside the groups; a narrower pane draws one column.
+const ROWS: f32 = 630.0;
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Settings);
-    let columns = groups::WIDTH + ROWS + text::WIDTH;
+    let columns = groups::WIDTH + ROWS;
     let slim = cx.window_layout_with(&key, move |at| at[2] < columns);
     let phone = narrow(pane);
     let slim = phone || slim == Some(true);
@@ -255,8 +224,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         el().key(key).on_layout_tx(give)
     });
     let search = fields::drawn(pane, Part::Search, &state.search);
-    let words = text::shown(model, pane.state::<State>());
-    let as_text = fields::drawn(pane, Part::Text, &words);
     let disk = pane.hub.panes.get::<file::Disk>(None);
     let refused = disk.and_then(|disk| disk.refused.first());
     let keys = command_box::keymap(pane.hub);
@@ -266,18 +233,21 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let problem = problem.or_else(|| model.wire.settings_refused.clone());
+    let opens = state.opens.as_ref().filter(|(_, was)| {
+        let rows = &model.wire.manage;
+        (rows.iter()).any(|row| matches!(row, Kept::Known(row) if row == was))
+    });
+    let problem = problem.or_else(|| opens.map(|(said, _)| said.clone()));
     let link = down(pane);
     let on_update = state.tab == Which::Update;
     let listed = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
     let on_manage = on_update || listed;
     let add = fields::drawn(pane, Part::Add, "");
-    let confirm = state.confirm.as_deref();
     let body = manage::view(&manage::Drawn {
         look: manage::Look {
             pane: pane.pane,
             key: &key,
             tokens,
-            confirm,
             phone: slim,
         },
         tab: state.tab,
@@ -287,7 +257,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         loading: model.wire.manage.is_empty() && link.is_none(),
     });
     let body = match on_update {
-        true => update::view(pane, &key, confirm),
+        true => update::view(pane, &key),
         false => body,
     };
     let said = match problem {
@@ -312,7 +282,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         editing: state.editing.clone(),
         engines: model.wire.local.clone(),
         phone: slim,
-        sure: confirm == Some(act::RESET),
+        sure: state.sure,
         models: models.clone(),
     };
     let tint = tokens.pane_tint.alpha(if pane.focused {
@@ -349,8 +319,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .min_w(0.0)
             .h_full()
             .child(bar(pane, &key, &link, &SERVER))
-            .child(rows::view(look, shown, pages, searching, said)),
-        (None, false) => rows::view(look, shown, pages, searching, said),
+            .child(rows::view(look, shown, pages, said)),
+        (None, false) => rows::view(look, shown, pages, said),
     };
     let frame = row()
         .key(key.clone())
@@ -362,43 +332,21 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(read_yi(model, &key))
         .children(read_manage(model, &key, listed))
         .children(read_local(model, &key));
-    // Narrower than the three columns, the groups are a list, each opening alone.
+    // Narrower than the two columns, the groups are a list, each opening alone.
     if slim {
         let listing = state.group.is_none() && state.tab == Which::Group;
         let alone = col().w_full().h_full();
         return frame.child(match (listing, searching) {
             (true, None) => groups.w_full(),
             (true, Some(_)) => alone.child(groups::search_box(&drawn)).child(shown),
-            // A phone's top row has the way back: see [`close_group`]. Any other pane draws its own.
+            // A phone's top row names it and has the way back: see [`open_name`] and
+            // [`close_group`]. Any other pane draws its own.
             (false, _) => alone
                 .children((!phone).then(|| groups::back(&drawn)))
-                .children(
-                    match on_manage {
-                        true => Some(state.tab.title()),
-                        false => state.group.as_deref().filter(|_| searching.is_none()),
-                    }
-                    .map(|name| {
-                        rune::text(name.to_owned())
-                            .key(format!("{key}.title"))
-                            .font(yd_ui::theme::look::READ_TITLE)
-                            .color(colour(tokens.fg))
-                            .px(tokens.gutter)
-                            .pb(4.0)
-                    }),
-                )
                 .child(shown),
         });
     }
-    frame
-        .child(groups)
-        .child(shown)
-        .child(text::view(&text::Drawn {
-            pane: pane.pane,
-            key: &key,
-            tokens,
-            rows: &rows,
-            field: &as_text,
-        }))
+    frame.child(groups).child(shown)
 }
 
 /// Whether the pane fills a window too narrow for a grid: a phone's.
@@ -418,6 +366,13 @@ pub fn open_group(hub: &Hub, window: WindowId) -> Option<PaneId> {
     let open =
         state.group.is_some() || state.tab != Which::Group || !state.search.trim().is_empty();
     (kind == PaneKind::Settings && shown && open).then_some(pane)
+}
+
+/// What a phone's top row calls the group or page [`open_group`] finds.
+pub fn open_name(hub: &Hub, window: WindowId) -> Option<String> {
+    let pane = open_group(hub, window)?;
+    let name = hub.panes.get::<State>(Some(pane))?.open()?;
+    Some(name.to_owned())
 }
 
 /// Closes the group or search [`open_group`] finds, back to the list of groups; false for none.

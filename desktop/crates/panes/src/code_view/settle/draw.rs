@@ -28,7 +28,9 @@ use yd_ui::win::Win;
 
 use super::super::bars::{BACK, NEXT, TWO_FROM};
 use super::super::edit::{Editor, draft_of, with};
-use super::{Settling, ask_yi, close, focus, keys, neither, pick, shows, turn, write};
+use super::super::head::sign;
+use super::{Settling, TEXT, ask_yi, close, focus, keys, neither, pick, shows, turn, write};
+use yd_ui::chrome::tabs::X;
 
 static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#);
 
@@ -36,13 +38,13 @@ static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Item {
     Note(String),
-    Taken(String),
     /// Settling a clash is not a thing of one file's text here: each side stands whole.
     Whole,
     /// The clash at this place among them, over its two sides.
     Clash(usize),
     Choices,
-    Done,
+    /// A merge has no Save: where it goes on.
+    Merges,
     Result,
     Legend,
     Line(usize),
@@ -156,7 +158,6 @@ fn items(screen: &Screen, rows: usize, narrow: bool, back: bool) -> Vec<Item> {
     let (left, all) = (screen.left(), screen.clashes().len());
     // A narrow pane shows one clash, then, once none is left, what is saved.
     let one = narrow && (left > 0 || back);
-    items.extend(screen.taken().map(Item::Taken));
     for at in 0..all {
         if narrow && !(one && at == screen.at()) {
             continue;
@@ -166,8 +167,8 @@ fn items(screen: &Screen, rows: usize, narrow: bool, back: bool) -> Vec<Item> {
             items.push(Item::Choices);
         }
     }
-    if left == 0 && !back {
-        items.push(Item::Done);
+    if left == 0 && !back && screen.result().merging.is_some() {
+        items.push(Item::Merges);
     }
     if !one {
         items.push(if narrow { Item::Legend } else { Item::Result });
@@ -182,11 +183,10 @@ impl Draw {
         let key = &self.key;
         match self.items.get(at) {
             Some(Item::Note(_)) => format!("{key}.settle.note-{at}"),
-            Some(Item::Taken(_)) => format!("{key}.settle.taken"),
             Some(Item::Whole) => format!("{key}.settle.whole"),
             Some(Item::Clash(n)) => format!("{key}.settle.clash-{n}"),
             Some(Item::Choices) => format!("{key}.settle.choices"),
-            Some(Item::Done) => format!("{key}.settle.done"),
+            Some(Item::Merges) => format!("{key}.settle.merges"),
             Some(Item::Result | Item::Legend) => format!("{key}.settle.result"),
             Some(Item::Line(n)) => format!("{key}.settle.line-{n}"),
             Some(Item::Foot) | None => format!("{key}.settle.foot"),
@@ -195,12 +195,11 @@ impl Draw {
 
     fn row_at(&self, at: usize) -> El {
         let row = match self.items.get(at) {
-            Some(Item::Note(said)) => self.said(said, false),
-            Some(Item::Taken(said)) => self.said(said, true),
+            Some(Item::Note(said)) => self.said(said),
             Some(Item::Whole) => self.whole(),
             Some(Item::Clash(n)) => self.clash(*n),
             Some(Item::Choices) => self.choices(),
-            Some(Item::Done) => self.done(),
+            Some(Item::Merges) => self.said("Merge in Changes"),
             Some(Item::Result) => self.result(),
             Some(Item::Legend) => self.legend(),
             Some(Item::Line(n)) => self.line(*n),
@@ -214,22 +213,10 @@ impl Draw {
             .child(row)
     }
 
-    fn said(&self, said: &str, good: bool) -> El {
-        let t = &self.tokens;
-        let ink = if good { t.ok } else { t.dim };
-        row()
-            .w_full()
-            .pt(8.0)
-            .gap(6.0)
-            .center_y()
-            .children(good.then(|| glyph(&CHECK, 11.0, t.ok)))
-            .child(
-                text(said.replace('\'', "’"))
-                    .font(WORDS)
-                    .color(colour(ink))
-                    .wrap()
-                    .shrink(),
-            )
+    fn said(&self, said: &str) -> El {
+        let said = text(said.replace('\'', "’")).font(WORDS);
+        let said = said.color(colour(self.tokens.dim));
+        row().w_full().pt(8.0).child(said.wrap().shrink())
     }
 
     fn whole(&self) -> El {
@@ -422,7 +409,7 @@ impl Draw {
             false => {
                 let here = clash == self.screen.at().to_string() || clash == "whole";
                 let go = clash.parse::<usize>().ok();
-                button(t, Button::Plain, "Use this", None)
+                button(t, Button::Plain, "Use", None)
                     .children(own_key(t, hint).filter(|_| here))
                     .key(format!("{key}.use"))
                     .on_press(move |win: &mut Win, tx: &mut Tx| {
@@ -443,9 +430,7 @@ impl Draw {
             .child(spacer())
             .children(live.then_some(end));
         let code = match said.trim_end_matches('\n') {
-            "" => text("Nothing here: these lines are gone.")
-                .font(LABEL)
-                .color(colour(t.faint)),
+            "" => text("Deleted").font(LABEL).color(colour(t.faint)),
             said => paint(&flush(said), Read::Code(self.lang))
                 .draw(t, &format!("{key}.code"), code_line(t), colour(t.fg))
                 .wrap_anywhere(),
@@ -483,79 +468,32 @@ impl Draw {
     }
 
     fn choices(&self) -> El {
-        let both = if self.narrow {
-            "Use both"
-        } else {
-            "Use both, yours first"
-        };
         let small = touch(&self.tokens) || self.narrow;
         row()
             .w_full()
             .pt(8.0)
             .gap(8.0)
             .flex_wrap()
-            .child(self.does("both", both, Some("3"), |win, pane, tx| {
+            .child(self.does("both", "Both", Some("3"), |win, pane, tx| {
                 pick(win, pane, Side::Both, tx);
             }))
-            .child(
-                self.does("own", "Write my own", Some("E"), |win, pane, tx| {
-                    pick(win, pane, Side::Own, tx);
-                }),
-            )
-            .child(self.does("neither", "Use neither", Some("4"), neither))
+            .child(self.does("own", "Write", Some("E"), |win, pane, tx| {
+                pick(win, pane, Side::Own, tx);
+            }))
+            .child(self.does("neither", "Neither", Some("4"), neither))
             .children(
                 small.then(|| ask_yi(&self.tokens, &format!("{}.settle", self.key), self.pane)),
             )
             .children(self.look.back.then(|| {
-                self.does("see", "See the result", None, |win, pane, _| {
+                self.does("see", "Result", None, |win, pane, _| {
                     with(win, pane, |editor| editor.settle.back = false);
                 })
             }))
     }
 
-    fn done(&self) -> El {
-        let t = &self.tokens;
-        let next = match &self.screen.result().merging {
-            None => "Check the result, then save.".to_owned(),
-            Some(from) => format!("Bring {from} in from Changes once every file is settled."),
-        };
-        let words = col()
-            .min_w(0.0)
-            .shrink()
-            .child(
-                text("Nothing left to settle")
-                    .font(WORDS)
-                    .color(colour(t.fg)),
-            )
-            .child(text(next).font(LABEL).color(colour(t.dim)).wrap());
-        let box_ = row()
-            .key(format!("{}.settle.done", self.key))
-            .w_full()
-            .px(8.0)
-            .py(8.0)
-            .gap(8.0)
-            .center_y()
-            .radius(RADIUS_BUTTON.of(t))
-            .fill(colour(t.ok.alpha(0.12)))
-            .child(glyph(&CHECK, 12.0, t.ok))
-            .child(words);
-        col().w_full().pt(10.0).child(box_)
-    }
-
     fn result(&self) -> El {
-        let t = &self.tokens;
-        row()
-            .w_full()
-            .pt(12.0)
-            .pb(4.0)
-            .gap(8.0)
-            .center_y()
-            .child(text("Result").font(WORDS).color(colour(t.fg)))
-            .child(
-                text("what gets saved · you can type here")
-                    .font(META)
-                    .color(colour(t.faint)),
-            )
+        let head = text("Result").font(WORDS).color(colour(self.tokens.fg));
+        row().w_full().pt(12.0).pb(4.0).child(head)
     }
 
     fn legend(&self) -> El {
@@ -606,15 +544,10 @@ impl Draw {
                 line.child(el().w(38.0))
                     .child(text(said).font(META).color(colour(t.faint)))
             }
-            Row::Open { number, at } => {
-                let said = match *at == self.screen.at() {
-                    true => "pick a side above",
-                    false => "not settled yet",
-                };
-                line.fill(colour(t.selected))
-                    .child(numbered(*number, NONE))
-                    .child(text(said).font(LABEL).color(colour(t.fg)))
-            }
+            Row::Open { number, .. } => line
+                .fill(colour(t.selected))
+                .label("Not settled")
+                .child(numbered(*number, NONE)),
             Row::Line {
                 number,
                 tint,
@@ -655,7 +588,7 @@ impl Draw {
         };
         let settled = self.screen.left() == 0 && self.screen.whole().is_none();
         let back = (settled && self.narrow).then(|| {
-            self.does("over", "Go back over them", None, |win, pane, tx| {
+            self.does("over", "Back", None, |win, pane, tx| {
                 turn(win, pane, SettleAct::Go(0), tx);
                 with(win, pane, |editor| editor.settle.back = true);
             })
@@ -668,27 +601,23 @@ impl Draw {
             .center_y()
             .flex_wrap();
         let text_ = touch(t).then(|| {
-            ghost("text", "Back to the text")
+            sign(t, format!("{}.settle.text", self.key), TEXT, &X)
                 .on_press(move |win: &mut Win, tx: &mut Tx| close(win, pane, tx))
         });
         if !self.look.armed {
-            let again = ghost("again", "Start again").on_press(move |win: &mut Win| {
+            let again = ghost("again", "Reset").on_press(move |win: &mut Win| {
                 with(win, pane, |editor| editor.settle.armed = true);
             });
             return foot.children(back).child(again).children(text_);
         }
-        let said = text("Every answer for this file is dropped.").font(LABEL);
+        let said = text("Drop the answers?").font(LABEL);
         foot.child(said.color(colour(t.fg)))
-            .child(
-                self.does("again-yes", "Start again", None, |win, pane, tx| {
-                    turn(win, pane, SettleAct::StartOver, tx);
-                }),
-            )
-            .child(
-                ghost("again-no", "Keep them").on_press(move |win: &mut Win| {
-                    with(win, pane, |editor| editor.settle.armed = false);
-                }),
-            )
+            .child(self.does("again-yes", "Reset", None, |win, pane, tx| {
+                turn(win, pane, SettleAct::StartOver, tx);
+            }))
+            .child(ghost("again-no", "Cancel").on_press(move |win: &mut Win| {
+                with(win, pane, |editor| editor.settle.armed = false);
+            }))
     }
 }
 

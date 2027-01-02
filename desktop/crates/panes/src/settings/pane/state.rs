@@ -1,12 +1,13 @@
-//! What the pane keeps between draws: the group and tab in front, the row being edited and
-//! what the text view last applied.
+//! What the pane keeps between draws: the group and page in front, and the row being edited.
 
-use yd_core::ids::{SettingKey, TabId};
+use yd_core::ids::SettingKey;
 use yd_core::settings::schema::{Setting, SettingValue};
 use yd_core::settings::store::browse;
+use yd_core::wire::manage::ManageRow;
 use yd_core::wire::request::RequestId;
 
-/// The three tabs of the bar: the chosen group, every setting, the ones that differ.
+/// What the list at the left puts in front: a group, every setting, the ones that differ, or a
+/// page that is no group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -20,34 +21,18 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const fn id(self) -> TabId {
-        TabId(self as u32)
-    }
-
-    /// The word its tab reads, for the tabs a phone lists among its groups.
+    /// The word its row reads; none for a group, which has its own name.
     pub const fn title(self) -> &'static str {
         match self {
+            Tab::All => "All",
+            Tab::Changed => "Changed",
             // The app has a group of settings named Plugins, for its own.
             Tab::Plugins => "Extensions",
             Tab::Mcp => "MCP",
             Tab::Providers => "Providers",
             Tab::Update => "Update",
-            Tab::Group | Tab::All | Tab::Changed => "",
+            Tab::Group => "",
         }
-    }
-
-    pub fn of(id: TabId) -> Option<Tab> {
-        [
-            Tab::Group,
-            Tab::All,
-            Tab::Changed,
-            Tab::Plugins,
-            Tab::Mcp,
-            Tab::Providers,
-            Tab::Update,
-        ]
-        .into_iter()
-        .find(|tab| tab.id() == id)
     }
 }
 
@@ -67,15 +52,12 @@ pub struct State {
     pub sent: Vec<(RequestId, Words)>,
     /// The search box's words; the window's own field holds them while it has the keyboard.
     pub search: String,
-    /// The text view as last typed, with the text the model gave when it was typed. It is
-    /// shown only while the model still gives that text: a change made anywhere else wins.
-    pub draft: Option<Draft>,
-    /// The values the text view last applied; none until it has applied any.
-    pub heard: Option<Vec<(SettingKey, SettingValue)>>,
     /// Why the last change could not be kept, said under the rows.
     pub problem: Option<String>,
-    /// The press waiting for its second: a plugin's or a server's as `kind/id/action`, or a word.
-    pub confirm: Option<String>,
+    /// Where a login's page opened, when that is not this screen, while its row is as it was.
+    pub opens: Option<(String, ManageRow)>,
+    /// The press that puts many defaults back waits for its second.
+    pub sure: bool,
 }
 
 /// What was typed for a list or a table.
@@ -86,13 +68,15 @@ pub struct Words {
     pub base: Option<SettingValue>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Draft {
-    pub text: String,
-    pub rendered: String,
-}
-
 impl State {
+    /// The name of what is in front of the list of groups; none while that list is.
+    pub fn open(&self) -> Option<&str> {
+        match self.tab {
+            Tab::Group => self.group.as_deref(),
+            tab => Some(tab.title()),
+        }
+    }
+
     /// The group in front: the one picked if it is still listed, else the first.
     pub fn group_in<'a>(&'a self, rows: &'a [Setting]) -> Option<String> {
         let groups = browse::groups(rows);
@@ -123,11 +107,10 @@ impl State {
     }
 }
 
-/// The pane's three text fields, each under its own name in the window's field map.
+/// The pane's text fields, each under its own name in the window's field map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Search,
-    Text,
     Row,
     Add,
 }
@@ -136,7 +119,6 @@ impl Part {
     pub const fn name(self) -> &'static str {
         match self {
             Part::Search => "search",
-            Part::Text => "text",
             Part::Row => "row",
             Part::Add => "add",
         }

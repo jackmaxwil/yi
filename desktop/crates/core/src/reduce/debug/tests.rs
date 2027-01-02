@@ -127,10 +127,7 @@ fn an_older_yi_is_named_in_words_that_say_what_to_do() -> Check {
     answer(&mut app.0, &look, Err(-32601));
     let held = app.held()?;
     assert!(held.older);
-    assert_eq!(
-        held.refused.as_deref(),
-        Some("Yi on this computer is older than this app: update it there to debug")
-    );
+    assert_eq!(held.refused.as_deref(), Some("Update Yi on this computer"));
     // The same app, after that Yi was updated.
     let again = app.ask(DebugAsk::Pause);
     answer(

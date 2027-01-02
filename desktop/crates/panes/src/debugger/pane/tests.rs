@@ -193,15 +193,11 @@ fn typed(rt: &mut Window, name: &str, text: &str) -> Check {
 }
 
 #[test]
-fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
+fn the_paused_stop_shows_its_header_lists_and_console() -> Check {
     let (rt, _) = scene("debugger/mockup")?;
     assert_eq!(
         words(&rt, &format!("{PANE}.pane-header"))?,
-        "LLDB api pid 48213 · paused at a breakpoint ▶ ↷ ↓ ↑ ⟲ ■"
-    );
-    assert_eq!(
-        words(&rt, &format!("{PANE}.footer"))?,
-        "The agent can read this state. It cannot step."
+        "LLDB api paused ▶ ↷ ↓ ↑ ⟲ ■"
     );
     assert_eq!(
         words(&rt, &format!("{PANE}.variables.row.var:self.refill_at"))?,
@@ -209,7 +205,7 @@ fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
     );
     assert_eq!(
         stacked(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?,
-        "Type u32 Now 0 Was 1, one stop ago Watch Attach"
+        "Watch Attach"
     );
     assert_eq!(
         words(&rt, &format!("{PANE}.stack.row.frame:3"))?,
@@ -488,23 +484,35 @@ fn opening_a_variable_asks_for_what_it_holds_and_only_when_it_is_not_shown() -> 
     Ok(())
 }
 
+/// Dies with a value too long for its column that can be read nowhere.
+#[test]
+fn a_value_its_row_cuts_is_whole_when_opened() -> Check {
+    let (mut rt, _) = scene("debugger/mockup")?;
+    tell(&mut rt, |state| {
+        let held = state.variables.iter_mut();
+        for one in held.filter(|one| one.id == "self.tokens") {
+            one.value = "a value of many words é".to_owned();
+        }
+    });
+    settle(&mut rt, 60, 1.0 / 60.0);
+    assert_eq!(
+        stacked(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?,
+        "Now a value of many words é Watch Attach"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_list_that_was_cut_says_so_and_a_press_brings_the_next() -> Check {
     // Tall enough that no list scrolls: a row out of sight is still counted among the words.
     let (mut rt, sent) = sized("debugger/cut", (900.0, 1200.0))?;
     let said = |n: &str| words(&rt, &format!("{PANE}.{n}"));
-    assert_eq!(
-        said("variables.cut.0")?,
-        "[… 3 of 140 values (100 at a time); press for the next]"
-    );
+    assert_eq!(said("variables.cut.0")?, "3 of 140 values · show more");
     assert_eq!(
         said("variables.cut.1")?,
-        "[… 2 of 1000 values of self (100 at a time); press for the next]"
+        "2 of 1000 values of self · show more"
     );
-    assert_eq!(
-        said("stack.cut.0")?,
-        "[… 4 of 250 frames (100 at a time); press for the next]"
-    );
+    assert_eq!(said("stack.cut.0")?, "4 of 250 frames · show more");
     tap(&mut rt, &format!("{PANE}.variables.cut.1"))?;
     tap(&mut rt, &format!("{PANE}.stack.cut.0"))?;
     let own = DebugAsk::Expand {
@@ -531,13 +539,14 @@ fn a_line_typed_with_nothing_running_starts_it_and_a_bad_one_says_why() -> Check
         "restart",
         "stop",
     ] {
-        tap(&mut rt, &format!("{PANE}.control.{control}"))?;
+        let shown = find(&rt, &format!("{PANE}.control.{control}"));
+        assert!(shown.is_err(), "{control} with nothing started");
     }
-    assert_eq!(asked(&sent), [], "a control worked with nothing started");
     typed(&mut rt, "start", " \"open")?;
     assert_eq!(asked(&sent), [], "a line with an open quote ran");
     let said = stacked(&rt, &format!("{PANE}.source.state"))?;
     assert!(said.contains("quote"), "{said}");
+    assert!(said.contains("attach PID"), "names no form: {said}");
 
     rt.update(|win, _| {
         let start = win
@@ -826,7 +835,7 @@ fn a_yi_with_no_debugger_says_to_update_it_and_offers_nothing_to_press() -> Chec
     let (rt, sent) = scene("debugger/older")?;
     assert_eq!(
         stacked(&rt, &format!("{PANE}.state"))?,
-        "This Yi has no debugger Yi on this computer is older than this app: update it there to debug"
+        "This Yi has no debugger Update Yi on this computer"
     );
     assert!(find(&rt, &format!("{PANE}.start.input")).is_err());
     assert_eq!(stand_in::asks(&sent.borrow()), [], "it was asked again");
@@ -969,7 +978,7 @@ fn a_frames_number_has_room_for_three_digits() -> Check {
     Ok(())
 }
 
-/// Dies with a bar that ends in "pid 72229 · ", what the program is doing cut away.
+/// Dies with a long name that leaves no room for what the program is doing.
 #[test]
 fn a_narrow_header_says_how_the_program_stands() -> Check {
     let (mut rt, _) = sized("debugger/mockup-phone", (335.0, 700.0))?;
@@ -977,14 +986,12 @@ fn a_narrow_header_says_how_the_program_stands() -> Check {
         state.program = "shop-9e1c5dbb9c5a11aa".to_owned();
     });
     let header = format!("{PANE}.pane-header");
-    let said = words(&rt, &header)?;
-    assert!(!said.contains("pid"), "a number with no room: {said}");
     let shown = rt.elements().into_iter();
-    let mut stands = shown.filter(|e| e.text.as_deref() == Some("paused at a breakpoint"));
+    let mut stands = shown.filter(|e| e.text.as_deref() == Some("paused"));
     let stands = stands.next_back().ok_or("no words")?.rect;
     let [x, _, w, _] = find(&rt, &header)?.rect;
     assert!(
-        stands[2] > 90.0 && stands[0] + stands[2] <= x + w,
+        stands[2] > 30.0 && stands[0] + stands[2] <= x + w,
         "{stands:?}"
     );
     Ok(())
@@ -1039,7 +1046,7 @@ fn a_list_is_as_tall_as_its_rows_and_what_is_open_under_one() -> Check {
         let [_, y, _, h] = find(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?.rect;
         let under = find(&rt, &format!("{PANE}.{next}.section"))?.rect[1];
         assert!(
-            h > 40.0 && y + h <= under,
+            h > 20.0 && y + h <= under,
             "{name}: {h} at {y}, {next} at {under}"
         );
         let empty = under - (rows[1] + rows[3]);

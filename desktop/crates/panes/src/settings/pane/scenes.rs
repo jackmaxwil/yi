@@ -1,5 +1,5 @@
-//! The pane's scenes: the mockup's ten settings stepped into the model, a search, a line
-//! that does not parse, and Yi's own settings from a recording.
+//! The pane's scenes: the mockup's ten settings stepped into the model, a search, and Yi's own
+//! settings from a recording.
 
 use std::borrow::Cow;
 
@@ -7,14 +7,12 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Value, rows_from_json};
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store, choice};
-use yd_core::settings::store;
 use yd_core::settings::store::SettingsMsg;
-use yd_core::settings::store::text::render;
 use yd_core::wire::replay::play;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::win::Hub;
 
-use super::state::{Draft, State, Tab};
+use super::state::{State, Tab};
 
 const MOCKUP: &str = include_str!("../../../../../fixtures/mockup/settings.rows.json");
 const LISTS: &str = include_str!("../../../../../fixtures/wire/lists.jsonl");
@@ -24,7 +22,6 @@ const SETTINGS_READ: usize = 41;
 pub const SCENES: &[Scene] = &[
     scene("settings/mockup", mockup),
     scene("settings/search", search),
-    scene("settings/bad-line", bad_line),
     scene("settings/yi", yi),
     scene("settings/groups", groups),
     scene("settings/manage", manage),
@@ -32,9 +29,8 @@ pub const SCENES: &[Scene] = &[
     scene("settings/local", local),
     scene("settings/update", update),
     scene("settings/list", list),
-    // The same pane under the fixtures of its two side columns: parity reads a scene by name.
+    // The same pane under the fixture of its side column: parity reads a scene by name.
     scene("settings-groups/mockup", mockup),
-    scene("settings-text/mockup", mockup),
 ];
 
 const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
@@ -210,8 +206,8 @@ pub(super) fn manage(hub: &mut Hub) {
     }
 }
 
-/// Two MCP servers, with the first press on Log in made on one.
-fn servers(hub: &mut Hub) {
+/// Two MCP servers, one that waits for its login.
+pub(super) fn servers(hub: &mut Hub) {
     use yd_core::wire::Applies;
     use yd_core::wire::frame::Kept;
     use yd_core::wire::manage::{ManageAction as Act, ManageKind, ManageRow, ManageState};
@@ -246,15 +242,12 @@ fn servers(hub: &mut Hub) {
             "npx docs-server --größe",
         ),
     ];
-    let says = super::manage::browser("linear", crate::far::place(&hub.model));
     if let Some(state) = state(hub) {
         state.tab = Tab::Mcp;
-        state.confirm = Some("Mcp/linear/Login".to_owned());
-        state.problem = Some(says);
     }
 }
 
-/// The Update tab on a paired machine, asked once.
+/// The Update page on a paired machine.
 fn update(hub: &mut Hub) {
     mockup(hub);
     hub.model.wire.far = Some("studio-mac".to_owned());
@@ -265,7 +258,6 @@ fn update(hub: &mut Hub) {
     };
     if let Some(state) = state(hub) {
         state.tab = Tab::Update;
-        state.confirm = Some(super::update::ASKED.to_owned());
     }
 }
 
@@ -273,16 +265,6 @@ fn search(hub: &mut Hub) {
     mockup(hub);
     if let Some(state) = state(hub) {
         state.search = "font".to_owned();
-    }
-}
-
-/// The text view after a value was typed past its slider's range.
-fn bad_line(hub: &mut Hub) {
-    mockup(hub);
-    let rendered = render(&store::all(&hub.model));
-    let text = rendered.replace("= 0.6", "= 60");
-    if let Some(state) = state(hub) {
-        state.draft = Some(Draft { text, rendered });
     }
 }
 

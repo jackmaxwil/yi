@@ -1,5 +1,5 @@
-//! The left column: the search box, the groups with how many of their settings differ from
-//! the defaults, and the footer.
+//! The left column: the search box, and the one list of what there is to open: the groups with
+//! how many of their settings differ from the defaults, and the pages that are no group.
 
 use rune::{Cursor, El, Icon, KeyEvent, Tx, col, el, row, spacer, text, text_input};
 use yd_core::ids::PaneId;
@@ -9,7 +9,6 @@ use yd_core::settings::store::value::shown;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::chrome::tabs as icons;
-use yd_ui::kit::bars::footer;
 use yd_ui::kit::icons::{LOWER, SEARCH, glyph};
 use yd_ui::kit::key_hint::key_hint;
 use yd_ui::line_icon;
@@ -46,15 +45,14 @@ pub struct Drawn<'a> {
 
 pub(super) fn search_box(d: &Drawn<'_>) -> El {
     let (tokens, pane) = (d.tokens, d.pane);
-    let hint = format!("Search {} settings", d.rows.len());
     let field = text_input(d.search, LABEL)
         .single_line()
         .key(format!("{}.search.input", d.key))
         .grow(1.0)
         .min_w(0.0)
         .color(colour(tokens.fg))
-        .placeholder(&hint, colour(tokens.faint))
-        .label(&hint)
+        .placeholder("Search", colour(tokens.faint))
+        .label("Search")
         .caret(colour(tokens.accent), a11y::selection(tokens))
         .on_edit(move |win: &mut Win| act::edit(win, pane, Part::Search))
         .on_input_change(move |win: &mut Win, _: &mut Tx| act::searched(win, pane))
@@ -82,17 +80,16 @@ pub(super) fn search_box(d: &Drawn<'_>) -> El {
         )
 }
 
-fn group_row(d: &Drawn<'_>, name: &str, changed: usize, on: bool) -> El {
-    let (tokens, pane) = (d.tokens, d.pane);
+fn side_row(d: &Drawn<'_>, key: String, name: &str, changed: usize, on: bool) -> El {
+    let tokens = d.tokens;
     let ink = if on { tokens.fg } else { tokens.dim };
-    let named = name.to_owned();
     let count = (changed > 0).then(|| {
         text(changed.to_string())
             .font(META)
             .color(colour(tokens.faint))
     });
     row()
-        .key(format!("{}.group.{name}", d.key))
+        .key(format!("{}.{key}", d.key))
         .w_full()
         .h(tokens.row)
         .px(8.0)
@@ -109,7 +106,17 @@ fn group_row(d: &Drawn<'_>, name: &str, changed: usize, on: bool) -> El {
         .child(text(name).font(BODY).color(colour(ink)))
         .child(spacer())
         .children(count)
-        .on_press(move |win: &mut Win| act::group(win, pane, &named))
+}
+
+/// One of the pages that are no group, as the wide pane's list has it.
+fn page_row(d: &Drawn<'_>, tab: Tab, changed: usize) -> El {
+    let (pane, on) = (
+        d.pane,
+        d.state.tab == tab && d.state.search.trim().is_empty(),
+    );
+    let key = format!("way.{}", tab as u32);
+    side_row(d, key, tab.title(), changed, on)
+        .on_press(move |win: &mut Win| act::tab(win, pane, tab))
 }
 
 /// The icon a phone's list draws beside a group, by its name.
@@ -155,7 +162,7 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
         .on_press(move |win: &mut Win| act::group(win, pane, &named))
 }
 
-/// What the Mac has as tabs, a phone lists as a card of their own.
+/// The pages that are no group of settings: a phone lists them as a card of their own.
 const WAYS: [Tab; 4] = [Tab::Plugins, Tab::Mcp, Tab::Providers, Tab::Update];
 
 /// Whether `words` name the page `tab`, by its title or by what is done on it.
@@ -174,15 +181,16 @@ fn names(tab: Tab, words: &str) -> bool {
         .all(|word| text.contains(word))
 }
 
-/// The pages a search finds beside the settings, which the wide pane has as tabs.
+/// The pages a search finds beside the settings, which the wide pane always lists.
 pub(super) fn pages(d: &Drawn<'_>, words: &str) -> Vec<El> {
     let found = WAYS.into_iter().filter(|tab| names(*tab, words));
     let rows = found.enumerate();
     rows.map(|(n, tab)| tab_row(d, tab, n == 0)).collect()
 }
 
-/// The way back to the list of groups, where no top row has one.
+/// What is open, and the way back from it to the list of groups, where no top row has them.
 pub(super) fn back(d: &Drawn<'_>) -> El {
+    let name = d.state.open().unwrap_or_default();
     let (tokens, pane) = (d.tokens, d.pane);
     row()
         .key(format!("{}.back", d.key))
@@ -193,18 +201,18 @@ pub(super) fn back(d: &Drawn<'_>) -> El {
         .center_y()
         .cursor(Cursor::Pointer)
         .child(
-            text("‹ All settings")
+            text(format!("‹ {name}"))
                 .font(BODY)
-                .color(colour(tokens.accent)),
+                .color(colour(tokens.fg)),
         )
         .on_press(move |win: &mut Win| act::groups(win, pane))
 }
 
 fn tab_row(d: &Drawn<'_>, tab: Tab, first: bool) -> El {
     let (pane, name) = (d.pane, tab.title());
-    let key = format!("{}.way.{}", d.key, tab.id().0);
+    let key = format!("{}.way.{}", d.key, tab as u32);
     way(d.tokens, key, name, String::new(), first)
-        .on_press(move |win: &mut Win| act::tab(win, pane, tab.id()))
+        .on_press(move |win: &mut Win| act::tab(win, pane, tab))
 }
 
 /// A way in on a phone's list: its icon, its name, what it holds, and a chevron.
@@ -307,7 +315,7 @@ pub fn view(d: &Drawn<'_>) -> El {
     let front = (d.state.tab == Tab::Group && d.state.search.trim().is_empty())
         .then(|| d.state.group_in(d.rows).filter(|_| !d.listing))
         .flatten();
-    let groups = browse::groups(d.rows);
+    let (pane, changed) = (d.pane, browse::changed(d.rows));
     let list = col()
         .key(format!("{}.groups", d.key))
         .w_full()
@@ -319,17 +327,23 @@ pub fn view(d: &Drawn<'_>) -> El {
         })
         .children(match d.listing {
             true => listed(d),
-            false => groups
-                .iter()
-                .map(|group| {
+            false => {
+                let groups = browse::groups(d.rows).into_iter().map(|group| {
                     let on = front.as_deref() == Some(group.name.as_str());
-                    group_row(d, &group.name, group.changed, on)
-                })
-                .collect(),
+                    let key = format!("group.{}", group.name);
+                    side_row(d, key, &group.name, group.changed, on)
+                        .on_press(move |win: &mut Win| act::group(win, pane, &group.name))
+                });
+                let pages = WAYS.into_iter().map(|tab| page_row(d, tab, 0));
+                [page_row(d, Tab::All, 0)]
+                    .into_iter()
+                    .chain(groups)
+                    .chain(pages)
+                    .chain((changed > 0).then(|| page_row(d, Tab::Changed, changed)))
+                    .collect()
+            }
         });
-    let pane = d.pane;
-    let changed = browse::changed(d.rows);
-    // A phone's list ends on the way to what changed, where the footer would cover a row.
+    // A phone's list ends on the way to what changed.
     if d.listing {
         let only = (changed > 0).then(|| {
             row()
@@ -340,12 +354,8 @@ pub fn view(d: &Drawn<'_>) -> El {
                 .px(12.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
-                .child(
-                    text(format!("Show the {changed} changed"))
-                        .font(LABEL)
-                        .color(colour(tokens.accent)),
-                )
-                .on_press(move |win: &mut Win| act::tab(win, pane, Tab::Changed.id()))
+                .child(text("Changed").font(LABEL).color(colour(tokens.accent)))
+                .on_press(move |win: &mut Win| act::tab(win, pane, Tab::Changed))
         });
         return col()
             .key(format!("{}.groups-column", d.key))
@@ -355,25 +365,6 @@ pub fn view(d: &Drawn<'_>) -> El {
             .child(search_box(d))
             .child(soft_edges(tokens, list.children(only).pb(12.0)));
     }
-    let only = text("Show only changed")
-        .font(LABEL)
-        .color(colour(tokens.dim));
-    let bar = footer(
-        tokens,
-        vec![
-            text(format!("{changed} changed"))
-                .font(LABEL)
-                .color(colour(tokens.faint)),
-        ],
-        vec![
-            row()
-                .key(format!("{}.only-changed", d.key))
-                .cursor(Cursor::Pointer)
-                .child(only)
-                .on_press(move |win: &mut Win| act::tab(win, pane, Tab::Changed.id())),
-        ],
-    )
-    .key(format!("{}.footer", d.key));
     col()
         .key(format!("{}.groups-column", d.key))
         .w(WIDTH)
@@ -381,5 +372,4 @@ pub fn view(d: &Drawn<'_>) -> El {
         .min_h(0.0)
         .child(search_box(d))
         .child(list)
-        .child(bar)
 }

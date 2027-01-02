@@ -3,8 +3,8 @@
 use std::{collections::HashSet, ops::Range};
 
 use rune::{
-    Cursor, Cx, El, Icon, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row,
-    spacer, text,
+    Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, spacer,
+    text,
 };
 use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
 use yd_core::address::thing::{Thing, lines};
@@ -21,11 +21,11 @@ use yd_core::tokens::Tokens;
 use yd_ui::code::doc::{Cols, Doc, Lang, LineNo};
 use yd_ui::code::pointer::CodeEvent;
 use yd_ui::code::view::reveal;
-use yd_ui::grid_view::view::{alone, open_file};
+use yd_ui::grid_view::view::open_file;
 use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::icons::{SEARCH, glyph};
+use yd_ui::kit::icons::glyph;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
-use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
+use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour};
 use yd_ui::theme::scale::{CODE_MATCH, LINE_PICKED, SEMIBOLD, WELL};
 use yd_ui::win::{Hub, Win, dispatch};
 
@@ -322,9 +322,9 @@ fn attach_all(win: &mut Win, pane: PaneId) {
     for thing in fresh.into_iter().take(added) {
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     }
-    let said =
-        format!("Attached {added}; {left} left out. A prompt carries at most {MAX_ATTACHED}:");
-    let note = (left > 0).then(|| format!("{said} take some off the tray, then attach again."));
+    let all = added.saturating_add(left);
+    let note = (left > 0)
+        .then(|| format!("{added} of {all} attached: a message holds {MAX_ATTACHED} things"));
     with(win, |hub| {
         asked_mut(hub, pane).map(|asked| asked.note = note)
     });
@@ -445,20 +445,9 @@ fn line_row(tokens: &Tokens, pane: PaneId, found: &Reference, on: bool) -> El {
     pressable(line, move |win, tx| open_at(win, tx, &target))
 }
 
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
-fn head(tokens: &Tokens, pane: PaneId, asked: &Asked, total: Option<(usize, usize)>) -> El {
+fn head(tokens: &Tokens, pane: PaneId, asked: &Asked, total: Option<usize>) -> El {
     let key = surface(pane);
-    let count = |(n, files)| {
-        format!(
-            "{n} reference{} in {files} file{}",
-            plural(n),
-            plural(files)
-        )
-    };
-    let attach = chip(tokens, Chip::Plain, "Attach all", None, false);
+    let attach = chip(tokens, Chip::Plain, "Attach", None, false);
     let attach = pressable(
         attach.key(format!("{key}.refs.attach-all")),
         move |win, _| attach_all(win, pane),
@@ -485,7 +474,7 @@ fn head(tokens: &Tokens, pane: PaneId, asked: &Asked, total: Option<(usize, usiz
                 .font(BOLD)
                 .color(colour(tokens.fg)),
         )
-        .children(total.map(count).map(dim))
+        .children(total.map(|n| dim(n.to_string())))
         .child(spacer())
         .children(total.map(|_| attach))
         .child(shut)
@@ -532,10 +521,7 @@ fn peek(hub: &Hub, pane: PaneId) -> El {
                     n += 1;
                 }
             }
-            (
-                head(tokens, pane, asked, Some((all.len(), groups.len()))),
-                body,
-            )
+            (head(tokens, pane, asked, Some(all.len())), body)
         }
         Err(why) => {
             let line = row().w_full().h(tokens.line).px(tokens.gutter).center_y();
@@ -579,7 +565,7 @@ fn peek(hub: &Hub, pane: PaneId) -> El {
 
 pub const SCENES: &[Scene] = &[Scene {
     name: "references/mockup",
-    stage: Stage::View(mockup),
+    stage: Stage::Pane(PaneKind::Code),
     setup,
 }];
 
@@ -615,30 +601,6 @@ fn setup(hub: &mut Hub) {
     }
     begin(hub, SCENE_PANE, LineNo::from_index(12), Cols::new(11, 15));
     step(&mut hub.model, Msg::Feed(LSP, FeedEvent::Reset(sample())));
-}
-
-/// The pane under its tab bar, with the mockup's "Find references" header laid over the
-/// breadcrumb's place: that frame has a header bar where the viewer has a path.
-fn mockup(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
-    let tokens = &hub.model.tokens;
-    let key = format!("{}.pane-header", surface(SCENE_PANE));
-    let head = row()
-        .key(key)
-        .absolute(0.0, 21.0)
-        .w_full()
-        .h(tokens.bar)
-        .px(6.0)
-        .gap(6.0)
-        .center_y()
-        .fill(colour(tokens.window))
-        .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
-        .child(glyph(&SEARCH, 10.0, tokens.dim))
-        .child(text("Find references").font(BOLD).color(colour(tokens.fg)));
-    col()
-        .w_full()
-        .h_full()
-        .child(alone(win, hub, cx, PaneKind::Code))
-        .child(head)
 }
 
 #[cfg(test)]

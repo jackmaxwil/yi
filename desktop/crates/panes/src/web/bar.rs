@@ -1,44 +1,34 @@
-//! The browser bar: back, forward, reload, the address field, the width chip, and Pick or,
-//! where the pane is wide enough, the Browse, Pick, Design switch.
+//! The browser bar: back, forward, reload, the address field, and the signs that pick and design.
 
 use rune::{Cursor, El, Icon, TextEdit, Tx, row, text, text_input};
-use yd_core::address::attach::PICK;
 use yd_core::command::table::{Run, Target};
-use yd_core::command::tools::design::{START, STOP};
 use yd_core::command::tools::web;
 use yd_core::ids::{CommandId, PaneId};
 use yd_core::pane::PaneKind;
 use yd_core::row::Row;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::chrome::tabs::GLOBE;
-use yd_ui::kit::chip::{Chip, chip};
+use yd_ui::chrome::tabs::{GLOBE, SLIDERS, TARGET};
 use yd_ui::kit::icons::glyph;
-use yd_ui::kit::segmented::segmented;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick;
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{CODE_LINE, LABEL, colour, white};
+use yd_ui::theme::look::{CODE_LINE, LABEL, NONE, colour, white};
+use yd_ui::theme::scale::RADIUS_BUTTON;
 use yd_ui::win::{Win, field};
 
 use super::pane::change;
+use crate::code_view::head::sign;
 use crate::design::pane as design;
 
 /// The address field in the window that edits it.
 const ADDRESS: &str = "address";
-/// A pane at least this wide has the three-way switch; a narrower one keeps the Pick chip.
-pub const SWITCH_FROM: f32 = 420.0;
-const MODES: [&str; 3] = ["Browse", "Pick", "Design"];
 
 pub static BACK: Icon = yd_ui::line_icon!("back", r#"<path d="m15 6-6 6 6 6"/>"#);
 pub static FORWARD: Icon = yd_ui::line_icon!("chev", r#"<path d="m9 6 6 6-6 6"/>"#);
 pub static RELOAD: Icon = yd_ui::line_icon!(
     "reload",
     r#"<path d="M20 12a8 8 0 1 1-2.600-5.900M20 4v5h-5"/>"#
-);
-static TARGET: Icon = yd_ui::line_icon!(
-    "target",
-    r#"<circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>"#
 );
 
 /// The address as the field shows it: no `http://` or `https://`.
@@ -114,26 +104,17 @@ fn button(
         .child(glyph(icon.0, icon.1, ink))
 }
 
-/// Browse, Pick or Design: the page takes the input, the window picks things to attach, or
-/// design mode holds the page and picks an element.
-fn switch(pane: &PaneCx<'_>, key: &str) -> El {
-    let picking = pick::context(pane.hub).is_some_and(|context| context.picking);
-    let designing = design::mode(pane.hub).is_some_and(|mode| mode.on);
-    let on = if designing { 2 } else { usize::from(picking) };
-    let choose = |win: &mut Win, index: usize| {
-        pick::pick(win, index == 1);
-        if index == 2 {
-            design::start(win);
-        } else {
-            design::set(win, |mode| *mode = design::Mode::default());
-        }
-    };
-    segmented(pane.tokens(), &format!("{key}.mode"), &MODES, on, choose)
+/// A press of Pick or Design, lit while the page is held for it; the next press lets it go.
+fn held(tokens: &Tokens, key: String, name: &'static str, icon: &'static Icon, on: bool) -> El {
+    sign(tokens, key, name, icon)
+        .checked(on)
+        .radius(RADIUS_BUTTON.of(tokens))
+        .fill(colour(if on { tokens.selected } else { NONE }))
 }
 
-/// The bar over the page. `page` is the feed's row, none before the first address; `wide`
-/// says the pane has room for the three-way switch, `small` that it fills a narrow window.
-pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: bool) -> El {
+/// The bar over the page. `page` is the feed's row, none before the first address; `small`
+/// says it fills a narrow window.
+pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, small: bool) -> El {
     let tokens = pane.tokens();
     let id = pane.pane;
     let word = |cell: &str| page.and_then(|p| p.words(cell)).unwrap_or_default();
@@ -161,7 +142,7 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: 
         .grow(1.0)
         .min_w(0.0)
         .color(colour(tokens.fg))
-        .placeholder("Type an address", colour(tokens.faint))
+        .placeholder("Address", colour(tokens.faint))
         .label("Address")
         .caret(colour(tokens.accent), a11y::selection(tokens))
         .on_edit(move |win: &mut Win| edit(win, id, &seeded))
@@ -179,20 +160,31 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: 
         .clip_rounded(4.0)
         .child(glyph(&GLOBE, 10.0, tokens.dim))
         .child(input);
-    let width = Some(word("width")).filter(|w| !w.is_empty()).map(|w| {
-        chip(tokens, Chip::Plain, &format!("{w} wide"), None, false).key(format!("{key}.width"))
+    let picking = pick::context(pane.hub).is_some_and(|context| context.picking);
+    let designing = design::mode(pane.hub).is_some_and(|mode| mode.on);
+    // A finger has no pointer to pick panes with.
+    let pick = (!small).then(|| {
+        held(tokens, format!("{key}.pick"), "Pick", &TARGET, picking).on_press(
+            move |win: &mut Win| {
+                design::set(win, |mode| *mode = design::Mode::default());
+                pick::pick(win, !picking);
+            },
+        )
     });
-    // A finger has no pointer to pick panes with: a narrow window's chip is the page's own.
-    let (word, asked) = match (small, design::mode(pane.hub).is_some_and(|mode| mode.on)) {
-        (true, false) => ("Design", START),
-        (true, true) => ("Done", STOP),
-        (false, _) => ("Pick", PICK),
-    };
-    let pick = chip(tokens, Chip::Pill, word, Some(&TARGET), false)
-        .key(format!("{key}.pick"))
-        .on_press(move |win: &mut Win, tx: &mut Tx| {
-            command_box::run(win, tx, Run::new(asked).on(Target::Pane(id)));
-        });
+    let design = held(
+        tokens,
+        format!("{key}.to-design"),
+        "Design",
+        &SLIDERS,
+        designing,
+    )
+    .on_press(move |win: &mut Win| {
+        pick::pick(win, false);
+        match designing {
+            true => design::set(win, |mode| *mode = design::Mode::default()),
+            false => design::start(win),
+        }
+    });
     row()
         .key(format!("{key}.browser-bar"))
         .w_full()
@@ -206,8 +198,8 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: 
         .child(forward)
         .child(reload)
         .child(address)
-        .children(width)
-        .child(if wide { switch(pane, key) } else { pick })
+        .children(pick)
+        .child(design)
 }
 
 /// The line under the bar: why an address was refused, else what the page last said.

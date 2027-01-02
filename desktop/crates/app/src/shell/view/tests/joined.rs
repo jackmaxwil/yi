@@ -173,12 +173,3 @@ fn show_in_trace_opens_the_trace_pane_on_the_lines_step() -> Check {
     );
     Ok(())
 }
-
-/// The group's own tab stays; All and Changed go back to it. Only those two carry a cross.
-#[test]
-fn settings_draws_a_close_cross_only_on_the_tabs_that_close() -> Check {
-    let runtime = runtime("settings/mockup")?;
-    let cross = |tab: u32| live(&runtime, &format!("settings-0.tab-{tab}.pane-tab-close"));
-    assert_eq!([cross(0), cross(1), cross(2)], [false, true, true]);
-    Ok(())
-}

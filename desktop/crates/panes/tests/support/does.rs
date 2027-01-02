@@ -163,28 +163,11 @@ pub fn panel(runtime: &mut Runtime<Win>, kind: PaneKind) -> Check {
     Ok(())
 }
 
-/// The middle of the one of the elements reading `words` that is `nth` from the top.
-fn reading(runtime: &Runtime<Win>, words: &str, nth: usize) -> Result<(f32, f32), Fault> {
-    let all = runtime.elements();
-    let live = all.iter().filter(|element| !element.exiting);
-    let mut found = live.filter(|e| e.text.as_deref() == Some(words));
-    let found = found.nth(nth);
-    let [x, y, w, h] = found.ok_or_else(|| format!("nothing reads {words}"))?.rect;
-    Ok((x + w / 2.0, y + h / 2.0))
-}
-
 fn press_at(runtime: &mut Runtime<Win>, (x, y): (f32, f32)) {
     runtime.pointer_move(x, y);
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
     settle(runtime);
-}
-
-/// Presses what reads `words`.
-fn press_words(runtime: &mut Runtime<Win>, words: &str) -> Check {
-    let at = reading(runtime, words, 0)?;
-    press_at(runtime, at);
-    Ok(())
 }
 
 pub fn row(command: CommandId) -> String {
@@ -392,14 +375,24 @@ pub fn the_rows_that_name_a_turn_open_it(app: &App) -> Check {
     Ok(())
 }
 
-/// Put back asks in Changes, on the lines the menu was opened on; nothing is put back unasked.
-pub fn lines_are_put_back_only_after_a_question(app: &App) -> Check {
+/// Answers the question about a change of the folder's diff, where one stands.
+fn agree(runtime: &mut Runtime<Win>) -> Check {
+    settle(runtime);
+    match ending(runtime, ".yes") {
+        Ok(_) => tap(runtime, ".yes"),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Revert of some lines, from their menu: with `asks` only once the question is answered, as no
+/// copy of them is kept there; else on that one press.
+pub fn lines_are_put_back(app: &App, asks: bool) -> Check {
     let win = (app.init)();
     let scene = yd_panes::registry::scenes().find(|scene| scene.name == "changes/mockup");
     (scene.ok_or("no scene")?.setup)(&mut *win.hub.try_borrow_mut()?);
     let (mut runtime, _) = begun(app, win)?;
-    let asks = Rc::new(RefCell::new(0));
-    let heard = Rc::clone(&asks);
+    let sent = Rc::new(RefCell::new(0));
+    let heard = Rc::clone(&sent);
     let hub = Rc::clone(&runtime.state.hub);
     hub.try_borrow_mut()?.set_sink(move |effect| {
         if matches!(effect, Effect::Source(_, SourceCmd::Revert { .. })) {
@@ -413,8 +406,14 @@ pub fn lines_are_put_back_only_after_a_question(app: &App) -> Check {
         menu(&mut runtime, &line);
         if !ending(&runtime, &row)?.disabled {
             tap(&mut runtime, &row)?;
-            assert!(says(&runtime, "Put these lines back as they were?"));
-            assert_eq!(*asks.borrow(), 0, "put back with no question");
+            assert_eq!(says(&runtime, "Revert?"), asks);
+            assert_eq!(
+                *sent.borrow(),
+                usize::from(!asks),
+                "sent by the first press"
+            );
+            agree(&mut runtime)?;
+            assert_eq!(*sent.borrow(), 1);
             return Ok(());
         }
     }
@@ -450,10 +449,9 @@ fn patch_of(left: &[usize]) -> String {
     format!("--- a/notes.txt\n+++ b/notes.txt\n{hunks}")
 }
 
-/// Dies with a question about one change becoming a question about its neighbour, once a change
-/// of the same file is put back elsewhere: by the row of the menu, and by the change's Revert.
-pub fn a_question_never_moves_to_another_change(app: &App) -> Check {
-    const ASKS: &str = "Put these lines back as they were?";
+/// Dies with a press, in the menu or on the change, that reverts a change's neighbour once the list
+/// moved between the drawing and the press, as a change of the same file is reverted elsewhere.
+pub fn a_revert_never_moves_to_another_change(app: &App) -> Check {
     let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
     let sent = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&sent);
@@ -463,38 +461,27 @@ pub fn a_question_never_moves_to_another_change(app: &App) -> Check {
         }
     });
     panel(&mut runtime, PaneKind::Changes)?;
-    let ask = |runtime: &mut Runtime<Win>, by_menu: bool| -> Check {
-        feed_change(runtime, &patch_of(&[0, 1, 2]));
-        settle(runtime);
-        if by_menu {
-            hold(app, runtime, ".row.notes.txt:1:1.L13")?;
-            tap(runtime, &row(PUT_BACK))?;
-        } else {
-            let at = reading(runtime, "Revert", 1)?;
-            press_at(runtime, at);
-        }
-        ending(runtime, ".ask.notes.txt:1").map(drop)
-    };
     for by_menu in [true, false] {
-        for left in [&[1, 2][..], &[0, 2]] {
-            ask(&mut runtime, by_menu)?;
-            feed_change(&mut runtime, &patch_of(left));
+        for left in [&[0, 1][..], &[1, 2], &[0, 2]] {
+            feed_change(&mut runtime, &patch_of(&[0, 1, 2]));
             settle(&mut runtime);
-            assert!(!says(&runtime, ASKS), "{left:?} left: it asks on");
-            // The list changes between the drawing and the press.
-            ask(&mut runtime, by_menu)?;
-            let yes = reading(&runtime, "Put back", 0)?;
+            let at = if by_menu {
+                hold(app, &mut runtime, ".row.notes.txt:1:1.L13")?;
+                let [x, y, w, h] = ending(&runtime, &row(PUT_BACK))?.rect;
+                (x + w / 2.0, y + h / 2.0)
+            } else {
+                let [x, y, w, h] = ending(&runtime, ".acts.notes.txt:1.back")?.rect;
+                (x + w / 2.0, y + h / 2.0)
+            };
             feed_change(&mut runtime, &patch_of(left));
-            press_at(&mut runtime, yes);
-            assert_eq!(*sent.borrow(), Vec::<String>::new(), "{left:?} left");
+            press_at(&mut runtime, at);
+            context::close(&mut runtime.state);
+            agree(&mut runtime)?;
+            let went = std::mem::take(&mut *sent.borrow_mut());
+            let other = went.iter().find(|hunk| *hunk != " 11\n+Mitte ✓\n 12");
+            assert_eq!(other, None, "{left:?} left, by menu {by_menu}");
+            assert!(left != [0, 1] || went.len() == 1, "nothing was reverted");
         }
-        // The list read again with the change still in its place: the question stands.
-        ask(&mut runtime, by_menu)?;
-        feed_change(&mut runtime, &patch_of(&[0, 1]));
-        settle(&mut runtime);
-        press_words(&mut runtime, "Put back")?;
-        let one = sent.borrow_mut().pop().ok_or("nothing was put back")?;
-        assert_eq!(one, " 11\n+Mitte ✓\n 12");
     }
     Ok(())
 }
@@ -525,9 +512,7 @@ pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
             None => menu(&mut runtime, &at(20)?),
         }
         tap(&mut runtime, &put)?;
-        ending(&runtime, &format!(".ask.notes.txt:{hunk}"))
-            .map_err(|e| format!("{pressed:?}: {e}"))?;
-        press_words(&mut runtime, "Put back")?;
+        agree(&mut runtime)?;
         let text = asked.borrow_mut().pop().ok_or("nothing was put back")?;
         assert_eq!(text.contains("+neu ✓"), hunk == 1, "{pressed:?}: {text}");
     }
@@ -538,8 +523,9 @@ pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
     runtime.update(move |win, tx| {
         command_box::run(win, tx, Run::new(PUT_BACK).on(Target::Thing(line.clone())));
     });
-    settle(&mut runtime);
-    ending(&runtime, ".ask.notes.txt:1")?;
+    agree(&mut runtime)?;
+    let text = asked.borrow_mut().pop().ok_or("nothing was put back")?;
+    assert!(text.contains("+neu ✓"), "{text}");
     for (pressed, why) in [
         (Some(".row.notes.txt:1:4.L21"), "Nothing here changed"),
         (
@@ -598,8 +584,8 @@ pub fn a_step_and_a_finding_open_their_agent(app: &App) -> Check {
 }
 
 /// Every row and question of the menu is between `least` and `most` points tall on the glass: a finger's height on a
-/// phone, a pointer's on a Mac. The row that puts lines back reads `put_back`.
-pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32, put_back: &str) -> Check {
+/// phone, a pointer's on a Mac.
+pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32) -> Check {
     let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
     let lines = Address::new(Kind::Lines, "src/größe/Maß.rs")?.part("L3");
     menu(&mut runtime, &lines);
@@ -624,7 +610,7 @@ pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32, put_back: &
         off.collect::<Vec<_>>(),
         Vec::<&(&Option<String>, f32)>::new()
     );
-    assert!(says(&runtime, put_back), "{put_back}");
+    assert!(says(&runtime, "Revert"));
     Ok(())
 }
 

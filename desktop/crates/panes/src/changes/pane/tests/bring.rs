@@ -71,23 +71,25 @@ fn asked(sent: &Sent) -> Vec<String> {
     asks.map(|(ask, _)| ask.to_owned()).collect()
 }
 
-/// Dies with main brought in by looking at the pane, or an offer that says nothing of where it
-/// goes when the chat works in the project folder itself.
+fn works(rt: &Runtime<Win>) -> bool {
+    let all = rt.elements();
+    let mut live = all.iter().filter(|e| !e.exiting);
+    live.any(|e| e.key.as_deref() == Some("changes-0.bring-works"))
+}
+
+/// Dies with main brought in by looking at the pane, or only after a second press.
 #[test]
 fn main_is_offered_and_brought_in_by_a_press() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = over(0, |stands| {
         (stands.active, stands.project) = (false, true);
         stands.into = "feature".to_owned();
     })?;
-    assert!(says(
-        &rt,
-        "main has moved on. It goes into feature, in the project folder."
-    ));
+    assert!(says(&rt, "main moved"));
     assert!(asked(&sent).is_empty(), "nothing is brought in unasked");
-    click(&mut rt, "Bring main in")?;
+    click(&mut rt, "Merge")?;
     assert_eq!(asked(&sent), ["start"]);
     rt.frame(0.016);
-    assert!(says(&rt, "Working…"));
+    assert!(works(&rt));
     Ok(())
 }
 
@@ -100,8 +102,8 @@ fn an_old_git_is_said_before_anybody_presses() -> Result<(), Box<dyn Error>> {
         (stands.active, stands.old_git) = (false, true);
         stands.refused = Some(why.to_owned());
     })?;
-    assert!(says(&rt, why) && !says(&rt, "Bring main in"));
-    click(&mut rt, "Look again")?;
+    assert!(says(&rt, why) && !says(&rt, "Merge"));
+    click(&mut rt, "Retry")?;
     assert_eq!(asked(&sent), ["look"]);
     Ok(())
 }
@@ -112,8 +114,8 @@ fn an_old_git_is_said_before_anybody_presses() -> Result<(), Box<dyn Error>> {
 fn clashing_files_are_listed_up_to_six_and_open_from_there() -> Result<(), Box<dyn Error>> {
     // The scene's first file, the one that is settled, is last.
     let (mut rt, _) = over(6, |_| {})?;
-    assert!(says(&rt, "main clashes in 6 files, 5 to settle.") && says(&rt, "src/日本.rs"));
-    assert!(!says(&rt, "[…]") && !says(&rt, "Bring main in"));
+    assert!(says(&rt, "5 left") && says(&rt, "src/日本.rs"));
+    assert!(!says(&rt, "[…]") && !says(&rt, "Merge"));
     click(&mut rt, "src/part_2.rs")?;
     {
         let hub = rt.state.hub.try_borrow()?;
@@ -134,10 +136,7 @@ fn clashing_files_are_listed_up_to_six_and_open_from_there() -> Result<(), Box<d
         assert!(open.is_some_and(|open| open.len() == 1), "the file shows");
     }
     let (rt, _) = over(7, |_| {})?;
-    assert!(says(
-        &rt,
-        "[…] 6 of 7 files. The others show as these are settled."
-    ));
+    assert!(says(&rt, "[…] 6 of 7"));
     assert!(
         !says(&rt, "src/日本.rs"),
         "one already settled is what is left out"
@@ -150,17 +149,14 @@ fn clashing_files_are_listed_up_to_six_and_open_from_there() -> Result<(), Box<d
 fn a_settled_merge_is_finished_and_an_open_one_stopped_by_two_presses() -> Result<(), Box<dyn Error>>
 {
     let (mut rt, sent) = over(1, |_| {})?;
-    assert!(says(&rt, "Every clash with main is settled."));
-    click(&mut rt, "Bring main in")?;
+    assert!(says(&rt, "main"));
+    click(&mut rt, "Merge")?;
     assert_eq!(asked(&sent), ["finish"]);
     let (mut rt, sent) = over(3, |_| {})?;
     click(&mut rt, "Stop")?;
     assert!(asked(&sent).is_empty());
     rt.frame(0.016);
-    assert!(says(
-        &rt,
-        "Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written."
-    ));
+    assert!(says(&rt, "Drop the answers?"));
     click(&mut rt, "Stop")?;
     assert_eq!(asked(&sent), ["abandon"]);
     Ok(())
@@ -170,9 +166,9 @@ fn a_settled_merge_is_finished_and_an_open_one_stopped_by_two_presses() -> Resul
 #[test]
 fn a_finish_under_way_is_stopped_by_one_press() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = over(1, |_| {})?;
-    click(&mut rt, "Bring main in")?;
+    click(&mut rt, "Merge")?;
     rt.frame(0.016);
-    assert!(says(&rt, "Working…"));
+    assert!(works(&rt));
     click(&mut rt, "Stop")?;
     assert_eq!(asked(&sent), ["finish", "stop"]);
     Ok(())

@@ -22,7 +22,7 @@ pub const SCENES: &[Scene] = &[
     }),
     scene("tests/running", running),
     scene("tests/failed", |hub| _ = failed(hub)),
-    scene("tests/broken", broken),
+    scene("tests/broken", |hub| _ = broken(hub)),
     scene("tests/edited", |hub| _ = edited(hub)),
     scene("tests/cut-short", cut_short),
     scene("tests/failed-phone", |hub| {
@@ -235,7 +235,7 @@ fn cut_short(hub: &mut Hub) {
     );
 }
 
-fn broken(hub: &mut Hub) {
+pub(super) fn broken(hub: &mut Hub) -> Host {
     let mut host = begun(hub);
     let problem = TestProblem {
         text: "error[E0425]: cannot find value `bucket` in this scope".to_owned(),
@@ -258,4 +258,5 @@ fn broken(hub: &mut Hub) {
             ..AcpTestsChanged::default()
         },
     );
+    host
 }

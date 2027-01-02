@@ -1,5 +1,5 @@
 //! What a person designing an element would notice if it broke: the pane's rows and card, a
-//! typed value, the handles over the page, Reset and Hand to agent. Drawn in process.
+//! typed value, the handles over the page, Reset and Send. Drawn in process.
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -15,6 +15,7 @@ use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::row::Row;
 use yd_ui::menu::command_box;
+use yd_ui::overlay::pick;
 use yd_ui::pane::{PaneDef, Stage};
 use yd_ui::win::{Hub, Win};
 
@@ -136,8 +137,6 @@ fn four_edits_make_the_four_lines_of_the_changes_card_in_the_mockups_words() -> 
     assert_eq!(
         words(&rt, "design-0.changes")?,
         [
-            "4 changes",
-            "live in the preview only",
             "fill",
             "#fdecec → #fff4e5",
             "text colour",
@@ -153,6 +152,7 @@ fn four_edits_make_the_four_lines_of_the_changes_card_in_the_mockups_words() -> 
         ["Fill", "#fff4e5", "#fdecec"],
         "a changed value is followed by its old one"
     );
+    assert_eq!(words(&rt, "design-0.hand")?, ["Send 4"]);
     assert_eq!(words(&rt, "design-0.row.size")?, ["Size", "602 × 30"]);
     assert_eq!(words(&rt, "design-0.row.padding")?, ["Padding", "7", "10"]);
     Ok(())
@@ -201,6 +201,7 @@ fn reset_asks_the_page_and_the_card_goes_when_the_change_rows_do() -> Check {
         rect(&rt, "design-0.changes").is_err(),
         "the card is empty and gone"
     );
+    assert!(rect(&rt, "design-0.hand").is_err(), "nothing to send");
     let hub = rt.state.hub.try_borrow()?;
     assert!(super::changes::list(hub.model.tables.get(FEED)).is_empty());
     Ok(())
@@ -302,7 +303,6 @@ fn the_box_sits_on_the_element_with_eight_handles_its_size_and_both_guides() -> 
     assert_eq!(words(&rt, "web-0.design.inset")?, ["16"]);
     assert_eq!(words(&rt, "web-0.design.element.number")?, ["1"]);
     assert_eq!(words(&rt, "web-0.design.element.tag")?, ["div.alert"]);
-    assert_eq!(words(&rt, "web-0.mode")?, ["Browse", "Pick", "Design"]);
     Ok(())
 }
 
@@ -387,7 +387,6 @@ fn in_design_mode_a_press_picks_once_and_the_page_gets_no_other_input() -> Check
         "an element is picked already"
     );
 
-    tap(&mut rt, "web-0.mode.2", rest)?;
     rt.update(|win, tx| {
         command_box::run(win, tx, Run::new(yd_core::command::tools::design::PICK));
     });
@@ -401,10 +400,18 @@ fn in_design_mode_a_press_picks_once_and_the_page_gets_no_other_input() -> Check
     );
     assert!(!screened(&sent));
 
-    tap(&mut rt, "web-0.mode.0", rest)?;
+    tap(&mut rt, "web-0.to-design", rest)?;
     click(&mut rt);
-    assert!(screened(&sent), "in Browse the press is the page's again");
+    assert!(screened(&sent), "a second press gives the page back");
     assert!(rect(&rt, "web-0.design.element").is_err());
+    let picking = |rt: &Runtime<Win>| {
+        let hub = rt.state.hub.try_borrow();
+        hub.is_ok_and(|hub| pick::context(&hub).is_some_and(|context| context.picking))
+    };
+    tap(&mut rt, "web-0.pick", rest)?;
+    assert!(picking(&rt));
+    tap(&mut rt, "web-0.pick", rest)?;
+    assert!(!picking(&rt), "a second press ends it");
     Ok(())
 }
 

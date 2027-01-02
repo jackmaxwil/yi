@@ -24,6 +24,9 @@ fn state(dot: Dot) -> &'static str {
 /// What the top row calls the screen: the session, the child agent whose chat is drawn, or a
 /// panel about the Mac or the app.
 fn title(look: &Look<'_>) -> String {
+    if let Some(name) = crate::settings::pane::open_name(look.hub, look.window) {
+        return name;
+    }
     if let Some(kind) = look.drawn().filter(|kind| kind.wide()) {
         return kind.title().to_owned();
     }

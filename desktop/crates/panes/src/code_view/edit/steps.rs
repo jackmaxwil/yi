@@ -58,23 +58,22 @@ fn write(steps: &[Step], undo: bool, mut len: usize) -> Vec<Value> {
 }
 
 /// Makes `edit` hold `text`, which came from elsewhere, as no step of its own; a word being
-/// composed goes on. Says how many of its steps no longer take back all they did.
-pub(super) fn take_in(edit: &mut TextEdit, text: &str) -> usize {
-    if edit.text == text {
-        return 0;
+/// composed goes on.
+pub(super) fn take_in(edit: &mut TextEdit, text: &str) {
+    if edit.text != text {
+        let history = edit.history_json(usize::MAX, usize::MAX);
+        settle(edit, text, history.as_ref());
     }
-    let history = edit.history_json(usize::MAX, usize::MAX);
-    settle(edit, text, history.as_ref())
 }
 
 /// [`take_in`] with the steps `history` tells of; one that does not read costs them all.
-fn settle(edit: &mut TextEdit, text: &str, history: Option<&Value>) -> usize {
-    let count = |edit: &TextEdit| edit.history_len().0.saturating_add(edit.history_len().1);
-    let had = count(edit);
+fn settle(edit: &mut TextEdit, text: &str, history: Option<&Value>) {
+    let had = edit.history_len() != (0, 0);
     let read = |named| history.map(|all| read(all, named)).unwrap_or_default();
     let mut back: Vec<_> = read("undo").iter().map(Step::back).collect();
     let mut again = read("redo");
-    let less = carry(&mut back, &edit.text, text) + carry(&mut again, &edit.text, text);
+    carry(&mut back, &edit.text, text);
+    carry(&mut again, &edit.text, text);
 
     let all = Splice::all_between(&edit.text, text);
     let carets = edit.carets().into_iter().map(|caret| {
@@ -91,7 +90,7 @@ fn settle(edit: &mut TextEdit, text: &str, history: Option<&Value>) -> usize {
     let redo = write(&again, false, text.len());
     let moved = json!({"v": 2, "d": text, "undo": undo, "redo": redo});
     let mut composed = None;
-    if had > 0 && !edit.restore_history_json(&moved) {
+    if had && !edit.restore_history_json(&moved) {
         // The one way to be rid of steps that are none of this text's.
         let composing = edit.preedit().map(|(word, at)| (word.to_owned(), at));
         let clauses = edit.preedit_clauses();
@@ -105,7 +104,6 @@ fn settle(edit: &mut TextEdit, text: &str, history: Option<&Value>) -> usize {
     if let Some(word) = composed {
         edit.ime(&word);
     }
-    less.max(had.saturating_sub(count(edit)))
 }
 
 #[cfg(test)]
@@ -130,7 +128,7 @@ mod tests {
         edit.set_selection(9, 33);
         edit.paste("  x = 10\n  y = 2\n  z = 30\n");
         let theirs = "fn a() {\n  x = 10\n  y = 200\n  // 漢\n  z = 30\n}\n";
-        assert_eq!(take_in(&mut edit, theirs), 0);
+        take_in(&mut edit, theirs);
         edit.undo();
         let undone = "fn a() {\n  x = 1\n  y = 200\n  // 漢\n  z = 3\n}\n";
         assert_eq!(edit.text, undone);
@@ -144,7 +142,7 @@ mod tests {
             Some((3, 6)),
             vec![clause.clone()],
         ));
-        assert_eq!(take_in(&mut edit, "new\none\n"), 1);
+        take_in(&mut edit, "new\none\n");
         assert_eq!(edit.history_len(), (0, 0));
         assert_eq!(edit.preedit(), Some(("にほ", Some((3, 6)))));
         assert_eq!(edit.preedit_clauses(), [clause]);
@@ -205,11 +203,11 @@ mod tests {
             edit.set_caret(7);
             typed(&mut edit, "Q");
             edit.set_carets(Caret::selection(11, 8), [Caret::caret(15)]);
-            let lost = settle(&mut edit, "é\n日本 Qone two\n", Some(&shape));
+            settle(&mut edit, "é\n日本 Qone two\n", Some(&shape));
             assert_eq!(edit.text, "é\n日本 Qone two\n", "{shape}");
             let carets = [Caret::selection(14, 11), Caret::caret(18)];
             assert_eq!(edit.carets(), carets, "{shape}");
-            assert_eq!((lost, edit.history_len()), (1, (0, 0)), "{shape}");
+            assert_eq!(edit.history_len(), (0, 0), "{shape}");
             edit.undo();
             assert_eq!(edit.text, "é\n日本 Qone two\n", "{shape}");
         }
@@ -253,7 +251,7 @@ mod tests {
             "🦀\none étwoé éthree\nQ",
             "🦀\none étwoé éthreeé\nQ",
         ] {
-            assert_eq!(take_in(&mut edit, theirs), 0);
+            take_in(&mut edit, theirs);
             assert_eq!(picked(&edit), before, "{theirs}");
         }
         let last = edit.carets().pop().map(|at| at.anchor > at.focus);
@@ -280,7 +278,7 @@ mod tests {
             for _ in 0..5 {
                 let theirs = format!("// one more\n{}", edit.text);
                 let began = std::time::Instant::now();
-                assert_eq!(take_in(&mut edit, &theirs), 0);
+                take_in(&mut edit, &theirs);
                 best = best.min(began.elapsed());
             }
             assert_eq!(edit.history_len(), (128, 0));

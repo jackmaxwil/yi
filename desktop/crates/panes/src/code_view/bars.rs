@@ -73,25 +73,14 @@ pub(super) fn bar(tokens: &Tokens, key: String) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
 }
 
-/// Why the file only shows, once a press asked to type into it; or, for a while, that undo skips
-/// an edit.
+/// Why the file only shows, once a press asked to type into it.
 pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let editor = pane.state::<Editor>()?;
-    let said = if editor.skips > 0 {
-        "Undo skips some of your edits.".to_owned()
-    } else {
-        let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
-        let why = draft.read_only().or(draft.refused.as_deref())?;
-        format!("This file only shows here: {why}")
-    };
-    let said = text(said)
-        .font(LABEL)
-        .color(colour(tokens.fg))
-        .wrap()
-        .min_w(0.0)
-        .shrink();
-    Some(bar(tokens, format!("{key}.why-not")).child(said))
+    let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
+    let why = draft.read_only().or(draft.refused.as_deref())?;
+    let said = format!("Read only: {why}");
+    Some(saying(tokens, format!("{key}.why-not"), &said))
 }
 
 /// Why F9 set no breakpoint here, until what covers the text is closed.
@@ -132,36 +121,28 @@ fn clash(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let draft = draft_of(pane.hub, id)?;
     let clash = draft.clash()?;
     let (what, take) = match (&clash.disk, draft.by_yi) {
-        (None, _) => (
-            "This file is gone from disk, or no longer text.",
-            "Drop mine",
-        ),
-        (Some(_), true) => ("Yi changed this file while you were typing.", "Take Yi’s"),
-        (Some(_), false) => (
-            "This file changed on disk while you were typing.",
-            "Take the file’s",
-        ),
+        (None, _) => ("Gone from disk, or no longer text", "Drop"),
+        (Some(_), true) => ("Yi changed this file", "Yi’s"),
+        (Some(_), false) => ("Changed on disk", "Theirs"),
     };
     let merging = draft.merging();
     let what = match merging {
-        Some(from) => format!("{from} is being brought in, and clashes with this file."),
+        Some(from) => format!("{from} clashes here"),
         None => what.to_owned(),
     };
     let words = text(what).font(WORDS);
-    let safe = draft.said.as_deref();
-    let safe = safe.unwrap_or(match merging {
-        Some(_) => "Nothing is changed until every file is settled.",
-        None => "Your text is safe and nothing was overwritten.",
+    let said = draft.said.as_deref().map(|said| {
+        let said = text(said.to_owned()).font(LABEL);
+        said.color(colour(tokens.dim)).wrap()
     });
-    let safe = text(safe).font(LABEL);
     let dot = el().size(6.0, 6.0).radius(3.0).fill(colour(tokens.need));
     let told = col()
-        .grow(1.0)
         .min_w(0.0)
+        .shrink()
         .child(words.color(colour(tokens.fg)).wrap())
-        .child(safe.color(colour(tokens.dim)).wrap());
+        .children(said);
     // Beside the answers where all fit, else over them.
-    let words = row().grow(1.0).min_w(300.0).gap(8.0).center_y();
+    let words = row().grow(1.0).gap(8.0).center_y();
     let words = words.child(dot).child(told);
     // Typing goes on after a press here; on a touch screen that would open the keyboard.
     let types = !touch(tokens);
@@ -189,7 +170,7 @@ fn clash(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     .on_press(move |win: &mut Win, tx: &mut Tx| settle::open(win, id, tx));
     let shows = (clash.disk.is_some() || merging.is_some()).then_some(look);
     let whole = merging.is_none().then(|| {
-        let keep = answer("keep", Button::Plain, "Keep mine", DraftAct::Keep);
+        let keep = answer("keep", Button::Plain, "Mine", DraftAct::Keep);
         [keep, answer("take", Button::Ghost, take, DraftAct::Take)]
     });
     let answers = row()

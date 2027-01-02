@@ -68,6 +68,31 @@ fn a_version_goes_back_as_unsaved_words_and_one_undo_takes_it_out() -> Check {
     Ok(())
 }
 
+/// Dies with the text before a change out of reach where no row holds it, or offered twice.
+#[test]
+fn the_text_before_a_change_is_offered_where_no_row_is_it() -> Check {
+    let mut desk = at((900.0, 460.0), false)?;
+    desk.history()?;
+    let [save, step, edit, _] = rows(&desk)?;
+    for (row, offered) in [(&save, false), (&step, false), (&edit, true)] {
+        desk.tap(row)?;
+        assert!(desk.rect("code-0.past.restore").is_some(), "{row}");
+        assert_eq!(desk.rect("code-0.past.before").is_some(), offered, "{row}");
+    }
+    Ok(())
+}
+
+/// The keys of the four recorded changes, newest first.
+fn rows(desk: &Desk) -> Result<[String; 4], Box<dyn Error>> {
+    let all = desk.rt.elements();
+    let keys = all.iter().filter(|e| !e.exiting);
+    let keys = keys.filter_map(|e| e.key.clone());
+    let keys = keys.filter(|key| key.starts_with("code-0.past.row."));
+    let keys: Vec<String> = keys.collect();
+    keys.try_into()
+        .map_err(|keys: Vec<String>| format!("{keys:?}").into())
+}
+
 /// Dies with a phone's timeline showing two columns, no way back to the list, a press too small
 /// for a thumb, or the keys for code under a list nobody can type in.
 #[test]
@@ -94,8 +119,8 @@ fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     Ok(())
 }
 
-/// Dies with a commit that renamed the file listed without the name it took it from, or with an
-/// empty change that says nothing, on a Mac or a phone.
+/// Dies with a commit that renamed the file listed without the name it took it from, on a Mac or
+/// a phone.
 #[test]
 fn a_change_that_renamed_the_file_names_what_it_was() -> Check {
     for small in [false, true] {
@@ -117,7 +142,6 @@ fn a_change_that_renamed_the_file_names_what_it_was() -> Check {
         let newest = row(&desk, "Name it")?;
         desk.tap(&newest)?;
         assert!(desk.says("Ada · renamed from src/limit rate.rs"), "picked");
-        assert!(desk.says("The two are the same"));
     }
     Ok(())
 }
@@ -158,8 +182,7 @@ fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
     desk.rt
         .update(move |win, tx| _ = carry(win, tx, WHICH_TURN, &on, |_, _, _| {}));
     desk.pass(100)?;
-    assert!(desk.says("Line 2"));
-    assert!(desk.says("write src/limit.rs"), "the step that wrote it");
+    assert!(desk.says("Yi · Take the limit as a number"));
     desk.tap("code-0.wrote.see")?;
     assert!(desk.rect("code-0.past.title").is_some());
     let on = desk.rt.elements();
@@ -178,10 +201,11 @@ fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
     desk.rt
         .update(|win, tx| _ = past(win, tx, WHO, &Target::App));
     desk.pass(100)?;
-    assert!(desk.says("Yours, not saved yet"));
+    let wrote = "code-0.wrote";
+    assert!(desk.says("You") && desk.rect(wrote).is_some());
     desk.typed("y");
     desk.pass(100)?;
-    assert!(!desk.says("Yours, not saved yet"), "typing on puts it away");
+    assert!(desk.rect(wrote).is_none(), "typing on puts it away");
     Ok(())
 }
 

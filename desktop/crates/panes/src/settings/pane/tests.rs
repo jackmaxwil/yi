@@ -9,6 +9,7 @@ use yd_core::ids::WindowId;
 use yd_core::msg::Effect;
 use yd_core::row::{Value, rows_from_json};
 use yd_core::settings::schema::SettingValue;
+use yd_core::wire::frame::Kept;
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
@@ -48,30 +49,13 @@ fn draw(setup: fn(&mut Hub)) -> Result<Runtime<Win>, Box<dyn Error>> {
 }
 
 fn find<'a>(tree: &'a [ElementInfo], key: &str) -> Result<&'a ElementInfo, Box<dyn Error>> {
-    let found = tree.iter().find(|e| e.key.as_deref() == Some(key));
+    let mut live = tree.iter().filter(|e| !e.exiting);
+    let found = live.find(|e| e.key.as_deref() == Some(key));
     found.ok_or_else(|| format!("no element keyed {key}").into())
 }
 
 fn tap(rt: &mut Runtime<Win>, key: &str) -> Check {
     crate::test_support::tap(rt, key, |rt| settle(rt, 4, 0.016))
-}
-
-/// Replaces everything in the text view with `words`.
-fn type_text(rt: &mut Runtime<Win>, words: &str) -> Check {
-    tap(rt, &format!("{PANE}.text.input"))?;
-    press(rt, Key::Command('a'), true);
-    press(rt, Key::Text(words.to_owned()), false);
-    Ok(())
-}
-
-/// The words of a keyed element with every run of blanks one space, so alignment is no matter.
-fn words(rt: &Runtime<Win>, key: &str) -> Result<String, Box<dyn Error>> {
-    let text = find(&rt.elements(), key)?.text.clone().unwrap_or_default();
-    Ok(text
-        .split(' ')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" "))
 }
 
 fn value(rt: &Runtime<Win>, key: &str) -> Result<Option<SettingValue>, Box<dyn Error>> {
@@ -96,23 +80,6 @@ fn sink(rt: &Runtime<Win>) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
     Ok(sent)
 }
 
-fn tab_of(rt: &Runtime<Win>, id: u32) -> Result<(String, Option<u32>), Box<dyn Error>> {
-    let hub = rt.state.hub.try_borrow()?;
-    let pane = PaneCx {
-        hub: &hub,
-        pane: SCENE_PANE,
-        focused: true,
-        edits: None,
-    };
-    let tabs = (DEF.tabs.ok_or("no tabs")?)(&pane);
-    let tab = tabs
-        .tabs
-        .iter()
-        .find(|tab| tab.id.0 == id)
-        .ok_or("no such tab")?;
-    Ok((tab.title.clone(), tab.count))
-}
-
 #[test]
 fn the_counts_are_the_rows_that_differ_and_not_the_mockups_nine() -> Check {
     let rt = draw(scenes::SCENES[0].setup)?;
@@ -125,102 +92,86 @@ fn the_counts_are_the_rows_that_differ_and_not_the_mockups_nine() -> Check {
             .count()
     };
     assert_eq!(flagged(""), 7, "the mockup's own rows mark seven");
-    assert_eq!(tab_of(&rt, 2)?.1, Some(7), "the Changed tab counts them");
-    assert_eq!(
-        tab_of(&rt, 1)?.1,
-        u32::try_from(rows.len()).ok(),
-        "All counts every row"
-    );
     let tree = rt.elements();
     let count = |key: &str, want: usize| -> Check {
-        let at = find(&tree, key)?.rect;
-        let inside =
-            |e: &&ElementInfo| e.rect[1] >= at[1] && e.rect[1] < at[1] + at[3] && e.rect[0] > at[0];
-        let shown = tree
-            .iter()
-            .filter(inside)
-            .any(|e| e.text.as_deref() == Some(&want.to_string()));
-        shown
+        words_of(&tree, find(&tree, key)?, &want.to_string())
             .then_some(())
             .ok_or_else(|| format!("{key} does not show {want}").into())
     };
     count(&format!("{PANE}.group.Appearance"), flagged("appearance."))?;
     count(&format!("{PANE}.group.Layout"), flagged("layout."))?;
     count(&format!("{PANE}.group.Motion"), flagged("motion."))?;
+    count(&format!("{PANE}.way.2"), flagged(""))?;
     Ok(())
 }
 
+/// Dies with a page named twice, on a tab and in the list beside it, or in neither: the list is
+/// the one way to each.
 #[test]
-fn pressing_a_toggle_rewrites_the_matching_line_of_the_text() -> Check {
+fn the_list_at_the_left_is_the_one_way_to_every_page() -> Check {
     let mut rt = draw(scenes::SCENES[0].setup)?;
-    let text = format!("{PANE}.text.input");
-    assert!(words(&rt, &text)?.contains("moving_light = false"));
-    assert!(!words(&rt, &text)?.contains("springs"));
-    tap(&mut rt, &format!("{PANE}.control.motion.springs"))?;
-    assert!(
-        words(&rt, &text)?.contains("springs = false"),
-        "{}",
-        words(&rt, &text)?
-    );
-    tap(&mut rt, &format!("{PANE}.control.motion.moving_light"))?;
-    assert!(
-        !words(&rt, &text)?.contains("moving_light"),
-        "back at its default, the line goes"
-    );
-    assert_eq!(
-        value(&rt, "motion.moving_light")?,
-        Some(SettingValue::Flag(true))
-    );
-    Ok(())
-}
-
-#[test]
-fn a_line_typed_in_the_text_sets_the_setting_and_moves_its_slider() -> Check {
-    let mut rt = draw(scenes::SCENES[0].setup)?;
-    type_text(&mut rt, "[appearance]\nglass = 0.3\n")?;
-    assert_eq!(
-        value(&rt, "appearance.glass")?,
-        Some(SettingValue::Number(0.3))
-    );
-    let readout = rt
-        .elements()
-        .iter()
-        .any(|e| e.text.as_deref() == Some("30%"));
-    assert!(readout, "the slider's reading follows the line");
-    Ok(())
-}
-
-#[test]
-fn a_line_that_does_not_fit_is_marked_by_name_and_applies_nothing() -> Check {
-    let mut rt = draw(scenes::SCENES[0].setup)?;
-    type_text(&mut rt, "[appearance]\nglass = 60\n")?;
-    assert_eq!(
-        value(&rt, "appearance.glass")?,
-        Some(SettingValue::Number(0.6))
-    );
+    let bar = {
+        let hub = rt.state.hub.try_borrow()?;
+        let pane = PaneCx {
+            hub: &hub,
+            pane: SCENE_PANE,
+            focused: true,
+            edits: None,
+        };
+        DEF.tabs.ok_or("no tabs")?(&pane)
+    };
+    assert_eq!(bar.tabs.len(), 1, "the bar names pages too");
+    for (way, page) in [(6, "update"), (4, "add.input")] {
+        tap(&mut rt, &format!("{PANE}.way.{way}"))?;
+        find(&rt.elements(), &format!("{PANE}.{page}"))?;
+    }
+    tap(&mut rt, &format!("{PANE}.way.2"))?;
     let tree = rt.elements();
-    let said = tree.iter().any(|e| {
-        e.text.as_deref()
-            == Some("Line 2 is not applied: appearance.glass takes a number from 0 to 1")
-    });
-    assert!(said, "the footer names the line and the setting");
+    find(&tree, &format!("{PANE}.row.appearance.density"))?;
+    assert!(find(&tree, &format!("{PANE}.row.motion.springs")).is_err());
     Ok(())
 }
 
+/// Dies with what a setting does drawn under its name again, or told nowhere: a pointer resting
+/// on the row reads it.
 #[test]
-fn the_bad_line_scene_shows_the_line_it_refused_and_the_value_kept() -> Check {
+fn what_a_setting_does_is_told_on_hover() -> Check {
+    let rt = draw(scenes::SCENES[0].setup)?;
+    let tree = rt.elements();
+    let does = "Row height and padding, everywhere at once.";
+    let row = find(&tree, &format!("{PANE}.row.appearance.density"))?;
+    assert_eq!(row.help.as_deref(), Some(does));
+    assert!(!tree.iter().any(|e| e.text.as_deref() == Some(does)));
+    Ok(())
+}
+
+/// Dies with a limit nobody sets by hand, or a switch a newer setting replaced, back on a page.
+#[test]
+fn a_setting_for_the_file_alone_is_on_no_page() -> Check {
     let rt = draw(scenes::SCENES[2].setup)?;
-    assert!(words(&rt, &format!("{PANE}.text.input"))?.contains("glass = 60"));
-    assert_eq!(
-        value(&rt, "appearance.glass")?,
-        Some(SettingValue::Number(0.6))
-    );
-    let tree = rt.elements();
-    assert!(tree.iter().any(|e| {
-        e.text
-            .as_deref()
-            .is_some_and(|t| t.starts_with("Line 7 is not applied"))
-    }));
+    let mut hub = rt.state.hub.try_borrow_mut()?;
+    let mut known = hub.model.wire.settings.iter().filter_map(|row| match row {
+        Kept::Known(row) => Some(row.clone()),
+        Kept::Raw(_) => None,
+    });
+    let row = known.next().ok_or("no row")?;
+    let keys = super::FILE_ONLY.into_iter().chain(["thinking"]);
+    hub.model.wire.settings = keys
+        .map(|key| {
+            let mut row = row.clone();
+            row.id = key.to_owned();
+            Kept::Known(row)
+        })
+        .collect();
+    let has = |rows: &[yd_core::settings::schema::Setting], key: &str| {
+        rows.iter().any(|row| row.key.as_str() == key)
+    };
+    let held = yd_core::settings::store::all(&hub.model);
+    let listed = super::listed(&hub.model);
+    for key in super::FILE_ONLY {
+        assert!(has(&held, key) && !has(&listed, key), "{key}");
+    }
+    assert!(has(&listed, "thinking"));
     Ok(())
 }
 
@@ -231,10 +182,6 @@ fn a_search_lists_every_match_across_the_groups_and_nothing_else() -> Check {
     find(&tree, &format!("{PANE}.row.appearance.text_font"))?;
     find(&tree, &format!("{PANE}.row.appearance.code_font"))?;
     assert!(find(&tree, &format!("{PANE}.row.appearance.density")).is_err());
-    assert!(
-        tree.iter()
-            .any(|e| e.text.as_deref() == Some("2 found for “font”"))
-    );
     Ok(())
 }
 
@@ -246,8 +193,9 @@ fn a_reset_puts_the_default_back_and_the_changed_mark_goes() -> Check {
         value(&rt, "appearance.density")?,
         Some(SettingValue::Text("dense".into()))
     );
-    assert_eq!(tab_of(&rt, 2)?.1, Some(6));
-    assert!(!words(&rt, &format!("{PANE}.text.input"))?.contains("density"));
+    let tree = rt.elements();
+    assert!(words_of(&tree, find(&tree, &format!("{PANE}.way.2"))?, "6"));
+    assert!(find(&tree, &format!("{PANE}.undo.appearance.density")).is_err());
     Ok(())
 }
 
@@ -289,16 +237,17 @@ fn typing_into_a_colour_row_sets_it_on_enter_refuses_a_non_colour_and_escape_lea
 
 #[test]
 fn pressing_a_toggle_of_yis_asks_the_server_and_leaves_the_row_to_its_answer() -> Check {
-    let mut rt = draw(scenes::SCENES[3].setup)?;
+    let mut rt = draw(scenes::SCENES[2].setup)?;
+    tap(&mut rt, &format!("{PANE}.group.Tools"))?;
     let sent = sink(&rt)?;
-    tap(&mut rt, &format!("{PANE}.control.classifier.approve"))?;
+    tap(&mut rt, &format!("{PANE}.control.mcp.enabled"))?;
     let lines = sent.borrow();
     let write = lines
         .iter()
         .find(|line| line.contains("_yi/set_default"))
         .ok_or("nothing sent")?;
     assert!(
-        write.contains(r#""id":"classifier.approve""#) && write.contains(r#""value":false"#),
+        write.contains(r#""id":"mcp.enabled""#) && write.contains(r#""value":true"#),
         "{write}"
     );
     Ok(())
@@ -360,10 +309,6 @@ fn the_keys_group_lists_the_map_marks_the_users_keys_and_names_a_bad_one() -> Ch
     find(&tree, &format!("{PANE}.undo.keys.sidebar.toggle"))?;
     let saw = |text: &str| tree.iter().any(|e| e.text.as_deref() == Some(text));
     assert!(saw("cmd+shift+b"), "the user's key is the row's value");
-    assert!(
-        saw("alt+cmd+s") || saw("keys.sidebar.toggle"),
-        "its default is findable"
-    );
     let notice = find(&tree, &format!("{PANE}.notice"))?;
     let said =
         r#"keys.command.open: "cmd+bogus" is not a key, such as cmd+shift+k; the default stays"#;
@@ -495,49 +440,59 @@ fn a_long_search_stays_inside_the_search_box() -> Check {
         fx + fw,
         x + w
     );
-    let [nx, _, nw, _] = find(&tree, &format!("{PANE}.notice"))?.rect;
-    let [cx, _, cw, _] = find(&tree, &format!("{PANE}.settings-column"))?.rect;
-    assert!(
-        nx + nw <= cx + cw + 0.5,
-        "the notice runs {} past its column",
-        nx + nw - cx - cw
-    );
-    let words = tree.iter().find(|e| {
-        e.text
-            .as_deref()
-            .is_some_and(|t| t.starts_with("No setting matches"))
-    });
-    let [tx, _, tw, _] = words.ok_or("no notice words")?.rect;
-    assert!(
-        tx + tw <= cx + cw + 0.5,
-        "the words run {} past the column",
-        tx + tw - cx - cw
-    );
     Ok(())
 }
 
+/// Dies with a press that asks "Confirm" again: each does its thing at once.
 #[test]
-fn a_plugin_row_installs_in_one_press_and_a_removal_asks_before_it_sends() -> Check {
-    let mut rt = draw(scenes::manage)?;
+fn every_press_on_an_extension_or_a_server_does_its_thing_at_once() -> Check {
+    let sends = |setup: fn(&mut Hub), key: &str, action: &str| -> Check {
+        let mut rt = draw(setup)?;
+        let sent = sink(&rt)?;
+        tap(&mut rt, &format!("{PANE}.{key}"))?;
+        let (sent, action) = (sent.borrow(), format!(r#""action":"{action}""#));
+        let went = sent.iter().filter(|line| line.contains(&action));
+        assert_eq!(went.count(), 1, "{key}: {sent:?}");
+        Ok(())
+    };
+    sends(scenes::manage, "ripwire.Install", "install")?;
+    sends(scenes::manage, "agent-desktop.Remove", "remove")?;
+    sends(scenes::servers, "linear.Login", "login")?;
+    // The page opens where Yi runs, which a phone is told, and this Mac sees.
+    for host in [None, Some("studio")] {
+        let mut rt = draw(scenes::servers)?;
+        rt.state.hub.try_borrow_mut()?.model.wire.host = host.map(str::to_owned);
+        tap(&mut rt, &format!("{PANE}.linear.Login"))?;
+        let all = rt.elements();
+        let mut told = all.iter().filter_map(|e| e.text.as_deref());
+        let told = told.find(|text| text.starts_with("Opens on"));
+        assert_eq!(told, host.map(|_| "Opens on studio"));
+        // Once the server's row says anything else, the login is over.
+        rt.update(|win, _| {
+            let Ok(mut hub) = win.hub.try_borrow_mut() else {
+                return;
+            };
+            for row in &mut hub.model.wire.manage {
+                if let Kept::Known(row) = row {
+                    row.summary = "signed in".to_owned();
+                }
+            }
+        });
+        settle(&mut rt, 2, 0.1);
+        let all = rt.elements();
+        let live = all.iter().filter(|e| !e.exiting);
+        let mut told = live.filter_map(|e| e.text.as_deref());
+        assert!(!told.any(|text| text.starts_with("Opens on")));
+    }
+    let mut rt = draw(scenes::SCENES[7].setup)?;
     let sent = sink(&rt)?;
-    assert!(words(&rt, &format!("{PANE}.row.ripwire")).is_ok());
-    tap(&mut rt, &format!("{PANE}.ripwire.Install"))?;
-    assert!(
-        sent.borrow().iter().any(|line| line.contains("_yi/ext_act")
-            && line.contains(r#""id":"ripwire""#)
-            && line.contains(r#""action":"install""#)),
-        "{:?}",
-        sent.borrow()
-    );
-    let before = sent.borrow().len();
-    tap(&mut rt, &format!("{PANE}.agent-desktop.Remove"))?;
-    assert_eq!(sent.borrow().len(), before, "a removal went out unasked");
-    tap(&mut rt, &format!("{PANE}.agent-desktop.Remove"))?;
+    tap(&mut rt, &format!("{PANE}.update.go"))?;
     assert!(
         sent.borrow()
             .iter()
-            .any(|line| line.contains(r#""action":"remove""#)),
-        "the second press did not send"
+            .any(|line| line.contains(r#""line":"update""#)),
+        "{:?}",
+        sent.borrow()
     );
     Ok(())
 }

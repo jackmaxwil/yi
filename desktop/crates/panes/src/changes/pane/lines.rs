@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use rune::{Cursor, El, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
-use rune_kit::diff::LineKind;
+use rune::{Cursor, El, Icon, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
+use rune_kit::diff::{Hunk, LineKind};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::SourceCmd;
@@ -17,14 +17,22 @@ use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD, code_line};
 use yd_ui::win::{Win, dispatch};
 
-use super::back::written;
+use super::back::{Back, Part, press, written};
 use super::pieces::{OFF, Ticked, coloured};
-use super::{Asked, Commit, Draft, FEED, File, State, change, faint};
+use super::{Commit, Draft, FEED, File, State, change, faint};
 use crate::chat_doc::view::ago;
+use crate::code_view::head::sign;
 use yd_core::command::table::Run;
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::ids::Millis;
-use yd_ui::theme::scale::HIT;
+use yd_ui::chrome::tabs::CHAT;
+use yd_ui::line_icon;
+use yd_ui::theme::scale::{HIT, touch};
+
+pub(super) static REVERT: Icon = line_icon!(
+    "revert",
+    r#"<path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11H9"/>"#
+);
 
 /// One drawn row. Lines are found by file, hunk and index in the hunk.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -41,11 +49,8 @@ pub enum Item {
         hunk: usize,
         line: usize,
     },
-    /// A hunk's revert question, under its first line.
-    Asked {
-        file: usize,
-        hunk: usize,
-    },
+    /// The revert question: of a file under its header, of a hunk under its first line.
+    Asked(usize),
     /// A comment, by its place in the pane's comments.
     Comment(usize),
     Draft,
@@ -141,8 +146,8 @@ pub fn items(files: &[Rc<File>], state: &State, parts: &Parts) -> Vec<Item> {
     items
 }
 
-/// One file's header and lines, and under its own lines the comments and the revert's question;
-/// the first `fixed` files take neither.
+/// One file's header and lines, and under its own lines the comments; the first `fixed` files
+/// take none.
 fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State, fixed: usize) {
     let Some(file) = files.get(f) else {
         return;
@@ -150,24 +155,23 @@ fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State
     items.push(Item::Header(f));
     let hunks = file.diff.as_ref().map_or(0, |diff| diff.hunks.len());
     for h in 0..hunks {
-        let asked = |on: &Asked| {
-            let hunk = file.diff.as_ref().and_then(|diff| diff.hunks.get(h));
-            on.path == file.path && on.hunk == h && hunk.is_some_and(|h| written(h) == on.lines)
-        };
-        let asks = state.confirm.as_ref().is_some_and(asked);
-        let talk = (f >= fixed).then_some((state, asks));
-        hunk_items(items, file, (f, h), usize::MAX, talk);
+        hunk_items(
+            items,
+            file,
+            (f, h),
+            usize::MAX,
+            (f >= fixed).then_some(state),
+        );
     }
 }
 
-/// The first `most` lines of a hunk; with `talk`, the pane's comments under theirs, and under its
-/// first line the question its put back waits on.
+/// The first `most` lines of a hunk; with `talk`, the pane's comments under theirs.
 pub fn hunk_items(
     items: &mut Vec<Item>,
     file: &File,
     (f, h): (usize, usize),
     most: usize,
-    talk: Option<(&State, bool)>,
+    talk: Option<&State>,
 ) {
     let hunk = file.diff.as_ref().and_then(|diff| diff.hunks.get(h));
     let lines = hunk.map_or(&[][..], |hunk| &hunk.lines);
@@ -177,11 +181,12 @@ pub fn hunk_items(
             hunk: h,
             line: l,
         });
-        let Some((state, asks)) = talk else {
+        let Some(state) = talk else {
             continue;
         };
-        if l == 0 && asks {
-            items.push(Item::Asked { file: f, hunk: h });
+        // Two hunks alike in one file are one question: the first is the one that goes back.
+        if l == 0 && asks(state, file, hunk) && !items.contains(&Item::Asked(f)) {
+            items.push(Item::Asked(f));
         }
         let Some(at) = number(line.kind, line.old, line.new) else {
             continue;
@@ -200,6 +205,15 @@ pub fn hunk_items(
     }
 }
 
+/// Whether the question stands about `hunk` of `file`.
+fn asks(state: &State, file: &File, hunk: Option<&Hunk>) -> bool {
+    let back = state.put_back.as_ref().filter(|b| b.path == file.path);
+    match (back.map(|back| &back.part), hunk) {
+        (Some(Part::Lines(lines)), Some(hunk)) => *lines == written(hunk),
+        _ => false,
+    }
+}
+
 /// The one number a line shows: a removed line its old number, any other its new one.
 pub(super) fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
     if kind == LineKind::Removed { old } else { new }
@@ -214,16 +228,16 @@ pub struct Draw {
     pub items: Vec<Item>,
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
+    /// What the revert question is about.
+    pub put_back: Option<Back>,
     /// How many of [`Draw::files`] lead as history, the chat's edits and an open commit's:
     /// no comment or revert reaches them.
     pub fixed: usize,
     /// How many of the fixed files are the chat's edits; the rest are the open commit's.
     pub ours: usize,
     pub commits: Vec<Commit>,
-    /// What the commits are: the chat's own, or the folder's recent ones when it made none.
-    pub heading: String,
     /// What the files past the chat's edits and commits are.
-    pub rest: String,
+    pub rest: &'static str,
     /// The open commit's hash, which its files' keys carry.
     pub open: String,
     /// The row of the file whose chip was pressed: a short file near the end cannot come to the
@@ -255,7 +269,7 @@ impl Draw {
                     .and_then(|l| number(l.kind, l.old, l.new));
                 format!("{key}.row.{}:{hunk}:{line}.L{}", row(*file), n.unwrap_or(0))
             }
-            Some(Item::Asked { file, hunk }) => format!("{key}.ask.{}:{hunk}", self.path(*file)),
+            Some(Item::Asked(f)) => format!("{key}.ask.{}", self.path(*f)),
             Some(Item::Comment(c)) => format!("{key}.comment.{c}"),
             Some(Item::Piece { file, hunk }) => format!("{key}.piece.{}:{hunk}", self.path(*file)),
             Some(Item::Rest { file, hunk, .. }) => {
@@ -295,7 +309,7 @@ impl Draw {
             Some(Item::Note(f)) => self.said_of(key, *f),
             Some(Item::Cut) => self.said(key, &self.cut),
             Some(Item::Line { file, hunk, line }) => self.code(key, *file, *hunk, *line),
-            Some(Item::Asked { file, hunk }) => self.asked(key, *file, *hunk),
+            Some(Item::Asked(_)) => self.asked(key),
             Some(Item::Comment(c)) => self.comment(key, *c),
             Some(Item::Draft) | None => self.drafting(key),
         }
@@ -303,9 +317,9 @@ impl Draw {
 
     fn section(&self, key: String, n: u8) -> El {
         let words = match n {
-            0 => "This chat's edits",
-            1 => self.heading.as_str(),
-            _ => self.rest.as_str(),
+            0 => "Edits",
+            1 => "Commits",
+            _ => self.rest,
         };
         row()
             .key(key)
@@ -316,16 +330,15 @@ impl Draw {
             .child(faint(&self.tokens, words).truncate().min_w(0.0))
     }
 
-    /// A commit: its subject, then its hash, files and age; a press opens its diff under it, or
-    /// shuts it, and asks the source for its patch the first time.
+    /// A commit: its subject, then its hash and age; a press opens its diff under it, or shuts
+    /// it, and asks the source for its patch the first time.
     fn commit(&self, key: String, c: usize) -> El {
         let tokens = &self.tokens;
         let Some(commit) = self.commits.get(c) else {
             return col();
         };
         let at = Millis(commit.at.saturating_mul(1000));
-        let files = format!("{} {}", commit.files, super::noun(commit.files as u64));
-        let said = format!("{} · {files} · {}", commit.sha, ago(at, self.now));
+        let said = format!("{} · {}", commit.sha, ago(at, self.now));
         let (pane, sha, read) = (self.pane, commit.sha.clone(), commit.patch.is_some());
         row()
             .key(key)
@@ -381,7 +394,6 @@ impl Draw {
         let Some(file) = self.files.get(f) else {
             return col();
         };
-        let fresh = file.status == "A";
         let named = row_of(&self.files, f, (self.ours, self.fixed, &self.open));
         let fill = match self.on.as_ref() == Some(&named) {
             true => tokens.selected,
@@ -412,7 +424,6 @@ impl Draw {
                         }
                     }),
             )
-            .children(fresh.then(|| faint(tokens, "new file")))
             .children(
                 file.folder
                     .as_deref()
@@ -427,7 +438,7 @@ impl Draw {
     }
 
     /// A line: its number (press it to comment), its sign, its text, and on a hunk's first
-    /// line the revert and its question.
+    /// line its two actions.
     fn code(&self, key: String, file: usize, hunk: usize, at: usize) -> El {
         let (tokens, face) = (&self.tokens, code_line(&self.tokens));
         let Some(line) = self.line(file, hunk, at) else {
@@ -470,7 +481,12 @@ impl Draw {
         };
         // A long line wraps: the pane never hides code past its edge, and a hunk's actions go
         // under its first line before that line is squeezed under 60 points.
-        row()
+        let acts = at == 0 && acts;
+        let held = match acts && touch(tokens) {
+            true => row().center_y(),
+            false => row(),
+        };
+        let held = held
             .key(key)
             .w_full()
             .min_w(0.0)
@@ -488,8 +504,13 @@ impl Draw {
                     .grow(1.0)
                     .min_w(60.0_f32.min(rune::text::advance(&line.text, face))),
             )
-            .children((at == 0 && acts).then(|| self.controls(file, hunk)))
-            .opacity(if self.off(file, hunk) { OFF } else { 1.0 })
+            // The signs are taller than a line of code: only a finger's push the next one down.
+            .children(acts.then(|| match touch(tokens) {
+                true => self.controls(file, hunk),
+                false => self.controls(file, hunk).h(face.line_px()),
+            }))
+            .opacity(if self.off(file, hunk) { OFF } else { 1.0 });
+        self.of_piece(held, file, hunk)
     }
 
     /// Invariant: a new file is never offered a revert: putting it back deletes it, and git
@@ -521,49 +542,54 @@ impl Draw {
         let tokens = &self.tokens;
         let (pane, path) = (self.pane, self.path(file).to_owned());
         let shown = self.shown(file, hunk).unwrap_or_default();
-        let draft = format!("{}.draft", self.key);
+        let (draft, key) = (
+            format!("{}.draft", self.key),
+            format!("{}.acts.{path}:{hunk}", self.key),
+        );
         let comment = self.span(file, hunk).map(|(first, last)| {
             let part = match first == last {
                 true => format!("L{first}"),
                 false => format!("L{first}-L{last}"),
             };
-            let (path, hunk) = (path.clone(), Some((part, shown.clone())));
-            control("Comment", tokens.faint).on_press(move |win: &mut Win, tx: &mut Tx| {
+            let (path, lines) = (path.clone(), Some((part, shown.clone())));
+            let key = format!("{key}.say");
+            sign(tokens, key, "Comment", &CHAT).on_press(move |win: &mut Win, tx: &mut Tx| {
                 let draft_of = Draft {
                     path: path.clone(),
                     line: first,
                     words: String::new(),
-                    hunk: hunk.clone(),
+                    hunk: lines.clone(),
                 };
                 change(win, pane, |s| s.draft = Some(draft_of));
                 tx.focus_when_shown(draft.clone(), false);
             })
         });
         let piece = self.ticked.get(file).map(|t| t.ids.get(hunk).cloned());
-        let words = match piece {
-            Some(_) => "Put back",
-            None => "Revert",
-        };
-        let asked = Asked {
-            path,
-            hunk,
-            lines: shown,
-        };
         // A file ticked only whole has no piece to put back.
         let revert = (!self.fresh(file) && piece != Some(None)).then(|| {
-            control(words, tokens.faint).on_press(move |win: &mut Win| {
-                change(win, pane, |s| match piece.clone().flatten() {
-                    Some(id) => s.put_back = Some(id),
-                    None => s.confirm = Some(asked.clone()),
-                });
-            })
+            let part = piece.flatten().map_or(Part::Lines(shown), Part::Piece);
+            let back = Back { path, part };
+            sign(tokens, format!("{key}.back"), "Revert", &REVERT).on_press(
+                move |win: &mut Win, tx: &mut Tx| {
+                    press(win, tx, pane, &back);
+                },
+            )
         });
-        row()
-            .pl(6.0)
-            .pr(8.0)
-            .gap(8.0)
-            .children(comment)
-            .children(revert)
+        let acts = row().pl(6.0).pr(4.0).center_y();
+        self.reveals(acts.children(comment).children(revert))
+    }
+
+    /// `acts` as a Mac shows them, while the pointer is on what they are for; a finger always.
+    pub(super) fn reveals(&self, acts: El) -> El {
+        match touch(&self.tokens) {
+            true => acts,
+            false => acts.group_opacity(0.0, 1.0),
+        }
+    }
+
+    /// `row` as a part of a piece: the pointer on any row of it shows its actions.
+    pub(super) fn of_piece(&self, row: El, file: usize, hunk: usize) -> El {
+        row.hover_group_shared(format!("{}.over.{file}:{hunk}", self.key))
     }
 
     fn note(&self, key: String) -> El {
@@ -647,7 +673,7 @@ impl Draw {
         let tokens = &self.tokens;
         let words = self.draft.as_ref().map_or("", |d| d.words.as_str());
         let shown = if words.is_empty() {
-            faint(tokens, "Comment on this line; ↵ adds it to the next prompt")
+            faint(tokens, "Comment")
         } else {
             text(words).font(LABEL).color(colour(tokens.fg))
         };

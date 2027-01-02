@@ -234,7 +234,7 @@ impl Drafts {
             return Ok(());
         }
         let why = draft.read_only().unwrap_or("it has not opened yet");
-        Err(format!("This file only shows here: {why}"))
+        Err(format!("Read only: {why}"))
     }
 
     /// A file whose timeline shows is no passing look: its next change must be heard of.
@@ -285,6 +285,12 @@ impl Drafts {
 }
 
 impl Wire {
+    /// What a person does about a host that predates an ask.
+    pub fn older(&self) -> String {
+        let host = self.host.as_deref().unwrap_or("this computer");
+        format!("Update Yi on {host}")
+    }
+
     pub(crate) fn draft(&mut self, msg: DraftMsg, out: &mut Vec<Request>) {
         let (id, act) = match msg {
             DraftMsg::Act(id, act) => (id, act),
@@ -416,14 +422,14 @@ impl Wire {
         at: Millis,
         out: &mut Vec<Request>,
     ) {
-        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let older = self.older();
         let Some(draft) = self.drafts.files.get_mut(id) else {
             return;
         };
         let again = Some(Millis(at.0.saturating_add(AGAIN.0)));
         let answer = match answer {
             Ok(result) => serde_json::from_value::<DraftResult>(result)
-                .map_err(|why| format!("the server's answer did not read: {why}")),
+                .map_err(|why| format!("Bad answer: {why}")),
             Err(Refusal::Server { code: BUSY, .. } | Refusal::TimedOut) => {
                 return draft.lost(again);
             }
@@ -434,9 +440,7 @@ impl Wire {
                 draft.peeks = false;
                 return draft.lost(Some(at));
             }
-            Err(Refusal::Server { code: UNKNOWN, .. }) => Err(format!(
-                "Yi on {host} is older than this app: update it there to edit files"
-            )),
+            Err(Refusal::Server { code: UNKNOWN, .. }) => Err(older),
             Err(Refusal::Server { message, .. }) => Err(message.clone()),
         };
         if let Ok(result) = &answer {

@@ -28,19 +28,14 @@ pub fn asks(control: Control, status: &DebugStatus) -> Option<DebugAsk> {
     status.takes(&ask).then_some(ask)
 }
 
-/// Where the header says the program stands: `paused at a breakpoint`.
-pub fn stands(state: &DebugState) -> String {
+/// What the header says of a paused program, whose source has no words of its own. The line that is
+/// lit says the rest, unless something went wrong there.
+pub fn stands(state: &DebugState) -> Option<String> {
     let first = state.reason.lines().next().unwrap_or_default().trim();
-    match (&state.status, first) {
-        (DebugStatus::Idle, _) => "not started".to_owned(),
-        (DebugStatus::Missing, _) => "debugger not installed".to_owned(),
-        (DebugStatus::Paused, "breakpoint") => "paused at a breakpoint".to_owned(),
-        (DebugStatus::Paused, "step") => "paused after a step".to_owned(),
-        (DebugStatus::Paused, "" | "pause") => "paused".to_owned(),
-        (DebugStatus::Failed, _) => "could not go on".to_owned(),
-        (status, "") => status.word().to_owned(),
-        (status, why) => format!("{}: {why}", status.word()),
-    }
+    (state.status == DebugStatus::Paused).then(|| match first {
+        "" | "breakpoint" | "step" | "pause" => "paused".to_owned(),
+        why => format!("paused: {why}"),
+    })
 }
 
 /// The pane's facts on the tab bar: `pid 48213 · 5 threads`.

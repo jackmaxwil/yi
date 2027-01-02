@@ -175,7 +175,7 @@ fn a_handle_drag_changes_the_size_the_page_reports_and_the_size_row() -> Check {
 
     answered(&mut runtime, &asks, alert)?;
     let header = words(&runtime, &format!("{design}.design-header"))?;
-    assert_eq!(header, "div.alert src/pages/Upload.tsx:41 Pick another");
+    assert_eq!(header, "div.alert src/pages/Upload.tsx:41");
     let size = words(&runtime, &format!("{design}.row.size"))?;
     assert_eq!(size, "Size 602 × 30");
     assert!(!live(&runtime, &format!("{design}.changes")));
@@ -196,6 +196,24 @@ fn a_handle_drag_changes_the_size_the_page_reports_and_the_size_row() -> Check {
     assert_eq!(badge, "602 × 42");
     let line = words(&runtime, &format!("{design}.change.0.size"))?;
     assert_eq!(line, "size 602 × 30 → 602 × 42");
+    Ok(())
+}
+
+/// Dies with a press of Design in the browser's bar that takes the keys to the Design pane.
+#[test]
+fn design_pressed_over_the_page_leaves_the_keys_where_they_were() -> Check {
+    let mut runtime = unframed("shell/everything")?;
+    rest(&mut runtime);
+    let web = opened(&mut runtime)?;
+    let front = |runtime: &Runtime<Win>| -> Result<_, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        Ok(yd_ui::grid_view::view::focused(&hub, root::MAIN))
+    };
+    let was = front(&runtime)?;
+    tap(&mut runtime, &format!("{web}.to-design"))?;
+    assert_eq!(front(&runtime)?, was);
+    let hub = runtime.state.hub.try_borrow()?;
+    assert!(yd_panes::design::pane::mode(&hub).is_some_and(|mode| mode.on));
     Ok(())
 }
 
@@ -256,7 +274,7 @@ fn a_phones_page_is_as_wide_as_the_phone_and_a_tap_picks_from_it() -> Check {
     rest(&mut runtime);
     assert!(live(&runtime, &caret), "a page's text field raises it");
 
-    tap(&mut runtime, &format!("{web}.pick"))?;
+    tap(&mut runtime, &format!("{web}.to-design"))?;
     assert!(!live(&runtime, &caret), "picking types nothing");
     let (x, y) = centre(&runtime, &format!("{web}.page"))?;
     let page = runtime.elements();

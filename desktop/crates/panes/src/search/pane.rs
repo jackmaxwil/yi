@@ -30,7 +30,7 @@ use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Stage};
 use yd_ui::shown;
 use yd_ui::states::status;
 use yd_ui::theme::look::{BODY, LABEL, META, NONE, colour, white};
-use yd_ui::theme::scale::{PRESS, RADIUS_BUTTON, RADIUS_CHIP, SOFT, WELL, touch, zoom};
+use yd_ui::theme::scale::{HIT, PRESS, RADIUS_BUTTON, RADIUS_CHIP, SOFT, WELL, touch, zoom};
 use yd_ui::win::{Edits, Field, Hub, Win, dispatch, field};
 
 use crate::copy::empty::{SERVER, down, threadless};
@@ -65,6 +65,8 @@ pub struct State {
     pub(super) picked: Option<(String, usize)>,
     /// What the last press said, until the next one.
     note: Option<String>,
+    /// A phone shows the fields under the first.
+    more: bool,
 }
 
 pub(super) fn key_of(pane: PaneId) -> String {
@@ -152,10 +154,8 @@ pub fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, path: &str, line: usize) {
 fn add(win: &mut Win, pane: PaneId) {
     let read = win.hub.try_borrow().ok().and_then(|hub| {
         let attached = &hub.model.attached;
-        let mut all = 0_usize;
         let mut new = Vec::new();
         for (file, hit) in finder_of(&hub, pane)?.picked() {
-            all = all.saturating_add(1);
             let Ok(address) = Address::new(Kind::Lines, file.path.as_str()) else {
                 continue;
             };
@@ -173,27 +173,21 @@ fn add(win: &mut Win, pane: PaneId) {
         let room = MAX_ATTACHED.saturating_sub(attached.things.len());
         let left = new.len().saturating_sub(room);
         new.truncate(room);
-        Some((new, all, left))
+        Some((new, left))
     });
-    let Some((new, all, left)) = read else {
+    let Some((new, left)) = read else {
         return;
     };
-    let note = match (new.len(), left) {
-        (0, 0) => format!("{} already in the chat.", lines(all)),
-        (added, 0) => format!("Added {} to the chat.", lines(added)),
-        (added, left) => format!(
-            "Added {}. A message holds {MAX_ATTACHED}, so {left} were left out.",
-            lines(added)
-        ),
-    };
+    // What was added shows under the prompt, so only lines left out are told.
+    let all = new.len().saturating_add(left);
+    let note = (left > 0).then(|| {
+        let n = new.len();
+        format!("{n} of {all} attached: a message holds {MAX_ATTACHED} things")
+    });
     for thing in new {
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     }
-    with(win, pane, |state| state.note = Some(note));
-}
-
-fn lines(n: usize) -> String {
-    format!("{n} {}", if n == 1 { "line" } else { "lines" })
+    with(win, pane, |state| state.note = note);
 }
 
 fn files(n: usize) -> String {
@@ -355,6 +349,9 @@ fn view(pane: &PaneCx<'_>, _: &mut Cx<Win>) -> El {
     }
     let blank = Finder::default();
     let finder = finder_of(pane.hub, id).unwrap_or(&blank);
+    let outcome = outcome(pane, &key, finder);
+    // With nothing ticked, what was just done stands alone.
+    let foot = !finder.files().is_empty() && (finder.chosen().matches > 0 || outcome.is_none());
     shell
         .child(fields(pane, &key, finder.query()))
         .children(down(pane).map(|down| status::bar(pane, &key, &down, &SERVER)))
@@ -362,8 +359,8 @@ fn view(pane: &PaneCx<'_>, _: &mut Cx<Win>) -> El {
             Some(why) => said(tokens, &why).grow(1.0),
             None => rows::list(pane, &key, finder),
         })
-        .children(outcome(pane, &key, finder))
-        .children((!finder.files().is_empty()).then(|| foot(pane, &key, finder)))
+        .children(outcome)
+        .children(foot.then(|| self::foot(pane, &key, finder)))
 }
 
 /// What stands in place of the lines while there are none.
@@ -375,10 +372,10 @@ fn word(finder: &Finder, down: bool) -> Option<String> {
         return None;
     }
     let word = match (finder.query().query.is_empty(), finder.searching()) {
-        (true, _) => "Type what to find in this folder.",
-        (_, true) if down => "The search goes on once Yi is back.",
+        (true, _) => return None,
+        (_, true) if down => return None,
         (_, true) => "Searching…",
-        (_, false) => "Nothing found.",
+        (_, false) => "No match",
     };
     Some(word.to_owned())
 }
@@ -432,51 +429,58 @@ fn fields(pane: &PaneCx<'_>, key: &str, query: &Query) -> El {
             .child(words_field(pane, key, name, (hint, blank), held))
     };
     let word = |words: &'static str| text(words).font(LABEL).color(colour(tokens.faint));
-    let find = field(
-        FIND,
-        glyph(&SEARCH, 11.0, tokens.faint),
-        "Find",
-        "Find",
-        &query.query,
-    )
-    .child(switch("Match case", "Aa", query.case, |q| q.case = !q.case))
-    .child(switch("Whole word", "Word", query.word, |q| {
-        q.word = !q.word
-    }))
-    .child(switch("Regular expression", ".*", query.regex, |q| {
-        q.regex = !q.regex;
-    }));
+    let held = [
+        query.replace.as_deref(),
+        Some(&query.include),
+        Some(&query.exclude),
+    ];
+    let held = held.into_iter().flatten().any(|words| !words.is_empty());
+    let open = pane.state::<State>().is_some_and(|state| state.more);
+    let (short, shown) = (phone(tokens), held || open || !phone(tokens));
+    let ink = if short && shown {
+        tokens.accent
+    } else {
+        tokens.faint
+    };
+    let magnifier = glyph(&SEARCH, 11.0, ink);
+    // On a phone it opens the rows that stand over the first line found.
+    let magnifier = match short {
+        true => finger(row().key(format!("{key}.more")), tokens)
+            .center()
+            .mx((11.0 - HIT.of(tokens)) / 2.0)
+            .child(magnifier)
+            .role("button")
+            .label("Replace and filter")
+            .on_press(move |win: &mut Win| with(win, id, |state| state.more = !state.more)),
+        false => magnifier,
+    };
+    let find = field(FIND, magnifier, "Find", "Find", &query.query)
+        .child(switch("Match case", "Aa", query.case, |q| q.case = !q.case))
+        .child(switch("Whole word", "Word", query.word, |q| {
+            q.word = !q.word
+        }))
+        .child(switch("Regular expression", ".*", query.regex, |q| {
+            q.regex = !q.regex;
+        }));
     let put = field(
         REPLACE,
         glyph(&ARROW, 11.0, tokens.faint),
-        "Replace with",
-        "Replace with",
+        "Replace",
+        "Replace",
         query.replace.as_deref().unwrap_or_default(),
     );
     let only = row()
         .w_full()
         .gap(6.0)
         .child(
-            field(
-                IN,
-                word("In"),
-                "Files to search",
-                "all files",
-                &query.include,
-            )
-            .grow(1.0)
-            .flex_basis(0.0),
+            field(IN, word("In"), "Files to search", "", &query.include)
+                .grow(1.0)
+                .flex_basis(0.0),
         )
         .child(
-            field(
-                SKIP,
-                word("Skip"),
-                "Files to skip",
-                "nothing",
-                &query.exclude,
-            )
-            .grow(1.0)
-            .flex_basis(0.0),
+            field(SKIP, word("Skip"), "Files to skip", "", &query.exclude)
+                .grow(1.0)
+                .flex_basis(0.0),
         );
     col()
         .key(format!("{key}.fields"))
@@ -485,8 +489,8 @@ fn fields(pane: &PaneCx<'_>, key: &str, query: &Query) -> El {
         .py(8.0)
         .gap(5.0)
         .child(find.w_full())
-        .child(put.w_full())
-        .child(only)
+        .children(shown.then(|| put.w_full()))
+        .children(shown.then_some(only))
 }
 
 fn words_field(
@@ -511,7 +515,13 @@ fn words_field(
         .color(colour(tokens.fg))
         .caret(colour(tokens.accent), a11y::selection(tokens))
         .on_edit(move |win: &mut Win| win.edits.entry(at).or_default())
-        .on_input_change(move |win: &mut Win, _: &mut Tx| want(win, id, |_| {}))
+        .on_input_change(move |win: &mut Win, _: &mut Tx| {
+            // One typed in stays as its last letter goes.
+            if name != FIND {
+                with(win, id, |state| state.more = true);
+            }
+            want(win, id, |_| {});
+        })
         .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
             match event.key {
                 Key::Enter if event.mods.cmd => act(win, id, SearchAct::Replace),
@@ -594,19 +604,13 @@ fn foot(pane: &PaneCx<'_>, key: &str, finder: &Finder) -> El {
     let (chosen, found) = (finder.chosen(), finder.found());
     let count = text(format!("{} of {}", chosen.matches, found.matches));
     let count = count.font(WORDS).color(colour(tokens.fg));
-    let rest = match phone(tokens) {
-        true => format!("in {}", files(chosen.files)),
-        false => format!("chosen · {}", files(chosen.files)),
-    };
-    let rest = text(rest).font(LABEL).color(colour(tokens.dim)).truncate();
-    let chat = button(tokens, Button::Plain, "Add to chat", None)
+    let chat = button(tokens, Button::Plain, "Attach", None)
         .key(format!("{key}.add"))
         .on_press(move |win: &mut Win| add(win, id));
     // With no server a press would change nothing, so none is offered.
     let ready = finder.replaces().filter(|_| down(pane).is_none());
-    let replace = ready.map(|count| {
-        let words = format!("Replace {}", count.matches);
-        button(tokens, Button::Primary, &words, Some("⌘↵"))
+    let replace = ready.map(|_| {
+        button(tokens, Button::Primary, "Replace", Some("⌘↵"))
             .key(format!("{key}.replace.press"))
             .on_press(move |win: &mut Win| act(win, id, SearchAct::Replace))
     });
@@ -623,7 +627,6 @@ fn foot(pane: &PaneCx<'_>, key: &str, finder: &Finder) -> El {
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], colour(white(tokens.inner_lines)))
         .child(count)
-        .child(rest.min_w(0.0).shrink())
         .child(spacer())
         .children((chosen.matches > 0 && !finder.old()).then_some(chat))
         .children(replace)

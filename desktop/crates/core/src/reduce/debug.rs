@@ -7,7 +7,7 @@ use serde_json::Value;
 pub use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DebugAsk, DebugField, DebugFrame, DebugHeld, DebugLaunch,
     DebugLine, DebugRole, DebugState, DebugStatus, DebugThread, DebugVariable, DebugView,
-    DebugWatch, UNDER_CLASHES, UNDER_TIMELINE, more, quoted, toggled,
+    DebugWatch, UNDER_CLASHES, UNDER_TIMELINE, quoted, toggled,
 };
 use yi_types::debug::{DEBUG_METHOD, DebugParams, UNSURE};
 use yi_types::search::{BUSY, RESTARTING};
@@ -79,16 +79,14 @@ impl Wire {
         look: bool,
         answer: Result<Value, &Refusal>,
     ) {
-        let host = self.host.as_deref().unwrap_or("this computer");
+        let older = self.older();
         let held = self.debugs.0.entry(thread.clone()).or_default();
         held.older = matches!(answer, Err(Refusal::Server { code: UNKNOWN, .. }));
         let read = |result| serde_json::from_value::<AcpDebugChanged>(result);
         let why = match answer.map(read) {
             Ok(Ok(changed)) => return held.answered(look, changed),
-            Ok(Err(why)) => format!("the server's answer did not read: {why}"),
-            Err(Refusal::Server { code: UNKNOWN, .. }) => {
-                format!("Yi on {host} is older than this app: update it there to debug")
-            }
+            Ok(Err(why)) => format!("Bad answer: {why}"),
+            Err(Refusal::Server { code: UNKNOWN, .. }) => older,
             Err(Refusal::Unsent) => "Not connected to Yi".to_owned(),
             Err(Refusal::Server { code: BUSY, .. }) if !look => RESTARTING.to_owned(),
             Err(Refusal::TimedOut | Refusal::Lost) if !look => UNSURE.to_owned(),

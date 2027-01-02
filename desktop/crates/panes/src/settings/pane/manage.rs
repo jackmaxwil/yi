@@ -1,5 +1,5 @@
-//! The Plugins and MCP tabs: one row per program or server with the actions it offers, and a
-//! field to add a server. A press that removes or starts something asks once, on the button.
+//! The Extensions, MCP and Providers pages: one row per program, server or provider with the
+//! actions it offers, and a field to add a server or a provider's key.
 
 use rune::{Autocapitalize, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text, text_input};
 use yd_core::command::table::{Route, Run};
@@ -17,10 +17,9 @@ use yd_ui::theme::look::{BODY, LABEL, META, colour};
 use yd_ui::theme::scale::{HIT, LINE_DIVIDER, SEMIBOLD, touch};
 use yd_ui::win::{Win, dispatch};
 
-use crate::far;
-
 use super::act;
 use super::state::{Part, Tab};
+use crate::far::elsewhere;
 
 fn known(rows: &[Kept<ManageRow>], kind: &ManageKind) -> Vec<ManageRow> {
     rows.iter()
@@ -65,31 +64,6 @@ fn label(action: &Act) -> &'static str {
     }
 }
 
-fn asks_first(row: &ManageRow, action: &Act) -> bool {
-    let starts = match row.kind {
-        ManageKind::Plugin => matches!(action, Act::Install | Act::Update),
-        ManageKind::Mcp => matches!(action, Act::Probe | Act::Restart),
-        ManageKind::Provider | ManageKind::Other(_) => false,
-    };
-    *action == Act::Remove || (starts && row.needs.is_some()) || browses(row, action)
-}
-
-/// What the second press on Log in does, and on which machine.
-pub(super) fn browser(id: &str, host: &str) -> String {
-    format!(
-        "{id} signs you in on a page in the browser of {host}, where Yi runs. Press Confirm to open it there."
-    )
-}
-
-/// Whether the press opens a page in the browser of the machine Yi runs on.
-fn browses(row: &ManageRow, action: &Act) -> bool {
-    row.kind == ManageKind::Mcp && *action == Act::Login
-}
-
-fn token(row: &ManageRow, action: &Act) -> String {
-    format!("{:?}/{}/{:?}", row.kind, row.id, action)
-}
-
 fn send(win: &mut Win, row: &ManageRow, action: &Act, target: Option<&str>) {
     let text = request::ext_act_text(&row.kind, &row.id, action, target);
     let run = Run {
@@ -100,35 +74,18 @@ fn send(win: &mut Win, row: &ManageRow, action: &Act, target: Option<&str>) {
 }
 
 fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
-    let asked = token(row, action);
-    let confirmed = win
-        .hub
-        .try_borrow()
-        .ok()
-        .and_then(|hub| {
-            hub.panes
-                .get::<super::state::State>(Some(pane))
-                .map(|s| s.confirm.clone())
-        })
-        .flatten();
-    if asks_first(row, action) && confirmed.as_deref() != Some(asked.as_str()) {
-        let hub = win.hub.try_borrow().ok();
-        let says = hub
-            .filter(|_| browses(row, action))
-            .map(|hub| browser(&row.id, far::place(&hub.model)));
-        act::with_state(win, pane, |state| {
-            (state.confirm, state.problem) = (Some(asked), says);
-        });
-        return;
-    }
+    let far = win.hub.try_borrow().ok();
+    let far = far.and_then(|hub| elsewhere(&hub.model).map(str::to_owned));
+    let opens = far.filter(|_| row.kind == ManageKind::Mcp && *action == Act::Login);
     act::with_state(win, pane, |state| {
-        (state.confirm, state.problem) = (None, None);
+        state.problem = None;
+        state.opens = opens.map(|host| (format!("Opens on {host}"), row.clone()));
     });
     if row.kind == ManageKind::Provider && *action == Act::Login && row.editable {
         let key = act::field(win, pane, Part::Add).text.clone();
         if key.trim().is_empty() {
             act::with_state(win, pane, |state| {
-                state.problem = Some("paste a key, then Log in".to_owned());
+                state.problem = Some("Paste a key first".to_owned());
             });
             return;
         }
@@ -144,14 +101,15 @@ fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
     send(win, row, action, None);
 }
 
-/// What the field that adds a server asks for.
-const SERVER: &str = "A name, a space, then its web address or command";
+/// What the field that adds a server asks for, and the whole of it where a pointer rests.
+const SERVER: &str = "name address";
+const SERVER_HELP: &str = "A name, a space, then its web address or command";
 
 fn submit(win: &mut Win, pane: PaneId) {
     let words = act::field(win, pane, Part::Add).text.clone();
     let Some((name, target)) = words.trim().split_once(char::is_whitespace) else {
         act::with_state(win, pane, |state| {
-            state.problem = Some(SERVER.to_owned());
+            state.problem = Some(SERVER_HELP.to_owned());
         });
         return;
     };
@@ -170,47 +128,15 @@ fn submit(win: &mut Win, pane: PaneId) {
         tools: None,
         editable: true,
     };
-    let target = target.trim();
-    let plain = target.contains("://") && !target.contains(' ') && !target.starts_with('{');
-    let asked = format!("add/{name}/{target}");
-    let confirmed = win
-        .hub
-        .try_borrow()
-        .ok()
-        .and_then(|hub| {
-            hub.panes
-                .get::<super::state::State>(Some(pane))
-                .map(|s| s.confirm.clone())
-        })
-        .flatten();
-    if !plain && confirmed.as_deref() != Some(asked.as_str()) {
-        let hub = win.hub.try_borrow().ok();
-        let says = hub.map(|hub| {
-            let place = far::place(&hub.model);
-            format!("Adding {name} starts `{target}` on {place}. Press Add again to confirm.")
-        });
-        act::with_state(win, pane, |state| {
-            (state.confirm, state.problem) = (Some(asked), says);
-        });
-        return;
-    }
     act::with_state(win, pane, |state| {
-        state.confirm = None;
-        state.problem = None;
+        (state.problem, state.opens) = (None, None)
     });
     act::field(win, pane, Part::Add).clear();
-    send(win, &seed, &Act::Add, Some(target));
+    send(win, &seed, &Act::Add, Some(target.trim()));
 }
 
-fn button(
-    tokens: &Tokens,
-    key: String,
-    words: &str,
-    warn: bool,
-    go: impl Fn(&mut Win) + 'static,
-) -> El {
-    let look = if warn { Chip::Pill } else { Chip::Plain };
-    chip(tokens, look, words, None, false)
+fn button(tokens: &Tokens, key: String, words: &str, go: impl Fn(&mut Win) + 'static) -> El {
+    chip(tokens, Chip::Plain, words, None, false)
         .key(key)
         .h(HIT.of(tokens).max(19.0))
         .on_press(move |win: &mut Win| go(win))
@@ -248,19 +174,12 @@ fn one(look: &Look<'_>, item: &ManageRow, first: bool) -> El {
         // A phone is a paired device, and its host opens no file on its own screen for one.
         .filter(|action| **action != Act::OpenFile || !touch(tokens))
         .map(|action| {
-            let asked = token(item, action);
-            let confirming = look.confirm == Some(asked.as_str());
-            let words = if confirming {
-                "Confirm".to_owned()
-            } else {
-                label(action).to_owned()
-            };
+            let words = label(action);
             let (copy, action) = (item.clone(), action.clone());
             button(
                 tokens,
                 format!("{}.{}.{:?}", look.key, item.id, action),
-                &words,
-                confirming,
+                words,
                 move |win: &mut Win| press(win, pane, &copy, &action),
             )
         })
@@ -315,7 +234,6 @@ pub struct Look<'a> {
     pub pane: PaneId,
     pub key: &'a str,
     pub tokens: &'a Tokens,
-    pub confirm: Option<&'a str>,
     pub phone: bool,
 }
 
@@ -341,7 +259,7 @@ pub fn view(d: &Drawn<'_>) -> El {
     let pane = d.look.pane;
     let add = (d.tab == Tab::Mcp || d.tab == Tab::Providers).then(|| {
         let hint = if d.tab == Tab::Providers {
-            "Paste a key, then Log in"
+            "Key"
         } else {
             SERVER
         };
@@ -381,8 +299,12 @@ pub fn view(d: &Drawn<'_>) -> El {
         } else {
             field
         };
-        row()
-            .w_full()
+        let told = d.tab == Tab::Mcp && !touch(tokens);
+        let bar = match told {
+            true => row().help(SERVER_HELP),
+            false => row(),
+        };
+        bar.w_full()
             .px(12.0)
             .py(6.0)
             .h(HIT.of(tokens).max(34.0))
@@ -391,7 +313,7 @@ pub fn view(d: &Drawn<'_>) -> El {
             .child(field)
             .children((d.tab == Tab::Mcp).then(|| {
                 let key = format!("{}.add.go", d.look.key);
-                button(tokens, key, "Add", false, move |win: &mut Win| {
+                button(tokens, key, "Add", move |win: &mut Win| {
                     submit(win, pane);
                 })
             }))
@@ -404,9 +326,9 @@ pub fn view(d: &Drawn<'_>) -> El {
                 "Asking Yi…"
             } else if shown.is_empty() {
                 if d.tab == Tab::Mcp {
-                    "No servers listed. MCP may be off: turn mcp.enabled on in Tools."
+                    "No servers. MCP may be off in Tools."
                 } else {
-                    "Nothing here."
+                    "None"
                 }
             } else {
                 return None;

@@ -52,7 +52,7 @@ const fn command(
 /// What a person asks of the file they are in, from its menu, the command box or a key.
 pub const COMMANDS: [Command; 9] = [
     command(lsp::COMPLETE, "Show Completions", Some("ctrl+space"), &[]),
-    command(lsp::EXPLAIN, "Show What It Is", Some("ctrl+cmd+i"), &[]),
+    command(lsp::EXPLAIN, "Info", Some("ctrl+cmd+i"), &[]),
     command(lsp::DEFINITION, "Go to Definition", Some("ctrl+cmd+j"), &[]),
     command(lsp::RENAME, "Rename…", Some("ctrl+cmd+e"), &[]),
     command(lsp::QUICK_FIX, "Quick Fix…", Some("cmd+."), &[]),
@@ -64,7 +64,7 @@ pub const COMMANDS: [Command; 9] = [
 
 /// The rows the menu of the text typed into has besides Copy and Paste.
 const MENU: [(CommandId, &str); 6] = [
-    (lsp::EXPLAIN, "Show what it is"),
+    (lsp::EXPLAIN, "Info"),
     (lsp::DEFINITION, "Go to definition"),
     (lsp::REFERENCES, "Find references"),
     (lsp::RENAME, "Rename…"),

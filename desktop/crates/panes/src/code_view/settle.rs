@@ -3,16 +3,16 @@
 
 use std::hash::Hash;
 
-use rune::{El, Key, KeyEvent, Tx, row, text};
+use rune::{El, Key, KeyEvent, Tx, spacer};
 use yd_core::ids::PaneId;
 use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::{Draft, DraftAct, SettleAct};
 use yd_core::tokens::Tokens;
+use yd_ui::chrome::tabs::X;
 use yd_ui::code::doc::LineNo;
 use yd_ui::code::edit;
-use yd_ui::kit::button::{Button, WORDS, button, off};
+use yd_ui::kit::button::{Button, button, off};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::colour;
 use yd_ui::theme::scale::touch;
 use yd_ui::win::{Hub, Win};
 
@@ -159,8 +159,7 @@ pub(super) fn standing_part(
     // Under an open timeline neither would be seen to do a thing.
     if !touch(tokens) && !super::past::shows(pane) {
         part.push(
-            button(tokens, Button::Ghost, "Back to the text", Some("esc"))
-                .key(format!("{key}.settle-close"))
+            head::sign(tokens, format!("{key}.settle-close"), TEXT, &X)
                 .on_press(move |win: &mut Win, tx: &mut Tx| close(win, id, tx)),
         );
         part.extend(
@@ -174,6 +173,8 @@ pub(super) fn standing_part(
 }
 
 const LEFT: &str = "Settle every clash first";
+/// What the sign that puts the text back in the clashes' place is called.
+const TEXT: &str = "Back to the text";
 
 fn save(tokens: &Tokens, key: &str, id: PaneId, ready: bool) -> El {
     let save = head::save(tokens, key, ready);
@@ -199,15 +200,9 @@ pub(super) fn writing(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let draft = draft_of(pane.hub, id)?;
     draft.settling().filter(|_| !shows(pane))?;
-    let said = text("This is the result. What you type here is what gets saved.");
-    let back = button(tokens, Button::Primary, "Back to the clashes", Some("esc"))
+    let back = button(tokens, Button::Primary, "Clashes", Some("esc"))
         .key(format!("{key}.settle-back"))
         .on_press(move |win: &mut Win, tx: &mut Tx| _ = wrote(win, id, tx));
-    let said = said.font(WORDS).color(colour(tokens.fg)).wrap().min_w(0.0);
-    let said = row().grow(1.0).min_w(220.0).child(said.shrink());
-    Some(
-        bar(tokens, format!("{key}.writing"))
-            .child(said)
-            .child(back),
-    )
+    let bar = bar(tokens, format!("{key}.writing"));
+    Some(bar.child(spacer()).child(back))
 }

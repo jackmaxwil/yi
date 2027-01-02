@@ -9,11 +9,14 @@ use yd_core::feed::Table;
 use yd_core::ids::{PaneId, RowId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::drafts::clashes::{BringAsk, BringFile, BringResult, STOP, clashing};
+use yd_core::reduce::drafts::clashes::{BringAsk, BringFile, BringResult};
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
+use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::open_file;
 use yd_ui::kit::button::{Button, button};
+use yd_ui::kit::icons::glyph;
+use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
 use yd_ui::theme::look::{CODE_LINE, META, colour, white};
@@ -21,6 +24,7 @@ use yd_ui::theme::scale::line_hit;
 use yd_ui::win::{Win, ask, dispatch};
 
 use super::change;
+use super::pieces::CHECK;
 
 /// Files listed; those still open come first, so the rest show as these are settled.
 const LISTED: usize = 6;
@@ -67,19 +71,12 @@ fn words(stands: &BringResult) -> Option<String> {
     }
     if !stands.active {
         let offered = stands.refused.is_none() && !from.is_empty();
-        return offered.then(|| match stands.project {
-            true => format!(
-                "{from} has moved on. It goes into {}, in the project folder.",
-                stands.into
-            ),
-            false => format!("{from} has moved on."),
-        });
+        return offered.then(|| format!("{from} moved"));
     }
     let open = stands.files.iter().filter(|file| file.left > 0).count();
-    Some(match (stands.files.len(), open) {
-        (0, _) => format!("{from} comes in without a clash."),
-        (_, 0) => format!("Every clash with {from} is settled."),
-        _ => format!("{}.", clashing(from, &stands.files)),
+    Some(match open {
+        0 => from.clone(),
+        open => format!("{open} left"),
     })
 }
 
@@ -147,38 +144,38 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
                 tell(win, thread, BringAsk::Stop);
             })
         });
-        let head = head.child(said("Working…", tokens.faint)).children(stop);
+        let works = thread_dot(tokens, Dot::Work, 9.0, false).label("Working");
+        let works = works.key(format!("{key}.bring-works"));
+        let head = head.child(works).children(stop);
         return Some(list.child(head));
     }
     if stands.old_git {
-        let again = does("again", "Look again", Button::Ghost, |win, _, thread| {
+        let again = does("again", "Retry", Button::Ghost, |win, _, thread| {
             tell(win, thread, BringAsk::Look);
         });
         return Some(list.child(head.child(again)));
     }
     if !stands.active {
-        let name = format!("Bring {} in", stands.from);
-        let start = does("start", &name, Button::Plain, |win, pane, thread| {
+        let start = does("start", "Merge", Button::Plain, |win, pane, thread| {
             change(win, pane, |s| s.bring = Seen::default());
             tell(win, thread, BringAsk::Start);
         });
         return Some(list.child(head.child(start)));
     }
     if seen.stopping {
-        let sure = said(STOP, tokens.fg);
+        let sure = said("Drop the answers?", tokens.fg);
         let yes = does("stop-yes", "Stop", Button::Plain, |win, pane, thread| {
             change(win, pane, |s| s.bring = Seen::default());
             tell(win, thread, BringAsk::Abandon);
         });
-        let no = does("stop-no", "Go on", Button::Ghost, |win, pane, _| {
+        let no = does("stop-no", "Cancel", Button::Ghost, |win, pane, _| {
             change(win, pane, |s| s.bring.stopping = false);
         });
         return Some(list.child(line().child(sure).child(spacer()).child(yes).child(no)));
     }
     let open = stands.files.iter().any(|file| file.left > 0);
     let finish = (!open).then(|| {
-        let name = format!("Bring {} in", stands.from);
-        does("finish", &name, Button::Primary, |win, pane, thread| {
+        does("finish", "Merge", Button::Primary, |win, pane, thread| {
             change(win, pane, |s| s.bring = Seen::default());
             tell(win, thread, BringAsk::Finish);
         })
@@ -200,7 +197,7 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
         .children(listed.collect::<Vec<_>>());
     let all = files.len();
     let more = (all > LISTED).then(|| {
-        let more = format!("[…] {LISTED} of {all} files. The others show as these are settled.");
+        let more = format!("[…] {LISTED} of {all}");
         line().child(said(&more, tokens.faint))
     });
     let under = [0.0, 0.0, 1.0, 0.0];
@@ -209,9 +206,12 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
 }
 
 fn file_row(tokens: &Tokens, key: &str, file: &BringFile, id: DraftId) -> El {
-    let (left, ink) = match file.left {
-        0 => ("settled".to_owned(), tokens.ok),
-        left => (format!("{left} to settle"), tokens.dim),
+    let (left, label) = match file.left {
+        0 => (glyph(&CHECK, 11.0, tokens.ok), "settled".to_owned()),
+        left => (
+            text(left.to_string()).font(META).color(colour(tokens.dim)),
+            format!("{left} left"),
+        ),
     };
     let name = text(file.path.as_str())
         .font(CODE_LINE)
@@ -219,7 +219,7 @@ fn file_row(tokens: &Tokens, key: &str, file: &BringFile, id: DraftId) -> El {
     row()
         .key(format!("{key}.bring-file.{}", file.path))
         .role("button")
-        .label(format!("Settle {}", file.path))
+        .label(format!("Settle {}, {label}", file.path))
         .w_full()
         .h(line_hit(tokens).max(18.0))
         .px(8.0)
@@ -227,7 +227,7 @@ fn file_row(tokens: &Tokens, key: &str, file: &BringFile, id: DraftId) -> El {
         .center_y()
         .cursor(Cursor::Pointer)
         .child(name.truncate().min_w(0.0).shrink())
-        .child(text(left).font(META).color(colour(ink)))
+        .child(left)
         .on_press(move |win: &mut Win, tx: &mut Tx| {
             settle(win, tx, &id);
             tx.wake_after(std::time::Duration::ZERO);

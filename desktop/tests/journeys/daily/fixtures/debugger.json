@@ -53,7 +53,7 @@
    ],
    "expect": {
     "contains": [
-     "paused at a breakpoint",
+     "paused",
      "bucket",
      "take.py:6"
     ]
@@ -84,7 +84,7 @@
    ],
    "expect": {
     "contains": [
-     "paused at a breakpoint",
+     "paused",
      "bucket",
      "take.py:6"
     ]
@@ -121,10 +121,8 @@
    ],
    "expect": {
     "contains": [
-     "take.py:6"
-    ],
-    "texts": [
-     "stopped"
+     "take.py:6",
+     "was stopped"
     ]
    }
   }

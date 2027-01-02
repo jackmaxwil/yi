@@ -613,12 +613,14 @@ fn two_sessions() -> Result<(Runtime<Win>, ThreadId, ThreadId), Box<dyn Error>> 
     Ok((runtime, made(first)?, made(second)?))
 }
 
-/// The IPython pane's header: the session's title and its cells.
-fn notebook(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
+/// How many cells the IPython pane draws.
+fn notebook(runtime: &Runtime<Win>) -> usize {
     let shown = runtime.elements();
-    let header = ending(&shown, ".pane-header").ok_or("no IPython header")?;
-    let key = header.key.as_deref().ok_or("no key")?;
-    row_text(&shown, key)
+    let cells = shown.iter().filter(|e| !e.exiting);
+    let cells = cells.filter_map(|e| e.key.as_deref());
+    cells
+        .filter(|key| key.contains(".cell.") && key.ends_with(".input"))
+        .count()
 }
 
 /// Dies with the first session's six cells under the second session's name: a session's panel
@@ -627,9 +629,9 @@ fn notebook(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
 fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
     let (mut runtime, first, second) = two_sessions()?;
     let ways = [
-        (first.clone(), "6 cells", FIRST_SAID.0),
-        (second, "2 cells", FIRST_SAID.1),
-        (first, "6 cells", FIRST_SAID.0),
+        (first.clone(), 6, FIRST_SAID.0),
+        (second, 2, FIRST_SAID.1),
+        (first, 6, FIRST_SAID.0),
     ];
     for (thread, cells, named) in ways {
         runtime.update(move |win, _| {
@@ -645,11 +647,7 @@ fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
         }
         assert_eq!(filled(&runtime)?, Some(IPython));
         assert_eq!(title(&runtime)?, named);
-        assert!(
-            notebook(&runtime)?.ends_with(cells),
-            "{named}: {}",
-            notebook(&runtime)?
-        );
+        assert_eq!(notebook(&runtime), cells, "{named}");
     }
     Ok(())
 }
@@ -662,7 +660,7 @@ fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     runtime.update(move |win, _| yd_ui::shown::show(win, first.clone()));
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.ipython")?;
-    assert!(notebook(&runtime)?.ends_with("6 cells"));
+    assert_eq!(notebook(&runtime), 6);
     tap(&mut runtime, "narrow.session")?;
     tap(
         &mut runtime,
@@ -671,7 +669,7 @@ fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     assert!(!live(&runtime, "narrow.sessions"), "the list closes");
     assert_eq!(filled(&runtime)?, Some(IPython), "the panel stays");
     assert_eq!(title(&runtime)?, FIRST_SAID.1);
-    assert!(notebook(&runtime)?.ends_with("2 cells"));
+    assert_eq!(notebook(&runtime), 2);
     tap(&mut runtime, "narrow.back")?;
     assert!(
         live(&runtime, "narrow.all"),
@@ -837,12 +835,10 @@ fn a_phones_settings_list_says_what_each_group_holds() -> Check {
     );
     tap(&mut runtime, &row)?;
     let shown = runtime.elements();
-    let title = by_key(&shown, &format!("{pane}.title")).and_then(|e| e.text.clone());
-    assert_eq!(title.as_deref(), Some("Appearance"), "the group's title");
-    assert!(
-        by_key(&shown, &format!("{pane}.scope")).is_none(),
-        "no scope switch"
-    );
+    assert_eq!(title(&runtime)?, "Appearance", "the group's title");
+    let named = shown.iter().filter(|e| !e.exiting);
+    let named = named.filter(|e| e.text.as_deref() == Some("Appearance"));
+    assert_eq!(named.count(), 1, "it is named once");
     let keys = shown.iter().filter_map(|e| e.text.as_deref());
     let keys: Vec<&str> = keys.filter(|t| t.starts_with("appearance.")).collect();
     assert_eq!(keys, Vec::<&str>::new(), "no setting keys");

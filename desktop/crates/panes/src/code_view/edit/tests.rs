@@ -238,7 +238,7 @@ fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
         Ok(why(&*win.hub.try_borrow()?, win.window, command))
     };
     assert_eq!(off(&desk, FIND)?, None);
-    assert_eq!(off(&desk, SAVE)?, Some("Nothing here is unsaved"));
+    assert_eq!(off(&desk, SAVE)?, Some("Saved"));
     desk.press_line(3)?;
     desk.typed(" // 日本");
     assert_eq!(off(&desk, SAVE)?, None);
@@ -275,7 +275,7 @@ fn a_file_yi_changed_keeps_the_words_and_offers_both_whole() -> Check {
         let mine = desk.text().to_owned();
         desk.pass(500)?;
         desk.yi_writes(&theirs)?;
-        assert!(desk.says("Yi changed this file while you were typing."));
+        assert!(desk.says("Yi changed this file"));
         assert_eq!(desk.text(), mine);
         desk.typed("!");
         let mine = desk.text().to_owned();
@@ -285,7 +285,7 @@ fn a_file_yi_changed_keeps_the_words_and_offers_both_whole() -> Check {
         assert_eq!(desk.host.disk, theirs, "a save never writes over it");
         desk.tap(answer)?;
         desk.pass(500)?;
-        assert!(!desk.says("while you were typing"));
+        assert!(!desk.says("Yi changed this file"));
         assert_eq!(desk.text(), if keeps { &mine } else { &theirs });
         assert_eq!(desk.host.disk, theirs, "keeping saves nothing by itself");
         desk.typed("// more");
@@ -295,7 +295,7 @@ fn a_file_yi_changed_keeps_the_words_and_offers_both_whole() -> Check {
         );
         desk.pass(500)?;
         desk.yi_writes(&theirs.replacen("25;", "26;", 1))?;
-        assert!(desk.says("Yi changed this file while you were typing."));
+        assert!(desk.says("Yi changed this file"));
     }
     Ok(())
 }
@@ -352,7 +352,6 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     desk.tap("code-0.undo")?;
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), theirs.replacen("20;", "25;", 1));
-    assert!(!desk.says("Undo skips"));
     // Words put over others, then changed in the other app: what they stood over is not guessed.
     desk.pass(500)?;
     let at = desk.text().find("25").ok_or("no number")?;
@@ -362,11 +361,9 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     desk.pass(500)?;
     let changed = desk.host.text.replacen("= 7;", "= 1000;", 1);
     desk.other_types(&changed)?;
-    assert!(desk.says("Undo skips some of your edits."));
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), changed);
     desk.pass(9_000)?;
-    assert!(!desk.says("Undo skips"));
     assert_ne!(desk.host.text, disk);
     Ok(())
 }
@@ -453,7 +450,6 @@ fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> Check {
         desk.other_types(&theirs(&disk))?;
         desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
         assert_eq!(desk.text(), theirs(&mine), "Take the file's, {small}");
-        assert!(!desk.says("Undo skips"));
     }
     Ok(())
 }
@@ -556,13 +552,8 @@ fn undo_leaves_exactly_the_other_apps_text() {
                     } else {
                         text.insert_str(at, others[roll(others.len())]);
                     }
-                    let steps = edit.history_len();
-                    let lost = super::steps::take_in(&mut edit, &text);
+                    super::steps::take_in(&mut edit, &text);
                     assert_eq!(edit.text, text, "round {round}");
-                    // A step of two carets may lose one place and keep the other: said, not gone.
-                    let left = edit.history_len();
-                    let gone = steps.0 + steps.1 - left.0 - left.1;
-                    assert!(gone <= lost, "round {round}: {gone} gone, {lost} said");
                 }
             }
         }
@@ -593,7 +584,7 @@ fn a_file_that_only_shows_says_why() -> Check {
         } else {
             desk.press_line(1)?;
         }
-        assert!(desk.says(&format!("This file only shows here: {why}")));
+        assert!(desk.says(&format!("Read only: {why}")));
         assert_eq!(desk.text(), "", "no editor began");
     }
     Ok(())
@@ -827,7 +818,7 @@ fn words_kept_from_another_app_show_at_once() -> Check {
     assert_eq!(desk.text(), "from the phone\n");
     assert!(desk.rect("code-0.save").is_some(), "to be saved from here");
     // Nothing of them was typed here, so an Undo that could be pressed would do nothing.
-    let off = "Undo: Nothing left to undo";
+    let off = "Undo: no edits left";
     assert_eq!(desk.off("code-0.undo").as_deref(), Some(off));
     let editor = desk.rt.state.hub.try_borrow()?;
     let editor = editor

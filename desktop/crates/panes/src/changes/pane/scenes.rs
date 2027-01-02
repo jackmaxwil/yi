@@ -16,6 +16,7 @@ use yd_ui::win::{Hub, Win};
 use crate::files::pane::frame::framed;
 use crate::files::pane::scenes::feed;
 
+use super::back::Back;
 use super::{FEED, State, meta};
 
 pub const SCENES: &[Scene] = &[
@@ -34,12 +35,14 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "changes/revert-asked",
-        stage: Stage::View(mockup),
+        stage: Stage::Pane(PaneKind::Changes),
         setup: |hub| {
-            sample(hub);
-            let asked = super::Asked::of(hub, "src/routes/upload.rs", 0);
+            session(hub);
+            uncommitted(hub);
+            let id = shown(hub);
+            stand_in::looked(&mut hub.model, &id, GONE);
             if let Some(state) = hub.panes.get_mut::<State>(Some(SCENE_PANE)) {
-                state.confirm = asked;
+                state.put_back = Some(Back::of_file("src/limit_old.rs", "g".to_owned()));
             }
         },
     },
@@ -86,6 +89,12 @@ pub const SCENES: &[Scene] = &[
         },
     },
 ];
+
+/// A deleted file, which has no piece to revert, and a renamed one with unsaved words.
+const GONE: &str = r#"{"id": "gone", "branch": "rate-limit-uploads", "push": {"remote": "origin", "branch": "rate-limit-uploads", "ahead": 0},
+ "files": [
+  {"path": "src/limit_old.rs", "state": "deleted", "id": "g", "added": 0, "removed": 41, "patch": ""},
+  {"path": "src/limit.rs", "state": "renamed", "from": "src/limits.rs", "id": "r", "added": 0, "removed": 0, "patch": "", "unsaved": true}]}"#;
 
 /// Main clashing in `files` files with the shown thread's work, one of them settled.
 pub fn bringing(hub: &mut Hub, files: usize) {

@@ -36,7 +36,7 @@ pub fn threads(view: &DebugView) -> Table {
             tone: here.then_some(Tone::Fg),
             ..Row::new(format!("{THREAD}{}", thread.id))
                 .text("name", &thread.name)
-                .text("stands", if thread.paused { "paused" } else { "running" })
+                .text("stands", if thread.paused { "" } else { "running" })
                 .cell("current", Value::Flag(here))
         }
     };

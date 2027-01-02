@@ -139,10 +139,14 @@ fn fact(row: &Row, label: &str, field: &str) -> Option<(String, Value)> {
     Some((label.to_owned(), Value::Text(said.to_owned())))
 }
 
-fn was(row: &Row) -> Option<(String, Value)> {
-    let said = row.words("was").filter(|said| !said.is_empty())?;
-    let said = format!("{said}, one stop ago");
-    Some(("Was".to_owned(), Value::Text(said)))
+/// The characters a side panel has room for in a value's column, and in its type's.
+const VALUE_FITS: usize = 8;
+const TYPE_FITS: usize = 12;
+
+/// A fact the row above says already, unless `field` is too long to be whole there.
+fn cut(row: &Row, label: &str, field: &str, fits: usize) -> Option<(String, Value)> {
+    let long = row.words(field)?.chars().nth(fits).is_some();
+    long.then(|| fact(row, label, field)).flatten()
 }
 
 /// The line a row names with its `path` and `line` cells.
@@ -178,16 +182,14 @@ fn detail_of(
 }
 
 fn thread(row: &Row) -> Detail {
-    let stands = [fact(row, "Thread", "name"), fact(row, "State", "stands")];
-    detail_of(stands, [Some(ATTACHED)], Some(STAND))
+    detail_of([fact(row, "Thread", "name")], [Some(ATTACHED)], Some(STAND))
 }
 
 fn variable(row: &Row) -> Detail {
     let (holds, open) = (flag(row, "expandable"), flag(row, "open"));
     let facts = [
-        fact(row, "Type", "type"),
-        fact(row, "Now", "value"),
-        was(row),
+        cut(row, "Type", "shown_type", TYPE_FITS),
+        cut(row, "Now", "value", VALUE_FITS),
     ];
     let buttons = [
         Some((WATCH_VARIABLE, "Watch", None)),
@@ -199,9 +201,9 @@ fn variable(row: &Row) -> Detail {
 
 fn watch(row: &Row) -> Detail {
     let facts = [
-        fact(row, "Result", "value"),
+        cut(row, "Result", "value", VALUE_FITS),
         fact(row, "Type", "type"),
-        was(row),
+        fact(row, "Was", "was"),
     ];
     let buttons = [
         Some((EDIT_WATCH, "Edit", None)),

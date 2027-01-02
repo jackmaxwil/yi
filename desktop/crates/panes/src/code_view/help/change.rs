@@ -6,17 +6,18 @@ use std::rc::Rc;
 
 use rune::{Cursor, El, GrowthSpec, KeyEvent, ScrollSpec, Tx, col, row, spacer, text};
 use yd_core::ids::PaneId;
-use yd_core::reduce::langs::{LEAVES_OUT, LangAct, rows};
+use yd_core::reduce::langs::{LangAct, rows};
 use yd_core::reduce::searches::{Finder, Tick};
 use yd_ui::a11y;
+use yd_ui::chrome::tabs::X;
 use yd_ui::kit::button::{Button, button, finger};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{LABEL, META, colour, white};
-use yd_ui::theme::scale::touch;
+use yd_ui::theme::look::{META, colour, white};
 use yd_ui::win::Win;
 
 use super::view::list_key;
 use super::{Shows, close, help_of, list_keys, tell};
+use crate::code_view::head::sign;
 use crate::search::pane::rows::{file_line, hit_line, square};
 
 pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder, high: f32) -> El {
@@ -49,24 +50,16 @@ pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder, high: f32) -
     };
     let (make, back) = (LangAct::Make { back: false }, LangAct::Make { back: true });
     let make = (change.replaces().is_some())
-        .then(|| does("make", Button::Primary, "Change them", Some("↵"), make));
+        .then(|| does("make", Button::Primary, "Change", Some("↵"), make));
     let back = (change.can_undo()).then(|| does("undo", Button::Plain, "Undo", None, back));
     let (chosen, found) = (change.chosen(), change.found());
     let (said, ink) = match change.said() {
-        _ if change.changing() => ("Changing them…".to_owned(), tokens.faint),
+        _ if change.changing() => ("Changing…".to_owned(), tokens.faint),
         Some(said) if said.failed => (said.text.clone(), tokens.bad),
         Some(said) => (said.text.clone(), tokens.dim),
         None => {
-            let s = if chosen.files == 1 { "" } else { "s" };
-            let (some, all) = (chosen.matches, found.matches);
-            let leaves = match touch(tokens) {
-                true => "a tap leaves one out",
-                false => LEAVES_OUT,
-            };
-            (
-                format!("{some} of {all} in {} file{s} · {leaves}", chosen.files),
-                tokens.faint,
-            )
+            let count = format!("{} of {}", chosen.matches, found.matches);
+            (count, tokens.dim)
         }
     };
     let titled = row()
@@ -75,7 +68,6 @@ pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder, high: f32) -
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .child(text("Changes").font(LABEL).color(colour(tokens.dim)))
         .child(
             text(said)
                 .font(META)
@@ -88,8 +80,7 @@ pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder, high: f32) -
         .children(back)
         .children(make)
         .child(
-            button(tokens, Button::Ghost, "Close", None)
-                .key(format!("{own}.close"))
+            sign(tokens, format!("{own}.close"), "Close", &X)
                 .on_press(move |win: &mut Win, tx: &mut Tx| _ = close(win, id, tx)),
         );
     col()

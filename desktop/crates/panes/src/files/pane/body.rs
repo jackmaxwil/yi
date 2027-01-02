@@ -1,9 +1,10 @@
-//! The pane's rows as data: the changed list, the tree under it, or the matches of a search.
+//! The pane's rows as data: the tree, or the matches of a search.
 
 use std::collections::BTreeMap;
 
 use rune_kit::{TreeModel, natural_cmp};
 use yd_core::feed::Table;
+use yd_core::ids::RowId;
 use yd_core::row::{Row, Rows};
 
 use super::marks::Mark;
@@ -20,11 +21,9 @@ pub struct Change {
 /// One drawn row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Item {
-    Section {
-        words: String,
-        note: Option<&'static str>,
-    },
-    /// A file in the flat list on top, or a match of a search.
+    /// A search that found no file.
+    NoMatch,
+    /// A match of a search.
     Flat(String),
     Node {
         path: String,
@@ -43,6 +42,8 @@ pub struct Data {
     /// In the order the feed sent them.
     pub changes: Vec<(String, Change)>,
     pub files: usize,
+    /// How many of them were touched, and how many edited.
+    pub counts: (usize, usize),
     /// Why the tree stops short, when the source's walk was cut.
     pub cut: Option<String>,
 }
@@ -59,11 +60,7 @@ impl Data {
     }
 
     pub fn touched(&self, path: &str) -> bool {
-        self.changed(path)
-            || self
-                .marks
-                .get(path)
-                .is_some_and(|m| m.reads > 0 || m.edited)
+        self.changed(path) || self.marks.get(path).is_some_and(|m| m.read || m.edited)
     }
 
     fn edited(&self, path: &str) -> bool {
@@ -101,17 +98,16 @@ impl Data {
         filter == Filter::All || paths.any(|path| inside(path) && self.bright(path, filter))
     }
 
-    pub fn count(&self, filter: Filter) -> usize {
+    /// How many files of the tree are bright under `filter`.
+    fn count(&self, files: Option<&Table>, filter: Filter) -> usize {
         let paths = self
             .changes
             .iter()
             .map(|(p, _)| p)
             .chain(self.marks.keys().filter(|p| !self.changed(p)));
-        let keep = |path: &&String| match filter {
-            Filter::All | Filter::Touched => self.touched(path),
-            Filter::Edited => self.edited(path),
-        };
-        paths.filter(keep).count()
+        let node = |path: &str| files?.find(&RowId::new(path))?.words("kind");
+        let shown = |path: &&String| node(path) == Some("file") && self.bright(path, filter);
+        paths.filter(shown).count()
     }
 }
 
@@ -153,38 +149,23 @@ pub fn data(
         .iter()
         .filter(|row| row.words("kind") == Some("file"))
         .count();
+    data.counts = (
+        data.count(files, Filter::Touched),
+        data.count(files, Filter::Edited),
+    );
     let query = state.query().map(str::to_lowercase);
     if let Some(query) = query.filter(|q| !q.is_empty()) {
         let hit = |row: &&&Row| {
             row.words("kind") == Some("file") && name(row).to_lowercase().contains(&query)
         };
-        let hits: Vec<String> = nodes
-            .iter()
-            .filter(hit)
-            .map(|row| row.id.as_str().to_owned())
-            .collect();
-        let count = if hits.len() == 1 {
-            "1 match".to_owned()
-        } else {
-            format!("{} matches", hits.len())
-        };
-        data.items.push(section(count, None));
-        data.items.extend(hits.into_iter().map(Item::Flat));
+        let hits = nodes.iter().filter(hit);
+        data.items
+            .extend(hits.map(|row| Item::Flat(row.id.as_str().to_owned())));
+        if data.items.is_empty() {
+            data.items.push(Item::NoMatch);
+        }
         return data;
     }
-    data.items.push(section(
-        format!("Changed in this thread · {}", data.changes.len()),
-        None,
-    ));
-    data.items.extend(
-        data.changes
-            .iter()
-            .map(|(path, _)| Item::Flat(path.clone())),
-    );
-    data.items.push(section(
-        "Everything".to_owned(),
-        Some("touched stays bright"),
-    ));
     let tree = tree(&nodes, &data, state);
     for row in 0..tree.visible_len() {
         if let Some((node, at)) = tree.row(row) {
@@ -199,10 +180,6 @@ pub fn data(
         }
     }
     data
-}
-
-fn section(words: String, note: Option<&'static str>) -> Item {
-    Item::Section { words, note }
 }
 
 fn name(row: &Row) -> &str {

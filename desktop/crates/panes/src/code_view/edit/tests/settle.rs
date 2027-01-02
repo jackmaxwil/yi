@@ -46,10 +46,8 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
     let mut desk = clashing((700.0, 800.0), false)?;
     let theirs = desk.host.disk.clone();
     desk.tap("code-0.compare")?;
-    assert!(desk.says("Yi’s change to line 6 did not clash, so it is already in."));
     assert!(desk.says("0 of 2 settled") && desk.says("Yi’s") && desk.says("just now"));
     assert!(desk.says("was") && desk.says("const LIMIT: u32 = 20;"));
-    assert!(desk.says("pick a side above") && desk.says("not settled yet"));
     let off = |desk: &Desk| -> Result<_, Box<dyn Error>> {
         let win = &desk.rt.state;
         Ok(why(&*win.hub.try_borrow()?, win.window, SAVE))
@@ -65,7 +63,7 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
     key(&mut desk, "1")?;
     assert!(desk.says("1 of 2 settled") && desk.says("yours kept"));
     desk.tap("code-0.settle.theirs-1.use")?;
-    assert!(desk.says("all settled") && desk.says("Nothing left to settle"));
+    assert!(desk.says("all settled"));
     assert_eq!(off(&desk)?, None);
     // Going back over one that is settled takes the other side of it.
     desk.tap("code-0.settle.theirs-0.use")?;
@@ -91,7 +89,7 @@ fn a_persons_own_words_are_typed_into_the_result() -> Check {
     desk.tap("code-0.compare")?;
     key(&mut desk, "e")?;
     desk.pass(300)?;
-    assert!(desk.says("This is the result."));
+    assert!(desk.rect("code-0.settle-back").is_some());
     let before = desk.text().to_owned();
     desk.typed("/* own */ ");
     desk.pass(600)?;
@@ -118,7 +116,7 @@ fn a_persons_own_words_are_typed_into_the_result() -> Check {
     let [x, y, _, h] = desk.rect("code-0.settle.line-0").ok_or("no result")?;
     desk.press_at(x + 60.0, y + h / 2.0)?;
     desk.pass(300)?;
-    assert!(desk.says("This is the result."));
+    assert!(desk.rect("code-0.settle-back").is_some());
     desk.tap("code-0.settle-back")?;
     desk.pass(300)?;
     assert!(desk.says("1 of 2 settled"));
@@ -139,7 +137,7 @@ fn the_clashes_are_put_away_and_begun_again() -> Check {
     desk.pass(100)?;
     assert!(desk.says("1 of 2 settled"), "the answer is still there");
     desk.tap("code-0.settle.again")?;
-    assert!(desk.says("1 of 2 settled") && desk.says("Every answer for this file is dropped."));
+    assert!(desk.says("1 of 2 settled") && desk.says("Drop the answers?"));
     desk.tap("code-0.settle.again-yes")?;
     assert!(desk.says("0 of 2 settled"));
     Ok(())
@@ -210,16 +208,12 @@ fn a_phone_settles_one_clash_at_a_time() -> Check {
     // The next clash moves in, and a press on it lands where it was drawn.
     desk.pass(500)?;
     desk.tap("code-0.settle.both")?;
-    assert!(
-        desk.says("Check the result, then save."),
-        "{:?}",
-        words(&desk)
-    );
+    assert!(desk.says("all settled"), "{:?}", words(&desk));
     assert!(desk.rect("code-0.settle.line-0").is_some());
     desk.pass(500)?;
     desk.tap("code-0.settle.over")?;
     desk.pass(500)?;
-    assert!(desk.says("Line 3") && !desk.says("Nothing left to settle"));
+    assert!(desk.says("Line 3"));
     desk.tap("code-0.settle.see")?;
     desk.pass(500)?;
     desk.tap("code-0.save")?;
@@ -267,7 +261,7 @@ fn an_older_server_still_gives_the_two_answers() -> Check {
     desk.host.older = true;
     desk.tap("code-0.compare")?;
     assert!(desk.rect("code-0.settle").is_none());
-    assert!(desk.says("is older than this app and cannot settle changes one at a time"));
+    assert!(desk.says("Update Yi on "));
     desk.tap("code-0.keep")?;
     desk.tap("code-0.save")?;
     desk.pass(500)?;
@@ -310,7 +304,6 @@ fn asking_yi_leaves_the_question_in_the_composer() -> Check {
     assert!(desk.says("The chat has words waiting already. Send or clear them, then ask again."));
     words(&desk, chat, "")?;
     desk.tap("code-0.ask-yi")?;
-    assert!(desk.says("The three texts are in the chat. Send them to ask Yi."));
     let hub = desk.rt.state.hub.clone();
     let hub = hub.try_borrow()?;
     let thread = hub.model.wire.threads.values().next().ok_or("no thread")?;

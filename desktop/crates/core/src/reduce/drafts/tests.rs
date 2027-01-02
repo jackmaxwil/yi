@@ -318,10 +318,7 @@ fn an_older_server_shows_the_file_and_says_to_update_it() -> Check {
     let draft = app.draft()?;
     assert!(!draft.writable());
     let why = draft.read_only().ok_or("no reason")?;
-    assert_eq!(
-        why,
-        "Yi on this computer is older than this app: update it there to edit files"
-    );
+    assert_eq!(why, "Update Yi on this computer");
     app.act(2_000, DraftAct::Type("x".to_owned()))?;
     assert!(app.wait(9_000)?.is_empty());
     Ok(())
@@ -483,10 +480,7 @@ fn an_older_server_leaves_the_two_answers_and_says_why() -> Check {
     let draft = it.app.draft()?;
     assert!(draft.settling().is_none() && draft.clash().is_some());
     let said = draft.said.clone().unwrap_or_default();
-    assert_eq!(
-        said,
-        "Yi on this computer is older than this app and cannot settle changes one at a time: keep yours or take the file’s"
-    );
+    assert_eq!(said, "Update Yi on this computer");
     it.act(DraftAct::Keep);
     assert_eq!(it.app.draft()?.said, None, "what it was about is over");
     Ok(())
@@ -560,10 +554,7 @@ fn a_project_merge_is_the_hosts_and_has_no_clock() -> Check {
     assert_eq!(stop[0]["params"], params, "an older host only looks");
     told(&mut app, &stop[0], "result", json!({"plan": plan}));
     let said = merges(&app).said.unwrap_or_default();
-    assert!(
-        said.contains("cannot stop a merge. Still merging"),
-        "{said}"
-    );
+    assert!(said.contains("Still merging"), "{said}");
     let why = "yi/1 was not merged. Nothing was changed.";
     let refresh = told(&mut app, &ask[0], "result", json!({"said": why}));
     assert_eq!(merges(&app).said.as_deref(), Some(why));
@@ -573,8 +564,8 @@ fn a_project_merge_is_the_hosts_and_has_no_clock() -> Check {
     let older = json!({"code": -32601, "message": "unknown method"});
     let ask = merge(&mut app, MergeAsk::Go);
     told(&mut app, &ask[0], "error", older);
-    let said = "Yi on this computer is older than this app: update it there to merge";
-    assert_eq!(merges(&app).said.as_deref(), Some(said));
+    let said = merges(&app).said;
+    assert_eq!(said.as_deref(), Some("Update Yi on this computer"));
 
     merge(&mut app, MergeAsk::Go);
     let down = WireEvent::Down {
@@ -587,7 +578,7 @@ fn a_project_merge_is_the_hosts_and_has_no_clock() -> Check {
     let mut app = App(Model::default());
     assert!(merge(&mut app, MergeAsk::Look).is_empty());
     let said = merges(&app).said.unwrap_or_default();
-    assert_eq!(said, "Yi is not connected, so nothing was merged.");
+    assert_eq!(said, "No connection");
     Ok(())
 }
 

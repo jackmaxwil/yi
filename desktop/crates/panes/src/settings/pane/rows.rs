@@ -1,4 +1,4 @@
-//! The middle column: the scope header and the settings of the chosen group, one per row.
+//! The settings of the chosen group, one per row, and what was found of a search.
 
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
@@ -15,7 +15,6 @@ use yd_core::settings::schema::{Control, Setting};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::bars::header;
 use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::segmented::segmented;
 use yd_ui::theme::look::{BODY, CODE, LABEL, META, colour};
 use yd_ui::theme::scale::{HIT, LINE_DIVIDER, SEMIBOLD, touch};
 use yd_ui::win::{Win, dispatch, field};
@@ -25,7 +24,7 @@ use super::controls::{self, Drawn};
 use super::list;
 use super::state::Part;
 
-pub const ROW: f32 = 64.0;
+pub const ROW: f32 = 36.0;
 
 /// What every row is drawn from.
 pub struct Look {
@@ -35,10 +34,9 @@ pub struct Look {
     pub editing: Option<SettingKey>,
     /// The local engines as Yi last reported them, drawn on their own rows.
     pub engines: Vec<LocalEngine>,
-    /// The rows of a pane one column wide: a setting's name and what it does beside its value,
-    /// with no key line and no scope switch.
+    /// The rows of a pane one column wide.
     pub phone: bool,
-    /// "Reset these" was pressed once and waits for its second press.
+    /// The press that resets what is listed was made once and waits for its second.
     pub sure: bool,
     /// The shown thread's models, `(id, name)`.
     pub models: std::rc::Rc<[(String, String)]>,
@@ -99,15 +97,6 @@ fn engine_control(look: &Look, engine: &'static str, key: SettingKey) -> El {
         .children(installed.then(|| button("Remove", "remove")))
 }
 
-/// Who set the value and whether it differs: the note under a name.
-fn note(setting: &Setting) -> &'static str {
-    match (&setting.value, setting.changed()) {
-        (None, _) => "default",
-        (Some(_), true) => "you · changed",
-        (Some(_), false) => "you",
-    }
-}
-
 /// The width a row keeps for its setting's name, beside a value that would take it all.
 const NAMED: f32 = 96.0;
 
@@ -139,13 +128,12 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
         weight: SEMIBOLD,
         ..BODY
     };
-    let code = META.family(CODE);
-    let reset = setting.changed().then(|| {
+    let reset = (setting.changed() && !look.phone).then(|| {
         let key = setting.key.clone();
         row()
             .key(format!("{}.undo.{skey}", look.key))
             .cursor(Cursor::Pointer)
-            .child(text("reset").font(code).color(colour(tokens.accent)))
+            .child(text("Reset").font(LABEL).color(colour(tokens.accent)))
             .on_press(move |win: &mut Win| act::reset(win, pane, vec![key.clone()]))
     });
     let short = (touch(tokens) && setting.key.as_str() == "console.sound").then_some(OPEN_ONLY);
@@ -160,41 +148,34 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
                 .color(colour(tokens.fg)),
             look.phone,
         ))
-        .child(fit(
-            text(setting.description.to_string())
-                .font(LABEL)
-                .color(colour(tokens.dim)),
-            look.phone,
-        ))
         .children(short.map(|short| {
-            let short = text(short).font(LABEL).color(colour(tokens.fg));
+            let short = text(short).font(LABEL).color(colour(tokens.dim));
             short.key(format!("{named}.short")).wrap()
-        }))
-        .children((!look.phone).then(|| {
-            row()
-                .gap(8.0)
-                .child(text(skey).font(code).color(colour(tokens.faint)))
-                .child(text(note(setting)).font(code).color(colour(tokens.faint)))
-                .children(reset)
         }));
+    let high = HIT.of(tokens).max(ROW);
     // A phone marks a changed row with a small accent dot: the Mac's bar read as a loud stripe.
     let mark = setting.changed().then(|| match look.phone {
         true => el()
             .key(format!("{}.changed.{skey}", look.key))
-            .absolute(3.0, ROW / 2.0 - 3.0)
+            .absolute(3.0, high / 2.0 - 3.0)
             .size(5.0, 5.0)
             .radius(2.5)
             .fill(colour(tokens.accent)),
         false => el()
             .absolute(4.0, 9.0)
-            .size(2.0, ROW - 18.0)
+            .size(2.0, high - 18.0)
             .radius(1.0)
             .fill(colour(tokens.need)),
     });
     let line = row().key(format!("{}.row.{skey}", look.key)).w_full();
     let line = match look.phone {
-        true => line.min_h(ROW).py(10.0),
-        false => line.h(ROW),
+        true => line.min_h(high).py(6.0),
+        false => line.h(high),
+    };
+    // A finger has nothing to rest on a row: what a setting does is told on a Mac.
+    let line = match touch(tokens) || setting.description.is_empty() {
+        true => line,
+        false => line.help(setting.description.to_string()),
     };
     let opens = matches!(setting.control, Control::List | Control::Json);
     let open = field.filter(|_| opens);
@@ -222,6 +203,7 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
         )
         .children(mark)
         .child(lines)
+        .children(reset)
         .child(control);
     let Some(edit) = open else {
         return line;
@@ -236,9 +218,9 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
 
 /// What the chime does not do on a phone: the app is suspended soon after it leaves the screen, and
 /// no gateway for pushes is named yet.
-const OPEN_ONLY: &str = "On this device it plays only while Yi is open on the screen.";
+const OPEN_ONLY: &str = "Only while Yi is open";
 
-/// A phone's name and description wrap to two lines before they are cut; a Mac's take one.
+/// A phone's name wraps to two lines before it is cut; a Mac's takes one.
 fn fit(words: El, phone: bool) -> El {
     match phone {
         true => words.max_lines(2),
@@ -252,17 +234,34 @@ fn stamp(look: &Look, rows: &[Setting]) -> u64 {
     (
         format!("{rows:?}"),
         format!("{:?}", look.tokens),
-        (&look.editing, look.phone),
+        (&look.editing, look.phone, look.sure),
         format!("{:?}", look.engines),
     )
         .hash(&mut hasher);
     hasher.finish()
 }
 
-/// The rows of a scroll viewport; only those in view are built.
-fn list(look: Look, rows: Vec<Setting>) -> El {
+/// "Reset", which takes `keys` back to their defaults once it is sure.
+fn reset_row(look: &Look, keys: &[SettingKey]) -> El {
+    let (pane, keys) = (look.pane, keys.to_vec());
+    let (words, face) = match look.sure {
+        true => (format!("Reset {}?", keys.len()), Chip::Pill),
+        false => ("Reset".to_owned(), Chip::Plain),
+    };
+    let reset = chip(&look.tokens, face, &words, None, false)
+        .key(format!("{}.reset", look.key))
+        .h(HIT.of(&look.tokens).max(19.0))
+        .on_press(move |win: &mut Win| act::reset_these(win, pane, keys.clone()));
+    header(&look.tokens, Vec::new(), vec![reset]).key(format!("{}.pane-header", look.key))
+}
+
+/// The rows of a scroll viewport, and the reset of `under` after the last; only those in view are
+/// built.
+fn list(look: Look, rows: Vec<Setting>, under: Vec<SettingKey>) -> El {
     let version = stamp(&look, &rows);
-    let (key, count) = (look.key.clone(), rows.len());
+    let key = look.key.clone();
+    let count = rows.len().saturating_add(usize::from(!under.is_empty()));
+    let high = HIT.of(&look.tokens).max(ROW);
     let frame = Rc::new((look, rows));
     let named = Rc::clone(&frame);
     let stack = col()
@@ -271,15 +270,17 @@ fn list(look: Look, rows: Vec<Setting>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows(
             count,
-            ROW,
+            high,
             move |_: &Win, at| {
-                let row = named.1.get(at);
-                let skey = row.map_or("", |setting| setting.key.as_str());
-                Cow::Owned(format!("{}.row.{skey}", named.0.key))
+                let key = &named.0.key;
+                Cow::Owned(match named.1.get(at) {
+                    Some(setting) => format!("{key}.row.{}", setting.key.as_str()),
+                    None => format!("{key}.pane-header"),
+                })
             },
             move |win: &Win, at| match frame.1.get(at) {
                 Some(setting) => setting_row(&frame.0, win, setting, at == 0),
-                None => el(),
+                None => reset_row(&frame.0, &under),
             },
         )
         .virtual_rows_version(version);
@@ -316,56 +317,21 @@ fn sentence(look: &Look, words: String, bad: bool) -> El {
         )
 }
 
-/// The scope header, the pages a search found, the rows and, under them, whatever has to be said.
-pub fn view(
-    look: Look,
-    shown: Vec<Setting>,
-    pages: Vec<El>,
-    searching: Option<&str>,
-    said: Option<(String, bool)>,
-) -> El {
-    let (tokens, pane) = (look.tokens.clone(), look.pane);
-    let scope = segmented(
-        &tokens,
-        &format!("{}.scope", look.key),
-        &["User"],
-        0,
-        |_: &mut Win, _| {},
-    );
-    let found = searching.map(|words| {
-        let count = shown.len().saturating_add(pages.len());
-        let said = format!("{count} found for “{}”", words.trim());
-        text(said).font(LABEL).color(colour(tokens.dim))
-    });
+/// What puts the listed defaults back, the pages a search found, the rows and, under them,
+/// whatever has to be said.
+pub fn view(look: Look, shown: Vec<Setting>, pages: Vec<El>, said: Option<(String, bool)>) -> El {
     let keys: Vec<SettingKey> = shown
         .iter()
         .filter(|s| s.changed())
         .map(|s| s.key.clone())
         .collect();
-    let (words, face) = match look.sure {
-        true => (format!("Reset {}?", keys.len()), Chip::Pill),
-        false => ("Reset these".to_owned(), Chip::Plain),
+    // In one column it ends the list, where a bar over it would push every row down.
+    let (over, under) = match look.phone || keys.is_empty() {
+        true => (None, keys),
+        false => (Some(reset_row(&look, &keys)), Vec::new()),
     };
-    let reset = (!keys.is_empty()).then(|| {
-        chip(&tokens, face, &words, None, false)
-            .key(format!("{}.reset", look.key))
-            .h(HIT.of(&tokens).max(19.0))
-            .on_press(move |win: &mut Win| act::reset_these(win, pane, keys.clone()))
-    });
-    let scope = (!look.phone).then_some(scope);
-    let bar = header(
-        &tokens,
-        scope.into_iter().chain(found).collect(),
-        reset.into_iter().collect(),
-    )
-    .key(format!("{}.pane-header", look.key));
-    let empty = (shown.is_empty() && pages.is_empty()).then(|| {
-        let words = match searching {
-            Some(words) => format!("No setting matches “{}”", words.trim()),
-            None => "No settings here".to_owned(),
-        };
-        sentence(&look, words, false)
-    });
+    let none = shown.is_empty() && pages.is_empty() && said.is_none();
+    let empty = none.then(|| sentence(&look, "None".to_owned(), false));
     let said = said.map(|(words, bad)| sentence(&look, words, bad));
     col()
         .key(format!("{}.settings-column", look.key))
@@ -373,9 +339,9 @@ pub fn view(
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .child(bar)
+        .children(over)
         .children(empty)
         .children(pages)
-        .child(list(look, shown))
+        .child(list(look, shown, under))
         .children(said)
 }

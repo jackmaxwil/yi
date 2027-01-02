@@ -23,6 +23,7 @@ use crate::wire::request::{REVERT_HUNK, Request};
 pub const LOOK: Millis = Millis(3_000);
 /// JSON-RPC's "method not found", from a server that predates commits.
 const UNKNOWN: i64 = -32601;
+const NOTHING: &str = "Nothing ticked";
 
 /// What an ask on its way to the host was for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,13 +154,10 @@ impl Uncommitted {
         self.shown.as_ref()?.branch.as_ref()
     }
 
-    fn pieces(&mut self) -> Option<Value> {
+    /// What is ticked; none when nothing is.
+    fn pieces(&self) -> Option<Value> {
         let pieces = self.picks.pieces(self.files());
-        if pieces.is_empty() {
-            self.fail("Nothing is ticked.");
-            return None;
-        }
-        Some(json!(pieces))
+        (!pieces.is_empty()).then(|| json!(pieces))
     }
 
     fn push(&self) -> Value {
@@ -173,7 +171,7 @@ impl Uncommitted {
         }
         if push {
             let Some(to) = self.to() else {
-                self.fail("There is nowhere to push from here.");
+                self.fail("Nowhere to push");
                 return None;
             };
             if to.alone(self.tally().picked) {
@@ -181,9 +179,12 @@ impl Uncommitted {
                 return Some((PUSH_METHOD, self.push()));
             }
         }
-        let pieces = self.pieces()?;
+        let Some(pieces) = self.pieces() else {
+            self.fail(NOTHING);
+            return None;
+        };
         if self.message.trim().is_empty() {
-            self.fail("The commit needs a message. Write one, or have Yi draft it.");
+            self.fail("No message");
             return None;
         }
         self.began(Doing::Commit);
@@ -259,17 +260,14 @@ impl Wire {
                     Some(id) => commit.picks.toggle_hunk(files, &path, &id),
                     None => commit.picks.toggle_file(files, &path),
                 }
+                commit.said.take_if(|(_, said)| said == NOTHING);
                 None
             }
             CommitAct::Write(text) => {
                 commit.message = text;
                 None
             }
-            CommitAct::Draft if commit.drafting() => None,
-            CommitAct::Draft if !commit.draftable() => {
-                commit.fail("The message is yours: clear it, and Yi drafts one.");
-                None
-            }
+            CommitAct::Draft if commit.drafting() || !commit.draftable() => None,
             CommitAct::Draft => commit.pieces().map(|pieces| {
                 (commit.before, commit.said) = (Some(commit.message.clone()), None);
                 (COMMIT_MESSAGE_METHOD, json!({ "pieces": pieces }))
@@ -341,7 +339,7 @@ impl Wire {
         let older = matches!(&answer, Err(Refusal::Server { code: UNKNOWN, .. }));
         let answer = answer.map_err(|why| match why {
             Refusal::Server { message, .. } => message.clone(),
-            Refusal::Lost => "The connection went away before the answer came. What shows here once it is back is how things stand.".to_owned(),
+            Refusal::Lost => "Connection lost".to_owned(),
             other => other.to_string(),
         });
         if ask == CommitAsk::Changes {
@@ -365,7 +363,7 @@ impl Wire {
                     Ok(answer) => follows = commit.ended(answer),
                     Err(why) => {
                         commit.over();
-                        commit.fail(format!("The host's answer did not read: {why}"));
+                        commit.fail(format!("Bad answer: {why}"));
                     }
                 }
             }
@@ -431,15 +429,14 @@ impl Uncommitted {
         };
         let why = answer.as_ref().err().cloned().or_else(|| text("reason"));
         match (text("text"), why) {
-            (Some(_), _) if before != self.message => {
-                self.fail("You typed while Yi drafted, so your words were kept.");
-            }
+            // Words typed since are kept.
+            (Some(_), _) if before != self.message => {}
             (Some(text), _) => {
                 self.message.clone_from(&text);
                 self.drafted = Some(text);
             }
             (None, Some(why)) => self.fail(format!("No draft: {why}")),
-            (None, None) => self.fail("Yi drafted nothing."),
+            (None, None) => self.fail("No draft"),
         }
     }
 }

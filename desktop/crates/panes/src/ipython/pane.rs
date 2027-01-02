@@ -5,7 +5,6 @@ mod scenes;
 #[cfg(test)]
 mod tests;
 
-use crate::copy::plural;
 use std::collections::BTreeSet;
 
 use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
@@ -17,10 +16,9 @@ use yd_core::reduce::turns::{CallId, ToolCall};
 use yd_core::tokens::Tokens;
 use yd_ui::code::view::Look;
 use yd_ui::grid_view::view::{narrow, show_pane};
-use yd_ui::kit::bars::{header, lead};
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::states::status::{self, Status};
-use yd_ui::theme::look::{LABEL, META, colour};
+use yd_ui::theme::look::{META, colour};
 use yd_ui::win::Win;
 
 use super::states::WORDS;
@@ -141,22 +139,12 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .child(body)
 }
 
-/// The header naming the thread and its cells, then the cells, following the newest.
+/// The cells, following the newest.
 fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
     let tokens = pane.tokens();
     let cells: Vec<&ToolCall> = thread.transcript.cells().collect();
-    let title = thread.title.as_deref().unwrap_or("Untitled");
-    let count = text(plural(cells.len(), "cell", "cells"))
-        .font(LABEL)
-        .color(colour(tokens.dim));
-    let bar = header(tokens, vec![lead(tokens, title)], vec![count]);
     let linked = down(pane).map(|link| status::bar(pane, key, &link, &WORDS));
-    let page = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(bar.key(format!("{key}.pane-header")))
-        .children(linked);
+    let page = col().w_full().grow(1.0).min_h(0.0).children(linked);
     if cells.is_empty() {
         return page.child(status::view(pane, key, &Status::Empty, &WORDS));
     }
@@ -179,7 +167,7 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
     let left_out = cells.len().saturating_sub(MAX_CELLS);
     let notice = (left_out > 0).then(|| {
         let words = format!(
-            "[…] {MAX_CELLS} of {} cells shown, the newest (the pane's cap, {MAX_CELLS}); the older ones are in the chat",
+            "last {MAX_CELLS} of {} · the chat has the rest",
             cells.len()
         );
         text(words)

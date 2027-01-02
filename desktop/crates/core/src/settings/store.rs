@@ -1,7 +1,6 @@
 //! The settings the app holds, and a change to one.
 
 pub mod browse;
-pub mod text;
 pub mod value;
 
 use crate::ids::SettingKey;

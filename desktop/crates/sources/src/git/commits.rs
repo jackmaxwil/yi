@@ -37,7 +37,6 @@ impl Commits {
             let row = Row::new(["commit:", &c.sha].concat())
                 .text("subject", &c.subject)
                 .text("at", c.at.to_string())
-                .text("files", c.files.to_string())
                 .cell("ahead", Value::Flag(c.ahead));
             match self.patches.get(&c.sha) {
                 Some(patch) => row.text("patch", cut(patch.clone())),
@@ -56,7 +55,6 @@ pub fn of_host(row: &yi_types::lane::CommitRow) -> Commit {
         sha: row.sha.clone(),
         subject: row.subject.clone(),
         at: row.at,
-        files: row.files.len(),
         patch: None,
         ahead: row.ahead,
     }
@@ -67,12 +65,7 @@ pub fn log(root: &Path, pages: usize) -> Option<(Vec<Commit>, bool)> {
     let shown = PAGE.saturating_mul(pages);
     let count = format!("-n{}", shown.saturating_add(1));
     let format = "--format=%x1e%h%x1f%ct%x1f%s";
-    let out = git(
-        root,
-        &["log", "--no-color", format, "--name-only", &count],
-        b"",
-    )
-    .ok()?;
+    let out = git(root, &["log", "--no-color", format, &count], b"").ok()?;
     let text = String::from_utf8_lossy(&out);
     let mut listed: Vec<Commit> = text.split('\x1e').filter_map(parse).collect();
     let more = listed.len() > shown;
@@ -86,16 +79,14 @@ pub fn log(root: &Path, pages: usize) -> Option<(Vec<Commit>, bool)> {
     Some((listed, more))
 }
 
-/// One `log` record: `sha␟seconds␟subject`, then a line per file it changed.
+/// One `log` record: `sha␟seconds␟subject`.
 fn parse(record: &str) -> Option<Commit> {
-    let (head, files) = record.split_once('\n').unwrap_or((record, ""));
-    let mut parts = head.split('\x1f');
+    let mut parts = record.trim_end().split('\x1f');
     let (sha, at, subject) = (parts.next()?, parts.next()?, parts.next()?);
     Some(Commit {
         sha: sha.to_owned(),
         subject: subject.to_owned(),
         at: at.trim().parse().ok()?,
-        files: files.lines().filter(|line| !line.is_empty()).count(),
         patch: None,
         ahead: false,
     })
@@ -138,10 +129,7 @@ mod tests {
         let (first, more) = log(&at, 1).ok_or("no log")?;
         assert_eq!((first.len(), more), (PAGE, true));
         let newest = first.first().ok_or("no commit")?;
-        assert_eq!(
-            (newest.subject.clone(), newest.files),
-            (format!("c{PAGE}"), 1)
-        );
+        assert_eq!(newest.subject, format!("c{PAGE}"));
         let (all, more) = log(&at, 2).ok_or("no log")?;
         assert_eq!((all.len(), more), (PAGE.saturating_add(1), false));
         let opened = patch(&at, &newest.sha).ok_or("no patch")?;

@@ -213,6 +213,7 @@ fn every_string_frame_14_draws_in_the_menu_is_drawn() -> Check {
         "Hand it to another agent",
         "Watch for this",
         "Open in a new pane",
+        "Put these lines back as they were",
         "›",
     ];
     let left_out = |s: &&&str| s.starts_with("yi://") || dropped.contains(s);
@@ -321,7 +322,7 @@ fn an_item_nothing_carries_out_says_so_and_keeps_the_menu() -> Check {
     assert!(is_open(&window)?, "the menu stays to say why");
     assert_eq!(
         words_in(&window.elements(), &format!("{KEY}.said")),
-        ["Put These Lines Back cannot run on this now"]
+        ["Revert cannot run on this now"]
     );
     Ok(())
 }

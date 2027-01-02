@@ -145,7 +145,7 @@ fn only_a_gone_file_is_brought_back() -> Check {
         assert_eq!(!app.text().is_empty(), back);
         if !back {
             let said = app.open()?.said.as_deref();
-            assert_eq!(said, Some("This file only shows here: it is not text"));
+            assert_eq!(said, Some("Read only: it is not text"));
         }
     }
     Ok(())
@@ -158,8 +158,7 @@ fn an_older_server_says_what_to_do_and_is_asked_once() -> Check {
     let asks = app.step(Msg::Past(id(), PastAct::Open))?;
     let more = app.line(&unknown(asks.first().ok_or("nothing asked")?))?;
     assert!(more.is_empty());
-    let older =
-        "Yi on this computer is older than this app: update it there to see a file's timeline";
+    let older = "Update Yi on this computer";
     assert_eq!(app.open()?.past.instead(), Some(older));
     assert!(
         app.step(Msg::Draft(DraftMsg::Now(Millis(9_000))))?
@@ -268,10 +267,7 @@ fn a_line_is_asked_about_as_the_file_on_disk_numbers_it() -> Check {
     let said = |app: &App| app.0.wire.pasts.wrote(&id()).cloned();
     assert!(app.step(Msg::Past(id(), PastAct::Who(0)))?.is_empty());
     let wrote = said(&app).ok_or("nothing said")?;
-    assert_eq!(
-        (wrote.line, wrote.said.as_deref()),
-        (1, Some("Yours, not saved yet"))
-    );
+    assert_eq!((wrote.line, wrote.said.as_deref()), (1, Some("You")));
     let asked = app.act(PastAct::Who(1))?;
     assert_eq!(
         asked.first().ok_or("nobody asked")?["params"]["lines"],
@@ -279,8 +275,7 @@ fn a_line_is_asked_about_as_the_file_on_disk_numbers_it() -> Check {
     );
     let wrote = said(&app).ok_or("nothing said")?;
     assert_eq!(wrote.line, 2);
-    let words = wrote.said.ok_or("no answer")?;
-    assert!(words.contains("Saved in an editor"), "{words}");
+    assert_eq!(wrote.said.as_deref(), Some("You"));
     app.step(Msg::Draft(DraftMsg::Act(
         id(),
         DraftAct::Type(TEXT.to_owned()),

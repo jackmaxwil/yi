@@ -22,20 +22,20 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::PROMPT;
 use yd_core::row::Row;
 use yd_core::tokens::{Rgba, Tokens};
-use yd_ui::chrome::tabs::{TARGET, Tab, Tabs};
+use yd_ui::chrome::tabs::{TARGET, Tab, Tabs, X};
 use yd_ui::grid_view::view::{narrow, open_file, show_pane};
 use yd_ui::kit::button::{Button, button};
-use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::label::section;
 use yd_ui::menu::command_box;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::states::status::{Status, view as state_view};
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, colour, white};
-use yd_ui::theme::scale::{LINE_SWATCH, SEMIBOLD, WELL};
+use yd_ui::theme::scale::{LINE_SWATCH, WELL};
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use super::changes::{self, Change};
 use super::states::{PICKING, REFUSED, WORDS};
+use crate::code_view::head::sign;
 use crate::compact;
 
 /// The feed the element and its changes are rows of: the page's own.
@@ -45,10 +45,6 @@ const VALUE: &str = "value";
 /// An old value: 10 in the code face.
 const WAS: TextStyle = TextStyle::new(10.0, 400.0).lh(16.0).family(CODE);
 const CARD_LINE: TextStyle = CODE_LINE.lh(17.0);
-const COUNT: TextStyle = TextStyle {
-    weight: SEMIBOLD,
-    ..LABEL
-};
 
 pub const DEF: PaneDef = PaneDef {
     kind: PaneKind::Design,
@@ -421,11 +417,15 @@ fn swatch(tokens: &Tokens, hue: Rgba) -> El {
 fn header(pane: &PaneCx<'_>, key: &str, element: &Row) -> El {
     let tokens = pane.tokens();
     let word = |cell: &str| element.words(cell).unwrap_or_default();
-    let another = chip(tokens, Chip::Plain, "Pick another", Some(&TARGET), false)
-        .key(format!("{key}.pick-another"))
-        .on_press(|win: &mut Win, tx: &mut Tx| {
-            command_box::run(win, tx, Run::new(PICK));
-        });
+    let another = sign(
+        tokens,
+        format!("{key}.pick-another"),
+        "Pick another",
+        &TARGET,
+    )
+    .on_press(|win: &mut Win, tx: &mut Tx| {
+        command_box::run(win, tx, Run::new(PICK));
+    });
     let source = text(word("source"))
         .font(LABEL)
         .color(colour(tokens.faint))
@@ -445,22 +445,10 @@ fn header(pane: &PaneCx<'_>, key: &str, element: &Row) -> El {
         .child(another)
 }
 
-/// The card: how many changes, that they are in the preview only, and a line for each.
+/// The card: a line for each change.
 fn card(tokens: &Tokens, key: &str, changes: &[Change]) -> Option<El> {
     let first = changes.first()?.number;
     let several = changes.iter().any(|change| change.number != first);
-    let head = row()
-        .gap(6.0)
-        .child(
-            text(changes::count(changes.len()))
-                .font(COUNT)
-                .color(colour(tokens.fg)),
-        )
-        .child(
-            text("live in the preview only")
-                .font(LABEL)
-                .color(colour(tokens.faint)),
-        );
     let mut lines = Vec::new();
     let mut under = None;
     for change in changes {
@@ -495,33 +483,21 @@ fn card(tokens: &Tokens, key: &str, changes: &[Change]) -> Option<El> {
             .radius(8.0)
             .fill(colour(WELL.of(tokens)))
             .border(1.0, colour(tokens.control_line))
-            .child(head)
             .children(lines),
     )
 }
 
-/// Hand to agent, Reset, and who writes the code. Both are faded while nothing is changed.
-fn actions(tokens: &Tokens, key: &str, any: bool) -> El {
+/// Sends the changes to the agent, or drops them.
+fn actions(tokens: &Tokens, key: &str, changes: usize) -> El {
     let run = |command: CommandId| {
         move |win: &mut Win, tx: &mut Tx| {
             command_box::run(win, tx, Run::new(command));
         }
     };
-    let strength = if any { 1.0 } else { 0.5 };
-    let hand = button(tokens, Button::Primary, "Hand to agent", None)
+    let hand = button(tokens, Button::Primary, &format!("Send {changes}"), None)
         .key(format!("{key}.hand"))
-        .opacity(strength)
         .on_press(run(HAND));
-    let reset = button(tokens, Button::Plain, "Reset", None)
-        .key(format!("{key}.reset"))
-        .opacity(strength)
-        .on_press(run(RESET));
-    let who = text("The agent writes them into the code.")
-        .font(LABEL)
-        .color(colour(tokens.faint))
-        .grow(1.0)
-        .min_w(0.0)
-        .wrap();
+    let reset = sign(tokens, format!("{key}.reset"), "Reset", &X).on_press(run(RESET));
     row()
         .key(format!("{key}.actions"))
         .w_full()
@@ -531,7 +507,6 @@ fn actions(tokens: &Tokens, key: &str, any: bool) -> El {
         .center_y()
         .child(hand)
         .child(reset)
-        .child(who)
 }
 
 /// A line in the body: what the source last said.
@@ -598,5 +573,5 @@ pub fn values(pane: &PaneCx<'_>) -> El {
         .child(section(tokens, "Words", None, None).mt(4.0))
         .child(drawn.property(Property::Says, "Says"))
         .children(card(tokens, &key, &changes))
-        .child(actions(tokens, &key, !changes.is_empty()))
+        .children((!changes.is_empty()).then(|| actions(tokens, &key, changes.len())))
 }

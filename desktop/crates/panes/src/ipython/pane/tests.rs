@@ -64,6 +64,11 @@ fn a_cell_of_five_hundred_lines_is_drawn_whole() -> Check {
         "the last line is drawn"
     );
     assert_eq!(cuts(&rt).len(), 0, "no cut is named under the cap");
+    let output = Some("20,000 of 28,889 · Copy");
+    assert!(
+        rt.elements().iter().any(|e| e.text.as_deref() == output),
+        "the recorded output names its own cut"
+    );
     Ok(())
 }
 
@@ -84,7 +89,7 @@ fn a_cell_past_the_cap_names_the_cut_and_copies_every_line() -> Check {
         .ok_or("no cut is named in view")?;
     let words = cut.text.clone().unwrap_or_default();
     assert!(
-        words.contains("500 of 501 lines shown") && words.contains("copy all 501"),
+        words == "500 of 501 lines · Copy",
         "the notice says what was kept, of how many: {words}"
     );
     let clipboard = rune::clipboard::memory();

@@ -1,4 +1,4 @@
-//! Files pane: changed files first, then the full tree; search behind a button.
+//! Files pane: the full tree, what the thread touched bright; search behind a button.
 
 mod body;
 pub mod frame;
@@ -24,6 +24,7 @@ use yd_core::address::uri::Address;
 use yd_core::ids::{FeedId, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
+use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::chrome::tabs::{Tab, Tabs};
@@ -32,13 +33,12 @@ use yd_ui::grid_view::drag::At;
 use yd_ui::grid_view::view::{open_file, preview_file};
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::icons::{SEARCH, glyph};
-use yd_ui::kit::key_hint::key_hint;
-use yd_ui::kit::label::section;
+use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{BODY, CODE, LABEL, META, NONE, colour};
-use yd_ui::theme::scale::{LINE_DIVIDER, LINE_PICKED, ON_ACCENT, touch};
+use yd_ui::theme::scale::{LINE_PICKED, ON_ACCENT, touch};
 use yd_ui::win::{Hub, Win};
 
 use body::{Data, Item, data};
@@ -51,10 +51,9 @@ use super::states::WORDS;
 pub const FEED: FeedId = yd_core::feed::FILES;
 pub const CHANGES: FeedId = yd_core::feed::CHANGES;
 
-/// A row's file: `<pane key>.row.<path>` in the tree, `.row.change:<path>` under Changed.
+/// A row's file: `<pane key>.row.<path>`.
 fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
-    let (_, row) = key.split_once(".row.")?;
-    let path = row.strip_prefix("change:").unwrap_or(row);
+    let (_, path) = key.split_once(".row.")?;
     Some(Thing::at(&hub.model, Address::new(Kind::File, path).ok()?))
 }
 
@@ -121,7 +120,7 @@ pub struct State {
     /// The search box's text; none while the box is shut.
     pub search: Option<String>,
     pub filter: Filter,
-    /// The selected row: its key past `.row.`, `change:<path>` in the flat list.
+    /// The path of the selected row.
     pub selected: Option<String>,
     /// Folders the user opened or shut against their default.
     pub toggled: BTreeSet<String>,
@@ -139,20 +138,14 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let fresh = State::default();
     let state = pane.state::<State>().unwrap_or(&fresh);
     let data = Rc::new(read(pane, state));
-    if data.files == 0 && data.changes.is_empty() {
+    if data.files == 0 {
         let status = Status::of_table(model.tables.get(FEED)).unwrap_or(Status::Empty);
         return body(pane, PaneKind::Files, &status, &WORDS);
     }
     let filters = [
         (Filter::All, "All".to_owned()),
-        (
-            Filter::Touched,
-            format!("Touched · {}", data.count(Filter::Touched)),
-        ),
-        (
-            Filter::Edited,
-            format!("Edited · {}", data.count(Filter::Edited)),
-        ),
+        (Filter::Touched, format!("Touched · {}", data.counts.0)),
+        (Filter::Edited, format!("Edited · {}", data.counts.1)),
     ];
     let open = state.search.is_some();
     let cut = data.cut.clone().map(|why| {
@@ -166,7 +159,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let filter_row = row()
         .key(format!("{key}.filters"))
         .h(20.0)
-        .mt(4.0)
+        .my(4.0)
         .px(tokens.gutter)
         .gap(6.0)
         .center_y()
@@ -194,12 +187,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .child(search_box(tokens, &key, pane.pane, state))
         .child(list(tokens, &key, pane.pane, data, state, At::of(cx)))
         .children(cut)
-        .children(
-            state
-                .query()
-                .is_some_and(|q| !q.is_empty())
-                .then(|| hints(tokens, &key)),
-        )
 }
 
 /// The rows of the pane as they are now.
@@ -309,22 +296,19 @@ fn search_button(tokens: &Tokens, key: &str, pane: PaneId, open: bool) -> El {
 fn search_box(tokens: &Tokens, key: &str, pane: PaneId, state: &State) -> El {
     let query = state.query().unwrap_or("");
     let words = if query.is_empty() {
-        text("Find a file, or a name inside one")
-            .font(LABEL)
-            .color(colour(tokens.faint))
+        text("Find").font(LABEL).color(colour(tokens.faint))
     } else {
         text(query).font(LABEL).color(colour(tokens.fg))
     };
     let caret = col().w(1.0).h(12.0).fill(colour(tokens.accent));
-    let (height, top, bottom) = if state.search.is_some() {
-        (22.0, 4.0, 2.0)
+    let (height, bottom) = if state.search.is_some() {
+        (22.0, 2.0)
     } else {
-        (0.0, 0.0, 0.0)
+        (0.0, 0.0)
     };
     row()
         .key(format!("{key}.search-box"))
         .h(height)
-        .mt(top)
         .mb(bottom)
         .mx(6.0)
         .px(7.0)
@@ -339,8 +323,6 @@ fn search_box(tokens: &Tokens, key: &str, pane: PaneId, state: &State) -> El {
         .children(query.is_empty().then(|| caret.clone()))
         .child(words)
         .children((!query.is_empty()).then_some(caret))
-        .child(spacer())
-        .children(key_hint(tokens, "esc"))
 }
 
 /// A key in the search box: letters type, Backspace takes one back, Esc shuts the box.
@@ -366,21 +348,7 @@ fn typed(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn hints(tokens: &Tokens, key: &str) -> El {
-    let hint = |words: &str| text(words).font(LABEL).color(colour(tokens.faint));
-    row()
-        .key(format!("{key}.hints"))
-        .h(27.0)
-        .px(10.0)
-        .gap(12.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], colour(LINE_DIVIDER.of(tokens)))
-        .child(hint("↵ open"))
-        .child(hint("⌘↵ attach"))
-        .child(hint("esc back to the tree"))
-}
-
-/// Everything below the box on virtual rows: sections, changed files, the tree.
+/// Everything below the box on virtual rows.
 fn list(tokens: &Tokens, key: &str, pane: PaneId, data: Rc<Data>, state: &State, at: At) -> El {
     let (selected, filter) = (state.selected.clone(), state.filter);
     let mut version = DefaultHasher::new();
@@ -432,10 +400,8 @@ struct Rows {
 impl Rows {
     fn key_at(&self, at: usize) -> String {
         match self.data.items.get(at) {
-            Some(Item::Section { words, .. }) => [&self.key, ".section.", words].concat(),
-            Some(Item::Flat(path)) => [&self.key, ".row.change:", path].concat(),
-            Some(Item::Node { path, .. }) => [&self.key, ".row.", path].concat(),
-            None => [&self.key, ".gone"].concat(),
+            Some(Item::Flat(path) | Item::Node { path, .. }) => [&self.key, ".row.", path].concat(),
+            Some(Item::NoMatch) | None => [&self.key, ".none"].concat(),
         }
     }
 
@@ -443,8 +409,9 @@ impl Rows {
         let tokens = &self.tokens;
         let key = self.key_at(at);
         match self.data.items.get(at) {
-            Some(Item::Section { words, note }) => {
-                section(tokens, words, None, *note).key(key).mt(8.0)
+            Some(Item::NoMatch) => {
+                let said = text("No match").font(LABEL).color(colour(tokens.faint));
+                row().key(key).h(tokens.row).px(8.0).center_y().child(said)
             }
             Some(Item::Flat(path)) => {
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -461,7 +428,7 @@ impl Rows {
                     })
                     .child(sub)
                     .child(spacer())
-                    .children(self.marks(path, true))
+                    .children(self.marks(path))
             }
             Some(Item::Node {
                 path,
@@ -482,7 +449,7 @@ impl Rows {
                 let line = if *dir {
                     line
                 } else {
-                    line.children(self.marks(path, false))
+                    line.children(self.marks(path))
                 };
                 if bright { line } else { line.opacity(0.4) }
             }
@@ -500,12 +467,7 @@ impl Rows {
         name: &str,
     ) -> El {
         let tokens = &self.tokens;
-        let id = if fold.is_none() {
-            ["change:", path].concat()
-        } else {
-            path.to_owned()
-        };
-        let on = self.selected.as_deref() == Some(id.as_str());
+        let on = self.selected.as_deref() == Some(path);
         let indent = 8.0 + 12.0 * depth as f32;
         let chevron = fold.map(|open| {
             let drawing = open.map(|open| if open { &OPEN_FOLDER } else { &SHUT_FOLDER });
@@ -548,7 +510,7 @@ impl Rows {
                     .min_w(0.0),
             )
             .on_press(move |win: &mut Win, tx: &mut Tx| {
-                pressed(win, tx, pane, &id, &path, dir);
+                pressed(win, tx, pane, &path, dir);
             })
             .on_double_press(move |win: &mut Win, tx: &mut Tx| {
                 if let (false, Ok(file)) = (dir, Address::new(Kind::File, kept.as_str())) {
@@ -563,20 +525,18 @@ impl Rows {
         }
     }
 
-    /// The marks at a row's right: writing now, read, edited, and in the flat list the counts.
-    fn marks(&self, path: &str, counts: bool) -> Vec<El> {
+    /// The marks at a row's right: writing now, read, edited and the counts.
+    fn marks(&self, path: &str) -> Vec<El> {
         let tokens = &self.tokens;
         let mark = self.data.marks.get(path).copied().unwrap_or_default();
-        let words = |w: &str, ink| text(w).font(META).color(colour(ink));
         let mut out = Vec::new();
         if mark.writing {
-            out.push(words("writing now", tokens.need));
+            out.push(thread_dot(tokens, Dot::Work, 9.0, false).label("Writing"));
         } else {
-            out.extend((mark.reads > 0).then(|| glyph(&EYE, 10.0, tokens.faint)));
+            out.extend(mark.read.then(|| glyph(&EYE, 10.0, tokens.faint)));
             out.extend(mark.edited.then(|| glyph(&PENCIL, 10.0, tokens.faint)));
-            out.extend(mark.word().map(|w| words(&w, tokens.faint)));
         }
-        if let Some(change) = self.data.change(path).filter(|_| counts) {
+        if let Some(change) = self.data.change(path) {
             let count = |sign: &str, n: &str, ink| {
                 text([sign, n].concat())
                     .font(META.family(CODE))
@@ -591,10 +551,10 @@ impl Rows {
 
 /// A press on a row: a folder opens or shuts; a file is selected and shown in the viewer's
 /// preview tab, which a second press on the row keeps.
-fn pressed(win: &mut Win, tx: &mut Tx, pane: PaneId, id: &str, path: &str, dir: bool) {
+fn pressed(win: &mut Win, tx: &mut Tx, pane: PaneId, path: &str, dir: bool) {
     change(win, pane, |s| {
         if !dir {
-            s.selected = Some(id.to_owned());
+            s.selected = Some(path.to_owned());
         } else if !s.toggled.remove(path) {
             s.toggled.insert(path.to_owned());
         }

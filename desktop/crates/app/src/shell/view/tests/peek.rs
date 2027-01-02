@@ -158,7 +158,7 @@ fn the_card_is_under_the_pointer_or_over_it_and_always_inside_the_window() -> Ch
     );
     assert!(left >= 4.0 && left + wide <= 1196.0 && top + tall <= 750.0);
     space(&mut runtime);
-    runtime.set_viewport((1200.0, 400.0), 1.0);
+    runtime.set_viewport((1200.0, 340.0), 1.0);
     rest(&mut runtime);
     let (_, y) = centre(&runtime, MAIN_RS)?;
     point(&mut runtime, MAIN_RS)?;

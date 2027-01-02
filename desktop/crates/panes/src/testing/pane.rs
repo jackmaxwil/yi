@@ -16,16 +16,17 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::{Bench, Row, RunState, TestPlace, TestsAct, TestsAsk, TestsOf};
 use yd_core::tokens::Tokens;
-use yd_ui::chrome::tabs::{Tab, Tabs};
+use yd_ui::chrome::tabs::{PLAY, PLUS, Tab, Tabs, icon_of};
 use yd_ui::grid_view::view::{focused, preview_file, show_pane};
 use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::shown;
 use yd_ui::states::status;
-use yd_ui::theme::look::{BODY, LABEL, META, colour, white};
-use yd_ui::theme::scale::{RADIUS_BUTTON, SOFT, code_line, touch, zoom};
+use yd_ui::theme::look::{LABEL, NONE, colour, white};
+use yd_ui::theme::scale::{HIT, RADIUS_BUTTON, SOFT, code_line, touch, zoom};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
+use crate::code_view::head::sign;
 use crate::copy::empty::{SERVER, down, threadless};
 
 pub const DEF: PaneDef = PaneDef {
@@ -189,10 +190,10 @@ fn add(win: &mut Win, pane: PaneId) {
         // Taken off first, so what it says is of the last run.
         (true, _) => {
             dispatch(win, Msg::Attach(AttachMsg::Toggle(thing.clone())));
-            "Added to the chat again, as it stands now.".to_owned()
+            "Attached again, as it stands now".to_owned()
         }
-        (false, true) => format!("A message holds {MAX_ATTACHED} things, so this was not added."),
-        (false, false) => "Added to the chat.".to_owned(),
+        (false, true) => format!("Not attached: a message holds {MAX_ATTACHED} things"),
+        (false, false) => "Attached".to_owned(),
     };
     if there || !full {
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
@@ -242,7 +243,7 @@ fn phone(tokens: &Tokens) -> bool {
     touch(tokens) && zoom(tokens) > 1.0
 }
 
-/// Run all, Run failed and List; while a run goes, Stop in their place.
+/// Run, Failed and List; while a run goes, Stop in their place.
 fn presses(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let press = |kind, name: &str, words: &str, does: TestsAct| {
@@ -269,53 +270,52 @@ fn presses(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
     }
     let failed = bench.any_failed().then(|| {
         let failed = run(TestsOf::Failed);
-        press(Button::Plain, "run-failed", "Run failed", failed)
-    });
-    let only = (bench.any_failed() || bench.failed_only()).then(|| {
-        let on = bench.failed_only();
-        let words = if on { "Show all" } else { "Only failed" };
-        press(Button::Ghost, "only", words, TestsAct::OnlyFailed(!on))
+        press(Button::Plain, "run-failed", "Failed", failed).label("Run failed")
     });
     let list = TestsAct::Press(TestsAsk::List);
     strip
-        .child(press(
-            Button::Primary,
-            "run-all",
-            "Run all",
-            run(TestsOf::All),
-        ))
+        .child(press(Button::Primary, "run-all", "Run", run(TestsOf::All)).label("Run all"))
         .children(failed)
         .child(press(Button::Plain, "list", bench.asks(), list))
-        .child(spacer())
-        .children(only)
 }
 
 /// How it stands, what was refused, and what to know before believing it.
 fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
-    let tokens = pane.tokens();
+    let (tokens, id) = (pane.tokens(), pane.pane);
     let counts = bench.counts();
     let ink = match bench.run().map(|run| &run.state) {
         Some(RunState::Done) if counts.failed > 0 => tokens.bad,
         _ if bench.passed() => tokens.ok,
         _ => tokens.fg,
     };
-    let head = text(bench.headline()).font(WORDS).color(colour(ink));
-    let what = bench.run().map(|run| {
-        let what = text(run.what.clone()).font(META);
-        what.color(colour(tokens.faint)).truncate().min_w(0.0)
-    });
-    let line = row()
-        .key(format!("{key}.headline"))
-        .role("status")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(head.truncate().min_w(0.0))
-        .children(what);
-    let command = bench.command().map(|command| {
-        let line = text(command.to_owned()).font(META);
-        let line = line.color(colour(tokens.faint)).truncate();
-        line.key(format!("{key}.command")).w_full().min_w(0.0)
+    // The tests that wait for a first run are the list below.
+    let only = bench.failed_only();
+    let stands = bench.run().is_some() || bench.total() == 0 || only;
+    let line = stands.then(|| {
+        let said = bench.headline();
+        let head = text(said.clone()).font(WORDS).color(colour(ink));
+        let line = row()
+            .key(format!("{key}.headline"))
+            .role("status")
+            .min_h(HIT.of(tokens))
+            .center_y()
+            .w_full()
+            .child(head.truncate().min_w(0.0));
+        let line = match bench.command().filter(|_| !touch(tokens)) {
+            Some(command) => line.help(command.to_owned()),
+            None => line,
+        };
+        let does = if only { "Show all" } else { "Show failed only" };
+        match bench.any_failed() || only {
+            true => line
+                .role("button")
+                .label(format!("{said}. {does}"))
+                .cursor(Cursor::Pointer)
+                .radius(RADIUS_BUTTON.of(tokens))
+                .fill(colour(if only { SOFT.of(tokens) } else { NONE }))
+                .on_press(move |win: &mut Win| act(win, id, TestsAct::OnlyFailed(!only))),
+            false => line,
+        }
     });
     let said = |words: String, ink| {
         let words = text(words).font(LABEL).color(colour(ink));
@@ -329,8 +329,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         .pb(6.0)
         .gap(3.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
-        .child(line)
-        .children(command)
+        .children(line)
         .children(bench.said().map(|why| said(why.to_owned(), tokens.warn)))
         .children(bench.unsaved().map(|words| said(words, tokens.warn)))
         .children(missing)
@@ -351,7 +350,9 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         (None, None) => {
             let log = bench.run().map(|run| run.log.as_str());
             let log = log.filter(|log| !log.is_empty())?;
-            ("Output", [Some(log), None], true)
+            // A finger has no hover to read the run's command by.
+            let command = bench.command().filter(|_| touch(tokens));
+            (command.unwrap_or("Output"), [Some(log), None], true)
         }
     };
     let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
@@ -373,20 +374,18 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         .filter(|_| test.is_some() && !bench.going() && down(pane).is_none());
     let again = again.map(|of| {
         let again = TestsAct::Press(TestsAsk::Run(of));
-        button(tokens, Button::Plain, "Run", None)
-            .key(format!("{key}.again"))
+        sign(tokens, format!("{key}.again"), "Run", &PLAY)
             .on_press(move |win: &mut Win| act(win, id, again.clone()))
     });
     let debugs = (row_picked.and_then(|row| bench.debug(row)))
         .filter(|_| !bench.going() && down(pane).is_none());
     let debugs = debugs.map(|ask| {
-        button(tokens, Button::Plain, "Debug test", None)
-            .key(format!("{key}.debug"))
+        let name = format!("{key}.debug");
+        sign(tokens, name, "Debug", icon_of(PaneKind::Debugger))
             .on_press(move |win: &mut Win| debug(win, id, ask.clone()))
     });
     let chat = (test.is_some() || problem.is_some()).then(|| {
-        button(tokens, Button::Plain, "Add to chat", None)
-            .key(format!("{key}.add"))
+        sign(tokens, format!("{key}.add"), "Attach", &PLUS)
             .on_press(move |win: &mut Win| add(win, id))
     });
     let title = text(title.to_owned()).font(LABEL).color(colour(tokens.dim));
@@ -397,7 +396,6 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         .py(5.0)
         .gap(6.0)
         .center_y()
-        .flex_wrap()
         .child(title.truncate().min_w(0.0).shrink())
         .child(spacer())
         .children(place)
@@ -443,11 +441,4 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         .children(note)
         .children(scroll);
     Some(told)
-}
-
-/// Words in place of the list while it has no row.
-fn quiet(tokens: &Tokens, words: &str) -> El {
-    let words = text(words.to_owned()).font(BODY).color(colour(tokens.dim));
-    let words = row().w_full().px(tokens.gutter).py(8.0).child(words.wrap());
-    words.cursor(Cursor::Default)
 }

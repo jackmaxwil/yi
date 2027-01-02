@@ -225,8 +225,7 @@ fn answer<T: serde::de::DeserializeOwned>(
     answer: Result<Value, &Refusal>,
 ) -> Option<Result<T, String>> {
     Some(match answer {
-        Ok(result) => serde_json::from_value(result)
-            .map_err(|why| format!("Yi's answer could not be read: {why}")),
+        Ok(result) => serde_json::from_value(result).map_err(|why| format!("Bad answer: {why}")),
         Err(Refusal::Server { code, .. }) if *code == BUSY => return None,
         Err(Refusal::Server { code, message }) => Err(refusal(
             &serde_json::json!({"code": code, "message": message}),

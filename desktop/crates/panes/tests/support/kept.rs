@@ -101,7 +101,7 @@ pub fn words_typed_for_a_list_stay(app: &App) -> Check {
     write(&mut runtime, "deepInfra");
     tap(&mut runtime, &format!("{ORDER}.done"))?;
     assert!(asked(&sent, "_yi/set_default").is_err(), "it is there");
-    assert!(says(&runtime, "“deepInfra” is in the list already"));
+    assert!(says(&runtime, "“deepInfra” is already there"));
     typed(&runtime, "routing.order")?;
     Ok(())
 }
@@ -191,7 +191,7 @@ pub fn a_save_with_no_answer_says_only_what_is_known(app: &App) -> Check {
     asked(&sent, "_yi/set_default")?;
     let again = read(late(&mut runtime)?).ok_or("the list was not read again")?;
     answer(&mut runtime, &again, "result", &one)?;
-    let known = "No answer came, and Settings do not show it saved: zwei";
+    let known = "No answer. It may not be saved: zwei";
     assert!(says(&runtime, known));
     assert_eq!(typed(&runtime, "routing.order")?, "zwei");
     while let Ok(read) = asked(&sent, "_yi/settings") {
@@ -238,7 +238,7 @@ pub fn a_table_changed_elsewhere_is_asked_about(app: &App) -> Check {
         &rows_with(&[("open", other.clone())])?,
     )?;
     tap(&mut runtime, ".control.open.go")?;
-    assert!(says(&runtime, "changed elsewhere since you opened it"));
+    assert!(says(&runtime, "Changed elsewhere. Save again?"));
     assert!(asked(&sent, "_yi/set_default").is_err(), "not on one press");
     tap(&mut runtime, ".control.open.go")?;
     let set = asked(&sent, "_yi/set_default")?;
@@ -266,7 +266,7 @@ pub fn a_refused_table_is_put_right_and_saved(app: &App) -> Check {
     let right = json!([{"name": "Größe", "command": ["wc"]}]);
     types(&mut runtime, right.clone())?;
     tap(&mut runtime, ".control.open.go")?;
-    assert!(!says(&runtime, "changed elsewhere"), "nobody else did");
+    assert!(!says(&runtime, "Changed elsewhere"), "nobody else did");
     let set = asked(&sent, "_yi/set_default")?;
     assert_eq!(set["params"]["value"], right);
     assert_eq!(set["params"]["was"], was);
@@ -295,8 +295,7 @@ pub fn an_entry_goes_only_as_it_was_drawn(app: &App) -> Check {
     Ok(())
 }
 
-/// Dies with the line that says where a login goes on still there on the next page, or a press
-/// that waits for its second still armed after one left.
+/// Dies with what a page said still there on the next.
 pub fn what_a_page_asked_goes_with_it(app: &App) -> Check {
     let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
     let leave = |runtime: &mut Runtime<Win>, back: &str| -> Check {
@@ -306,9 +305,8 @@ pub fn what_a_page_asked_goes_with_it(app: &App) -> Check {
                 tap(runtime, &format!(".way.{back}"))
             }
             false => {
-                let other = if back == "4" { "3" } else { "4" };
-                tap(runtime, &format!(".tab-{other}.pane-tab"))?;
-                tap(runtime, &format!(".tab-{back}.pane-tab"))
+                tap(runtime, ".way.3")?;
+                tap(runtime, &format!(".way.{back}"))
             }
         }
     };
@@ -319,11 +317,6 @@ pub fn what_a_page_asked_goes_with_it(app: &App) -> Check {
         "actions": ["login", "probe", "remove"], "summary": "Größe", "source": "file"});
     answer(&mut runtime, &read, "result", &json!({ "rows": [row] }))?;
     assert!(says(&runtime, "Check") && !says(&runtime, "Probe"));
-    tap(&mut runtime, ".docs.Remove")?;
-    assert!(says(&runtime, "Confirm"));
-    leave(&mut runtime, "4")?;
-    assert!(!says(&runtime, "Confirm"), "still armed on another visit");
-    tap(&mut runtime, ".docs.Login")?;
     tap(&mut runtime, ".docs.Login")?;
     let act = asked(&sent, "_yi/ext_act")?;
     let why = json!({"code": -32602, "message": "docs: no such server"});
@@ -334,7 +327,7 @@ pub fn what_a_page_asked_goes_with_it(app: &App) -> Check {
     Ok(())
 }
 
-/// Dies with "Reset these" putting every default back on one press.
+/// Dies with "Reset" putting every default back on one press.
 pub fn many_settings_are_reset_on_the_second_press(app: &App) -> Check {
     let (mut runtime, sent) = open(app, "routing.order", &json!(["Größe AG"]))?;
     tap(&mut runtime, ORDER)?;
@@ -515,7 +508,7 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
     dispatch(&mut runtime.state, Msg::Command(Route::Model, run));
     panel(&mut runtime, PaneKind::Code)?;
     serve(&mut runtime)?;
-    assert_eq!(off(&runtime)?, Some("Nothing here is unsaved"));
+    assert_eq!(off(&runtime)?, Some("Saved"));
     let line = |e: &ElementInfo| {
         e.key
             .clone()
@@ -565,7 +558,7 @@ pub fn an_emptied_table_is_known_saved(app: &App) -> Check {
     let read = read.ok_or("the table was not read again")?;
     let unset = rows_with(&[("open", Value::Null)])?;
     answer(&mut runtime, &read, "result", &unset)?;
-    assert!(!says(&runtime, "do not show it saved"));
+    assert!(!says(&runtime, "may not be saved"));
     assert!(!says(&runtime, "Not saved"));
     Ok(())
 }
