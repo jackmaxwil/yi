@@ -64,6 +64,11 @@ fn a_cell_of_five_hundred_lines_is_drawn_whole() -> Check {
         "the last line is drawn"
     );
     assert_eq!(cuts(&rt).len(), 0, "no cut is named under the cap");
+    let output = Some("20,000 of 28,889 · Copy");
+    assert!(
+        rt.elements().iter().any(|e| e.text.as_deref() == output),
+        "the recorded output names its own cut"
+    );
     Ok(())
 }
 

@@ -410,6 +410,8 @@ fn in_design_mode_a_press_picks_once_and_the_page_gets_no_other_input() -> Check
     };
     tap(&mut rt, "web-0.pick", rest)?;
     assert!(picking(&rt));
+    tap(&mut rt, "web-0.pick", rest)?;
+    assert!(!picking(&rt), "a second press ends it");
     Ok(())
 }
 
