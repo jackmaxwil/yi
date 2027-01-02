@@ -130,6 +130,19 @@ impl yi_tools::Tool for AskUserTool {
         let Some(text) = question_text(&input) else {
             return yi_tools::error_output("ask_user needs a `question`");
         };
+        if let Some(parent) = &self.parent {
+            return match parent.ask(&text, &context.cancelled) {
+                Ok(answer) => {
+                    let mut output =
+                        yi_tools::text_output(format!("Your parent answered: {answer}"));
+                    let value = yi_types::tool_value::AnswerValue { answer };
+                    output.value = (context.program)
+                        .then(|| serde_json::to_value(value).unwrap_or(Value::Null));
+                    output
+                }
+                Err(refusal) => yi_tools::error_output(refusal),
+            };
+        }
         let free = self.unattended
             || self
                 .broker
@@ -143,19 +156,6 @@ impl yi_tools::Tool for AskUserTool {
                 "Nobody is attached to answer: {text}\nGo on with {}, and name that assumption in the report.",
                 taken.unwrap_or("your recommendation")
             ));
-        }
-        if let Some(parent) = &self.parent {
-            return match parent.ask(&text, &context.cancelled) {
-                Ok(answer) => {
-                    let mut output =
-                        yi_tools::text_output(format!("Your parent answered: {answer}"));
-                    let value = yi_types::tool_value::AnswerValue { answer };
-                    output.value = (context.program)
-                        .then(|| serde_json::to_value(value).unwrap_or(Value::Null));
-                    output
-                }
-                Err(refusal) => yi_tools::error_output(refusal),
-            };
         }
         let mut output = yi_tools::text_output(format!(
             "Question for the user: {text}\nThe turn ends here; the user's next message is the answer."
