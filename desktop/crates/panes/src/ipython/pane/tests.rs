@@ -84,7 +84,7 @@ fn a_cell_past_the_cap_names_the_cut_and_copies_every_line() -> Check {
         .ok_or("no cut is named in view")?;
     let words = cut.text.clone().unwrap_or_default();
     assert!(
-        words.contains("500 of 501 lines shown") && words.contains("copy all 501"),
+        words == "500 of 501 lines · Copy",
         "the notice says what was kept, of how many: {words}"
     );
     let clipboard = rune::clipboard::memory();

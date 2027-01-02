@@ -97,11 +97,15 @@ fn control(
 /// The header, one bar when `wide`; else the controls on a line of their own under it.
 pub fn view(pane: &PaneCx<'_>, key: &str, state: &DebugState, wide: bool) -> Vec<El> {
     let tokens = pane.tokens();
-    let ink = match state.status {
-        DebugStatus::Paused => tone(tokens, Tone::Need),
-        DebugStatus::Failed | DebugStatus::Missing => tone(tokens, Tone::Bad),
-        _ => tokens.dim,
-    };
+    let live = state.status.live();
+    let controls = CONTROLS
+        .into_iter()
+        .filter(|(which, ..)| live || asks(*which, &state.status).is_some())
+        .map(|at| control(pane, key, state, at));
+    let controls: Vec<El> = controls.collect();
+    if controls.is_empty() && state.program.is_empty() {
+        return Vec::new();
+    }
     let mut left: Vec<El> = adapter(tokens, key, state).into_iter().collect();
     left.push(
         text(state.program.clone())
@@ -109,18 +113,13 @@ pub fn view(pane: &PaneCx<'_>, key: &str, state: &DebugState, wide: bool) -> Vec
             .color(colour(tokens.fg))
             .truncate(),
     );
-    let said = |words: String, ink| text(words).font(LABEL).color(colour(ink));
-    // The number needs the room of a wide bar; what parts the two goes with the words after it.
-    left.push(match state.pid.filter(|_| wide) {
-        Some(pid) => row()
-            .min_w(0.0)
-            .child(said(format!("pid {pid}"), tokens.dim))
-            .child(said(format!(" · {}", stands(state)), ink).truncate()),
-        None => said(stands(state), ink).max_w(STANDS).truncate(),
-    });
-    let controls = CONTROLS.map(|at| control(pane, key, state, at));
-    if wide {
-        let bar = header(tokens, left, controls.into());
+    left.extend(stands(state).map(|words| {
+        let words = text(words).font(LABEL);
+        let words = words.color(colour(tone(tokens, Tone::Need)));
+        words.max_w(STANDS).truncate()
+    }));
+    if wide || controls.is_empty() {
+        let bar = header(tokens, left, controls);
         return vec![bar.key(format!("{key}.pane-header"))];
     }
     let line = row()

@@ -80,7 +80,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         .collect();
     if let Some((thread, calls)) = &agent {
         let said = calls.last();
-        let title = said.map(|call| format!("agent: {} · {}", first_line(call), state(call)));
+        let title = said.map(|call| first_line(call));
         tabs.push(tabs::Tab {
             id: AGENT,
             title: title.unwrap_or_default(),
@@ -172,7 +172,6 @@ fn shell_body(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
     };
     match pane.model().tables.get(shell.feed).map(Table::status) {
         None | Some(FeedStatus::Loading) => held(Some(Status::Loading)),
-        Some(FeedStatus::Live | FeedStatus::Empty) if blank(shell) => held(Some(Status::Empty)),
         Some(FeedStatus::Live | FeedStatus::Empty) => held(None),
         Some(FeedStatus::Offline) => col()
             .w_full()
@@ -189,7 +188,7 @@ fn shell_body(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
 /// phone draws no tab strip, so the + a Mac has is not there to press.
 fn again(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
     let (id, feed) = (pane.pane, shell.feed);
-    button(pane.tokens(), Button::Plain, "Start a new shell", None)
+    button(pane.tokens(), Button::Plain, "New shell", None)
         .key(format!("{key}.again"))
         .on_press(move |win: &mut Win| replace(win, id, feed))
 }
@@ -284,38 +283,43 @@ fn one_line(said: &str) -> String {
     kept
 }
 
-fn state(call: &ToolCall) -> String {
-    match call.state {
+/// How a command stands that did not simply end well: what it printed says that by itself.
+fn state(call: &ToolCall) -> Option<String> {
+    Some(match call.state {
         ToolState::Queued => "queued".to_owned(),
         ToolState::Asking => "waiting".to_owned(),
         ToolState::Lost => "not answered".to_owned(),
         ToolState::Running => "running".to_owned(),
         ToolState::Done => match call.details.get("exitCode").and_then(|c| c.as_i64()) {
+            None | Some(0) => return None,
             Some(code) => format!("exit {code}"),
-            None => "done".to_owned(),
         },
         ToolState::Failed => "failed".to_owned(),
-    }
+    })
 }
+
+/// What Yi says in place of the output of a command that printed nothing.
+const SILENT: &str = "(no output)";
 
 /// The most lines of one command's output the agent's tab draws, the last ones.
 const AGENT_LINES: usize = 40;
 
-/// Each command as the shell would echo it, what it printed, and where it stands under it.
+/// Each command as the shell would echo it, what it printed, and how it failed or stands.
 fn agent_body(key: &str, tokens: &Tokens, calls: &[&ToolCall]) -> El {
     let lines = calls.iter().map(|call| {
-        let ms = call
-            .duration()
-            .map(|d| format!(" · {} ms", d.0))
-            .unwrap_or_default();
         let printed = crate::chat::tools::output(call);
-        let all = printed.lines().count();
-        let kept = printed.lines().skip(all.saturating_sub(AGENT_LINES));
+        let silent = printed.trim() == SILENT;
+        let all = printed.lines().filter(|_| !silent).count();
+        let kept = printed
+            .lines()
+            .skip(all.saturating_sub(AGENT_LINES))
+            .take(all);
         let cut = (all > AGENT_LINES).then(|| {
-            let said = format!(
-                "[…] last {AGENT_LINES} of {all} lines shown (the agent tab's cap): the step in the chat holds the whole result"
-            );
-            text(said).font(CODE_LINE).color(colour(tokens.faint)).wrap()
+            let said = format!("last {AGENT_LINES} of {all} lines · the chat has the rest");
+            text(said)
+                .font(CODE_LINE)
+                .color(colour(tokens.faint))
+                .wrap()
         });
         let shown = kept.map(|line| {
             text(line.to_owned())
@@ -336,10 +340,8 @@ fn agent_body(key: &str, tokens: &Tokens, calls: &[&ToolCall]) -> El {
             )
             .children(cut)
             .children(shown)
-            .child(
-                text(format!("{}{ms}", state(call)))
-                    .font(CODE_LINE)
-                    .color(colour(tokens.faint)),
+            .children(
+                state(call).map(|state| text(state).font(CODE_LINE).color(colour(tokens.faint))),
             )
     });
     col()
@@ -489,7 +491,7 @@ pub fn type_in(win: &mut Win, tx: &mut Tx, line: &str) -> bool {
 }
 
 /// Opening Terminal lands on a live shell: one that ended or could not start is replaced by a
-/// new one, as the "Start a new shell" press does, and a live one is attached to again.
+/// new one, as the "New shell" press does, and a live one is attached to again.
 pub(crate) fn revive(win: &mut Win, pane: PaneId) {
     let dead = win.hub.try_borrow().ok().and_then(|hub| {
         let Tab::Shell(feed) = hub.panes.get::<Shells>(Some(pane))?.active else {

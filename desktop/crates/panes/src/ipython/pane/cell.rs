@@ -18,7 +18,7 @@ use yd_ui::code::view::Look;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{BODY, CODE_LINE, META, colour};
 use yd_ui::theme::prose::prose;
-use yd_ui::theme::scale::{CONSOLE, HOVER, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HOVER, RADIUS_CHIP, touch};
 use yd_ui::win::Win;
 
 use super::Notebook;
@@ -162,9 +162,7 @@ impl Drawn<'_> {
                 .wrap_anywhere()
         });
         let cut = (total > MAX_INPUT_LINES).then(|| {
-            let words = format!(
-                "[…] {MAX_INPUT_LINES} of {total} lines shown (the input cap, {MAX_INPUT_LINES}); press here to copy all {total}"
-            );
+            let words = format!("{MAX_INPUT_LINES} of {} lines · Copy", grouped(total));
             cut_notice(format!("{key}.input.cut"), words, code, tokens)
         });
         let source = col()
@@ -188,6 +186,11 @@ impl Drawn<'_> {
             .key(format!("{key}.copy"))
             .label("Copy the cell's code")
             .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
+        // A finger has nothing to rest on a cell, so it always sees the press.
+        let copy = match touch(tokens) {
+            true => copy,
+            false => row().group_opacity(0.0, 1.0).child(copy),
+        };
         let side = row()
             .self_start()
             .gap(4.0)
@@ -211,6 +214,7 @@ impl Drawn<'_> {
         }
         row()
             .key(format!("{key}.input"))
+            .hover_group()
             .w_full()
             .gap(6.0)
             .child(prompt)
@@ -312,9 +316,7 @@ impl Drawn<'_> {
             .wrap_anywhere()
             .selectable(true);
         let cut = total.map(|total| {
-            let words = format!(
-                "[…] {MAX_OUTPUT} of {total} characters shown (the output cap, {MAX_OUTPUT}); press here to copy all {total}"
-            );
+            let words = format!("{} of {} · Copy", grouped(MAX_OUTPUT), grouped(total));
             cut_notice(format!("{key}.cut"), words, said, tokens)
         });
         col()
@@ -373,6 +375,16 @@ fn head(said: &str, cap: usize) -> (&str, Option<usize>) {
         Some((at, _)) => (said.get(..at).unwrap_or(said), Some(said.chars().count())),
         None => (said, None),
     }
+}
+
+/// `28889` as `28,889`.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let at = |i: usize| i > 0 && digits.len().saturating_sub(i).is_multiple_of(3);
+    let parts = digits.chars().enumerate();
+    parts
+        .flat_map(|(i, digit)| at(i).then_some(',').into_iter().chain([digit]))
+        .collect()
 }
 
 /// A duration as a notebook's cell timer says it.

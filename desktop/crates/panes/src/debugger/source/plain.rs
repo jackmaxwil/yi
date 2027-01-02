@@ -6,7 +6,7 @@ use yd_core::reduce::debug::{DebugState, DebugStatus, DebugView};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, colour, white};
+use yd_ui::theme::look::{BODY, LABEL, colour, white};
 use yd_ui::theme::scale::RADIUS_BUTTON;
 use yd_ui::win::Win;
 
@@ -20,28 +20,16 @@ pub fn words(state: &DebugState) -> (String, String) {
         why => why.to_owned(),
     };
     match &state.status {
-        DebugStatus::Idle => (
-            "Nothing is being debugged".to_owned(),
-            "Name a program or a source file, and what it takes.".to_owned(),
-        ),
+        DebugStatus::Idle => (String::new(), String::new()),
         DebugStatus::Missing => ("This needs a debugger".to_owned(), because("")),
         DebugStatus::Building => (format!("Building {program}"), String::new()),
-        DebugStatus::Starting => (
-            format!("Starting {program}"),
-            "It stops at its first breakpoint.".to_owned(),
-        ),
-        DebugStatus::Running => (
-            format!("{program} is running"),
-            "Its source shows when it stops at a breakpoint.".to_owned(),
-        ),
+        DebugStatus::Starting => (format!("Starting {program}"), String::new()),
+        DebugStatus::Running => ("Running".to_owned(), String::new()),
         DebugStatus::Paused => {
             let frame = state.frames.get(state.frame);
             match frame.and_then(|frame| Some((frame.path.as_deref()?, frame.unbound.clone()?))) {
                 Some((path, why)) => (format!("No known line in {}", base_name(path)), why),
-                None => (
-                    "No source for this frame".to_owned(),
-                    "Step out to reach your code.".to_owned(),
-                ),
+                None => ("No source for this frame".to_owned(), String::new()),
             }
         }
         DebugStatus::Exited => (format!("{program} exited"), because("")),
@@ -53,7 +41,8 @@ pub fn words(state: &DebugState) -> (String, String) {
 
 /// The block the source area shows in place of code.
 pub fn plain(tokens: &Tokens, key: &str, heading: &str, line: &str) -> El {
-    let heading = text(heading.to_owned()).font(BODY).color(colour(tokens.fg));
+    let heading =
+        (!heading.is_empty()).then(|| text(heading.to_owned()).font(BODY).color(colour(tokens.fg)));
     // A reason can be an install command: it is there to copy.
     let line = (!line.is_empty()).then(|| {
         let line = text(line.to_owned()).font(LABEL).wrap();
@@ -67,7 +56,7 @@ pub fn plain(tokens: &Tokens, key: &str, heading: &str, line: &str) -> El {
         .gap(6.0)
         .px(16.0)
         .py(12.0)
-        .child(heading)
+        .children(heading)
         .children(line)
 }
 
@@ -81,7 +70,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
     }
     let run = button(tokens, Button::Primary, "Start", None).key(format!("{key}.start"));
     let run = run.on_press(move |win: &mut Win, _: &mut Tx| fields::submit(win, id, START));
-    let attach = button(tokens, Button::Plain, "Attach…", None).key(format!("{key}.attach"));
+    let attach = button(tokens, Button::Plain, "Attach", None).key(format!("{key}.attach"));
     let attach = attach.on_press(move |win: &mut Win, tx: &mut Tx| {
         fields::open(win, tx, id, START, "attach ");
     });
@@ -92,6 +81,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
         .center_y()
         .child(
             row()
+                .help("cd DIR && NAME=value program arguments, or attach PID")
                 .grow(1.0)
                 .min_w(0.0)
                 .px(8.0)
@@ -107,9 +97,5 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
         .state::<Typing>()
         .and_then(|typing| typing.said.clone());
     let said = said.map(|said| text(said).font(LABEL).color(colour(tokens.bad)).wrap());
-    let how = text("cd DIR && NAME=value program arguments, or attach PID").font(CODE_LINE);
-    block
-        .child(typed)
-        .children(said)
-        .child(how.color(colour(tokens.faint)).wrap())
+    block.child(typed).children(said)
 }

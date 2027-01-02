@@ -136,7 +136,7 @@ fn at(path: &str, name: &str) -> String {
 #[test]
 fn nothing_runs_until_a_press_and_each_press_runs_what_it_names() -> Check {
     let mut desk = Desk::open(|hub| opened(hub, folder()))?;
-    assert!(desk.says("7 tests in 3 files"));
+    assert!(desk.says(CALC));
     assert!(desk.says("Build, import and list"), "a build is not named");
     assert!(desk.says("vitest is not installed for web. To install it: pnpm install"));
     assert_eq!(desk.host.asked, [], "asked on its own");
@@ -164,9 +164,11 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     assert!(desk.says("2 failed · 3 passed · 1 skipped"));
     assert!(desk.says("failed: the third call"));
     assert!(desk.says("bucket: 日本 3/2"));
-    desk.tap("tests-0.only")?;
+    desk.tap("tests-0.headline")?;
     assert!(desk.rect(&at(LIMIT, "tests::refills")).is_none());
     assert!(desk.rect(&at(CALC, "test_adds")).is_some());
+    desk.tap("tests-0.headline")?;
+    assert!(desk.rect(&at(LIMIT, "tests::refills")).is_some());
     desk.tap("tests-0.place")?;
     let shown = {
         let hub = desk.rt.state.hub.try_borrow()?;
@@ -178,23 +180,16 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     Ok(())
 }
 
-/// Dies with a run whose program no person can see, or its words on more than the one line there is
-/// for them on a phone.
+/// Dies with a run whose program no person can learn, or the program drawn for everyone.
 #[test]
-fn the_command_of_a_run_is_one_line_under_how_it_stands() -> Check {
-    let mut heights = Vec::new();
-    for width in [700.0, 390.0] {
-        let desk = Desk::sized(PaneKind::Tests, (width, 620.0), failed)?;
-        assert!(desk.says("tools/.venv/bin/python -m pytest"));
-        let line = desk.rect("tests-0.command").ok_or("no command")?;
-        let head = desk.rect("tests-0.headline").ok_or("no headline")?;
-        assert!(line[1] >= head[1] + head[3], "{line:?} {head:?}");
-        assert!(line[0] + line[2] <= width, "{line:?}");
-        heights.push(line[3]);
-    }
-    assert_eq!(heights.first(), heights.last());
-    let desk = Desk::open(|hub| opened(hub, folder()))?;
-    assert!(desk.rect("tests-0.command").is_none(), "nothing ran");
+fn the_command_of_a_run_is_told_on_hover() -> Check {
+    let desk = Desk::open(failed)?;
+    let command = "tools/.venv/bin/python -m pytest";
+    assert!(!desk.says(command));
+    let all = desk.rt.elements();
+    let head = (all.iter()).find(|e| e.key.as_deref() == Some("tests-0.headline"));
+    let help = head.and_then(|head| head.help.as_deref());
+    assert!(help.is_some_and(|help| help.contains(command)), "{help:?}");
     Ok(())
 }
 
@@ -212,7 +207,6 @@ fn a_result_from_before_an_edit_reads_as_one() -> Check {
     assert!(refills.ends_with("passed, edited since"), "{refills}");
     let adds = label(CALC, "test_adds");
     assert!(adds.ends_with("failed"), "{adds}");
-    assert!(desk.says("edited since"));
     assert!(!desk.says("1.2 s"), "its time is of the earlier text");
     Ok(())
 }
@@ -337,7 +331,7 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
         );
     })?;
     desk.tap("tests-0.add")?;
-    assert!(desk.says("Added to the chat.") && !desk.says("again"));
+    assert!(desk.says("Attached") && !desk.says("again"));
     for at in [0, 1] {
         desk.told(|host, hub| told(hub, host, TestsAct::Pick(at)))?;
         desk.tap("tests-0.add")?;
@@ -366,7 +360,7 @@ fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
     }
     desk.settle()?;
     desk.tap("tests-0.add")?;
-    assert!(desk.says("A message holds 12 things, so this was not added."));
+    assert!(desk.says("Not attached: a message holds 12 things"));
     Ok(())
 }
 
@@ -419,7 +413,6 @@ fn a_narrow_pane_keeps_every_press_inside_it() -> Check {
         "run-all",
         "run-failed",
         "list",
-        "only",
         "place",
         "again",
         "debug",
@@ -644,12 +637,11 @@ fn a_press_in_one_chat_shows_nothing_in_the_next() -> Check {
     for act in ["tests-0.debug", "tests-0.add"] {
         tap(&mut desk.rt, act, |rt| _ = rt.frame(0.016))?;
     }
-    assert!(desk.says("Added to the chat."));
+    assert!(desk.says("Attached"));
     let waiting = std::mem::take(&mut *desk.asks.borrow_mut());
     desk.told(|_, hub| shown::pick(hub, WindowId(0), other))?;
-    assert!(desk.says("7 tests in 3 files"));
     assert!(desk.rect("tests-0.told").is_some(), "no test is picked");
-    assert!(!desk.says("Added to the chat."), "the other chat's words");
+    assert!(!desk.says("Attached"), "the other chat's words");
     let hub = desk.rt.state.hub.try_borrow()?;
     let mut kinds = hub.model.grid.panes.iter().map(|pane| pane.kind);
     assert!(kinds.all(|kind| kind != PaneKind::Debugger), "opened here");

@@ -72,7 +72,7 @@ fn the_mockup_shows_frame_fourteen() -> Result<(), Box<dyn Error>> {
     let (rt, _) = scene(mockup)?;
     let tree = rt.elements();
     let shown = texts(&tree);
-    for want in ["zsh", "agent: cargo test · waiting", "~/atlas-api · exit 0"] {
+    for want in ["zsh", "cargo test", "~/atlas-api · exit 0"] {
         assert!(shown.iter().any(|t| t == want), "{want:?} not in {shown:?}");
     }
     let screen = shown
@@ -95,20 +95,18 @@ fn the_mockup_shows_frame_fourteen() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Dies with an agent tab that does not list what the agent ran, or how it ended.
+/// Dies with an agent tab that does not list what the agent ran, or that says of a command which
+/// ended well and printed nothing what its line says already.
 #[test]
 fn the_agent_tab_lists_the_commands_the_agent_ran() -> Result<(), Box<dyn Error>> {
     let (rt, _) = scene(agent_tab)?;
     let shown = texts(&rt.elements());
+    let said = shown.iter().filter(|t| *t == "echo one > one.txt");
+    assert_eq!(said.count(), 2, "the tab and the line: {shown:?}");
     assert!(
-        shown
+        !shown
             .iter()
-            .any(|t| t == "agent: echo one > one.txt · exit 0"),
-        "{shown:?}"
-    );
-    assert!(shown.iter().any(|t| t == "echo one > one.txt"));
-    assert!(
-        shown.iter().any(|t| t.starts_with("exit 0 · ")),
+            .any(|t| t.contains("exit 0") || t.contains("no output")),
         "{shown:?}"
     );
     Ok(())
@@ -147,9 +145,7 @@ fn a_long_result_says_how_much_of_it_the_agent_tab_shows() -> Result<(), Box<dyn
     let shown = texts(&rt.elements());
     assert!(shown.iter().any(|t| t == "line 60"), "the end is kept");
     assert!(!shown.iter().any(|t| t == "line 20"), "the head is cut");
-    let notice = shown
-        .iter()
-        .find(|t| t.starts_with("[…] last 40 of 60 lines"));
+    let notice = shown.iter().find(|t| t.starts_with("last 40 of 60 lines"));
     assert!(notice.is_some(), "no notice at the cut: {shown:?}");
     Ok(())
 }
@@ -326,9 +322,9 @@ fn the_agent_tab_is_named_by_the_first_line_of_its_command() -> Result<(), Box<d
     let shown = texts(&rt.elements());
     let tab = shown
         .iter()
-        .find(|t| t.starts_with("agent: "))
+        .find(|t| t.starts_with("git commit"))
         .ok_or("no agent tab")?;
-    assert_eq!(tab, "agent: git commit -F - <<'EOF'… · exit 0");
+    assert_eq!(tab, "git commit -F - <<'EOF'…");
     Ok(())
 }
 
