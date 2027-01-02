@@ -500,10 +500,16 @@ fn apply_reasoning_params(model: &Model, options: &OpenAiOptions, params: &mut V
             None if can_stop => params["thinking"] = json!({"type": "disabled"}),
             Some(None) | None => {}
         }
-    } else if let Some(effort) = options.reasoning_effort
-        && let Some(mapped) = mapped_effort(model, effort)
-    {
-        params["reasoning_effort"] = json!(mapped);
+    } else {
+        let sent = match options.reasoning_effort {
+            Some(effort) => mapped_effort(model, effort),
+            None => (model.thinking_level_map.as_ref())
+                .and_then(|map| map.get("off"))
+                .and_then(Value::as_str),
+        };
+        if let Some(sent) = sent {
+            params["reasoning_effort"] = json!(sent);
+        }
     }
 }
 
