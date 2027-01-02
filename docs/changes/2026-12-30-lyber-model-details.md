@@ -1,4 +1,5 @@
 ---
+version: 0.1666.0
 issue: 3332
 cut: none crates/types/src/config.rs
 shares: #3284 this branch adds one module line to crates/types/src/lib.rs
