@@ -114,8 +114,8 @@ fn the_menus_rows_fit_the_hand_on_a_phone() -> Check {
 }
 
 #[test]
-fn lines_are_put_back_at_once_on_a_phone() -> Check {
-    does::lines_are_put_back(&APP, false)
+fn lines_are_asked_about_before_they_go_back_on_a_phone() -> Check {
+    does::lines_are_put_back(&APP, true)
 }
 
 #[test]

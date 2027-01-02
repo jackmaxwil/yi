@@ -12,7 +12,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::commits::{CommitAct, Uncommitted};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::scale::{HIT, touch};
+use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::foot::act;
@@ -91,13 +91,11 @@ impl Back {
     }
 }
 
-/// Puts `back` back at once, or asks first for what would be lost for good: a whole file, and on a
-/// Mac a change of the folder's own diff, which git undoes here and no host keeps.
+/// Puts `back` back at once, or asks first for what would be lost for good: a whole file, and any
+/// change of the folder's own diff, which git undoes here and no host keeps.
 pub(super) fn press(win: &mut Win, tx: &mut Tx, pane: PaneId, back: &Back) {
-    let hub = win.hub.try_borrow();
-    let mac = hub.is_ok_and(|hub| !touch(&hub.model.tokens));
     let asks = match back.part {
-        Part::Lines(_) => mac,
+        Part::Lines(_) => true,
         Part::Piece(_) => false,
         Part::Whole(_) => true,
     };
