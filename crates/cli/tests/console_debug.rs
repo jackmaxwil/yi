@@ -32,7 +32,7 @@ fn drive(dir: &Scratch, script: &str) -> Result<PathBuf, Box<dyn Error>> {
     let script = format!(
         "wait-frame 8000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 8000 ask below, or start with\n\
+         wait-frame 8000 ask below\n\
          key alt-/\n\
          type e {}\n\
          key enter\n\

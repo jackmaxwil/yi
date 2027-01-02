@@ -1691,6 +1691,10 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   a blank row between workspaces and no headers. Sessions started in one directory share an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
+- The palette filters actions, chats and, from two letters on, the lines of the folder's files that
+  `_yi/search` finds: Enter on a line opens its file there, Enter on the files row opens the search
+  pane with the same words. An action sits on screen once: the hint row or the header row, never an
+  empty pane as well.
 - ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
   (as it stands, claiming no lane; the project folder itself is named, a chat's own lane, held or
   free, is left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.

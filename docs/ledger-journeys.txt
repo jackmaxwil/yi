@@ -1174,3 +1174,5 @@ permission modes/rules, deterministic auto | `session_ends::a_looser_mode_lets_t
 daemon (ACP-router supervisor + worker/root) | `session_ends::a_worker_told_to_leave_ends_its_jobs_first_and_itself_in_time` (T2)
 kernel + ipython + rlm() subagents | `lsp_life::a_short_host_ends_the_servers_that_rest_and_no_other`
 dill snapshot | `snapshot_e2e::a_killed_kernels_successor_says_so`
+project search and replace | `search_wire::the_palette_finds_a_line_opens_it_and_hands_its_words_to_the_search_pane` (T2)
+console editor and viewers | `chrome::an_empty_screen_shows_each_action_once`

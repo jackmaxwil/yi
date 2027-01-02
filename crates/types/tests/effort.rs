@@ -179,3 +179,58 @@ fn a_served_context_length_is_the_discovered_window() -> Result<(), Box<dyn std:
     assert_eq!(windows, [1_010_000, 32_768]);
     Ok(())
 }
+
+/// Lyber nests what a model can do under `lyber` and prices it in micro-USDC, the shape of its
+/// `/v1/models`; the second entry has one bad part and the third carries no details at all.
+#[test]
+fn a_lyber_entry_maps_its_nested_details() -> Result<(), Box<dyn std::error::Error>> {
+    let provider: yi_types::config::CustomProvider =
+        serde_json::from_value(json!({"baseUrl": "https://api.lyber.ai/v1"}))?;
+    let details = json!({
+        "max_output_tokens": 262_144, "default_output_tokens": 32_768, "image_input": true,
+        "reasoning_effort_options": ["none", "low", "high", "xhigh", "max"],
+        "reasoning_effort_aliases": {"minimal": "low", "medium": "high"},
+        "thinking_token_budget_max": 131_072});
+    let mut bad = details.clone();
+    bad["max_output_tokens"] = json!("lots");
+    let list: yi_types::config::CustomModelList = serde_json::from_value(json!({"data": [
+        {"id": "cyberseek-1214", "name": "CyberSeek", "context_length": 1_040_000, "lyber": details,
+         "billing": {"input_micro_usdc_per_million_tokens": 1_500_000,
+                     "output_micro_usdc_per_million_tokens": 6_000_000,
+                     "cached_input_micro_usdc_per_million_tokens": 150_000}},
+        {"id": "bad-cap", "context_length": 64_000, "lyber": bad},
+        {"id": "bare", "context_length": 64_000}
+    ]}))?;
+    let models = provider.discovered_catalog("lyber", list);
+    let [full, bad, bare] = models.as_slice() else {
+        return Err("three models".into());
+    };
+    let efforts = [
+        Effort::Off,
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
+    assert_eq!(full.max_tokens, 262_144);
+    assert_eq!(full.input, ["text", "image"]);
+    assert_eq!(full.supported_efforts(), efforts);
+    assert_eq!(
+        full.thinking_level_map,
+        Some(
+            json!({"off": "none", "minimal": "low", "low": "low", "medium": "high",
+            "high": "high", "xhigh": "xhigh", "max": "max", "ultra": null, "persistent": null})
+        )
+    );
+    assert_eq!(
+        serde_json::to_value(&full.cost)?,
+        json!({"input": 1.5, "output": 6.0, "cacheRead": 0.15, "cacheWrite": 0})
+    );
+    assert_eq!(bad.max_tokens, 64_000);
+    assert_eq!(bad.supported_efforts(), efforts);
+    assert_eq!(bare.input, ["text"]);
+    assert_eq!(bare.supported_efforts(), [Effort::Off]);
+    Ok(())
+}

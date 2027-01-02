@@ -108,6 +108,7 @@ pub mod dap;
 pub mod debug;
 pub mod desktop;
 pub mod diff;
+mod discovery;
 pub mod draft;
 pub mod edits;
 pub mod egress;

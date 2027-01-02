@@ -668,7 +668,7 @@ fn the_palette_and_the_settings_tabs_use_no_accent_blue() -> TestResult {
 }
 
 #[test]
-fn the_header_row_carries_five_buttons_that_hover_and_open_their_panes() -> TestResult {
+fn the_header_row_carries_four_buttons_that_hover_and_open_their_panes() -> TestResult {
     use yi_console::keys::Action;
     let mut terminal = Terminal::new(TestBackend::new(140, 30))?;
     let (mut app, _, _) = pair()?;
@@ -680,8 +680,6 @@ fn the_header_row_carries_five_buttons_that_hover_and_open_their_panes() -> Test
         [
             Action::OpenTerminal,
             Action::ToggleDiff,
-            Action::Search,
-            Action::Tests,
             Action::OpenBrowser,
             Action::OpenEditor
         ]
@@ -729,18 +727,6 @@ fn the_header_row_carries_five_buttons_that_hover_and_open_their_panes() -> Test
         .filter(|pane| matches!(pane.content, PaneContent::Browser(_)))
         .count();
     assert_eq!(browsers, 1, "the browser button opened no browser pane");
-    let search = at(Action::Search)?;
-    mouse(&mut app, MouseKind::Down, search.x, search.y);
-    let searches = (app.state.panes.values())
-        .filter(|pane| matches!(pane.content, PaneContent::Search(_)))
-        .count();
-    assert_eq!(searches, 1, "the search button opened no search pane");
-    let tests = at(Action::Tests)?;
-    mouse(&mut app, MouseKind::Down, tests.x, tests.y);
-    let tests = (app.state.panes.values())
-        .filter(|pane| matches!(pane.content, PaneContent::Tests(_)))
-        .count();
-    assert_eq!(tests, 1, "the tests button opened no Tests pane");
     Ok(())
 }
 
@@ -1284,15 +1270,16 @@ fn resizing_files_out_of_view_returns_the_keyboard() -> TestResult {
     Ok(())
 }
 
-/// Dies when an empty notebook is blank, when its start rows are not the control table's rows, or
-/// when a press on one does nothing: the row for the palette must open the palette.
+/// Dies with an empty chat or notebook listing keys the hint row and the header already show: each
+/// action has one place on screen, and a press on the palette's opens it.
 #[test]
-fn an_empty_notebook_shows_start_rows_that_a_press_works() -> TestResult {
+fn an_empty_screen_shows_each_action_once() -> TestResult {
     use yi_console::keys::Action;
     use yi_console::model::Mode;
     use yi_console::render::Hit;
     let mut app = App::new("/repo".to_owned(), theme());
     app.state.link = Link::Connected;
+    app.state.sidebar = SidebarMode::Hidden;
     let notebook = app
         .state
         .split_focused(Direction::Horizontal)
@@ -1304,28 +1291,33 @@ fn an_empty_notebook_shows_start_rows_that_a_press_works() -> TestResult {
         drawn: None,
     };
     app.state.zone = Zone::Panes;
-    let mut terminal = Terminal::new(TestBackend::new(140, 30))?;
+    let mut terminal = Terminal::new(TestBackend::new(160, 30))?;
     draw(&mut app, &mut terminal)?;
-    let rect = hits(&app)?
-        .controls
-        .iter()
-        .find(|(_, hit)| *hit == Hit::Button(Action::Navigator))
+    let drawn: Vec<String> = (0..30).map(|y| row_text(&terminal, y)).collect();
+    let shown = drawn.join("\n");
+    assert!(shown.contains("no kernel cells yet"), "{shown}");
+    let buttons = hits(&app)?;
+    let rows = (buttons.controls.iter()).filter_map(|(rect, hit)| match hit {
+        Hit::Button(action) => Some((*rect, *action)),
+        _ => None,
+    });
+    let named = buttons.header_buttons.iter().chain(&buttons.hint_buttons);
+    let all: Vec<(_, Action)> = named.copied().chain(rows).collect();
+    for (at, (_, action)) in all.iter().enumerate() {
+        let again = all.iter().skip(at + 1).any(|(_, other)| other == action);
+        assert!(!again, "{action:?} is on screen twice: {shown}");
+    }
+    for word in ["command palette", "new session", "Files"] {
+        assert_eq!(shown.matches(word).count(), 1, "{word:?} in {shown}");
+    }
+    let palette = (all.iter())
+        .find(|(_, action)| *action == Action::Navigator)
         .map(|(rect, _)| *rect)
-        .ok_or("no palette row in the control table")?;
-    let row = row_text(&terminal, rect.y);
-    assert!(
-        row.contains("command palette"),
-        "the control row is not the palette's: {row}"
-    );
-    let all: String = (0..30)
-        .map(|y| row_text(&terminal, y))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(all.contains("no kernel cells yet"), "{all}");
-    mouse(&mut app, MouseKind::Down, rect.x, rect.y);
+        .ok_or("no palette button")?;
+    mouse(&mut app, MouseKind::Down, palette.x, palette.y);
     assert!(
         matches!(app.state.mode, Mode::Navigator { .. }),
-        "a press on the palette row opened nothing"
+        "a press on the palette button opened nothing"
     );
     Ok(())
 }

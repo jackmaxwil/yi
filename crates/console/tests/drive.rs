@@ -2966,7 +2966,7 @@ fn a_new_chat_says_new_chat_until_the_first_prompt_names_it() -> TestResult {
         "wait-frame 5000 s-beta\n\
          mouse down 3 0\n\
          mouse up 3 0\n\
-         wait-frame 3000 ask below, or start with\n\
+         wait-frame 3000 ask below\n\
          wait-frame 3000 New chat\n\
          wait-frame 3000 !untitled\n\
          type name this chat\n\
@@ -3315,8 +3315,8 @@ fn open_editor_script(path: &std::path::Path, rest: &str) -> String {
     )
 }
 
-/// At 99 columns beside the full sidebar the hint row drops whole keys by rank,
-/// notebook then sidebar, and still ends in `⌥? keys` rather than a key cut in half.
+/// At 99 columns beside the full sidebar the hint row drops a whole key by rank,
+/// notebook first, and still ends in `⌥? keys` rather than a key cut in half.
 #[test]
 fn the_hint_row_keeps_whole_keys() -> TestResult {
     let frame = run_frames_with(
@@ -3340,7 +3340,12 @@ fn the_hint_row_keeps_whole_keys() -> TestResult {
         .collect();
     assert_eq!(
         keys,
-        ["⌥/ command palette", "⌥n new session", "⌥g diff", "⌥? keys"],
+        [
+            "⌥/ command palette & search",
+            "⌥n new session",
+            "⌥b sidebar",
+            "⌥? keys"
+        ],
         "whole keys drop and ⌥? keys stays: {last:?}"
     );
     Ok(())
@@ -3395,7 +3400,7 @@ fn cmd_hints_name_alt_for_chords_the_terminal_takes() -> TestResult {
     }
     let hints = frame.lines().last().unwrap_or_default();
     assert!(
-        hints.contains("⌘P  command palette") && hints.contains("⌘⇧R  diff │  ⌘/  keys"),
+        hints.contains("⌘P  command palette") && hints.contains("│  ⌘/  keys"),
         "the hint row names only chords Ghostty delivers: {hints:?}"
     );
     Ok(())
@@ -7163,7 +7168,7 @@ fn an_empty_chat_shows_the_start_screen_and_a_replayed_one_does_not() -> TestRes
     let marker = ready_marker(SidebarMode::Full);
     let blank = format!(
         "wait-frame 5000 {marker}\nkey enter\nwait-frame 5000 0.0% / 128K\n\
-         wait-frame 3000 ask below, or start with\nwait-frame 3000 command palette\nquit\n"
+         wait-frame 3000 ask below\nwait-frame 3000 command palette\nquit\n"
     );
     let frame = run_frames_sized(
         "start-blank",
@@ -7175,7 +7180,7 @@ fn an_empty_chat_shows_the_start_screen_and_a_replayed_one_does_not() -> TestRes
     let rows: Vec<&str> = frame.lines().collect();
     let at = rows
         .iter()
-        .position(|row| row.contains("ask below, or start with"))
+        .position(|row| row.contains("ask below"))
         .ok_or("no start screen subtitle")?;
     let col = rows
         .get(at)
@@ -7204,7 +7209,7 @@ fn an_empty_chat_shows_the_start_screen_and_a_replayed_one_does_not() -> TestRes
     }
     let busy = format!(
         "wait-frame 5000 {marker}\nkey enter\nwait-frame 5000 third message\n\
-         wait-frame 2000 !ask below, or start with\nquit\n"
+         wait-frame 2000 !ask below\nquit\n"
     );
     run_frames_sized(
         "start-replayed",

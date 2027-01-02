@@ -83,6 +83,10 @@ pub const LEGACY_PLAN_FORMAT: u32 = 1;
 pub const PLAN_ID_MAX: usize = 96;
 pub const SLUG_MAX: usize = 40;
 pub const TODO_LABEL_MAX: usize = 80;
+
+pub fn is_cut_digest(tail: &str) -> bool {
+    tail.len() == 8 && tail.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
 pub const GOAL_TEXT_MAX: usize = 512;
 /// Big content travels by URL, never inline; 1 KiB keeps even a plan of forty
 /// noted delegations inside the 32 KiB frontmatter budget.

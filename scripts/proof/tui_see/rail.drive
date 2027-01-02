@@ -2,7 +2,7 @@
 # The console rail with three answered sessions, then the sidebar opened.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 ask below, or start with
+wait-frame 10000 ask below
 type first session about the rail
 key enter
 wait-frame 30000 • faux:

@@ -7,6 +7,7 @@ use yi_types::status_mark::StatusMark;
 use crate::colors::{Theme, name_accent};
 use crate::keymap::{KeyCodeValue, SingleKey};
 use crate::planpanel::dropped;
+use crate::planrow::title_of;
 use crate::tree::{
     PAGE, bottom_border, divider, first_if_hidden, gutter_prefix, row, top_border, window_lines,
 };
@@ -169,7 +170,7 @@ fn push_plan(rows: &mut Vec<Row>, plan: &Plan, depth: usize, subplans: &[Plan]) 
         let mut cells = vec![
             (format!("{glyph} "), face),
             (
-                label,
+                title_of(&label),
                 if ready.contains(&&todo.label) {
                     Face::Ready
                 } else {
@@ -220,7 +221,7 @@ fn push_children(rows: &mut Vec<Row>, todo: &Todo, depth: usize, filter: &str) {
             depth,
             is_last,
             filter: format!("{label} {filter}"),
-            cells: vec![(format!("{glyph} "), face), (label, Face::Label)],
+            cells: vec![(format!("{glyph} "), face), (title_of(&label), Face::Label)],
         });
         let grandchildren = live(&child.children);
         let last = grandchildren.len().saturating_sub(1);

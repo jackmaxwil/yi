@@ -729,6 +729,27 @@ fn a_hidden_custom_message_stays_out_of_the_transcript() -> TestResult {
     Ok(())
 }
 
+/// Dies with "Open todos remain…" and the whole held answer printed again under the reply: a saved
+/// session marks that reminder shown, as the build that wrote it did.
+#[test]
+fn a_reminder_to_finish_the_list_stays_out_of_a_saved_transcript() -> TestResult {
+    let mut app = app();
+    let held = "Open todos remain. Continue the running item.\n- [running] Trace the cache: done t1 evidence=`<command>`\nThe answer is held, not shown.\n1:Done: the plan is below.";
+    custom(&mut app, "todo_intercept", held, true);
+    custom(
+        &mut app,
+        "ledger_prompt",
+        "Open todos remain.\n1 of 4",
+        true,
+    );
+    custom(&mut app, "reminder", "Relevant: skill://plan", true);
+    let rows = flat(&app.take_commits()).join("\n");
+    assert!(!rows.contains("Open todos remain"), "{rows}");
+    assert!(!rows.contains("answer is held"), "{rows}");
+    assert!(rows.contains("» reminder Relevant: skill://plan"), "{rows}");
+    Ok(())
+}
+
 /// #946 Q4: a compaction note is a custom message on the model's side, but it reads as the
 /// plain host line it always was, with no `compaction_notice` source label.
 #[test]

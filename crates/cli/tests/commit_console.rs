@@ -100,7 +100,7 @@ fn the_keys_alone_commit_a_ticked_piece_and_push_it() -> TestResult {
     let _daemon = crate::reaped::Reaped(daemon);
     let keys = dir.join("script.keys");
     let script = "wait-frame 15000 no sessions for this root\n\
-         key alt-n\nwait-frame 15000 ask below, or start with\n\
+         key alt-n\nwait-frame 15000 ask below\n\
          key alt-g\nwait-frame 30000 uncommitted 2\nclick 56 3\n\
          wait-frame 8000 3 of 3 pieces\n\
          key down\nkey down\nkey down\nkey space\nwait-frame 8000 2 of 3 pieces\nsnap picked\n\

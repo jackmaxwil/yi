@@ -376,6 +376,9 @@ pub struct DiscoveredCustomModel {
     pub input: Option<Vec<CustomInput>>,
     pub capabilities: Option<DiscoveredCustomCapabilities>,
     pub variants: Option<serde_json::Value>,
+    /// Lyber's per-model details and prices, read key by key so one bad value costs only itself.
+    pub lyber: Option<serde_json::Value>,
+    pub billing: Option<serde_json::Value>,
 }
 
 /// A model list's `limit` object. A field it does not carry is absent; a shape that is not this
@@ -444,75 +447,6 @@ pub struct DiscoveredCustomCapabilities {
     pub image_input: Option<bool>,
 }
 
-/// Invariant: a level the list's `variants` omits maps to null, so it is unsupported rather than
-/// defaulted; `off` is left out because a variants table only names thinking levels.
-fn discovered_level_map(variants: &serde_json::Value) -> Option<serde_json::Value> {
-    let variants = variants.as_object().filter(|map| !map.is_empty())?;
-    Some(crate::model::Effort::level_map(
-        crate::model::Effort::ALL
-            .into_iter()
-            .filter(|effort| *effort != crate::model::Effort::Off)
-            .map(|effort| {
-                let sent = variants
-                    .get(effort.as_str())
-                    .and_then(|variant| variant.get("reasoningEffort"))
-                    .and_then(serde_json::Value::as_str);
-                (effort, sent)
-            }),
-    ))
-}
-
-/// The first limit a model list advertises positively; a zero is a sentinel, not a cap, so it
-/// falls through to the next field rather than ending the chain.
-fn advertised(values: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
-    values.into_iter().flatten().find(|tokens| *tokens > 0)
-}
-
-impl CustomProvider {
-    pub fn discovered_catalog(&self, id: &str, list: CustomModelList) -> Vec<crate::model::Model> {
-        let mut provider = self.clone();
-        provider.models = list
-            .data
-            .into_iter()
-            .filter_map(|model| {
-                let limit = model.limit.unwrap_or(DiscoveredCustomLimit {
-                    context: None,
-                    output: None,
-                });
-                let context_window = advertised([
-                    model.context_window,
-                    limit.context,
-                    model.context_length,
-                    model.max_model_len,
-                ]);
-                let max_tokens =
-                    advertised([model.max_tokens, model.max_output_tokens, limit.output])
-                        .or(context_window);
-                if model.id.is_empty() {
-                    return None;
-                }
-                let input = model.input.or_else(|| {
-                    model.capabilities.and_then(|capabilities| {
-                        (capabilities.image_input.unwrap_or(false))
-                            .then_some(vec![CustomInput::Text, CustomInput::Image])
-                    })
-                });
-                Some(CustomModel {
-                    id: model.id,
-                    name: model.name,
-                    reasoning: model.reasoning,
-                    thinking_level_map: model.variants.as_ref().and_then(discovered_level_map),
-                    input,
-                    cost: None,
-                    context_window,
-                    max_tokens,
-                    read_timeout_secs: None,
-                })
-            })
-            .collect();
-        provider.catalog(id)
-    }
-}
 impl CustomProvider {
     /// The catalog entries this provider declares under `id`.
     pub fn catalog(&self, id: &str) -> Vec<crate::model::Model> {

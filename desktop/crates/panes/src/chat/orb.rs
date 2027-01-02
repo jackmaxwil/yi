@@ -180,7 +180,7 @@ pub fn pinned(hub: &Hub, key: &str, (pane, thread): (PaneId, &Thread), cx: &Cx<W
     if resting {
         return Some(row.child(mark(tokens, REST, BOLD)));
     }
-    let row = row.child(canvas_live(&shape).size(SIDE, SIDE));
+    let row = row.child(round(canvas_live(&shape), SIDE));
     let ink = colour(tokens.fg);
     let folded = View::of(hub) == View::Collapsed;
     // The chat's lines say which tool; beside them the orb would say it twice.
@@ -204,6 +204,12 @@ pub fn pinned(hub: &Hub, key: &str, (pane, thread): (PaneId, &Thread), cx: &Cx<W
     let ran = ran.filter(|ran| *ran >= 1_000);
     let ran = ran.map(|ran| text(took(ran)).font(META).color(colour(tokens.faint)));
     Some(row.child(col().grow(1.0).min_w(0.0).children(word).children(ran)))
+}
+
+/// Incident: Rune rounds a shape's edges to whole pixels, so dots a pixel or two wide were drawn
+/// as hard squares on the pixel grid and the orb looked like a small picture blown up.
+fn round(orb: El, side: f32) -> El {
+    orb.size(side, side).pixel_snap(false)
 }
 
 /// The `Yi` mark at rest, `side` points square with its dots `weight` times wide, painted
@@ -232,7 +238,7 @@ pub fn mark(tokens: &Tokens, side: f32, weight: f32) -> El {
             weight,
         )),
     };
-    mark.size(side, side)
+    round(mark, side)
 }
 
 /// Steps the orb of the window's shown thread one frame and asks for the next while it moves.

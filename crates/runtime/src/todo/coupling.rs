@@ -869,7 +869,7 @@ pub fn coupling(session: &AgentSession, todos: Arc<TodoStore>, options: Options)
             Some(custom(
                 INTERCEPT_CUSTOM_TYPE,
                 intercept_text(rung, &list),
-                rung == 1,
+                false,
             ))
         })
     };

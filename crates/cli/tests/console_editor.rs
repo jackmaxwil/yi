@@ -1162,44 +1162,58 @@ fn the_foot_names_the_find_and_the_keys_that_work() -> TestResult {
     Ok(())
 }
 
-/// Dies with a key in the largest file one may edit taking a frame: every line was looked up in a
-/// table once two edits lay far apart, and the whole text joined and compared more than once a key.
+/// What this thread has run for. A wait is not in it, its own or for a busy machine's processor.
+fn ran() -> Result<Duration, Box<dyn Error>> {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Ok(Duration::new(
+        time.tv_sec.try_into()?,
+        time.tv_nsec.try_into()?,
+    ))
+}
+
+/// Dies with a key slowed by the length of its file: every line was looked up in a table once two
+/// edits lay far apart, some 70 times a short file's key where 5 or 6 is what reading it costs.
 #[test]
-fn a_key_in_the_largest_file_costs_less_than_a_frame() -> TestResult {
+fn a_key_in_the_largest_file_costs_little_more_than_one_in_a_short_file() -> TestResult {
+    let file = |lines: usize| -> String {
+        (0..lines)
+            .map(|n| format!("let row_{n:06} = fetch({n:06});\n"))
+            .collect()
+    };
     // Both limits, 65,536 lines and 2 MiB, less room for what is typed here.
-    let long: String = (0..63_400)
-        .map(|n| format!("let row_{n:06} = fetch({n:06});\n"))
-        .collect();
-    let mut desk = Desk::open(&long)?;
+    let (mut short, mut long) = (Desk::open(file(100))?, Desk::open(file(63_400))?);
     for (before, pasted) in [
         ("cmd-down\ntype x\ncmd-up", 0),
         ("key enter", 0),
         ("cmd-down\nkey enter\ncmd-up", 2_000),
     ] {
-        desk.held = false;
-        desk.play(before)?;
+        long.held = false;
+        long.play(before)?;
         let paste = input_event(&ConsoleStep::Paste(
             "let pasted_line = put(1);\n".repeat(pasted),
         ));
-        desk.app
-            .handle_event(&desk.outbound, paste.ok_or("no paste")?);
-        desk.rest()?;
-        desk.rows()?;
-        desk.held = true;
-        assert!(desk.text()?.contains("\nx"), "typed at the end as well");
-        assert!(desk.editor()?.text.cursor().0 < 2_010, "back at the top");
-        let mut spent = Vec::new();
+        long.app
+            .handle_event(&long.outbound, paste.ok_or("no paste")?);
+        long.rest()?;
+        long.rows()?;
+        long.held = true;
+        assert!(long.text()?.contains("\nx"), "typed at the end as well");
+        assert!(long.editor()?.text.cursor().0 < 2_010, "back at the top");
+        // Incident: a busy forge took 17 to 27 ms for a key held to 16, and its own time on the
+        // processor grew as well, so the two files take turns and the machine's speed cancels out.
+        let mut least = [Duration::MAX; 2];
         for _ in 0..20 {
-            let began = Instant::now();
-            desk.play("type y")?;
-            desk.app.tick(&desk.outbound);
-            desk.rows()?;
-            spent.push(began.elapsed());
+            for (desk, least) in [&mut short, &mut long].into_iter().zip(&mut least) {
+                let began = ran()?;
+                desk.play("type y")?;
+                desk.app.tick(&desk.outbound);
+                desk.rows()?;
+                *least = ran()?.saturating_sub(began).min(*least);
+            }
         }
-        // The least of the twenty: another process can only slow a key down.
-        let least = spent.iter().min().ok_or("no key")?;
-        println!("a key after {before:?}: {least:?}");
-        assert!(*least < Duration::from_millis(16), "{before:?}: {spent:?}");
+        let [brief, whole] = least;
+        println!("a key after {before:?}: {brief:?} in the short file, {whole:?} in the long one");
+        assert!(whole < brief * 8, "{before:?}: {brief:?}, {whole:?}");
     }
     Ok(())
 }
@@ -1207,7 +1221,7 @@ fn a_key_in_the_largest_file_costs_less_than_a_frame() -> TestResult {
 /// Under `repo`, in a folder that can go with it.
 const DEEP: &str = "repo/src/limit.rs";
 pub(crate) const NEW: &str = "wait-frame 8000 no sessions for this root\nkey alt-n\n\
-                   wait-frame 8000 ask below, or start with";
+                   wait-frame 8000 ask below";
 const AGAIN: &str = "wait-frame 8000 !connecting…\nwait-frame 8000 !no sessions";
 
 /// The built console in a process of its own, drawing into `<name>` under `dir`.

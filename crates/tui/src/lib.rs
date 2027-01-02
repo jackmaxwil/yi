@@ -65,7 +65,7 @@ pub mod section;
 mod session_actions;
 pub mod specrow;
 pub mod status;
-pub use yi_runtime::stop;
+pub use yi_runtime::{hangup, stop};
 mod suggest;
 pub mod table;
 pub mod term;
@@ -84,6 +84,5 @@ pub use app::{Command, TuiOptions, UiEvent, run_tui};
 pub use approval::AskChoice;
 pub use approval::AskRequest;
 pub use drive::{DriveOptions, parse_script, run_headless};
-pub use yi_runtime::hangup;
-
+pub use planrow::title_of;
 pub use port::{Answer, Reply, SessionPort, tick};
