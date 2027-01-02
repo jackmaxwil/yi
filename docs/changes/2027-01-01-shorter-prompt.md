@@ -1,7 +1,9 @@
 ---
+issue: Refs #1573
 decision: a chapter of `.ruler` that serves one job keeps its always-true rules in `AGENTS.md` and holds the rest, word for word, in that job's skill under `.ruler/skills`; `check_agents_md.py` fails when `AGENTS.md` is larger than the instruction budget in `budget.rs` (amends D289) | `AGENTS.md` reached 50,839 bytes of a 49,152-byte budget, so since 2026-12-29 no Yi session in this repository was sent the `# Never` chapter, and only a cut row at the end said so | move the chapters back from the five skills, run `ruler apply`, raise the budget and delete the size check
 decision: `bash` and `ipython` keep their contract in the tool description and name `yi://skills/bash` and `yi://skills/ipython` for approvals and recovery; `spec` names its skill for the worked check (amends D382) | each fact was paid for on every request while the covering skill taught it or now does | restore the three descriptions from this change's parent
 shares: #3284 both edit crates/runtime/src/prompts/doctrine.md: this branch rewrites the todo section, #3284 the last paragraph of "Never simplify away"
+shares: #3344 both edit crates/tools/src/builtins.rs and ipython.rs: this branch rewrites the two tool descriptions, #3344 the refusal and limit code below them
 cut: crates/runtime/src/prompts/doctrine.md | Every multi-step request becomes a todo list before work starts, and each | the todo section right below it says the same
 cut: crates/runtime/src/prompts/identity.md | - get_context: one orientation packet. Call it first in a repository you have not read this | the method's first step says it, and the tool describes itself
 cut: crates/runtime/src/prompts/delegation.md | Two kinds of child, named apart because their rules differ. A reader | the rules below name each kind; the roles are a table in the subagents skill
