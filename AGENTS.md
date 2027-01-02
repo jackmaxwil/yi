@@ -329,102 +329,25 @@ whatever baselines/deps_budget.json currently reads; `yi --version` ≤ 5 ms.
 
 # Testing doctrine
 
-Every test defends one concrete, externally observable contract. Name the
-failure mode a consumer would see if it regressed; if you cannot name one, do
-not add the test.
+Before you write or change a test, read `.ruler/skills/yi-refute/SKILL.md`: the whole rule, with
+the incident behind each line. What always holds:
 
-- External ground truth over self-confirmation: a round-trip proves
-  reversibility, not correctness. Fixtures come from real producers
-  (session files written by the format's own storage code, canned provider SSE
-  transcripts), never from Yi's own output.
-- Assert exact bytes and ordering only where a consumer parses the exact bytes
-  (wire fixtures, JSONL); otherwise assert semantic content.
-- Never source-grep: a test that reads source text and asserts on it tests how
-  code looks, not what it does.
-- No static echoes, passthrough assertions, or "the code ran" tests.
-- Provider behavior tests need no keys: the faux provider replays scripted
-  event streams; drive mappers with canned payloads.
-- A new gate is proven the same way a fix is: disable the gate (not the test) and watch the
-  test fail for the gate's own reason — the wall's deny was verified by neutering `Wall` in the
-  adapter and seeing the denied command's marker file appear.
-- A regression test is run against the unfixed code before the fix is claimed:
-  temporarily revert the fix, watch it fail, restore. Two tests written this
-  way passed against the broken code on the first try — one modelled a
-  terminal reflow the emulator does not perform, the other asserted a shape
-  the fix had already made unreachable. A green test proves nothing until it
-  has been seen red for the right reason.
-- A fixture is the production shape, never the convenient one: the smallest input that fails in
-  the field. One unterminated paragraph, not three newline-terminated ones; a forty-nine-row
-  kernel traceback, not two; a schema that is `30`, not data that misses a valid schema; a
-  non-ASCII string where a byte index is taken. Every renderer and parser test carries one
-  life-sized case and one degenerate case, and the life-sized one is a recorded artifact — a
-  scrubbed session under crates/tui/tests/fixtures/sessions/, written by
-  `evals/record.py --scrub-only` — fed through the reducer the screen runs. A session is ground
-  truth for input shape; the expected output still comes from the invariant, never from what Yi
-  rendered. New sessions are added beside the old, never edited. Fourteen defects sat beside
-  green tests whose fixtures had chosen the shape that works.
-- A hint that names a remedy is a claim, and its test runs the remedy where the model would:
-  "pandas reads this" is proven by pandas reading the fixture in the kernel venv, never by the
-  sentence being present. The spreadsheet hint shipped naming a route the venv could not take
-  (pandas without openpyxl); only running it found that.
-- An input made of parts carries a fixture with exactly one bad part, and every limit is tested
-  at the limit and at the limit plus one. An eleven-page PDF with one image-only page was
-  refused whole; the census found it, not a fixture.
-- A transform that can be confidently wrong — a table, a layout, a decode — is checked against
-  a reference that did not come from it: the same content in a second format, or a second
-  engine's reading, asserted a row at a time. A schedule came back with a neighbour's slot
-  pinned to the right course name, which a check for the course name alone passes. The fixture
-  comes from a real producer, named in `Seen red` — never a user's file or a benchmark's
-  answer key.
-- Anything that keeps state across calls — a cache, a staging file, a key — has a test that
-  runs N threads on one new input and one that changes the content while keeping the
-  timestamp. Forty of sixty parallel first reads of one document failed on a shared staging
-  name that every test run one call at a time had passed.
-- A test that pins a user-facing sentence has read it beside what the user sees next to it.
-  "completed without replying" was asserted on the row above "Last answer: …", and the test
-  defended the contradiction. Quote the sentence in the PR's User outcomes, in its context.
-- Every cell family that commits to scrollback names its antecedent in tui_unit.rs's exhaustive
-  match and has a pair test where the dependent finishes first. Two commit clocks kept correct
-  time alone and were never run against each other — a child landed above the cell that
-  spawned it.
-- The seen-red run is written down: the PR's `Seen red` section carries, per new test, the
-  failure it produced against the unfixed code and where the fixture came from.
-- Tests avoid unwrap/expect by returning `Result<(), Box<dyn Error>>`.
-- Attribute a red gate before editing anything: a test that fails inside the full suite and
-  passes standalone is a race, not your diff. Read the failing run's own evidence (frame dumps,
-  the session file it wrote) rather than the diff, and fix the race — `wait-idle` walking on
-  before a submitted turn had started was A10, and the frames said so.
-- A drive script waits on the state it depends on, never on a duration: a prompt reaches the
-  runtime thread over a channel, so `running` is still false the instant after Enter.
-- The kernel-side Python has its own lane: python/yi_runtime/tests runs in check_guardrails.sh,
-  stdlib unittest over faked `list_subagents`/`result`. 1,789 lines had no test because every
-  test in the suite `just check` runs called the host directly; only a tier-2 journey reached
-  the shim.
-
-`just test` picks tests by name: a changed crate's unit tests, the changed test files, and the test
-files that name a changed source file's module or an uncommon item the change touched. A test that
-defends a module names it, or only the forge will run it for that module's changes. A fake home in a
-test sits under `/Users` or a scratch folder, never `/home`: macOS sends each lookup there to its
-automounter, and one test of string rules waited 37 s on it.
-
-Tests are tiered by where they run and what they may spend:
-
-- **T0** unit and contract tests — `just check`, zero spend.
-- **T1** faux cassettes: behavior baseline, plan/goal/permission e2e over `faux/faux-1` —
-  `just check`, zero spend.
-- **T2** real-binary journeys: the built `yi` driven end to end, offline. Zero spend. A cheap one
-  rides `just check` too; one that sleeps or boots a process tree per assertion is `#[ignore]`d
-  with a `tier-2 journey` reason and runs only in `just journeys`, which `just postmerge` and the
-  CI postmerge lane depend on — the attribute is the lane, so the test itself says where it runs,
-  and `check_test_tiers.py` holds that reason string exact so nothing that spends money can be
-  written into the lane a push to main runs.
-- **T3** paid smoke: one real-provider run per suite, ledgered in docs/eval-ledger.md with its
-  config fingerprint. Opt-in and user-run; money in a gate is what plan law 3 forbids, so T3
-  never sits in one.
-- Every feature-ledger row names its journey test as a `feature | `test`` line in
-  docs/ledger-journeys.txt, one test a line (union-merged, so parallel PRs append without
-  conflicting). A row that cannot name the test a user-visible regression would trip is asserting
-  "live" on vibes; a new or edited row without a line is not done.
+- A test defends one observable contract; name the failure a consumer would see, or do not write it.
+- Fixtures come from real producers in the production shape, never from Yi's own output, a user's
+  file or a benchmark's answer key. A renderer or parser test has one life-sized recorded case and
+  one degenerate case. Never assert on source text.
+- Run a new test against the unfixed code and write that failure in the PR's `## Seen red`.
+  Prove a new gate by disabling the gate, not the test.
+- A limit is tested at the limit and one past it; a hinted remedy by running it; kept state with N
+  threads on one new input and with changed content under an old timestamp; a confident transform
+  against a second source.
+- Tests return `Result`, never unwrap. A test names the module it defends, or `just test` skips it.
+  A fake home never sits under `/home`.
+- A test red in the suite and green alone is a race, not your diff: read that run's evidence first.
+  Wait on state, never on a duration.
+- T0 and T1 ride `just check`. A slow T2 journey is `#[ignore]`d with a `tier-2 journey` reason and
+  runs in `just journeys`. T3 spends money: owner-run, never in a gate.
+- A new or edited feature-ledger row adds its `feature | `test`` line to docs/ledger-journeys.txt.
 
 
 
@@ -432,40 +355,16 @@ Tests are tiered by where they run and what they may spend:
 
 # A skill for every tool
 
-The owner, 2026-10-10: "every major agent tool/feature needs a corresponding skill". Again
-2026-10-30, reviewing #1891: "every new feature, tool, pattern, etc available to Yi, MUST BE TAUGHT
-TO YI with a visible schema and skill. Skills are lazy loaded with a pointer but always a
-representative description and compact info."
+The owner, 2026-10-30: "every new feature, tool, pattern, etc available to Yi, MUST BE TAUGHT TO YI
+with a visible schema and skill. Skills are lazy loaded with a pointer but always a representative
+description and compact info."
 
-- **Major** is every tool a root session's model can call and every row of the plugin table
-  (`yi_tools::plugin::PLUGINS`). Beyond those, a `yi` subcommand or flag the model may run, a config
-  key, or a marker or file format it reads or writes is taught the same way, in a skill; no gate
-  reads those kinds yet, so the reviewer enforces them. A feature nobody taught is half-shipped, and
-  a pull request that adds one without its skill is not done.
-- **Covered** means a shipped `SKILL.md` (under `skills/` or `python/skills/`) whose frontmatter
-  says `covers: tool:<name>` or `covers: plugin:<name>` (a comma list), or an on-demand tool guide
-  served at `yi://tools/<name>`.
-- `request_budget::every_model_tool_and_plugin_is_covered_by_a_skill_or_pending` enforces it. Its
-  `PENDING` list holds the gaps that predate the rule and may only shrink: a covered entry fails
-  until it is removed, and a `covers:` naming a tool or plugin that no longer exists fails too.
-- A feature lands with its skill, and deleting one deletes its skill. `yi update` replaces
-  the bundled skill directory whole, so a deletion reaches every install.
-- The content bar: a skill teaches what the tool description cannot — when to reach for this tool
-  over another, how its calls combine, and how to recover from its failures. It never restates
-  the schema or the description; the duplication gate refuses that.
-- A person's words reach a skill only through its phrases: `match_phrases:` holds 12 to 24, three at most of one
-  word, and `near_miss:` four sentences that must not fire them. `request_budget::every_skill_here_carries_phrases_that_fire_only_when_they_should`
-  holds both; the `har*` copies are exempt, their source being elsewhere.
-- A feature with no tool schema carries its shape in the skill's opening lines: a subcommand's usage
-  line and output shape, a config key's type and default, a marker's grammar. A tool's own schema is
-  already visible to the model, so its skill points at it.
-- The catalog line is the first 60 characters of `description` (`DESCRIPTION_CLIP`), so lead with
-  what the feature is and when to reach for it. Under budget pressure the trailing skills fall to a
-  bare-name list; a skill that falls there, or a description that needs the body to make sense, is a
-  defect.
-- The pull request body says where Yi is taught: the skill path and the catalog line as rendered.
-- Skills load lazily: one catalog line each, the body on `read("yi://skills/<name>")`. A plugin's
-  own skills sit behind one pointer skill and are never listed.
+A tool, plugin, `yi` subcommand or flag, config key, marker or file format lands with the shipped
+skill that teaches it, and leaves with it. The skill says when to reach for the feature, how its
+calls combine and how to recover, never the schema again. Its frontmatter says `covers: tool:<name>`
+or `covers: plugin:<name>`, and the first 60 characters of its description carry it. The pull
+request body names the skill and its catalog line. A gate holds tools and plugins; the reviewer
+holds the rest. Before adding or changing one, read `.ruler/skills/yi-dogfood/SKILL.md`.
 
 
 
@@ -473,77 +372,19 @@ representative description and compact info."
 
 # TUI work
 
-Verification (the phase-7 lessons, paid for once):
+Before a change under crates/tui, crates/console or crates/orb, read
+`.ruler/skills/yi-tui-verify/SKILL.md`: the drive, the recorder and the lesson behind each rule;
+`yi-tui-look` beside it is for how a screen looks. What always holds:
 
-- Any TUI behavior change runs the headless drive mode before it is claimed
-  done: `yi tui --headless --keys <script> --frames <dir>` drives the real
-  loop over an in-memory screen with scripted keys and dumps text frames.
-  Visual changes include a frame dump in the report.
-- A change a person has to look at ships a proof artifact, made by `just tui-see run <scene>`
-  (below): its snaps are the stills and `--video` keeps the whole run as motion. Frame dumps
-  prove the contract held; they cannot show whether the result looks right, which is the half a
-  model judges worst. Render with a terminal emulator (agg, or Ghostty on `--host term`), never
-  a text-screenshot tool: `freeze` re-renders in its own font and chrome, so its output is not
-  the grid Yi painted. Pace typing with `type-ms <n>`.
-- Look before claiming a TUI change: `just tui-see run <scene>` before the edit with
-  `--label base`, again after, then `just tui-see diff <base run> <head run>`. Read the cell diff
-  first, then the region crops it names. A scene is a drive script whose `#!` line carries its
-  setup (`#! solo --size 80x24`, `#! console --size 120x34`) and whose `snap <name>` steps mark
-  the frames worth seeing. A scene with a `tick <ms>` step runs on a frozen clock: `hold
-  <event type> [n]` keeps a turn on screen mid-stream until `release`, `tick` moves time a frame
-  at a time, and `snap-strip <name> <n> <ms>` keeps a filmstrip, so a spinner or a reveal lands on
-  the same frame every run. Agg stills have no kitty images and headless draws the 16-colour tier:
-  for the orb, avatars and true colour add `--host term`, which plays the scene in real Ghostty in
-  the yi-term image (`just yi-term` builds it) and uses its grabs, frozen scenes included: the
-  proxy types the keys and sends `tick`, `hold`, `release` and `wait-idle` over the binary's
-  `--control <socket>`, where the interactive binary plays them on the drive's own engine and
-  answers each once done, and any snap whose words part from the headless one is named; `--video`
-  there also keeps the run as `run.webp`. `just tui-see watch <scene>` reruns and rediffs a scene on every save under
-  the TUI crates, and `just tui-see gallery` puts every scene and label on one page for the owner
-  to look at and comment on. A pull request that touches crates/tui, crates/console or crates/orb
-  gets the same on the forge: the `tui` workflow plays every scene under scripts/proof/tui_see on
-  the base and the head binary and posts one comment with each changed snap's cell diff and
-  crops; a scene added there is a scene every TUI pull request is shown. The review bot reads
-  that cell diff before anyone looks, when it was made for the head it reads. No picture gates a build.
-- vt100 tests for viewport code must include a nonzero-offset case: an
-  inline viewport at row 0 hides every coordinate-origin bug (the blank-frame
-  draw-offset bug shipped exactly this way).
-- Terminal protocol features (kitty graphics, OSC titles, DEC modes) require
-  reading the protocol's lifecycle semantics first, and the load-bearing fact
-  goes into an incident comment (kitty placements scroll with the text under
-  them; inline-viewport init blocks on a CPR reply stdin must answer).
-- The true-terminal path (raw mode, CPR, kitty flags) is verified with
-  `scripts/tui_pty.py` — a PTY harness that answers cursor-position queries
-  and sets a real winsize; plain `script(1)` cannot, no emulator answers.
-- A capability path is only exercised when the capability is actually
-  advertised: the PTY harness pins the child's `TERM`, so every graphics-path
-  run before `--term xterm-kitty` existed silently took the fallback and
-  proved nothing. Check that the path under test ran — count the emitted
-  escapes — rather than inferring it from a clean exit.
-- The faux provider answers instantly, so no draw ever observes a turn in
-  flight; anything scoped to a running turn (spinners, morphs, live regions)
-  cannot be verified end-to-end with it. Test the state transition and the
-  per-frame math directly instead of asserting on a run that never animated.
-- Frame-paced animation reads its own elapsed clock, and a surface that stops
-  repainting when it settles hands the next frame an unbounded gap. Clamp a
-  step to one frame; the unclamped version consumed a whole animation in its
-  first frame and looked like an instant snap.
-
-Visual approach gate: rendering-medium and aesthetic decisions — a new
-renderer, a layout paradigm, an animation system — get a one-screen proposal
-or a static mock and user sign-off before implementation. A medium that
-cannot carry the design's depth language (braille: binary dots, one color
-per cell, vs radius + ink) is rejected on paper, not after two tuning
-rounds.
-
-Streaming renders commit by byte cursor over standalone slices, never by
-line counts derived from re-rendering a growing prefix — renderers trim
-trailing blanks and the counts drift (the duplicated-list bug).
-
-- A frame assertion reads the row: `row_text` on the VT100 backend in-process, a whole-row
-  needle in `wait-frame` in a drive script. A substring over the screen proved "python" was
-  somewhere while the row it sat on said something else. The window title is an OSC sequence
-  and never reaches a frame (capture.rs), so it is asserted on `App::pending_title`.
+- A behavior change is driven headless before it is claimed done, and a visual one is looked at:
+  `just tui-see run <scene>` before and after, then `just tui-see diff`.
+- A new visual medium, layout paradigm or animation system gets a one-screen proposal and the
+  owner's sign-off before it is built.
+- A frame assertion reads the whole row, never a substring of the screen. A viewport test includes a
+  nonzero offset.
+- A stream commits by byte cursor over standalone slices, never by re-rendered line counts.
+- Terminal protocol code starts from the protocol's lifecycle rules, and its test proves the
+  capability was advertised.
 
 
 
@@ -624,38 +465,14 @@ trailing blanks and the counts drift (the duplicated-list bug).
 
 # Tracking
 
-The forge is the only register of planned work (D106). Issues, milestones and the project board
-on `apex/yi` hold it; nothing in the tree does. `docs/archive/todos-2026-09-02.md` is the frozen
-predecessor and is not authored — a row edited there changes nothing.
+The forge is the only register of planned work (D106), and an issue number is the identity of the
+work. A pull request says `Closes #N` when its merge finishes the work and `Refs #N` when it is one
+part. Nobody closes an issue by hand or types a milestone's due date. An issue carries exactly one
+`size:` label, at least one `area:` label and a milestone, and at most one `priority:` label.
 
-- An issue number is the identity of the work. Not a file row, not a plan heading, not a commit
-  subject: `#N`. Ids that predate the freeze (`A8`, `Q6`, `S3`) survive as the issue's title
-  prefix, so `A8 OSC 8 hyperlinks` is findable by either name, and `#N` is what a change cites.
-- A feature PR names its issue in the body: `Closes #N` when the merge finishes the work,
-  `Refs #N` when it is one part of it. The merge closes the issue itself — nobody marks it
-  closed by hand, and a PR that finishes work without `Closes #N` leaves an issue open that
-  nothing will ever close.
-- Sizes are labels, not prose: `size:S` (≤ 1 day), `size:M` (≤ 3 days), `size:L` (larger).
-  Exactly one is mandatory — zero is unsized, two is unsized twice. At least one `area:*` label
-  and a milestone are mandatory beside it, because a milestone is what a date is computed over.
-- Priority is a label, never body prose. `priority:first` is the work to do before anything else,
-  `priority:next` is what follows it, `priority:later` is wanted but unscheduled. At most one is
-  allowed per issue, and the weekly job lists open `priority:first` issues ahead of the rest.
-- A milestone's due date is arithmetic, not an intention: the weekly job divides the milestone's
-  open size-days by the measured throughput and writes the date. A person never types one. A
-  date that was typed is a promise; a date that was divided is a measurement, and the difference
-  is the whole reason the register moved off a file.
-- The board's five columns each mean something checkable, and each is a query rather than a
-  mood. **Backlog**: open, no assignee. **Next**: in the current milestone. **In progress**:
-  assigned, with a branch. **Blocked**: carries `status:blocked` and the issue says by what.
-  **Done**: closed. Done is reached by merging a PR that says `Closes #N`, never by dragging a
-  card — a card dragged to Done over an open issue is a lie the weekly job will move back.
-- Nothing in the tree is a TODO list. No `docs/TODOS.md`, no roadmap section in a README, no
-  `## Open work` heading in a plan. A `// TODO` beside code that names its issue (`// TODO(#41)`)
-  is a pointer to the register and is fine; one that names nothing is unowned work and is not.
-- An offline session builds and gates; it does not plan. `just check` is green with the whole
-  register unreachable, by design (040) — no gate here asks the forge a question. Enforcement
-  of any of the above lives in CI, where the forge is reachable and the answer is not guessed.
+Nothing in the tree is a TODO list: no roadmap, no open-work heading. A `// TODO(#41)` beside code
+names its issue; one that names nothing is not allowed. Offline, `just check` is green with the
+register unreachable. Before filing or sorting work, read `.ruler/skills/yi-track/SKILL.md`.
 
 
 
@@ -663,32 +480,17 @@ predecessor and is not authored — a row edited there changes nothing.
 
 # Landing
 
-A branch is finished when its pull request is merged on the forge, not when its tests pass
-here. The steps between the two are where sessions fail, so they are verbs, not habits:
-`just ratchet`, `just commit`, `just push`, `just pr open`, `just pr status`, `just pr merge`,
-or `just land` to open the PR as a draft the review bot reads; it merges after `just pr ready`
-passes on one clean round. A head is reviewed once: a head a round has read whole is never
-read again, a lost lens is the only reread, and only a new head earns a new round. The yi-forge
-skill is the procedure; this is the law.
+A branch is finished when its pull request is merged on the forge, not when its tests pass here. The
+steps are verbs: `just ratchet`, `just commit`, `just push`, `just pr open`, `just pr status`,
+`just pr merge`, or `just land`. Before the first of them, read `.ruler/skills/yi-forge/SKILL.md`.
 
-- The size ceilings move with no commit: a raise is a line in the change file (040). Every
-  other baseline moves in its own `Ratchet: …` commit, never beside the code commit: a raised
-  ceiling moves first (040) — `just commit` refuses a code commit while a ratchet is red — a
-  shrunk one moves after. `just ratchet` makes that commit; `just commit` refuses to bury one.
-- A subject is at most 72 characters, imperative, no trailing period. `just commit` and
-  `just pr open` judge it with the gate's own function before anything is written.
-- A push lints the changed crates for Linux first. It takes minutes and it is not optional: run `just push` in the
-  background with a long timeout and read its exit, never a foreground call that a timeout kills
-  half way, which pushes nothing and says nothing.
-- A pull request cites an open issue with one `size:` label, an `area:` label and a milestone,
-  and the change file it adds cites the same `#N`. `just pr open` runs the `title` job's judge
-  locally and refuses before the forge does.
-- A green pull request still does not merge once `main` moved: the forge answers "head behind
-  base" only to the API. `just pr merge` updates the branch on the forge and retries; a refusal
-  is printed verbatim, never retried blind.
-- Job logs are not on the API. `just pr status` says which job failed; the log is
-  `just ci-log <pr>` in `~/Development/buildhost/the infra repository-apply` or the job page.
-- A branch is never rebased after it is pushed. Recreate it if the history must change.
+- A baseline moves in its own `Ratchet: …` commit, never beside code: a raised ceiling before the
+  code, a shrunk one after.
+- `just push` runs in the background with a long timeout, and its exit is read.
+- A pull request cites an open issue, and its change file cites the same `#N`.
+- A merge refusal is quoted and never retried blind. A head is reviewed once; only a new head or
+  a lost lens earns a new round.
+- A branch is never rebased after it is pushed.
 
 
 
