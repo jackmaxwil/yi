@@ -10,7 +10,6 @@ use crate::{
     Resume, attach_store, build_session, config, default_session_dir, effective_cwd, exit_refused,
     release_lane, session_target,
 };
-#[cfg(feature = "tui")]
 use start::ensure_daemon;
 pub use start::mail_starts_daemon;
 
