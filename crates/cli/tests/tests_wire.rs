@@ -519,7 +519,7 @@ fn the_terminal_lets_go_of_a_run_whose_worker_was_killed() -> TestResult {
     let (_daemon, socket) = serve(&dir, &play)?;
     let script = "wait-frame 30000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 30000 ask below, or start with\n\
+         wait-frame 30000 ask below\n\
          key alt-shift-t\n\
          wait-frame 30000 4 tests in 1 file\n\
          key a\n\
@@ -1206,7 +1206,7 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
     let (_daemon, socket) = serve(&dir, &play)?;
     let script = "wait-frame 30000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 30000 ask below, or start with\n\
+         wait-frame 30000 ask below\n\
          key alt-shift-t\n\
          wait-frame 30000 12 tests in 3 files\n\
          wait-frame 30000 ≡ Build, import and list\n\
@@ -1259,7 +1259,7 @@ fn the_terminal_hands_the_picked_test_to_its_debugger() -> TestResult {
     let (_daemon, socket) = serve(&dir, &play)?;
     let script = "wait-frame 30000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 30000 ask below, or start with\n\
+         wait-frame 30000 ask below\n\
          key alt-shift-t\n\
          wait-frame 30000 tests in 2 files\n\
          key down\n\

@@ -424,7 +424,10 @@ fn a_stop_with_open_todos_is_re_driven_up_the_ladder_then_let_go() -> TestResult
     let first = (hooks.intercept_stop)(&snapshot(&message)).ok_or("rung 1 must re-drive")?;
     let (kind, display, text) = custom_type(&first);
     assert_eq!(kind, INTERCEPT_CUSTOM_TYPE);
-    assert!(display, "rung 1 is the one the user sees");
+    assert!(
+        !display,
+        "the reminder is the model's, and it repeats the held answer"
+    );
     assert!(
         text.contains("[running] first: done t1 evidence=`<command>` <output line> · block"),
         "{text}"
@@ -464,8 +467,9 @@ fn a_stop_with_open_todos_is_re_driven_up_the_ladder_then_let_go() -> TestResult
         None,
     )?;
     let again = (hooks.intercept_stop)(&snapshot(&message)).ok_or("progress restarts")?;
-    let (_, display, _) = custom_type(&again);
-    assert!(display, "a fresh rung 1 after progress");
+    assert!(!custom_type(&again).1);
+    let rung = intercept_records(&r.store).last().map(|record| record.rung);
+    assert_eq!(rung, Some(1), "a fresh rung 1 after progress");
     Ok(())
 }
 

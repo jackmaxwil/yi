@@ -1259,7 +1259,7 @@ mod tests {
             "a close image per pane: {out:?}"
         );
         let hints = app.hits.as_ref().map_or(0, |hits| hits.hint_buttons.len());
-        assert!(hints >= 5, "the keys that fit are buttons: {hints}");
+        assert!(hints >= 4, "the keys that fit are buttons: {hints}");
         let caps = 2 + 2 * hints;
         assert_eq!(
             out.matches("a=t,").count(),

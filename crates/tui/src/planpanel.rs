@@ -10,7 +10,7 @@ use yi_types::plan_row::{Change, Standing};
 use yi_types::todo::TodoList;
 
 use crate::colors::Theme;
-use crate::planrow::{chip, fit, loud_tone, options_rows, place, right, sub, width_of};
+use crate::planrow::{chip, fit, loud_tone, options_rows, place, right, sub, title_of, width_of};
 
 const MARK: usize = 2;
 const NAME: usize = 4;
@@ -174,7 +174,7 @@ fn step_spans(
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    spans.push(Span::styled(item.label.as_str().to_owned(), strong));
+    spans.push(Span::styled(title_of(item.label.as_str()), strong));
     spans
 }
 
@@ -416,7 +416,7 @@ fn single(
         if let (Some(next), true) = (next, under.is_empty()) {
             let said = vec![
                 Span::styled("   next  ", quiet),
-                Span::styled(next.label.as_str().to_owned(), quiet),
+                Span::styled(title_of(next.label.as_str()), quiet),
             ];
             if width_of(&head).saturating_add(width_of(&said)) <= width {
                 head.extend(said);

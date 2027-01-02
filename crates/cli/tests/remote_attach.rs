@@ -310,7 +310,7 @@ fn the_console_on_a_host_works_through_ssh_yi_attach() -> TestResult {
         &keys,
         "wait-frame 8000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 8000 ask below, or start with\n\
+         wait-frame 8000 ask below\n\
          type hello forge\n\
          key enter\n\
          wait-frame 15000 faux:\n\

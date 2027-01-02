@@ -83,4 +83,5 @@ pub use app::{Command, TuiOptions, UiEvent, run_tui};
 pub use approval::AskChoice;
 pub use approval::AskRequest;
 pub use drive::{DriveOptions, parse_script, run_headless};
+pub use planrow::title_of;
 pub use port::{Answer, Reply, SessionPort, tick};

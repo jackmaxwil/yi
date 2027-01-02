@@ -109,6 +109,33 @@ fn head(done: usize, total: usize) -> String {
     format!(" Plan  {done} of {total} done")
 }
 
+/// Dies with `credential 2c0b072c` in the panel: a name over the label cap is stored as its head and a
+/// digest, which is no word of the step. A name at the cap is its own label and is drawn whole.
+#[test]
+fn a_long_step_is_cut_with_an_ellipsis_and_never_shows_its_digest() -> TestResult {
+    let long = "Trace Codex continuation, cache-prefix, header, catalog, and credential code for every review question";
+    let mut step = Todo::from_text(long)?;
+    assert!(step.label.as_str().ends_with(" 2c0b072c"), "{}", step.label);
+    step.state = TodoState::Running {
+        by: AgentId::owner(),
+    };
+    let at_cap = "Trace Codex continuation, cache-prefix, header, catalog, and credentials of yi..";
+    assert_eq!(at_cap.chars().count(), yi_types::plan::doc::TODO_LABEL_MAX);
+    let rows = panel(
+        &list(vec![phase(
+            "Investigate",
+            vec![step, Todo::from_text(at_cap)?],
+        )?]),
+        None,
+        220,
+    )
+    .join("\n");
+    assert!(rows.contains("catalog, and credential…"), "{rows}");
+    assert!(!rows.contains("2c0b072c"), "{rows}");
+    assert!(rows.contains(at_cap), "{rows}");
+    Ok(())
+}
+
 /// Dies with a lone group drawn as a list: it is one row with its count, a bead a step, the
 /// step in hand and the step after it, which goes when it would not fit whole.
 #[test]

@@ -515,7 +515,7 @@ fn a_chat_starts_in_a_folder_picked_in_the_palette() -> TestResult {
          key enter\n\
          wait-frame 3000 Start a chat in Bücher\n\
          key enter\n\
-         wait-frame 5000 ask below, or start with\n\
+         wait-frame 5000 ask below\n\
          wait-frame 3000 Bücher 1 ▾\n\
          quit\n",
     )

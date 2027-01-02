@@ -405,7 +405,7 @@ fn the_terminal_finds_replaces_puts_back_and_adds_to_the_chat() -> TestResult {
     let _daemon = crate::reaped::Reaped(daemon);
     let script = "wait-frame 8000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 8000 ask below, or start with\n\
+         wait-frame 8000 ask below\n\
          key alt-f\n\
          wait-frame 8000 Type what to find in this folder.\n\
          type LIMIT\n\
@@ -447,5 +447,41 @@ fn the_terminal_finds_replaces_puts_back_and_adds_to_the_chat() -> TestResult {
     let before = std::fs::read_to_string(&limits)?;
     crate::console_drive::run_console(&dir, &socket, &root, script, &extra)?;
     assert_eq!(std::fs::read_to_string(&limits)?, before);
+    Ok(())
+}
+
+/// Dies with the palette finding no text, naming the wrong file or line, opening nothing on Enter,
+/// or dropping the words on the way to the Search pane.
+#[test]
+fn the_palette_finds_a_line_opens_it_and_hands_its_words_to_the_search_pane() -> TestResult {
+    let dir = Scratch::new("yi-search-palette")?;
+    dir.home()?;
+    let root = dir.join("repo");
+    atlas(&root)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let script = "wait-frame 8000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 8000 ask below\n\
+         key alt-/\n\
+         wait-frame 8000 commands, chats, text in files\n\
+         type per_user\n\
+         wait-frame 8000 search files for per_user\n\
+         wait-frame 8000 upload.rs:24  .layer(RateLimit::per_user(LIMIT))\n\
+         snap found\n\
+         key down\n\
+         key enter\n\
+         wait-frame 8000 Router::new()\n\
+         snap opened\n\
+         key alt-/\n\
+         type LIMIT\n\
+         wait-frame 8000 matches · 6 files\n\
+         key enter\n\
+         wait-frame 8000 replace  nothing\n\
+         quit\n";
+    let frames = dir.join("frames");
+    let frames = frames.display().to_string();
+    let extra = ["--frames", &frames, "--size", "150x46"];
+    crate::console_drive::run_console(&dir, &socket, &root, script, &extra)?;
     Ok(())
 }

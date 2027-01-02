@@ -513,14 +513,11 @@ const PREFIX_HINTS: [Hint; 10] = [
     ("g palette", 0),
     ("q leave", KEEP),
 ];
-const HINTS: [(Action, &str, u8); 8] = [
-    (Action::Navigator, "command palette", 6),
-    (Action::NewSession, "new session", 5),
-    (Action::ToggleSidebar, "sidebar", 3),
-    (Action::ToggleNotebook, "notebook", 2),
-    (Action::Search, "search", 1),
-    (Action::Tests, "tests", 0),
-    (Action::ToggleDiff, "diff", 4),
+const HINTS: [(Action, &str, u8); 5] = [
+    (Action::Navigator, "command palette & search", 3),
+    (Action::NewSession, "new session", 2),
+    (Action::ToggleSidebar, "sidebar", 1),
+    (Action::ToggleNotebook, "notebook", 0),
     (Action::Keys, "keys", KEEP),
 ];
 
@@ -588,24 +585,25 @@ mod hint_tests {
 
     #[test]
     fn the_row_drops_whole_keys_by_rank_to_fit() {
-        let full = "   ⌥/ command palette   ⌥n new session   ⌥b sidebar   ⌥⇧J notebook   ⌥g diff   ⌥? keys";
-        let no_notebook = "   ⌥/ command palette   ⌥n new session   ⌥b sidebar   ⌥g diff   ⌥? keys";
+        let full =
+            "   ⌥/ command palette & search   ⌥n new session   ⌥b sidebar   ⌥⇧J notebook   ⌥? keys";
+        let no_notebook = "   ⌥/ command palette & search   ⌥n new session   ⌥b sidebar   ⌥? keys";
         let cases = [
-            (false, false, 86, full),
-            (false, false, 85, no_notebook),
-            (false, false, 71, no_notebook),
+            (false, false, 85, full),
+            (false, false, 84, no_notebook),
+            (false, false, 70, no_notebook),
             (
                 false,
                 false,
-                70,
-                "   ⌥/ command palette   ⌥n new session   ⌥g diff   ⌥? keys",
+                69,
+                "   ⌥/ command palette & search   ⌥n new session   ⌥? keys",
             ),
             (false, false, 0, "   ⌥? keys"),
             (
                 false,
                 true,
-                63,
-                "   ⌘P command palette   ⌘⇧N new session   ⌘⇧R diff   ⌘/ keys",
+                58,
+                "   ⌘P command palette & search   ⌘⇧N new session   ⌘/ keys",
             ),
             (true, false, 18, "   PREFIX  q leave"),
         ];

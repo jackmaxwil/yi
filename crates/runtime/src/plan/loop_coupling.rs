@@ -233,7 +233,7 @@ pub fn coupling(session: &AgentSession, options: CouplingOptions) -> TurnCouplin
             if let Ok(mut cycle) = cycle.lock() {
                 cycle.interceptions = cycle.interceptions.saturating_add(1);
             }
-            Some(ledger_message(stop_text(&plan), true))
+            Some(ledger_message(stop_text(&plan), false))
         }) as Arc<InterceptStopFn>
     };
     TurnCoupling {

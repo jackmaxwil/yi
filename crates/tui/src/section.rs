@@ -5,7 +5,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::colors::Theme;
-use crate::planrow::width_of;
+use crate::planrow::{title_of, width_of};
 
 use crate::thought::SIGN;
 
@@ -163,7 +163,7 @@ impl Mark {
                 let title = vec![
                     Span::styled("▶ ", accent.add_modifier(Modifier::BOLD)),
                     Span::styled(format!("{at} of {of}  "), strong),
-                    Span::styled(label.clone(), strong),
+                    Span::styled(title_of(label), strong),
                 ];
                 let note = beads(at.saturating_sub(1), *of, theme);
                 vec![Line::default(), titled(width, (HEAVY, accent), title, note)]
@@ -185,7 +185,7 @@ impl Mark {
                             .fg(theme.success)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(format!("{at} {}{tail}", clip(label)), quiet),
+                    Span::styled(format!("{at} {}{tail}", clip(&title_of(label))), quiet),
                 ];
                 vec![rule(width, theme.dim_style(), note)]
             }

@@ -168,7 +168,7 @@ impl Finding<'_> {
             id: self.id,
             depth: 0,
             lead: self.severity.to_owned(),
-            text: clean(self.title),
+            text: clean(&yi_tui::title_of(self.title)),
             tail: worst.map_or("no check", Mark::word).to_owned(),
             tone: match (worst, self.severity) {
                 (Some(Mark::Failing), _) | (_, "high") => Tone::Bad,

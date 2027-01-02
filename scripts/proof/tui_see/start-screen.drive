@@ -3,7 +3,7 @@
 # sessions to go back to, each a click target.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 5000 ask below, or start with
+wait-frame 5000 ask below
 snap chat
 key alt-shift-j
 wait-frame 5000 no kernel cells yet
