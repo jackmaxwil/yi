@@ -158,7 +158,8 @@ pub(crate) fn site_packages(venv: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no site-packages under {}", venv.join("lib").display()))
 }
 
-fn running_commands() -> Option<String> {
+/// Every command line on this machine, or None where the list cannot be read.
+pub fn running_commands() -> Option<String> {
     let output = crate::bootstrap::command(Path::new("ps"))
         .args(["-Aww", "-o", "command="])
         .output()

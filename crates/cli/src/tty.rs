@@ -1,6 +1,13 @@
 //! The terminal's permission prompt: one question on stderr, one keystroke back.
 
-pub(crate) fn tty_ask(ask: &yi_runtime::PermissionAsk<'_>) -> yi_runtime::AskOutcome {
+pub(crate) fn asker(stop: yi_runtime::stop::Stop) -> yi_runtime::Asker {
+    std::sync::Arc::new(move |ask: &yi_runtime::PermissionAsk<'_>| tty_ask(ask, &stop))
+}
+
+fn tty_ask(
+    ask: &yi_runtime::PermissionAsk<'_>,
+    stop: &yi_runtime::stop::Stop,
+) -> yi_runtime::AskOutcome {
     use std::io::Write;
     eprintln!("\n{}\n{}", ask.title, ask.text());
     for (index, grant) in ask.grants.iter().enumerate() {
@@ -8,6 +15,12 @@ pub(crate) fn tty_ask(ask: &yi_runtime::PermissionAsk<'_>) -> yi_runtime::AskOut
     }
     eprint!("Allow? [y]es once / [a]lways (a1) / [N]o: ");
     let _ = std::io::stderr().flush();
+    // Invariant: this runs on the runtime's one thread, so a signal is read here or not at all.
+    while !yi_runtime::stop::wait_stdin(std::time::Duration::from_millis(100)) {
+        if stop.asked().is_some() {
+            return yi_runtime::AskOutcome::Reject;
+        }
+    }
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).is_err() {
         return yi_runtime::AskOutcome::Reject;

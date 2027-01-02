@@ -29,6 +29,70 @@ impl ReadWrite for TcpStream {
     }
 }
 
+/// A socket that waits in slices of its own timeout, so the agent's `interrupt` can end the wait.
+#[derive(Debug)]
+struct SlicedTcp {
+    sock: TcpStream,
+    interrupt: Option<fn() -> bool>,
+}
+
+impl SlicedTcp {
+    fn sliced<T>(
+        &mut self,
+        limit: io::Result<Option<Duration>>,
+        set: fn(&TcpStream, Option<Duration>) -> io::Result<()>,
+        mut wait: impl FnMut(&mut TcpStream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        const SLICE: Duration = Duration::from_secs(1);
+        let Some(interrupt) = self.interrupt else {
+            return wait(&mut self.sock);
+        };
+        let limit = limit.unwrap_or(None);
+        let began = Instant::now();
+        let done = loop {
+            if interrupt() {
+                break Err(io::Error::new(io::ErrorKind::Other, "request given up"));
+            }
+            let left = limit.map_or(SLICE, |limit| limit.saturating_sub(began.elapsed()));
+            if left == Duration::ZERO {
+                break Err(io_err_timeout("timed out reading response".to_string()));
+            }
+            // A socket the peer reset takes no options, and then the call below says so at once.
+            let _ = set(&self.sock, Some(left.min(SLICE)));
+            match wait(&mut self.sock) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                done => break done,
+            }
+        };
+        let _ = set(&self.sock, limit);
+        done
+    }
+}
+
+impl Read for SlicedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let limit = self.sock.read_timeout();
+        self.sliced(limit, TcpStream::set_read_timeout, |sock| sock.read(buf))
+    }
+}
+
+impl Write for SlicedTcp {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let limit = self.sock.write_timeout();
+        self.sliced(limit, TcpStream::set_write_timeout, |sock| sock.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.sock.flush()
+    }
+}
+
+impl ReadWrite for SlicedTcp {
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(&self.sock)
+    }
+}
+
 pub trait TlsConnector: Send + Sync {
     fn connect(
         &self,
@@ -328,7 +392,9 @@ pub(crate) fn connect_http(unit: &Unit, hostname: &str) -> Result<Stream, Error>
     let port = unit.url.port().unwrap_or(80);
     let pool_key = PoolKey::from_parts("http", hostname, port);
     let pool_returner = PoolReturner::new(&unit.agent, pool_key);
-    connect_host(unit, hostname, port).map(|(t, r)| Stream::new(t, r, pool_returner))
+    let interrupt = unit.agent.config.interrupt;
+    connect_host(unit, hostname, port)
+        .map(|(sock, r)| Stream::new(SlicedTcp { sock, interrupt }, r, pool_returner))
 }
 
 pub(crate) fn connect_https(unit: &Unit, hostname: &str) -> Result<Stream, Error> {
@@ -337,7 +403,8 @@ pub(crate) fn connect_https(unit: &Unit, hostname: &str) -> Result<Stream, Error
     let (sock, remote_addr) = connect_host(unit, hostname, port)?;
 
     let tls_conf = &unit.agent.config.tls_config;
-    let https_stream = tls_conf.connect(hostname, Box::new(sock))?;
+    let interrupt = unit.agent.config.interrupt;
+    let https_stream = tls_conf.connect(hostname, Box::new(SlicedTcp { sock, interrupt }))?;
     let pool_key = PoolKey::from_parts("https", hostname, port);
     let pool_returner = PoolReturner::new(&unit.agent, pool_key);
     Ok(Stream::new(https_stream, remote_addr, pool_returner))

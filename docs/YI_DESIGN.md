@@ -330,10 +330,12 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   the loop reads as final; `x-should-retry: true` retries any status.
 - A read timeout is the model's `readTimeoutSecs` (default 900 s) and bounds one read, so an idle
   gap between chunks and not the whole body; a timeout is neither retried nor resent, and its
-  refusal names the field, the default and the attempts that ran. A request on a pooled
-  socket that has already carried a finished stream is bounded by the same wait on a helper thread
-  (ureq clears the deadline on a pooled socket), ends the same way, drops the pooled agent, and is
-  never sent twice. A child's model keeps `readTimeoutSecs` or 900 s.
+  refusal names the field, the default and the attempts that ran. A pooled socket takes the same
+  limit again when it is reused (the vendored ureq clears it on return), ends the same way, drops
+  the pooled agent, and is never sent twice. A child's model keeps `readTimeoutSecs` or 900 s.
+- A wait on a provider's socket runs in slices of 1 s under that limit, each asking whether the
+  turn was cut or its reader is gone; either closes the connection, so a silent provider is not
+  billed on. Idle provider connections close on the worker's tick once no stream runs.
 - `leak::recover_in` in both mappers' `finish` turns each well-formed text `<tool_call>` block
   outside a fence or inline span into a `ToolCall` (id `leak-{clock}-{message}-{n}`) and `Stop`
   into `ToolUse`.
@@ -494,7 +496,12 @@ The interpreter is `bash` if `command -v bash` succeeds, else `sh`, probed once.
 default, 600 s cap. A job poll or `kill:true` reaches only the calling session's jobs; a bare poll
 chooses that session's newest. Per owner, LRU eviction keeps at most 32 announced results and
 protects the 8 newest jobs. Pending, poll-held and completion-queued results are never evicted.
-Session retirement kills its running jobs and removes all its registry entries.
+Session retirement kills its running jobs and removes all its registry entries. It also ends
+its kernel, the programs that kernel's cells started, its browser pages, its secret helper, its
+children however they ended, and its boxes, which an unload only stops. What wires a session to its
+services holds it weakly, so a retired session is freed.
+A worker that is told to end stops its turns, refuses new jobs and children, ends its jobs, and
+then ends kernels, children and lanes side by side, all inside 15 s of its own counting.
 A running poll shows bounded live output and names dropped bytes, the absolute produced total,
 the live and view caps, and a recovery call. `is_error` = exit ≠ 0 or cancelled. Output ≤ 8,192
 bytes is whole; past it, cargo and test runners (`go test`, Python `-m pytest` or `-m unittest`)
@@ -554,14 +561,39 @@ into a chat is one `custom{merged_in}` (`MergedIn{root, was, now, at}`, the repo
 it), so a turn that was open meanwhile is not named for it and git's commit is its one row. The store
 is its owner's alone (0700), and one an older Yi left open is closed when it is next opened. A file's timeline ([`timeline`](../crates/runtime/src/timeline.rs)) is read from
 these records and `git log --follow` when asked for, and stores nothing.
-A note one Yi leaves another on git's settings (`~/.yi/seals`) goes after 30 days. The folder of a test run (`~/.yi/test-runs`) goes with the run, and one that a dead host left goes at the next run, what it had running ended first. A shadow gitdir whose project has been gone 7 days is deleted, renamed aside first so a cut-short
+A note one Yi leaves another on git's settings (`~/.yi/seals`) goes after 30 days. Each program a Yi starts has a row in `~/.yi/runs`, which that Yi holds the lock of, and the folder of a test run goes with its row. What a dead Yi left is ended and its rows removed by the daemon, as a worker ends, at its own start and every hour, and by any other Yi as it starts; a row that cannot be read is left alone. A shadow gitdir whose project has been gone 7 days is deleted, renamed aside first so a cut-short
 delete never leaves a half repo; a project that cannot be stat'd, or whose nearest surviving ancestor is a mount
 root (`/Volumes`, `/mnt`, `/media`, `/run/media`: an unmounted volume), is kept. A live project's repo is never deleted, only `git prune`d at 30 days once idle an hour,
 which keeps every younger capture and the objects it names: captures write no ref, the shadow
 index roots the newest, and each capture refreshes its tree's mtime because `write-tree` hands
 back a cached tree untouched. The sweep is [`retention`](../crates/runtime/src/retention.rs):
-about hourly behind `~/.yi/retention.stamp` from session start, and on demand as `yi gc` (a
-preview) or `yi gc --fix`, one `kept of found, removed, trimmed` line per store.
+about hourly behind `~/.yi/retention.stamp` from session start and from the daemon, and on demand as `yi gc` (a
+preview) or `yi gc --fix`, one `kept of found, removed, trimmed` line per store that holds
+anything, with the reason under it where something could not go. The rows that read every
+transcript or ask git about each tree run once a day (`~/.yi/retention.day`).
+
+Each row asks first whether an entry is alive and then how old it is, and keeps what it cannot read:
+
+| Store | Goes when | Idle |
+|---|---|---|
+| Checkpoints | the project is gone; else trimmed, unless nothing was captured since the last trim | 7 days |
+| Children's trees and the files beside them | no lock, and the repository is there; the work goes to its branch first | 1 hour; a file beside no tree, 7 days |
+| Lane slots | no lock, `main` has the work, and git ignores nothing in it but build folders | 14 days |
+| Lanes of a merge a plan was trying | no lock, and the plan is closed | 1 day |
+| A session's kernel, board, mail and clocks | no transcript has the id, and no process holds the board | 7 days |
+| `rlm-<pid>` | the process is gone and no transcript is in it | 30 days |
+| Drafts | the file says the same | 30 days |
+| Installed `uv` and language servers | a later version has been here as long and nothing runs this one | 30 days |
+| Language server caches | no lock | 30 days |
+| Drawn pages, traces, compiled debug programs | | 30 days |
+| Exports | | 7 days |
+| What a process was making or listening on, named by its pid | the process is gone | 1 hour |
+
+A root session holds its board by a shared lock on the folder. Transcripts and a session's spills
+have no other copy, so no row takes them: they go with the session, by `yi sessions rm` or the
+app's delete, which are one function. `yi gc` says and never removes the `yi/<id>` branches here,
+the lane pools and children's trees whose repository is not where it was, since it may be renamed or
+on another machine, the Docker images and the total size of the transcripts.
 
 - Owner: [`tools`](../crates/tools/src/checkpoint.rs), [`types`](../crates/types/src/checkpoint.rs).
   Settled by: D248.
@@ -734,7 +766,7 @@ execution or refusal at the broker.
   submodule, `<git>/worktrees` and `<git>/modules` closed whole (a lane keeps its own admin dir and
   the module dirs it already has), a `.git` that is no directory; session dir, tmp; reads deny the credential stores the read gate
   refuses (`~/.ssh ~/.gnupg ~/.aws ~/.kube ~/.docker ~/.yi/mcp/tokens ~/.yi/providers/tokens
-  ~/.yi/oauth ~/.yi/seals ~/.yi/test-runs ~/.config/{gh,fgj,gcloud} ~/.netrc ~/.git-credentials ~/.npmrc ~/.pypirc
+  ~/.yi/oauth ~/.yi/seals ~/.yi/runs ~/.config/{gh,fgj,gcloud} ~/.netrc ~/.git-credentials ~/.npmrc ~/.pypirc
   ~/.cargo/credentials[.toml] ~/.password-store`, `credential_stores`, D323, D324) and the wall's `deny_read`, each
   bound by its resolved path, unwritable, and with its parents inside a writable root
   unrenamable; the kernel and its `bash()` take the wall too; a contained process starts through
@@ -868,9 +900,12 @@ A persistent IPython process per session that reaches the host only through host
   `RLM_FAMILY_DIR`.
 - Snapshot: `<kernel dir>/<store id>.kernel-state.dill` is an index over per-variable blobs in
   `<store id>.kernel-state.blobs/`; only changed variables are rewritten. Dilled 1.5 s after an `ok`
-  cell, flushed on dispose (≤ 5 s), restored at boot; ≤ 256 MiB, 16 MiB per variable. A pass after a
+  cell, flushed on dispose within what is left of the worker's 15 s, restored at boot within 120 s
+  or set aside; ≤ 256 MiB, 16 MiB per variable. A pass after a
   cell re-dills only the names the cells' source could change; every 20th cell and the flush are full.
-  A variable over the cap stays live and unsaved. The kernel runs with `cache_size=0`: no `Out`.
+  A variable over the cap stays live and unsaved; a pass that fails is said by the next cell. A boot
+  stops when its cell is cancelled or its session ends. A kernel that dies is started again once
+  from its save, a child's too, and the restore notice gives the save's age and what ended it. The kernel runs with `cache_size=0`: no `Out`.
 - Owner: [`kernel/src/client.rs`](../crates/kernel/src/client.rs),
   [`bootstrap.rs`](../crates/kernel/src/bootstrap.rs),
   [`install/uv.rs`](../crates/kernel/src/install/uv.rs),
@@ -1021,7 +1056,8 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   from the grant, a short child budget keeps a protected final-answer reserve, expiry hard-stops
   a live child as `Failed { Deadline }`, and `rlm.extend` moves a live local child's deadline
   within the parent's remaining clock. `rlm.revoke` journals `custom{lease}` and sends `cancel`;
-  at stop-grace expiry the child is `Repossessed` with its lane `Retained`.
+  at stop-grace expiry the child is `Repossessed` with its lane `Retained`. One still running as
+  the process exits is `Interrupted`, so a plain follow-up runs it on after a restart.
 - `ChildRecord::step` is the one writer of a record; `family::read_exit` the one reader of an
   exit. `retire` is the only exit from the roster: it refuses a worktree child with no
   disposition, aborts a live run, disposes the kernel, settles the lane, returns the lease and
@@ -1478,6 +1514,7 @@ and stops redialing, both with one sentence naming both versions and where to ru
 | `_yi/settle{sessionId, path, do: start \| pick}` | client → worker | Settles a file whose text moved apart, one piece at a time. `start` merges the draft and the file over what both began from and keeps the pieces with the draft, `again` dropping every answer; a file that moves once more is merged afresh and the answers that still fit are kept. `pick{id, side: yours \| theirs \| both \| own, text, saw?}` answers a piece; `own` without `text` leaves it open until words are typed there, and an empty `text` keeps neither side. The `id` names a clash by its three texts, its place among those with the same ones and how many there are, so an answer never lands on another. `saw` is the hash of the words the answer is given over: where others stand there now, typed in another app or put there by a replace, nothing is done and the result is `stale` with the pieces as they are. Without it, words typed into an answer are never replaced. The answer is `SettleResult{path, hash, pieces}`: `same` lines, lines only one side changed, already in, and clashes with `was`, `yours` and `theirs`; the merged text is the draft, so `_yi/draft` types into it and saves it, a save being refused while a clash is open. `unknown` says that what both began from is not known, so every difference is asked, and `whole` stands for a file one side of which is gone or no text, where one of the two is taken whole. Each side is at most 2 MiB |
 | `_yi/bring{sessionId, do: look \| start \| finish \| stop \| abandon}` | client → worker | The trunk brought into the branch a session works on. `start` merges in git's object store (git 2.38), so the session's folder is not touched; under an older git every answer carries `refused` with what to do about it and `oldGit`, so an app says it before anybody presses; each clashing file is settled with `_yi/settle` and listed in `files{path, left}`. `finish` writes the merge commit and moves the folder there by one fast-forward, `abandon` puts every answer away and has nothing to restore. A file renamed on both sides, a file against a folder, or a clash git names no file for, such as a folder the trunk split in two, is `refused` before anything begins, and by `_yi/merge` too. `look` changes nothing. A git that writes a folder, here or for `_yi/merge{sessionId, dry, stop}` into the project folder, holds that folder's lock in `~/.yi/merges` for as long as it lives, whichever host began it, and the lock file says what for: a second one is refused, a press that meets anything else waits up to 3 s for it and is then told what holds the folder, `stop` ends it with everything it started, and what it left is named with a command that takes out only that. A running one keeps its worker from being replaced. A `finish` that lands is recorded in the session after its answer, and a timeline asked for meanwhile waits for that. `refused` is why nothing can be brought in, `project` that the session works in the project folder itself |
 | `_yi/history{sessionId, path, do: list \| compare \| text}` | client → worker | One file's timeline, newest first, 50 rows a page (`after` the last row's id for the next): each agent step, turn, undo, save and commit that changed the file's content, over every chat of the project and its subagents, one in its own checkout marked `elsewhere`. A row names a chat and a step only where the record does: a step whose tool names other files gives its turn alone, and a change two chats may have made is "A turn in this folder". A row is `HistoryRow{id, kind, at, title, was, now, chat, turn, by, added, removed}`, where `was` and `now` are the two versions as addresses `_yi/read` answers. `compare{was, now}` is the patch between two versions and `text{version}` one version's text as an editor holds it; a client puts that text into the file's draft (`_yi/draft`), so no version ever writes a file; while the file has a clash to settle or a merge holds its draft, the client says to settle that first. Renames are git's own finding, never a guess of ours: a commit's (`diff-tree -M`, one row "renamed from …" even where no line changed), the working folder's against `HEAD`, and one between two snapshots. Of files with one text the one whose path ends most alike is followed, and where two do, or the file was copied, or its old name went on to another file, the look back stops: fewer rows, never another file's. What a row cannot show is a `[…]` note: a file that is new under its name with no rename known, content past 30 days, steps switched off in a slow project, chats, commits and renames past the read limits, a command that ran while another chat's turn was open, a file git ignores, a version over 2 MiB. |
+| `_yi/ping` | parent → far worker | A notification every 15 s from the session that placed a child on another host with `host=`. A worker that was pinged once and then hears nothing for 900 s ends as if its input had closed; one never pinged waits as before |
 | `_yi/lsp{sessionId, operation, path?, line?, col?, endLine?, endCol?, newName?, query?, over?, id?, ticket?, oldName?}`, `_yi/lsp_cancel{sessionId, ticket?}` | client → worker | One question to the language server of a file, for a person's screen: `diagnostics`, `completion`, `resolve`, `signature`, `hints`, `hover`, `definition`, `references`, `rename`, `codeActions`, `format`, `outline`, `symbols`, and `servers`, `restart` about the folder. It is answered off the worker's loop, so a slow server holds up nothing else, and a cancel by `ticket` overtakes the question it ends without ending the server. Lines and columns count from 1, columns in characters. `over` is the hash of the text on the asker's screen: a file with a draft (`_yi/draft`) is read from the draft, waited for 400 ms, and an answer about any other text is `stale`. `oldName` is the word a `rename` is for: with another word at that place it is refused as `unanswered`. The answer is `AcpLspResult{state, note?, items, total?, hash?, server?}`, `state` one of `ready`, `starting`, `stale`, `cancelled`, `missing` (the note names the command that installs the server; nothing installs itself), `full`, `off`, `failed` (a server that has not finished its first exchange after 30 s is ended and fails with its last words; one still reading a project is not) and `unanswered`, which is about this one question; `items` holds at most 1000 (100 completions) with `total` when there were more, a change to files other than the one asked about carries them as `files`, in the shape of a `_yi/search` answer, for the person to look through and send as `_yi/edits`; a place outside the folder is marked `outside`, and one the session may not read is left out and counted; a session with files it may not read is answered by a sandboxed server of its own that cannot read them either. A quick fix that makes a file, reaches outside the folder or runs a command is left out and counted. One server for each language and folder serves every app and the model's `lsp` tool, stops after ten minutes unused, and at most `lsp.maxServers` (8) run. `lsp.enabled` gives the model the tool and is off; `lsp.apps` gives people the help and is on. A server starts as an editor starts it, in every permission mode: with the person's environment less Yi's provider keys, the network open, and whatever build scripts, macros or programs the project's own files name run as the person. A session with files it may not read is the one exception: its server runs in Yi's sandbox, which closes those files to it, and it gets none where the machine has no sandbox. A server and what it started end with the worker, however the worker ended. `_yi/lsp_permit` is the worker's own ask for one of the places the daemon counts |
 | `_yi/search{sessionId, app, query, include?, exclude?, case?, word?, regex?, replace?, after?}` | client → worker | Every line of the session's folder holding `query`, walked in the order the `grep` tool walks it and with its ignore rules; a file with unsaved words is searched as they stand and marked `unsaved`. The answer is `SearchResult{files, next?, ms, stopped, cut}`, a file `{path, hash, unsaved, hits}` and a hit `{line, at, text, ranges}`; offsets are bytes of the text `hash` names, which is what an editor shows, and with `replace` each range carries what it would become (`$1` a capture of a `regex`). A page ends after 500 matches, or once it has read for 150 ms and for as long as its walk took, and `next` is the `after` of the one following; one search lists 5,000 matches, 5 MiB of matches and what they become, and a line's first 400 characters, each cut said in `cut` as a `[…]` row, as are the files left out for being over 2 MiB or not text and the lines over 10,000 bytes, which a `regex` is not matched on. A `replace` over 1,000 bytes is refused. A search with an `app` stops the one that app asked before it, which answers `stopped` |
 | `_yi/edits{sessionId, files, do: preview \| apply, keep?, what?}` | client → worker | A proposed change to one or more files: a search's replacements, or with `what` a `rename`, `fix` or `format` of the language server or the `undo` of one, which names its row in the timeline and is made in every file or in none, a file with a clash still to settle included; each file is `{path, hash, edits}` and each edit `{id, at, cut, put}` in bytes of the text `hash` names. `preview` answers a diff a file. `apply` makes the edits whose ids `keep` holds, after every file still hashes to what it was proposed on: one that moved, or cannot be written, stops the whole and nothing is written. One set holds 5,000 files, each named once. A file with an open draft is changed in the draft and not on disk, any other through the guarded write the edit tool uses. An edit in a clash still to settle is left out and named in the reason of its file, since only the person answers one. It holds the folder's lock as a merge does, under a word of its own (a replace, a rename, a fix, a format, or a change for an undo), waits up to 3 s for whatever has it, and is then refused with the name of that. Each file written is one of the person's saves in its timeline: the answer goes first, the saves are recorded once the lock is let go, and a timeline asked for meanwhile waits for them. `EditsResult{files, undo}` says of each file `ready`, `made`, `moved`, `refused`, `failed` or `untouched` with the reason, and `undo` is another proposal held to the same checks. An app with a changed file open hears of it through `_yi/draft_changed`, as of any change to that file. A worker making one is not replaced until it is done |
@@ -1506,6 +1543,20 @@ per root, ACP v2 on both hops, request ids rewritten to `sup_N`; a second instan
 ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with every state idle.
 
 - The daemon owns no session; workers do, and a worker's exit fails its pending requests.
+- One daemon serves a socket, the one that holds the lock beside it (`daemon.lock`). One that ends
+  takes its path away first and then saves, and the one a client starts meanwhile waits for the lock.
+- A worker nobody used for 10 minutes is asked what it owes (`_yi/prepare_exit`) and ends when that
+  is nothing; its sessions stay listed, not loaded, with their terminals, and the next request
+  starts another. A daemon with no worker, no client, no running program in a terminal and no unread
+  request ends 10 minutes later, unless a service runs it, a person started it in a terminal, a
+  device is paired with it or it waits at a relay. `yi ps` names what keeps it up.
+- What is owed is one table (`owes.rs`: a row a reason, a column each for unloading a session, an
+  automatic upgrade, a worker's end and the daemon's). A job or watcher set for later, a box and anything
+  that cannot be told count as owed; an idle terminal and a program left by `nohup` do not.
+- Under launchd or systemd the process the manager started stays after it handed over or found a
+  daemon there: it serves nobody, passes a stop on, and exits 1 when no daemon has answered for 30 s,
+  0 when a person stopped it.
+- Mailing a request to a stopped session starts a daemon when none answers, unless a person stopped it.
 - A row's activity is its last state transition, never a chunk; `unseen` counts only while detached.
 - A worker request to a detached session parks, at most 8; past that the worker gets an error.
 - Output fans out to every attached client and the first answer wins; a client at 4096 queued
@@ -1514,7 +1565,9 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   at its path is no longer the one it started from; the record of retired roots is
   `daemon.handover.json` (`DaemonHandover`), and a file a handover failed onto is not tried again
   on connect, nor by an `initialize` carrying `_meta.yi.probe` (`yi doctor`'s read-only check). A
-  development build hands over only when asked, and `yi update` asks. Workers start
+  development build hands over only when asked, and `yi update` asks. A move nobody asked for waits
+  while a terminal the daemon holds runs a program (`_yi/pty_open`); one a person asked for goes
+  ahead and ends it. Workers start
   from a hard link to the server's own file beside the socket, so a failed handover restarts them on
   the build that was working. Where no link can be made (the socket on another filesystem) workers
   start from the path instead, and the handover is refused by name, remembered as a failed probe is.
@@ -1763,7 +1816,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `serde` | `derive`, `std` | types | every wire and disk shape (§20) | hand-rolled JSON: compat correctness matters more |
 | `serde_json` | `std`, `preserve_order` | all but orb, permission | JSON with key order kept, so a session file round-trips byte for byte | same |
 | `agent-client-protocol-schema` | `unstable_protocol_v2`; no `schemars` | acp, console | the ACP v2 wire shapes, so Yi stops hand-writing a protocol another team versions (§17.2); pulls `anyhow` (scoped wrapper in `deny.toml`), `serde_with`, `strum`, `derive_more` | the full `agent-client-protocol` crate (96 crates with futures, tracing and uuid, a runtime Yi does not use); keeping `yi-types::acp` (every protocol revision a hand edit) |
-| `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`, `signal`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers, a daemon or worker stopped by SIGTERM | `smol`: `zeromq` is tokio-shaped |
+| `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`, `signal`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers, a daemon, worker or client stopped by a signal | `smol`: `zeromq` is tokio-shaped |
 | `ureq` | `tls` | ai, oauth, mcp-cli, kernel, cli | blocking HTTP and SSE to providers, OAuth, MCP HTTP, the uv download, the release tarball; bundled webpki roots only, because `native-certs` linked CoreFoundation into every command's startup, a flat ~13.05M instructions per command: 33.8% of `--version`, 8.3% of `ask` | `reqwest` (hyper stack), `native-tls` (openssl on Linux), `native-certs` (keychain CAs, a corporate-proxy CA, at that startup cost) |
 | `h2` | — | ai | HTTP/2 Connect to Cursor's agent `Run` method; the server rejects HTTP/1.1 | `reqwest` / `hyper` (banned); `ureq` (HTTP/1.1) |
 | `rustls` | `std`, `tls12`, `aws_lc_rs` | oauth | post-quantum key exchange on every provider, OAuth, MCP and release-download leg, with the one shared config in `oauth::tls`; `aws-lc-sys` is the one `-sys` exception accepted by the owner | `ring` (no post-quantum algorithms; rustls deprecated it) |
@@ -1786,7 +1839,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `pulldown-cmark` | — | tui | Markdown rendering | — |
 | `syntect` | `parsing`, `regex-fancy`, `dump-load` | tui | syntax highlighting on the pure-Rust regex engine, over bat's grammars cut at build time; `vendor/syntect` patches its manifest to four Unicode tables | `onig` (C engine, banned) |
 | `unicode-width` | — | tui | terminal cell width | — |
-| `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console and acp; `process` in browser (`geteuid`, `test_kill_process`) and cli (`set_dumpable_behavior`, Linux; `getrlimit`/`setrlimit` on open files) | permission, browser, console, runtime, cli, acp | `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); the same PTY pair in the daemon for a far client's shell, with `getsid` over the process list and the kill of every process of the shell's session when its session or the daemon ends (#2842); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); `PR_SET_DUMPABLE` 0 at `yi`'s start on Linux, so a command the model runs cannot read the provider key from `/proc/<yi>/environ` or `mem`; the soft open-file limit raised to at most 10,240 at `yi`'s start, since a daemon worker at macOS's 256 failed every spawn (#2927); 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
+| `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console and acp; `process` in browser (`geteuid`, `test_kill_process`, `kill_process_group`), tools (`kill_process`, `kill_process_group`, `test_kill_process_group`, `getpgid`) and cli (`set_dumpable_behavior`, Linux; `getrlimit`/`setrlimit` on open files); `event` in runtime (`poll` on a terminal that hung up); `net` in acp (TCP keepalive on a relay link, which std cannot set) | permission, tools, browser, console, runtime, cli, acp | a stop signals a command's group and tree itself, since `sh` and `ps` are what a machine out of processes cannot start; `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); the same PTY pair in the daemon for a far client's shell, with `getsid` over the process list and the kill of every process of the shell's session when its session or the daemon ends (#2842); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); `PR_SET_DUMPABLE` 0 at `yi`'s start on Linux, so a command the model runs cannot read the provider key from `/proc/<yi>/environ` or `mem`; the soft open-file limit raised to at most 10,240 at `yi`'s start, since a daemon worker at macOS's 256 failed every spawn (#2927); 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
 | `landlock` | — | cli, Linux only | a contained command restricts itself through the kernel's ruleset calls and execs, with no `unsafe` in Yi: `rustix` has no Landlock calls, and doing them by hand needs `syscall` | hand-written syscalls under `#![forbid(unsafe_code)]`: refused; bubblewrap: a setuid or user-namespace helper CI containers lack |
 | `vt100` | — | console (tui: dev) | the terminal pane's screen: a parsed cell grid with attributes, scrollback, DECCKM and bracketed-paste state (#1378) | `alacritty_terminal` (an event loop and a larger tree); a hand-rolled VT parser |
 | `os_info` | host details only; default features off | runtime | reproduce the pinned Codex 0.180.0 public client's OS fields in its user agent, discovered lazily only on Codex traffic | hand-maintained per-platform probes, which would drift from the reference's formatting and fallback behavior |

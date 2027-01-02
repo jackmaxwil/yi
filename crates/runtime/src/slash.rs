@@ -850,7 +850,7 @@ mod tests {
         std::fs::create_dir_all(&dir)?;
         let socket = dir.join("d.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket)?;
-        let daemon = std::thread::spawn(move || -> Option<serde_json::Value> {
+        let daemon = crate::threads::spawn(move || -> Option<serde_json::Value> {
             let (mut stream, _) = listener.accept().ok()?;
             let mut line = String::new();
             let reader = stream.try_clone().ok()?;

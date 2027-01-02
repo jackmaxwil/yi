@@ -96,6 +96,7 @@ mod tests {
             child,
             stdin,
             generation: 0,
+            idle: Default::default(),
         };
         supervisor.workers.insert("/repo".to_owned(), worker);
         let (first, mut first_rx) = mpsc::channel(64);

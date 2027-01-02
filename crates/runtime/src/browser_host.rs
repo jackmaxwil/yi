@@ -31,6 +31,9 @@ struct Page {
 struct Pages {
     next: u64,
     open: BTreeMap<u64, Arc<Mutex<Page>>>,
+    opening: usize,
+    /// How many kernels have ended: a page opened, or a call made, for an earlier one is over.
+    ended: u64,
 }
 
 type Shared = Arc<Mutex<Pages>>;
@@ -164,16 +167,79 @@ fn flags_of(engine: BrowserEngine, payload: &Map<String, Value>) -> Result<Vec<S
     }
 }
 
-fn open(
-    pages: &Shared,
-    (home, shim): (&std::path::Path, &std::path::Path),
-    payload: &Map<String, Value>,
-) -> Result<Map<String, Value>, String> {
-    if lock(pages)?.open.len() >= MAX_PAGES {
+const ENDED: &str = "browser: the kernel this page was for has ended";
+
+/// Takes a slot and answers how many kernels had ended. A page whose engine is gone holds none.
+fn admit(pages: &Shared) -> Result<u64, String> {
+    let mut held = lock(pages)?;
+    held.open.retain(|_, page| {
+        page.try_lock().map_or(true, |mut page| {
+            pump(&mut page);
+            failure(&page).is_none()
+        })
+    });
+    if held.open.len().saturating_add(held.opening) >= MAX_PAGES {
         return Err(format!(
             "browser: {MAX_PAGES} pages are open (MAX_PAGES {MAX_PAGES}); close one with `await page.close()`"
         ));
     }
+    held.opening = held.opening.saturating_add(1);
+    Ok(held.ended)
+}
+
+/// Closes every page a kernel held, and names them; a call on one or an open under way stops at
+/// its next look.
+fn end_all(pages: &Shared) -> Vec<String> {
+    let Ok(open) = lock(pages).map(|mut held| {
+        held.ended = held.ended.saturating_add(1);
+        std::mem::take(&mut held.open)
+    }) else {
+        return Vec::new();
+    };
+    let until = Instant::now() + Duration::from_secs(2);
+    let busy = |page: &Arc<Mutex<Page>>| Arc::strong_count(page) > 1;
+    while (open.values().any(busy) || lock(pages).is_ok_and(|held| held.opening > 0))
+        && Instant::now() < until
+    {
+        std::thread::sleep(TICK);
+    }
+    let address = |page: &Mutex<Page>| lock(page).map(|page| page.url.clone()).unwrap_or_default();
+    (open.iter())
+        .map(|(id, page)| format!("browser page {id} ({})", address(page)))
+        .collect()
+}
+
+fn failure(page: &Page) -> Option<&Value> {
+    let failed = page.events.iter().rev().find(|e| e["kind"] == "failed");
+    failed.map(|event| &event["message"])
+}
+
+fn open(
+    pages: &Shared,
+    programs: (&std::path::Path, &std::path::Path),
+    payload: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    let ended = admit(pages)?;
+    let opened = launch(pages, ended, programs, payload);
+    let mut held = lock(pages)?;
+    held.opening = held.opening.saturating_sub(1);
+    let (page, mut reply) = opened?;
+    if held.ended != ended {
+        return Err(ENDED.to_owned());
+    }
+    held.next = held.next.saturating_add(1);
+    let id = held.next;
+    held.open.insert(id, Arc::new(Mutex::new(page)));
+    reply.insert("page".to_owned(), Value::from(id));
+    Ok(reply)
+}
+
+fn launch(
+    pages: &Shared,
+    ended: u64,
+    (home, shim): (&std::path::Path, &std::path::Path),
+    payload: &Map<String, Value>,
+) -> Result<(Page, Map<String, Value>), String> {
     let engine = engine_of(payload)?;
     let flags = flags_of(engine, payload)?;
     refuse_files(payload.get("url").unwrap_or(&Value::Null))?;
@@ -190,6 +256,7 @@ fn open(
         .get("url")
         .and_then(Value::as_str)
         .unwrap_or("about:blank");
+    let since = yi_tools::runs::now();
     let mut browser = Browser::launch_with(
         shim,
         engine,
@@ -202,6 +269,7 @@ fn open(
         &flags,
     )
     .map_err(|error| format!("browser: {} did not start: {error}", program.display()))?;
+    browser.hold_until_exit(|pid| yi_tools::runs::started("page engine", pid, since));
     browser.router.watch();
     let mut page = Page {
         browser,
@@ -213,11 +281,11 @@ fn open(
     let deadline = Instant::now() + wait_of(payload);
     while !page.browser.router.attached() {
         pump(&mut page);
-        if let Some(failed) = page.events.iter().find(|e| e["kind"] == "failed") {
-            return Err(format!(
-                "browser: the page did not open: {}",
-                failed["message"]
-            ));
+        if let Some(why) = failure(&page) {
+            return Err(format!("browser: the page did not open: {why}"));
+        }
+        if lock(pages)?.ended != ended {
+            return Err(ENDED.to_owned());
         }
         if Instant::now() > deadline {
             return Err("browser: the page did not attach before the timeout".to_owned());
@@ -226,13 +294,8 @@ fn open(
     }
     page.browser.router.freeze();
     page.browser.navigate(url);
-    let mut held = lock(pages)?;
-    held.next = held.next.saturating_add(1);
-    let id = held.next;
-    held.open.insert(id, Arc::new(Mutex::new(page)));
-    let reply =
-        json!({"page": id, "engine": format!("{engine:?}").to_lowercase(), "program": program});
-    Ok(reply.as_object().cloned().unwrap_or_default())
+    let reply = json!({"engine": format!("{engine:?}").to_lowercase(), "program": program});
+    Ok((page, reply.as_object().cloned().unwrap_or_default()))
 }
 
 /// Any CDP method but one naming a local file, answered once the engine answers it.
@@ -271,7 +334,8 @@ fn ask(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let (_, handle) = page_of(pages, payload)?;
+    let (number, handle) = page_of(pages, payload)?;
+    let ended = lock(pages)?.ended;
     let mut page = lock(&handle)?;
     let id = page.browser.router.raw(method, params);
     let deadline = Instant::now() + wait_of(payload);
@@ -280,13 +344,19 @@ fn ask(
         if let Some(answer) = page.answers.remove(&id) {
             return answer.map_err(|why| format!("{method}: {why}"));
         }
-        if let Some(failed) = page.events.iter().rev().find(|e| e["kind"] == "failed") {
-            return Err(format!("{method}: the page is gone: {}", failed["message"]));
+        if let Some(why) = failure(&page) {
+            let why = format!("{method}: the page is gone: {why}");
+            drop(page);
+            lock(pages)?.open.remove(&number);
+            return Err(why);
         }
         if Instant::now() > deadline {
             return Err(format!("{method}: no answer before the timeout"));
         }
         drop(page);
+        if lock(pages)?.ended != ended {
+            return Err(ENDED.to_owned());
+        }
         std::thread::sleep(TICK);
         page = lock(&handle)?;
     }
@@ -329,6 +399,8 @@ fn list(pages: &Shared) -> Result<Map<String, Value>, String> {
 /// `browser.list`; each runs on a blocking thread, since a page's pipe is read by polling.
 pub(crate) fn register(registry: &mut crate::kernel::HostRegistry, home: PathBuf) {
     let pages: Shared = Arc::default();
+    let held = Arc::clone(&pages);
+    registry.on_end(move |_| end_all(&held));
     type Handler =
         fn(&Shared, &std::path::Path, &Map<String, Value>) -> Result<Map<String, Value>, String>;
     let handlers: [(&str, Handler); 6] = [

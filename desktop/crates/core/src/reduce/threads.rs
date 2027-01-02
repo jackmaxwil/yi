@@ -107,6 +107,8 @@ pub struct Thread {
     pub last_activity: Millis,
     /// How many views show it.
     pub views: u32,
+    /// When the last of them closed.
+    pub(crate) left: Millis,
     /// The request that made it, for the view that asked for a new thread.
     pub born: Option<RequestId>,
     pub forked_from: Option<ThreadId>,
@@ -200,6 +202,7 @@ impl Thread {
             pinned: None,
             last_activity: Millis::default(),
             views: 0,
+            left: Millis::default(),
             born: None,
             forked_from: None,
             prefill: None,
@@ -644,14 +647,42 @@ impl Wire {
         self.asks.retain(|ask| !over.contains(&ask.thread));
         waits.iter().for_each(|id| self.lose(id));
         let asked: BTreeSet<&ThreadId> = self.asks.iter().map(|ask| &ask.thread).collect();
+        let mut missed = BTreeMap::new();
         // Invariant: a list speaks only for its own folder; without one, for the folders
         // that are not listed on their own.
         let folders = &self.folders;
         let spoken = |cwd: &str| folder.map_or(!folders.iter().any(|f| f == cwd), |f| f == cwd);
+        self.gone.retain(|id| !named.contains(id));
+        // Invariant: a folder the server cannot find is answered with no rows, and proves nothing.
+        let whole = folder.is_some() && !rows.is_empty() && rows.len() <= MAX_THREADS;
         self.threads.retain(|id, thread| {
             let held = thread.views > 0 || matches!(thread.sync, Sync::Live(_) | Sync::Resuming);
-            named.contains(id) || held || asked.contains(id) || !spoken(&thread.cwd)
+            let kept = named.contains(id) || held || asked.contains(id) || !spoken(&thread.cwd);
+            if !kept && whole {
+                missed.insert(id.clone(), thread.cwd.clone());
+            }
+            kept
         });
+        // Incident: a list passes over a session whose file it cannot read, so one is not enough.
+        let threads = &self.threads;
+        let back = |id: &ThreadId| named.contains(id) || threads.contains_key(id);
+        let told = |id: &ThreadId, cwd: &mut String| back(id) || (whole && spoken(cwd));
+        let again = self.missed.extract_if(.., told).map(|(id, _)| id);
+        self.gone.extend(again.filter(|id| !back(id)));
+        self.missed.extend(missed);
+        self.forget();
+    }
+
+    /// Lets go of what was held for a deleted thread, but never of a file's words no server has.
+    fn forget(&mut self) {
+        let gone = &self.gone;
+        self.searches.forget(gone);
+        self.benches.of.retain(|id, _| !gone.contains(id));
+        self.debugs.0.retain(|id, _| !gone.contains(id));
+        self.commits.0.retain(|id, _| !gone.contains(id));
+        self.brings.retain(|id, _| !gone.contains(id));
+        self.merges.retain(|id, _| !gone.contains(id));
+        self.drafts.forget(gone);
     }
 }
 

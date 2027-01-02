@@ -36,14 +36,22 @@ pub(in crate::session) async fn compact(
         return Ok(CompactOutcome::NotApplied);
     };
     let shared = &parts.shared;
+    if moment == Moment::Working {
+        // What was stopped before this was asked for is over.
+        let _stopped_meanwhile = shared.signal.reset_if_epoch(shared.signal.epoch());
+    }
     let messages = (shared.messages.lock()).map_or_else(|_| Vec::new(), |held| held.clone());
     let store = store_of(shared);
     let (model, effort) = hooks::settings_of(shared);
     let request = super::loop_request(shared, system, effort);
     let tokens = compactor.status(&messages, &model).tokens;
     let _wait = Closing::compaction(hooks::wait_hook(shared), tokens);
-    let signal = Default::default();
-    let request = (&request, parts.provider.as_ref(), store.as_ref(), &signal);
+    let request = (
+        &request,
+        parts.provider.as_ref(),
+        store.as_ref(),
+        &*shared.signal,
+    );
     match (compactor.compact_at(moment, &messages, &model, request)).await {
         Ok(Compacted::Applied(replaced)) => {
             if let Ok(mut slot) = shared.messages.lock() {
@@ -61,6 +69,7 @@ pub(in crate::session) async fn compact(
                 .map_or(CompactOutcome::Summarized, CompactOutcome::Elided))
         }
         Ok(compacted) => Ok(compacted.outcome()),
+        Err(error @ CompactError::Stopped) => Err(error),
         Err(error) => {
             super::failed_compaction(parts, &error);
             Err(error)
@@ -78,7 +87,8 @@ pub(super) async fn after_answer(parts: &RunParts) {
     );
     let stopped = shared.signal.is_fired()
         || shared.winding_down()
-        || [&shared.retired, &shared.held, &shared.paused]
+        || *shared.retired.borrow()
+        || [&shared.held, &shared.paused]
             .into_iter()
             .any(|flag| flag.load(SeqCst));
     if !answered || stopped {

@@ -1,7 +1,11 @@
-use crate::slot::Slot;
+use crate::websocket::{clock, within};
 
 /// Past this a pooled connection is not trusted: a NAT may have dropped it without a FIN.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Invariant: a stream can outlive [`KEEP_ALIVE`] and its agent must outlive it, or the socket
+/// has no pool to return to; so idle agents are closed only while no stream runs.
+pub(super) static STREAMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 static POOLED: std::sync::Mutex<Vec<Pooled>> = std::sync::Mutex::new(Vec::new());
 
@@ -9,44 +13,39 @@ static POOLED: std::sync::Mutex<Vec<Pooled>> = std::sync::Mutex::new(Vec::new())
 /// model's connection the slow model's bound. One slot thrashed two models in one session.
 struct Pooled {
     agent: ureq::Agent,
-    idle_since: std::time::Instant,
+    idle_since: std::time::SystemTime,
     read_timeout: std::time::Duration,
-    /// A finished stream handed a socket back to this agent's pool; before that, a held agent
-    /// has dialed nothing that could have gone stale.
-    warm: bool,
 }
 
 // ponytail: a proxied request pools nothing; key the pool by proxy if that path matters.
-/// `fresh` drops the held slot first; the flag returned says the agent holds a pooled socket.
 pub(super) fn stream_agent(
     proxy: Option<&ureq::Proxy>,
     read_timeout: std::time::Duration,
-    fresh: bool,
-) -> (ureq::Agent, bool) {
+) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .user_agent(yi_types::USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(30))
         .timeout_read(read_timeout)
+        .timeout_write(read_timeout)
+        .interrupt(super::given_up)
         // ureq keeps one idle connection per host by default, so a later turn of the session
         // dialed again: the family's eight live streams is the width worth keeping.
         .max_idle_connections(16)
         .max_idle_connections_per_host(16);
     if let Some(proxy) = proxy {
-        return (builder.proxy(proxy.clone()).build(), false);
+        return builder.proxy(proxy.clone()).build();
     }
     let Ok(mut pooled) = POOLED.lock() else {
-        return (builder.build(), false);
+        return builder.build();
     };
-    pooled.retain(|held| {
-        held.idle_since.elapsed() < KEEP_ALIVE && !(fresh && held.read_timeout == read_timeout)
-    });
+    pooled.retain(|held| within(held.idle_since, KEEP_ALIVE));
     if let Some(agent) = pooled
         .iter_mut()
         .find(|held| held.read_timeout == read_timeout)
         .map(|held| {
-            held.idle_since = std::time::Instant::now();
-            (held.agent.clone(), held.warm)
+            held.idle_since = clock();
+            held.agent.clone()
         })
     {
         return agent;
@@ -62,11 +61,27 @@ pub(super) fn stream_agent(
     }
     pooled.push(Pooled {
         agent: agent.clone(),
-        idle_since: std::time::Instant::now(),
+        idle_since: clock(),
         read_timeout,
-        warm: false,
     });
-    (agent, false)
+    agent
+}
+
+/// Forgets the agent for `read_timeout`, whose other sockets went silent with the one that did.
+pub(super) fn drop_pooled(read_timeout: std::time::Duration) {
+    if let Ok(mut pooled) = POOLED.lock() {
+        pooled.retain(|held| held.read_timeout != read_timeout);
+    }
+}
+
+/// Closes the connections no request took for [`KEEP_ALIVE`]; a worker calls it on its tick.
+pub fn close_idle() {
+    crate::websocket::close_idle();
+    if STREAMS.load(std::sync::atomic::Ordering::SeqCst) == 0
+        && let Ok(mut pooled) = POOLED.lock()
+    {
+        pooled.retain(|held| within(held.idle_since, KEEP_ALIVE));
+    }
 }
 
 /// Two deadlines at once is a session and its summarizer in turn; a third covers a subagent.
@@ -78,76 +93,45 @@ pub(super) fn pooled_idle_from_now(read_timeout: std::time::Duration) {
             .iter_mut()
             .find(|held| held.read_timeout == read_timeout)
     {
-        held.idle_since = std::time::Instant::now();
-        held.warm = true;
+        held.idle_since = clock();
     }
-}
-
-/// Helpers one process may have waiting on a pooled socket; past it a warm agent is dropped and
-/// the request dials anew instead of adding a thread.
-const HELPER_CAP: usize = 16;
-
-static HELPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-pub(super) fn at_helper_cap() -> bool {
-    HELPERS.load(std::sync::atomic::Ordering::SeqCst) >= HELPER_CAP
-}
-
-/// Incident: ureq clears a socket's read deadline when it returns to its pool, so a request written
-/// into a dropped one waited forever. `None` is silent past `wait`; the prompt is not sent again.
-pub(super) fn send_on_pooled(
-    request: ureq::Request,
-    body: &str,
-    wait: std::time::Duration,
-) -> Option<Result<ureq::Response, ureq::Error>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let body = body.to_owned();
-    let helper = Slot::take(&HELPERS);
-    std::thread::spawn(move || {
-        let _held = helper;
-        let _ = sender.send(request.send_string(&body));
-    });
-    receiver.recv_timeout(wait).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
+    use std::time::Duration;
 
-    /// Dies with a silent socket whose helper is forgotten: the count must reach the cap while the
-    /// sockets are silent and fall back to nothing once the peer lets go.
+    /// Dies when an idle provider connection waits for the next request to be closed: a worker
+    /// left alone kept its sockets. One whose stream still runs keeps its pool.
     #[test]
-    fn silent_sockets_hold_helpers_until_the_peer_lets_go() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn a_tick_closes_an_idle_connection_once_no_stream_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/", listener.local_addr()?);
-        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let keep = std::sync::Arc::clone(&held);
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if let Ok(mut kept) = keep.lock() {
-                    kept.push(stream);
-                }
-            }
+        let server = crate::threads::spawn(move || -> std::io::Result<std::net::TcpStream> {
+            let (mut stream, _) = listener.accept()?;
+            let _request = stream.read(&mut [0; 4096])?;
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")?;
+            Ok(stream)
         });
-        let agent = ureq::AgentBuilder::new().build();
-        for _ in 0..HELPER_CAP {
-            let silent =
-                send_on_pooled(agent.post(&url), "{}", std::time::Duration::from_millis(50));
-            assert!(silent.is_none(), "a silent socket answered");
+        let limit = Duration::from_secs(5);
+        stream_agent(None, limit).get(&url).call()?.into_string()?;
+        let mut stream = server.join().map_err(|_| "the server panicked")??;
+        stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+        let mut closed = || matches!(stream.read(&mut [0; 1]), Ok(0));
+        close_idle();
+        assert!(!closed(), "a connection used just now was closed");
+        for held in POOLED.lock().map_err(|_| "poisoned")?.iter_mut() {
+            held.idle_since = clock().checked_sub(KEEP_ALIVE).ok_or("clock")?;
         }
-        assert!(at_helper_cap());
-        for mut stream in held.lock().map_err(|_| "poisoned")?.drain(..) {
-            let mut sink = [0u8; 1];
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(100)));
-            let _ = stream.read(&mut sink);
-        }
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while at_helper_cap() && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!at_helper_cap(), "helpers outlived their sockets");
+        let live = crate::slot::Slot::take(&STREAMS);
+        close_idle();
+        assert!(!closed(), "a running stream lost the pool it returns to");
+        drop(live);
+        close_idle();
+        assert!(closed(), "an idle connection outlived the tick");
         Ok(())
     }
 }

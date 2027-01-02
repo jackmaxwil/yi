@@ -436,7 +436,7 @@ fn a_stalled_request_write_hits_the_request_timeout() -> TestResult {
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let server = std::thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
             std::thread::sleep(std::time::Duration::from_secs(3));
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}");

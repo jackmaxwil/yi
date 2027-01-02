@@ -461,11 +461,11 @@ fn revived(restored: usize, failed: usize) -> KernelRestoreResult {
 
 #[test]
 fn the_restore_notice_lists_a_bounded_number_of_names() -> TestResult {
-    let whole = yi_runtime::restore_notice_text(&revived(40, 0));
+    let whole = yi_runtime::restore_notice_text(&revived(40, 0), "");
     assert!(row_in(&whole).is_none(), "{whole}");
     assert!(whole.contains("var039."), "{whole}");
 
-    let over = yi_runtime::restore_notice_text(&revived(41, 0));
+    let over = yi_runtime::restore_notice_text(&revived(41, 0), "");
     let row = row_of(&over)?;
     assert_eq!(
         (row.kept, row.total, row.what, row.cap, row.limit, row.next),
@@ -478,7 +478,7 @@ fn the_restore_notice_lists_a_bounded_number_of_names() -> TestResult {
 
 #[test]
 fn the_restore_notice_points_at_the_failure_reasons_below_its_cap() {
-    let notice = yi_runtime::restore_notice_text(&revived(1, 1));
+    let notice = yi_runtime::restore_notice_text(&revived(1, 1), "");
     assert!(row_in(&notice).is_none(), "{notice}");
     assert!(
         notice.contains(&format!(
@@ -491,7 +491,7 @@ fn the_restore_notice_points_at_the_failure_reasons_below_its_cap() {
 
 #[test]
 fn the_restore_notice_cuts_a_long_list_of_names_it_could_not_restore() -> TestResult {
-    let failed = yi_runtime::restore_notice_text(&revived(1, 100));
+    let failed = yi_runtime::restore_notice_text(&revived(1, 100), "");
     let row = row_of(&failed)?;
     assert_eq!(
         (row.kept, row.total, row.what, row.cap, row.limit),

@@ -17,6 +17,7 @@ import pathlib
 import pydoc
 import tempfile
 import shutil
+import subprocess
 import os
 import time
 import unittest
@@ -29,6 +30,16 @@ HOST_TEXTS = json.loads((pathlib.Path(__file__).parent / "vectors" / "host_texts
 
 # FakeHost replaces rlm.host_request for good; a test of the real reply path restores this one.
 REAL_HOST_REQUEST = rlm.host_request
+
+
+def _runs(pid: int) -> bool:
+    """Whether `pid` runs: one that is over and that nobody buried does not."""
+    if pathlib.Path("/proc/self").exists():
+        with contextlib.suppress(OSError):
+            return not pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[-1].startswith("Z")
+        return False
+    look = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return look.stdout.strip()[:1] not in ("", "Z")
 
 
 def _handle() -> rlm.RLMSpawnHandle:
@@ -979,6 +990,33 @@ class SurfaceTests(unittest.TestCase):
         self.assertTrue(callable(rlm.NotEnabled))
         self.assertTrue(callable(mcp.reload))
         self.assertTrue(callable(mcp.close))
+
+    def test_a_cancelled_mcp_call_ends_its_client_and_the_server_under_it(self) -> None:
+        from rlm import mcp
+
+        with tempfile.TemporaryDirectory() as folder:
+            client = pathlib.Path(folder) / "yi"
+            # Each ends by itself in 20 s, whatever becomes of this test.
+            client.write_text('#!/bin/sh\nsleep 20 &\necho "$$ $!" > "$0.pids"\nwait\n')
+            client.chmod(0o755)
+            said = pathlib.Path(f"{client}.pids")
+
+            async def cancelled() -> None:
+                call = asyncio.create_task(mcp._run(["tools-call"], stdin=b"{}", timeout=20))
+                while not (said.exists() and said.read_text().endswith("\n")):
+                    await asyncio.sleep(0.01)
+                call.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await call
+
+            with mock.patch.dict(os.environ, {"YI_BIN": str(client)}):
+                asyncio.run(cancelled())
+            pids = [int(pid) for pid in said.read_text().split()]
+
+        until = time.monotonic() + 5
+        while (left := [pid for pid in pids if _runs(pid)]) and time.monotonic() < until:
+            time.sleep(0.02)
+        self.assertEqual(left, [])
 
 
 

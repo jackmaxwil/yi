@@ -201,7 +201,7 @@ async fn an_earlier_due_time_wakes_the_loop() -> TestResult {
     // A permit stored before the loop parks is not lost: the first wake comes at once
     // instead of after the idle poll.
     timer.wake_at(start);
-    spawn(Arc::clone(&timer));
+    spawn(Arc::clone(&timer), std::future::pending());
     let first = observed(
         || rig.wakes.load(Ordering::SeqCst) >= 1,
         Duration::from_secs(5),
@@ -250,7 +250,7 @@ async fn a_due_time_inside_the_idle_poll_wakes_the_loop_on_its_own_time() -> Tes
     let (rig, timer) = rig()?;
     let start = now(&rig)?;
     let timer = Arc::new(timer);
-    spawn(Arc::clone(&timer));
+    spawn(Arc::clone(&timer), std::future::pending());
     tokio::time::sleep(Duration::from_millis(300)).await;
     let due = start + Duration::from_secs(1);
     timer.wake_at(due);
@@ -276,7 +276,7 @@ async fn two_registered_due_times_both_wake_the_loop() -> TestResult {
     let (rig, timer) = rig()?;
     let start = now(&rig)?;
     let timer = Arc::new(timer);
-    spawn(Arc::clone(&timer));
+    spawn(Arc::clone(&timer), std::future::pending());
     tokio::time::sleep(Duration::from_millis(300)).await;
     let (earlier, later) = (
         start + Duration::from_secs(1),

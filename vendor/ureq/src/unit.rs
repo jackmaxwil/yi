@@ -360,7 +360,13 @@ fn connect_socket(unit: &Unit, hostname: &str, use_pooled: bool) -> Result<(Stre
         // Loop until we find one that is still good or run out of connections.
         while let Some(stream) = pool.try_get_connection(&unit.url, proxy.clone()) {
             let server_closed = stream.server_closed()?;
-            if !server_closed {
+            // The pool cleared these, so a peer gone silent held a reused socket for ever.
+            let config = &unit.agent.config;
+            let limited = stream.socket().map_or(true, |socket| {
+                socket.set_read_timeout(config.timeout_read).is_ok()
+                    && socket.set_write_timeout(config.timeout_write).is_ok()
+            });
+            if !server_closed && limited {
                 return Ok((stream, true));
             }
             debug!("dropping stream from pool; closed by server: {:?}", stream);

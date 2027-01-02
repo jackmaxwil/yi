@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Read};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -6,6 +7,9 @@ const HEADER_SESSION_ID: &str = "Mcp-Session-Id";
 // Incident: rmcp's DEFAULT_MAX_SSE_EVENT_SIZE, carried across D71 — an
 // unbounded SSE event is a server-controlled allocation.
 const MAX_SSE_EVENT_SIZE: usize = 16 * 1024 * 1024;
+/// How long a server may say nothing, as long as a model may: a tool call can be that slow.
+/// Incident: with no limit of its own, `yi mcp` waited on a silent server for ever.
+pub(crate) const SILENCE: Duration = Duration::from_secs(900);
 const EVENT_STREAM_MIME: &str = "text/event-stream";
 const JSON_MIME: &str = "application/json";
 
@@ -42,10 +46,29 @@ pub struct HttpTransport {
     session_id: Option<String>,
 }
 
+pub(crate) fn agent(silence: Duration) -> ureq::Agent {
+    yi_oauth::tls::agent()
+        .timeout_read(silence)
+        .timeout_write(silence)
+        .build()
+}
+
+/// The next line with its end, empty once there is none; one past [`MAX_SSE_EVENT_SIZE`] fails.
+pub(crate) fn capped_line(read: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
+    let cap = u64::try_from(MAX_SSE_EVENT_SIZE).unwrap_or(u64::MAX);
+    let mut line = Vec::new();
+    let taken = read.take(cap).read_until(b'\n', &mut line)?;
+    if taken >= MAX_SSE_EVENT_SIZE && line.last() != Some(&b'\n') {
+        let why = format!("a message passed {MAX_SSE_EVENT_SIZE} bytes");
+        return Err(std::io::Error::other(why));
+    }
+    Ok(line)
+}
+
 impl HttpTransport {
     pub fn new(url: &str, auth_token: Option<String>) -> Self {
         Self {
-            agent: yi_oauth::tls::agent().build(),
+            agent: agent(SILENCE),
             url: url.to_owned(),
             auth_token,
             session_id: None,
@@ -118,12 +141,14 @@ impl HttpTransport {
 /// Reads SSE frames until one carries the JSON-RPC reply for `id`, discarding
 /// the server-initiated notifications that may precede it.
 fn read_sse_reply(reader: impl Read, id: u64) -> Result<Value, HttpError> {
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
     let mut data: Vec<String> = Vec::new();
     let mut bytes: usize = 0;
     loop {
-        match lines.next() {
-            Some(Ok(line)) => {
+        match capped_line(&mut reader) {
+            Ok(line) if !line.is_empty() => {
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim_end_matches(['\r', '\n']);
                 if line.is_empty() {
                     if let Some(reply) = frame_reply(&mut data, id) {
                         return Ok(reply);
@@ -140,12 +165,12 @@ fn read_sse_reply(reader: impl Read, id: u64) -> Result<Value, HttpError> {
                         "SSE event exceeds max size".to_owned(),
                     ));
                 }
-                if let Some(value) = field_value(&line, "data") {
+                if let Some(value) = field_value(line, "data") {
                     data.push(value.to_owned());
                 }
             }
-            Some(Err(error)) => return Err(HttpError::Transport(error.to_string())),
-            None => {
+            Err(error) => return Err(HttpError::Transport(error.to_string())),
+            Ok(_) => {
                 if let Some(reply) = frame_reply(&mut data, id) {
                     return Ok(reply);
                 }
@@ -207,6 +232,34 @@ mod tests {
             reply.pointer("/result/ok").and_then(Value::as_bool),
             Some(true)
         );
+        Ok(())
+    }
+
+    /// Dies with a line read whole before it is measured: a server that never ends one filled
+    /// memory. One byte under the cap, its newline included, still passes.
+    #[test]
+    fn a_line_passes_at_the_cap_and_fails_one_byte_past_it() -> std::io::Result<()> {
+        let mut line = vec![b'a'; MAX_SSE_EVENT_SIZE - 1];
+        line.push(b'\n');
+        assert_eq!(capped_line(&mut line.as_slice())?.len(), MAX_SSE_EVENT_SIZE);
+        let endless = std::io::repeat(b'a');
+        assert!(capped_line(&mut BufReader::new(endless)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_silent_http_server_ends_the_call() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut transport = HttpTransport::new(&format!("http://{}", listener.local_addr()?), None);
+        transport.agent = agent(Duration::from_secs(1));
+        let _held = crate::threads::spawn(move || {
+            let held = listener.accept();
+            std::thread::sleep(Duration::from_secs(20));
+            drop(held);
+        });
+        let ping = serde_json::json!({"jsonrpc": "2.0", "id": 1});
+        let reply = transport.round_trip(&ping, PostBody::Request(1));
+        assert!(reply.is_err_and(|why| why.contains("timed out")));
         Ok(())
     }
 

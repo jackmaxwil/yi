@@ -795,12 +795,12 @@ fn a_contained_command_has_loopback_and_no_other_network() -> TestResult {
     let port = listener.local_addr()?.port();
     let unix_path = project.join("h.sock");
     let unix = std::os::unix::net::UnixListener::bind(&unix_path)?;
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let _ = std::io::Write::write_all(&mut &stream, b"HOST");
         }
     });
-    std::thread::spawn(move || for _ in unix.incoming() {});
+    crate::threads::spawn(move || for _ in unix.incoming() {});
     let sandbox = Sandbox::for_workspace(&project, &home, None);
     let command = format!("python3 probe.py {port} {}", unix_path.display());
     let (code, output) = run(&command, &project, Some(&sandbox))?;

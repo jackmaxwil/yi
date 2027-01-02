@@ -126,6 +126,30 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         Ok(())
     }
 
+    /// Dies with the group of a program ended that only has the number an engine once had.
+    #[test]
+    fn a_program_with_an_old_engines_number_is_not_ended() -> TestResult {
+        use std::os::unix::process::CommandExt as _;
+        let scratch = Scratch::new("local-reused")?;
+        let home = scratch.home()?;
+        let mut other = yi_tools::command("sleep")
+            .arg("20")
+            .process_group(0)
+            .spawn()?;
+        let record = crate::local::record_path(&home, Engine::LlamaCpp);
+        std::fs::create_dir_all(record.parent().ok_or("no folder")?)?;
+        let engine = format!("{}\nThu Jan 1 00:00:01 1970", other.id());
+        let said = serde_json::json!({"pid": other.id(), "port": 1, "model": "fake/model", "program": engine});
+        std::fs::write(&record, said.to_string())?;
+        let stopped = stop(&home, Engine::LlamaCpp);
+        let lives = other.try_wait()?.is_none();
+        other.kill()?;
+        other.wait()?;
+        assert!(lives, "a program that is no engine was ended");
+        assert!(!stopped?);
+        Ok(())
+    }
+
     #[test]
     fn an_engine_that_exits_before_serving_names_its_own_last_words() -> TestResult {
         let scratch = Scratch::new("local-dies")?;

@@ -20,6 +20,7 @@ pub(crate) struct Building {
 pub(crate) enum Incoming {
     Line(String),
     Built(String),
+    Chosen(String),
 }
 
 impl AcpState {

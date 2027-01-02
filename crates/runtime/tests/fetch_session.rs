@@ -120,7 +120,7 @@ fn concurrent_unchanged_reads_write_one_session_row() -> TestResult {
                 url.clone(),
                 record.clone(),
             );
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 barrier.wait();
                 log.record(&url, record);
             })

@@ -62,7 +62,7 @@ fn a_catalog_miss_never_fetches_and_a_written_model_resolves() -> Result<(), Box
     let stop = Arc::new(AtomicBool::new(false));
     let counted = Arc::clone(&hits);
     let stopped = Arc::clone(&stop);
-    let server = std::thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             if stopped.load(Ordering::SeqCst) {
                 break;

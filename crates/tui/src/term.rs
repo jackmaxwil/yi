@@ -29,6 +29,15 @@ pub fn terminal_writer() -> std::io::Result<Box<dyn Write + Send>> {
     }
 }
 
+/// Incident: a panic message printed while the screen is raw is lost with the screen.
+pub fn restore_on_panic(restore: fn()) {
+    let said = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore();
+        said(info);
+    }));
+}
+
 /// RAII terminal state. Every step `Drop` restores is applied here and restore failures
 /// log rather than panic; the panic hook restores first so its message lands on a sane screen.
 pub struct TerminalGuard;

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -428,9 +429,11 @@ fn external(uri: &str, channel: &Channel, cwd: &Path, supervisor: &Supervisor) -
         .append(!full)
         .truncate(full)
         .open(&log_path);
+    let since = yi_tools::runs::now();
     let spawned = yi_tools::command(&program)
         .arg(uri)
         .current_dir(cwd)
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log.map_or_else(|_| Stdio::null(), Stdio::from))
@@ -441,11 +444,12 @@ fn external(uri: &str, channel: &Channel, cwd: &Path, supervisor: &Supervisor) -
             return Ended::Crashed(format!("{} did not start: {error}", program.display()));
         }
     };
+    let _noted = yi_tools::runs::started("channel adapter", child.id(), since);
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return reap(child, "had no stdio");
     };
     let (lines, read) = mpsc::channel();
-    std::thread::spawn(move || {
+    let reading = std::thread::Builder::new().spawn(move || {
         let mut reader = BufReader::new(stdout);
         while let Some(line) = read_line(&mut reader) {
             if lines.send(line).is_err() {
@@ -453,10 +457,12 @@ fn external(uri: &str, channel: &Channel, cwd: &Path, supervisor: &Supervisor) -
             }
         }
     });
+    if let Err(error) = reading {
+        return reap(child, &format!("could not be read: {error}"));
+    }
     loop {
         if lapsed(supervisor) {
-            let _already_exited = child.kill();
-            let _reaped = child.wait();
+            drop(reap(child, "lapsed"));
             return Ended::Lapsed;
         }
         match read.recv_timeout(NAP) {
@@ -491,7 +497,9 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
     Some(String::from_utf8_lossy(&line).trim_end().to_owned())
 }
 
+/// Incident: a halt killed a script adapter alone, and the `tail -f` under it read on.
 fn reap(mut child: Child, why: &str) -> Ended {
+    let _already_exited = yi_tools::group_signal(yi_tools::Signal::Kill, child.id());
     let _already_exited = child.kill();
     let status = child
         .wait()

@@ -327,8 +327,8 @@ async fn a_window_size_that_is_no_number_is_refused_for_what_it_is() -> Check {
     Ok(())
 }
 
-/// Dies with shells without bound: the thirty-third on the host is refused by the cap's own name
-/// and number, and the thirty-second is not.
+/// Dies with shells without bound, the thirty-third refused by the cap's own name and number; or
+/// with shells nobody watches and that run nothing holding every place for good.
 #[tokio::test]
 async fn the_host_runs_thirty_two_shells_and_the_next_is_refused_by_name() -> Check {
     let mut supervisor = supervisor_with_rows();
@@ -342,6 +342,10 @@ async fn the_host_runs_thirty_two_shells_and_the_next_is_refused_by_name() -> Ch
         "31 is under"
     );
     hold(&mut supervisor, "other-31", "t1")?;
+    let (sink, _lines) = mpsc::channel(4096);
+    for shell in lock(&supervisor.terminals.open).values() {
+        shell.watch(7, sink.downgrade(), None);
+    }
     let last = asked(
         &mut supervisor,
         7,
@@ -352,6 +356,20 @@ async fn the_host_runs_thirty_two_shells_and_the_next_is_refused_by_name() -> Ch
                 close one with _yi/pty_close first";
     assert_eq!(why(&last), said);
     assert_eq!(held(&supervisor).len(), 32);
+
+    let left = key("other-5", "t1");
+    if let Some(shell) = lock(&supervisor.terminals.open).get(&left) {
+        lock(&shell.shared.state).watchers.clear();
+    }
+    let open = json!({"terminalId": "new"});
+    asked(&mut supervisor, 7, "_yi/pty_open", open)?;
+    assert_eq!(
+        supervisor.pty_full(&key("loose", "new")),
+        None,
+        "no room made"
+    );
+    assert!(!held(&supervisor).contains(&"other-5/t1".to_owned()));
+    assert_eq!(held(&supervisor).len(), 31);
     Ok(())
 }
 
@@ -433,5 +451,32 @@ async fn a_session_entry_the_daemon_drops_takes_its_shells() -> Check {
     supervisor.handle_client_closed(7).await;
     assert!(!supervisor.sessions.contains_key("invented"));
     assert_eq!(held(&supervisor), ["loose/t1"]);
+    Ok(())
+}
+
+/// Dies with shells hung up one after another as the daemon ends: each that ignores its hangup
+/// takes the whole grace, and a full house outlasted the time a service manager gives.
+#[test]
+fn shells_are_hung_up_together_as_the_daemon_ends() -> Check {
+    let dir = super::super::sole::tests::scratch("hang-up").map_err(|e| e.to_string())?;
+    // `sh __pty <shell>` in the scratch folder: a program that ignores its hangup.
+    std::fs::write(dir.join("__pty"), "trap '' HUP; exec sleep 20").map_err(|e| e.to_string())?;
+    let mut took = Vec::new();
+    for shells in [1, 12] {
+        let mut sup = supervisor_with_rows();
+        for n in 0..shells {
+            let sh = Path::new("/bin/sh");
+            let shell = Terminal::start(sh, sh, &dir, (80, 24)).map_err(|e| e.to_string())?;
+            lock(&sup.terminals.open).insert(key("s", &n.to_string()), shell);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let since = std::time::Instant::now();
+        for shell in sup.terminals.hang_up() {
+            shell.join().map_err(|_| "a hangup panicked")?;
+        }
+        took.push(since.elapsed());
+    }
+    std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    assert!(took[1] < took[0] * 6, "one, then twelve: {took:?}");
     Ok(())
 }

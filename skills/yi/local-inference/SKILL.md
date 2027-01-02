@@ -44,8 +44,8 @@ after Yi's own. `start` writes `model` and `port` there, so the next start needs
 ## How the pieces combine
 
 - Picking `splash/<id>` (or `llama-cpp/…`, `mlx/…`) in a session starts that engine on that model
-  when nothing serves it. The first start downloads the model into the engine's Hugging Face
-  cache; Inkling's Q4_K_M is 18 GB, so the first pick waits on the download.
+  when nothing serves it. The session keeps its model and moves once the engine answers. The first
+  start downloads the model into the engine's Hugging Face cache; Inkling's Q4_K_M is 18 GB, so the first answer waits on the download.
 - One engine serves one model. Starting it on another model stops the first.
 - Yi's own flags are the agent defaults: Splash keeps its weights loaded and its cache across
   restarts (`--idle-release off --persistent-cache`), llama.cpp offloads every layer and reuses

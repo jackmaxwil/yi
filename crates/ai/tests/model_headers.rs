@@ -10,7 +10,7 @@ use crate::harness::drain;
 fn serve_once() -> Result<(u16, std::thread::JoinHandle<String>), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let handle = std::thread::spawn(move || {
+    let handle = crate::threads::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return String::new();
         };
@@ -162,7 +162,7 @@ fn an_empty_overlay_value_removes_the_header() -> Res {
 fn a_response_turn_state_is_captured_and_sent_on_the_next_request() -> Res {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let server = std::thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         let mut requests = Vec::new();
         for index in 0..2 {
             let Ok((stream, _)) = listener.accept() else {

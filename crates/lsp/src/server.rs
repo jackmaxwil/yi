@@ -295,11 +295,16 @@ pub fn start<C: Send + 'static>(
     };
     let (to, queue) = sync_channel(QUEUE);
     let writer = events.clone();
-    thread::spawn(move || write_loop(generation, stdin, &queue, &writer));
     let reader = events.clone();
-    thread::spawn(move || read_loop(generation, stdout, &reader));
     let (tell, said) = sync_channel(1);
-    thread::spawn(move || tell.send(last_line(stderr)));
+    let started = (thread::Builder::new())
+        .spawn(move || write_loop(generation, stdin, &queue, &writer))
+        .and_then(|_| thread::Builder::new().spawn(move || read_loop(generation, stdout, &reader)))
+        .and_then(|_| thread::Builder::new().spawn(move || tell.send(last_line(stderr))));
+    if let Err(why) = started {
+        kill(&mut child);
+        return Err(why);
+    }
     let mut server = Server {
         lang,
         generation,
@@ -475,9 +480,9 @@ fn shutdown_answered<C>(
     }
 }
 
-/// Invariant: no `--` before the group, which the `kill` of dash, the `sh` of Debian and Ubuntu,
-/// takes for a number and then ends nothing.
-const WATCH: &str = "read -r _; kill -KILL \"-$1\"";
+/// Invariant: no `--` before the group, which dash's `kill` takes for a number and ends nothing; and
+/// a second first, in which rust-analyzer or the next Yi ends its `cargo check` in another group.
+const WATCH: &str = "read -r _; sleep 1; kill -KILL \"-$1\"";
 
 /// Ends a server's whole group once this process is gone, however it went: its pipe closes then.
 pub struct Watch(Child);

@@ -215,7 +215,7 @@ fn a_named_pipe_is_refused_before_it_is_opened() -> TestResult {
     assert!(made.success());
     let client = Client::new(&ws, Wall::default());
     let (answered, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || answered.send(client.at("local://pipe")));
+    crate::threads::spawn(move || answered.send(client.at("local://pipe")));
     let waited = answer.recv_timeout(std::time::Duration::from_secs(10));
     let refused = (waited.map_err(|_| "the read of a pipe never answered")?)
         .err()

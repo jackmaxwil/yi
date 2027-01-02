@@ -323,6 +323,42 @@ fn a_new_chats_words_wait_in_its_box_to_be_improved_when_it_has_a_rewriter() -> 
     Ok(())
 }
 
+/// Dies with a pasted picture sent whole kept for good: its message names it by its label alone.
+#[test]
+fn what_is_sent_is_known_by_its_thread_a_new_one_once_it_is_made() -> Check {
+    let mut model = Model::default();
+    let picture = address(Kind::File, "/app/pasted/1.png")?;
+    let Target::Thing(picture) = picture else {
+        return Err("no address".into());
+    };
+    model.attached.things.push(Thing {
+        label: "Pasted image 40×30".to_owned(),
+        address: picture.clone(),
+        excerpt: None,
+        image: None,
+    });
+    run(
+        &mut model,
+        PROMPT,
+        address(Kind::Thread, "here")?,
+        Some("look"),
+    );
+    let here = (picture.clone(), ThreadId::new("here"));
+    assert_eq!(std::mem::take(&mut model.wire.sent), [here]);
+    let asked = sent(&run(
+        &mut model,
+        NEW,
+        address(Kind::Place, "$OTHER")?,
+        Some("look"),
+    ))?;
+    let id = asked.first().ok_or("nothing sent")?["id"].clone();
+    assert!(model.wire.sent.is_empty(), "no thread has it yet");
+    step(&mut model, Msg::Wire(answer("turn.jsonl", 3, &id)?));
+    let made = ThreadId::new("01a1de97-bf6c-7514-9fae-b57db1eaa7e1");
+    assert_eq!(model.wire.sent, [(picture, made)]);
+    Ok(())
+}
+
 #[test]
 fn a_new_thread_gets_its_first_prompt_once_the_server_has_made_it() -> Check {
     let mut model = Model::default();

@@ -16,7 +16,7 @@ use yi_types::message::{AgentMessage, StopReason};
 use yi_types::telemetry::ErrorClass;
 
 use super::{
-    Args, Resume, attach_store, build_session, exit_refused, release_lane, render_text,
+    Args, Refused, Resume, attach_store, build_session, exit_refused, release_lane, render_text,
     session_target, tty,
 };
 
@@ -25,22 +25,15 @@ const EXIT_DENIED: i32 = 4;
 
 pub(super) fn run(args: &Args) -> i32 {
     use std::io::IsTerminal;
+    let mut stop = yi_runtime::stop::Stop::client();
     let deadline = args
         .deadline
         .and_then(|secs| Instant::now().checked_add(Duration::from_secs(secs)));
     let interactive = std::io::stdin().is_terminal();
     let config = ErrorClass::RefusalConfig;
-    // Incident: a review round's prompt passed Linux's 128 KiB cap on one argument (E2BIG).
-    let prompt = match args.prompt.as_str() {
-        "-" => match std::io::read_to_string(std::io::stdin()) {
-            Ok(text) if !text.is_empty() => text,
-            Ok(_) => return refuse(args.json, 2, &config, "no prompt on stdin"),
-            Err(error) => {
-                let message = format!("reading the prompt from stdin: {error}");
-                return refuse(args.json, 2, &config, &message);
-            }
-        },
-        given => given.to_owned(),
+    let prompt = match prompt_text(args) {
+        Ok(text) => text,
+        Err(why) => return refuse(args.json, 2, &config, &why),
     };
     let runtime = match crate::current_thread() {
         Ok(runtime) => runtime,
@@ -50,23 +43,25 @@ pub(super) fn run(args: &Args) -> i32 {
         }
     };
     if let Err(refused) = args.name_free() {
-        let (class, reason) = (refused.class.clone(), refused.reason.clone());
-        return early_final(args.json, exit_refused(refused), &class, &reason);
+        return turned_away(args.json, refused);
     }
     // Session wiring spawns runtime tasks, so the runtime context must exist before it.
     let target = session_target(args);
     let kept = match args.kept(target.exists.then_some(target.id.as_str())) {
         Ok(kept) => kept,
         Err(refused) => {
-            let (class, reason) = (refused.class.clone(), refused.reason.clone());
-            return early_final(args.json, exit_refused(refused), &class, &reason);
+            return turned_away(args.json, refused);
         }
     };
     let args = &kept;
+    let schema = match crate::schema(args) {
+        Some(Ok(schema)) => Some(schema),
+        Some(Err(error)) => return refuse(args.json, 2, &config, &error),
+        None => None,
+    };
     let (session, host) = {
         let _guard = runtime.enter();
-        let asker: Option<yi_runtime::Asker> =
-            interactive.then(|| std::sync::Arc::new(tty::tty_ask) as yi_runtime::Asker);
+        let asker = interactive.then(|| tty::asker(stop.clone()));
         // Every spelling of a headless ask (`ask`, bare prompt words) lands here: no tty, no asker.
         match build_session(
             args,
@@ -78,12 +73,20 @@ pub(super) fn run(args: &Args) -> i32 {
         ) {
             Ok(built) => built,
             Err(refused) => {
-                let (class, reason) = (refused.class.clone(), refused.reason.clone());
-                return early_final(args.json, exit_refused(refused), &class, &reason);
+                return turned_away(args.json, refused);
             }
         }
     };
+    stop.attend(|| {});
     let lane = session.lane();
+    // Each live child is revoked under its own `parent_close` once the answer is in: an ask
+    // that ends with a worktree child running would otherwise leave its lane held.
+    let closing = std::sync::Arc::clone(&host);
+    let shutdown = |runtime| {
+        crate::end_host(runtime, &closing, left(deadline));
+        release_lane(lane.as_deref());
+        yi_runtime::spend::drain_settled(deadline);
+    };
     let dir = crate::work_dir(lane.as_ref().and_then(|lane| lane.path()), args);
     let reserve = args.deadline.map_or(SHUTDOWN_GRACE, |secs| {
         SHUTDOWN_GRACE.min(Duration::from_secs(secs) / 16)
@@ -95,7 +98,7 @@ pub(super) fn run(args: &Args) -> i32 {
         .as_ref()
         .and_then(yi_runtime::goal::chase::Chase::refusal)
     {
-        release_lane(lane.as_deref());
+        shutdown(runtime);
         return refuse(args.json, 2, &config, &refusal);
     }
     if args.no_tools {
@@ -113,6 +116,7 @@ pub(super) fn run(args: &Args) -> i32 {
         }
         Err(error) => {
             let store = ErrorClass::Harness("store".into());
+            shutdown(runtime);
             return refuse(args.json, 1, &store, &error.to_string());
         }
     }
@@ -120,11 +124,6 @@ pub(super) fn run(args: &Args) -> i32 {
         let mark = yi_runtime::session_store::lock_session(&store).mark();
         (store, mark)
     });
-    let schema = match crate::schema(args) {
-        Some(Ok(schema)) => Some(schema),
-        Some(Err(error)) => return refuse(args.json, 2, &config, &error),
-        None => None,
-    };
     let modes = Modes {
         json: args.json,
         eval: args.eval,
@@ -132,9 +131,6 @@ pub(super) fn run(args: &Args) -> i32 {
         headless: !interactive,
     };
     let json = args.json;
-    // Each live child is revoked under its own `parent_close` once the answer is in: an ask
-    // that ends with a worktree child running would otherwise leave its lane held.
-    let closing = std::sync::Arc::clone(&host);
     let (code, last) = runtime.block_on(async move {
         if session
             .prompt_message(yi_runtime::session::user_input(&prompt))
@@ -151,10 +147,17 @@ pub(super) fn run(args: &Args) -> i32 {
             ends,
             deadline,
         };
-        let mut outcome = stream(&screen).await;
-        if let Some(mut chase) = chase {
-            outcome = crate::ask_check::chase(&screen, &mut chase, outcome).await;
-        }
+        let run = async {
+            let first = stream(&screen).await;
+            match chase {
+                Some(mut chase) => crate::ask_check::chase(&screen, &mut chase, first).await,
+                None => first,
+            }
+        };
+        let outcome = tokio::select! {
+            outcome = run => outcome,
+            code = stop.next() => stopped(&session, code, deadline).await,
+        };
         if let Some((said, line)) = leftovers_now(&session, &host) {
             eprintln!("warning: {said}");
             if json {
@@ -163,15 +166,29 @@ pub(super) fn run(args: &Args) -> i32 {
         }
         (outcome.code.max(unsaved(&session)), Some(outcome.line))
     });
-    let shutdown = || {
-        crate::end_host(runtime, &closing, left(deadline));
-        release_lane(lane.as_deref());
-        yi_runtime::spend::drain_settled(deadline);
-    };
-    if let Some(line) = after_shutdown(last, ledger, shutdown).filter(|_| json) {
+    if let Some(line) = after_shutdown(last, ledger, || shutdown(runtime)).filter(|_| json) {
         crate::print_json(serde_json::to_string(&AskLine::Final(line)));
     }
     code
+}
+
+fn turned_away(json: bool, refused: Refused) -> i32 {
+    let (class, reason) = (refused.class.clone(), refused.reason.clone());
+    early_final(json, exit_refused(refused), &class, &reason)
+}
+
+/// Incident: a review round's prompt passed Linux's 128 KiB cap on one argument (E2BIG), so `-`
+/// reads it from stdin.
+fn prompt_text(args: &Args) -> Result<String, String> {
+    if args.prompt != "-" {
+        return Ok(args.prompt.clone());
+    }
+    let text = std::io::read_to_string(std::io::stdin())
+        .map_err(|error| format!("reading the prompt from stdin: {error}"))?;
+    match text.is_empty() {
+        true => Err("no prompt on stdin".to_owned()),
+        false => Ok(text),
+    }
 }
 
 /// A save the session failed is said once, and the run exits nonzero for it.
@@ -335,6 +352,24 @@ pub(super) async fn stream(screen: &Screen<'_>) -> Outcome {
             tokio::time::timeout(left(deadline), session.wait_idle()).await;
     }
     Outcome { code, line }
+}
+
+/// A run a signal ended, its turn aborted as the screens' quit does.
+async fn stopped(
+    session: &yi_runtime::AgentSession,
+    code: i32,
+    deadline: Option<Instant>,
+) -> Outcome {
+    session.abort();
+    let _still_busy_is_left_to_the_shutdown =
+        tokio::time::timeout(left(deadline), session.wait_idle()).await;
+    let said = format!("stopped by signal {}", code.saturating_sub(128));
+    eprintln!("error: {said}");
+    let class = ErrorClass::Harness("stopped".to_owned());
+    Outcome {
+        code,
+        line: error_final(&class, &said),
+    }
 }
 
 struct Family<'a> {

@@ -1111,7 +1111,7 @@ fn a_preview_is_looked_at_and_watched_once_a_person_stays() -> Check {
 fn a_file_on_screen_is_typed_into_after_many_others_opened() -> Check {
     let mut desk = Desk::open(|_, _| {})?;
     let hub = desk.rt.state.hub.clone();
-    for n in 0..20 {
+    for n in 0..300 {
         use yd_core::msg::{Msg, step};
         use yd_core::reduce::drafts::{DraftAct, DraftMsg};
         let mut id = shown_file();

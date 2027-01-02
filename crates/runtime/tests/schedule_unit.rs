@@ -498,7 +498,7 @@ fn the_cached_zone_follows_a_changed_tz_and_a_replaced_file() -> Result<(), Box<
     std::fs::write(&path, los_angeles)?;
     // SAFETY: as above, this process's only thread.
     unsafe { std::env::set_var("TZ", format!(":{}", path.display())) };
-    let threads: Vec<_> = (0..8).map(|_| std::thread::spawn(Zone::local)).collect();
+    let threads: Vec<_> = (0..8).map(|_| crate::threads::spawn(Zone::local)).collect();
     for thread in threads {
         assert_eq!(thread.join().map_err(|_| "a zone thread panicked")?, first);
     }

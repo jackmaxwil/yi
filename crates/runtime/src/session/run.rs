@@ -199,8 +199,8 @@ impl super::AgentSession {
         enqueue(&self.parts(), Queued::new(message, wakes, None))
     }
 
-    pub(crate) fn answer_handle(&self) -> super::AnswerHandle {
-        super::AnswerHandle(Arc::clone(&self.shared))
+    pub(crate) fn answer_handle(&self) -> Arc<crate::answer::HandleFn> {
+        self.later(|shared| Some(super::AnswerHandle(Arc::clone(shared))))
     }
 }
 
@@ -694,6 +694,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
                 }),
                 notice: Arc::new(move |text| queue_compaction_notice(&paused, text)),
             },
+            Arc::clone(&shared.signal),
         ));
     }
     wire_queues_and_coupling(&mut config, &shared, &prompt);

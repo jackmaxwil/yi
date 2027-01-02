@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rune::{El, Tx, col, row, text};
-use yd_core::address::attach::{ATTACHED, AttachMsg, MAX_ATTACHED};
+use yd_core::address::attach::{ATTACHED, AttachMsg, MAX_ATTACHED, over};
 use yd_core::address::thing::{Inline, Thing};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
@@ -229,6 +229,9 @@ fn ready(hub: &mut Hub, pane: PaneId, id: &ThreadId, words: &str) -> Result<Addr
     let stays = |why: &str| Err(Unsent::Stays(format!("Not sent: {why}")));
     if things > MAX_ATTACHED {
         return stays("a message takes twelve attached things at most");
+    }
+    if let Some(why) = over(words, edit.pictures.iter().chain(more.iter())) {
+        return Err(Unsent::Stays(why));
     }
     if wire.offline() {
         return stays("the host does not answer");

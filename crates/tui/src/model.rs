@@ -819,7 +819,7 @@ impl App {
         self.bottom = Some(Bottom::Model(Box::new(popup)));
         if self.model_discovery.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+            let _the_cached_list_stays = std::thread::Builder::new().spawn(move || {
                 let _ = tx.send(yi_runtime::pickable_models(&current));
             });
             self.model_discovery = Some(rx);

@@ -4,7 +4,8 @@ use tokio::sync::mpsc;
 use yi_types::acp::DaemonHandover;
 use yi_types::acp_method::AcpServerReplaceResult;
 
-use super::{Input, Supervisor, record_path, restore, retire};
+use super::{Input, STAYS, Supervisor, record_path, restore, retire};
+use crate::daemon::idle::Stays;
 use crate::daemon::mail;
 
 /// Reads and deletes the record; one that does not parse is dropped, its sessions still on disk.
@@ -37,6 +38,10 @@ pub(crate) async fn adopt(
         }
         return !announce;
     };
+    if announce {
+        let stays = record.extra.get(STAYS).and_then(serde_json::Value::as_str);
+        sup.idle.stays = stays.and_then(Stays::read);
+    }
     let mut stop = false;
     let (pid, version) = (std::process::id(), &sup.options.agent_version);
     let moved =

@@ -415,16 +415,7 @@ pub fn attach_plan(
             .with_stale_turns(stale_turns)
             .with_plans_dir(plans_dir),
     );
-    let mut events = session.subscribe();
     let observer = Arc::clone(&service);
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => observer.observe(&event),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    session.observe(move |event| observer.observe(event));
     service
 }

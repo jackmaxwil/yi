@@ -1,5 +1,7 @@
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 #[path = "support/upstream.rs"]
 mod upstream;
 use scratch::Scratch;

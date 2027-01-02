@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::WeakUnboundedSender;
 use yi_types::acp_method::{LSP_METHOD, LSP_PERMIT_METHOD};
 use yi_types::commit::{COMMIT_MESSAGE_METHOD, COMMIT_METHOD, PUSH_METHOD};
@@ -16,14 +16,17 @@ use yi_types::history::HISTORY_METHOD;
 use yi_types::lane::{MERGE_METHOD, REVERT_HUNK_METHOD};
 use yi_types::search::SEARCH_METHOD;
 use yi_types::settle::{BRING_METHOD, SETTLE_METHOD};
-use yi_types::subagent::ChildStatus;
 use yi_types::testing::TESTS_METHOD;
 
 use crate::attach::Incoming;
+use crate::owes::{Allowed, Reader};
 use crate::update::{PendingPrompts, prompt_dropped_update, update_notification};
-use crate::{AcpState, LineSink, SessionHandle, respond};
+use crate::{AcpState, LineSink, respond};
 
 const RELOAD_RETRY_MS: u64 = 30_000;
+/// Invariant: shorter than [`yi_runtime::stop::SETTLE`], after which the daemon kills this worker.
+const ENDING: std::time::Duration =
+    yi_runtime::stop::SETTLE.saturating_sub(std::time::Duration::from_secs(2));
 const SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,26 +104,6 @@ pub(crate) fn by_hand(method: &str, params: &Value) -> bool {
     }
 }
 
-/// Whether dropping the session would stop or lose something, so it stays loaded however idle.
-pub(crate) fn pinned(handle: &SessionHandle) -> bool {
-    let session = &handle.session;
-    session.status() == yi_runtime::Status::Running
-        || session.settling()
-        || handle.checks.is_open()
-        || std::sync::Arc::strong_count(&handle.drafting) > 1
-        || !crate::update::queued(&handle.prompts).is_empty()
-        || session.pending_count() > 0
-        || handle
-            .host
-            .children_view()
-            .iter()
-            .any(|child| child.update.status == ChildStatus::Running)
-        || kernel_pins(session.kernel_service().as_deref())
-        || handle.host.family_awake()
-        || yi_runtime::testing::live(session.job_owner())
-        || yi_runtime::debug::live(session.job_owner())
-}
-
 /// Invariant: an awake kernel keeps its session; the kernel lifecycle saves it before it sleeps.
 pub(crate) fn kernel_pins(kernel: Option<&yi_runtime::KernelService>) -> bool {
     kernel.is_some_and(yi_runtime::KernelService::awake)
@@ -174,13 +157,21 @@ impl AcpState {
     pub(crate) async fn next(
         &mut self,
         frames: &mut tokio::sync::mpsc::UnboundedReceiver<Incoming>,
-        stop: &mut crate::stop::Stop,
+        stop: &mut yi_runtime::stop::Stop,
         tick: &mut tokio::time::Interval,
-    ) -> Option<Incoming> {
+    ) -> Option<String> {
         loop {
             tokio::select! {
-                incoming = frames.recv() => return incoming,
+                incoming = frames.recv() => match incoming? {
+                    Incoming::Line(line) => return Some(line),
+                    Incoming::Built(id) => {
+                        self.reload(&id);
+                        self.settle(&id);
+                    }
+                    Incoming::Chosen(id) => self.emit_config(&id),
+                },
                 _ = stop.next() => return None,
+                () = crate::parent::gone() => return None,
                 _ = tick.tick() => self.evict_idle(""),
             }
         }
@@ -223,19 +214,59 @@ impl AcpState {
         let _a_hung_capture_still_lets_it_answer = tokio::time::timeout(SETTLE_BOUND, all).await;
     }
 
+    /// Closes the session: what it held in this process and outside it goes.
     pub(crate) fn drop_session(&mut self, session_id: &str) {
+        crate::draft::forget(session_id);
+        if !self.sessions.contains_key(session_id) {
+            let boxes = yi_runtime::remove_resting_box(session_id);
+            let close = self.close_runs(session_id);
+            self.endings.spawn_blocking(move || {
+                drop(boxes);
+                close();
+            });
+        }
+        self.let_go(session_id, true);
+    }
+
+    /// Ends what the session's commands left running, and its children's.
+    fn close_runs(&self, session_id: &str) -> impl FnOnce() + Send + use<> {
+        let (home, sessions) = (self.home.clone(), self.sessions_dir.clone());
+        let id = session_id.to_owned();
+        move || {
+            for ended in yi_runtime::runs::close(&home, &sessions, &id) {
+                eprintln!("session {id} closed: ended {ended}");
+            }
+        }
+    }
+
+    /// Takes the session out of memory; `closed` when no resume is to bring back what it ran.
+    pub(crate) fn let_go(&mut self, session_id: &str, closed: bool) {
+        while self.endings.try_join_next().is_some() {}
         if let Some(handle) = self.sessions.remove(session_id) {
             crate::method::lsp::forget(session_id);
             // Incident: the turn and its queued follow-ups ran on after a close told the client
             // they were cancelled.
             handle.session.stop();
+            // Invariant: before the store is retired, which takes no revocation and settles no row.
+            let _revoked = handle.host.close();
+            let ending = match closed {
+                true => handle.session.retire(),
+                false => handle.session.unload(),
+            };
+            let host = Arc::clone(&handle.host);
+            let close = closed.then(|| self.close_runs(session_id));
+            self.endings.spawn(async move {
+                host.finish().await;
+                let _what_is_late_goes_on = ending.within(ENDING).await;
+                // Invariant: last, as a child in its grace may start one more `nohup` server.
+                if let Some(close) = close {
+                    let _panicked = tokio::task::spawn_blocking(close).await;
+                }
+            });
             // Incident: a title that landed after eviction appended through this handle with
             // sequence numbers the reload had taken, and the next load refused the session.
             if let Some(store) = handle.session.store() {
                 yi_runtime::session_store::lock_session(&store).retire();
-            }
-            if let Some(lane) = handle.session.lane() {
-                lane.teardown();
             }
             let closed = "the session closed before this prompt was inserted";
             refuse(
@@ -246,6 +277,7 @@ impl AcpState {
                 closed,
             );
         }
+        yi_runtime::retention::let_go(&self.sessions_dir.join("family").join(session_id));
     }
 
     pub(crate) fn session_id(params: &Value) -> Result<String, (i64, String)> {
@@ -269,7 +301,8 @@ impl AcpState {
                 let idle = std::time::Duration::from_millis(since);
                 (
                     id,
-                    (id.as_str() != kept && !pinned(handle)).then_some((idle, true)),
+                    (id.as_str() != kept && !handle.pinned())
+                        .then_some((idle, yi_runtime::kernel::lifecycle::Loses::Nothing)),
                 )
             })
             .unzip();
@@ -280,16 +313,32 @@ impl AcpState {
             .filter_map(|at| ids.get(*at))
             .map(|id| (*id).clone())
             .collect();
-        for id in gone {
-            let handle = self.sessions.get(&id);
-            if let Some(heartbeats) = handle.and_then(|handle| handle.session.heartbeat_service()) {
-                let wake = self.wake.clone();
-                heartbeats.hold_unloaded(move |id| owed(id, &wake));
-            }
-            self.user_cells.close(&id);
-            self.drop_session(&id);
-            away().insert(id, Away::Evicted);
+        gone.iter().for_each(|id| self.unload(id));
+    }
+
+    /// Takes an idle session out of memory; a job of its that comes due loads it again.
+    fn unload(&mut self, id: &str) {
+        let handle = self.sessions.get(id);
+        if let Some(heartbeats) = handle.and_then(|handle| handle.session.heartbeat_service()) {
+            let wake = self.wake.clone();
+            heartbeats.hold_unloaded(move |id| owed(id, &wake));
         }
+        self.user_cells.close(id);
+        self.let_go(id, false);
+        away().insert(id.to_owned(), Away::Evicted);
+    }
+
+    /// The daemon's ask before it ends a worker nobody uses. With nothing owed every session is
+    /// unloaded first, so the worker that starts after it finds them written and let go of.
+    pub(crate) async fn prepare_exit(&mut self) -> Value {
+        self.writes_settled().await;
+        let owed = self.owes(Reader::WorkerExit, Allowed::default());
+        if owed.is_empty() {
+            let ids: Vec<String> = self.sessions.keys().cloned().collect();
+            ids.iter().for_each(|id| self.unload(id));
+            while self.endings.join_next().await.is_some() {}
+        }
+        json!({"owes": owed})
     }
 
     /// Starts loading `id` again if this worker evicted it; a no-op for any other session.
@@ -319,9 +368,8 @@ impl AcpState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use serde_json::json;
     use yi_types::debug::DebugAsk;
     use yi_types::draft::DraftAsk;
     use yi_types::history::HistoryAsk;
@@ -438,11 +486,52 @@ mod tests {
         Ok(())
     }
 
+    /// A worker that has nothing loaded, with its home and its sessions under `root`.
+    pub(crate) fn state(
+        root: &std::path::Path,
+        wake: Option<WeakUnboundedSender<Incoming>>,
+    ) -> AcpState {
+        use std::collections::HashMap;
+        use yi_runtime::session_store::JsonlRepo;
+        let wake = wake.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().0.downgrade());
+        AcpState {
+            user_cells: crate::cells::UserCells::default(),
+            host_requests: crate::host::HostRequests::default(),
+            repo: JsonlRepo::new(root.join("sessions"), root.display().to_string()),
+            schedules_root: root.join("schedules"),
+            sessions: HashMap::new(),
+            endings: tokio::task::JoinSet::new(),
+            building: HashMap::new(),
+            failed: HashMap::new(),
+            closed: std::collections::HashSet::new(),
+            reloaded: HashMap::new(),
+            shows: std::collections::HashSet::new(),
+            opened: crate::turn::Opened::default(),
+            lent: HashMap::new(),
+            wake,
+            defaults: Arc::new(|| Ok(None)),
+            notice: Arc::new(|| None),
+            build: Arc::new(|_, _, _, _| Err("not built".to_owned())),
+            admit: Arc::new(|_| Ok(crate::Admitted::default())),
+            launched: HashMap::new(),
+            replay_to: None,
+            sink: Arc::new(|_| {}),
+            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
+            agent_version: String::new(),
+            name: None,
+            initialized: true,
+            cwd: root.to_path_buf(),
+            home: root.join("home"),
+            sessions_dir: root.join("sessions"),
+            prompt_serial: 0,
+            merging: Arc::default(),
+            changing: Arc::default(),
+        }
+    }
+
     #[test]
     fn a_scheduler_wake_starts_loading_the_evicted_session()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::collections::HashMap;
-        use std::sync::Arc;
         use yi_runtime::session_store::{CreateOptions, JsonlRepo, SessionRepo};
 
         let root = std::env::temp_dir().join(format!(
@@ -458,38 +547,8 @@ mod tests {
             ..CreateOptions::default()
         })?);
         let (sender, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-        let mut state = AcpState {
-            user_cells: crate::cells::UserCells::default(),
-            host_requests: crate::host::HostRequests::default(),
-            repo,
-            schedules_root: root.join("schedules"),
-            sessions: HashMap::new(),
-            building: HashMap::new(),
-            failed: HashMap::new(),
-            closed: std::collections::HashSet::new(),
-            reloaded: HashMap::new(),
-            shows: std::collections::HashSet::new(),
-            opened: crate::turn::Opened::default(),
-            lent: HashMap::new(),
-            wake: sender.downgrade(),
-            defaults: Arc::new(|| Ok(None)),
-            notice: Arc::new(|| None),
-            build: Arc::new(|_, _, _, _| Err("not built".to_owned())),
-            admit: Arc::new(|_| Ok(crate::Admitted::default())),
-            launched: HashMap::new(),
-            replay_to: None,
-            sink: Arc::new(|_| {}),
-            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
-            agent_version: String::new(),
-            name: None,
-            initialized: true,
-            cwd: root.clone(),
-            home: root.join("home"),
-            sessions_dir: root.join("sessions"),
-            prompt_serial: 0,
-            merging: Arc::default(),
-            changing: Arc::default(),
-        };
+        let mut state = state(&root, Some(sender.downgrade()));
+        state.repo = repo;
         away().insert("wake-reload".to_owned(), Away::Evicted);
 
         assert!(owed("wake-reload", &state.wake));
@@ -553,7 +612,7 @@ mod tests {
             kernel_pins(Some(&service)),
             "an awake kernel let its session unload"
         );
-        service.kill().await;
+        service.kill("the test ended it").await;
         assert!(
             !kernel_pins(Some(&service)),
             "a sleeping kernel still pins its session"

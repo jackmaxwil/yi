@@ -11,8 +11,8 @@ use yi_types::wire::SessionStats;
 
 use super::run::{self, Queued};
 use super::{
-    AgentSession, EnvironmentFn, ExtHook, Shared, Status, StillNews, attribute_to_shared,
-    dispatch_ext, host_text, record_store_error, store_of,
+    AgentSession, EnvironmentFn, ExtHook, RunParts, Shared, Status, StillNews, dispatch_ext,
+    host_text, record_store_error, store_of,
 };
 
 pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats, Option<&Path>) + Send;
@@ -23,7 +23,7 @@ pub(super) enum Choice {
     Effort,
 }
 
-fn write_slot<T>(slot: &Mutex<T>, value: T) -> Option<T> {
+pub(super) fn write_slot<T>(slot: &Mutex<T>, value: T) -> Option<T> {
     slot.lock()
         .ok()
         .map(|mut slot| std::mem::replace(&mut *slot, value))
@@ -81,12 +81,10 @@ fn forget_examinations() {
     EXAMINED.with(|count| count.set(0));
 }
 
-pub(super) fn wait_hook(shared: &Arc<Shared>) -> Arc<crate::compaction::WaitFn> {
-    let shared = Arc::clone(shared);
+pub(super) fn wait_hook(shared: &Shared) -> Arc<crate::compaction::WaitFn> {
+    let events = shared.events.clone();
     Arc::new(move |wait| {
-        let _ = shared
-            .events
-            .send(yi_types::event::AgentEvent::Wait { wait });
+        let _ = events.send(yi_types::event::AgentEvent::Wait { wait });
     })
 }
 
@@ -115,6 +113,79 @@ impl Drop for AgentSession {
 }
 
 impl AgentSession {
+    /// What `read` finds in this session, and the default once it is gone. Invariant: a hook holds
+    /// the session weakly, or what it is handed to, which the session holds, keeps it in memory.
+    pub(super) fn later<T: Default + 'static>(
+        &self,
+        read: impl Fn(&Arc<Shared>) -> T + Send + Sync + 'static,
+    ) -> Arc<dyn Fn() -> T + Send + Sync> {
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move || {
+            let shared = shared.upgrade();
+            shared.map_or_else(T::default, |shared| read(&shared))
+        })
+    }
+
+    /// [`Self::parts`] as they are now, for a hook: `None` once the session is gone.
+    fn later_parts(&self) -> impl Fn() -> Option<RunParts> + Send + Sync + use<> {
+        let RunParts {
+            shared,
+            provider,
+            system_prompt,
+            tool_execution,
+            compactor,
+            on_compacted,
+            tool_cwd,
+            permission,
+            wall,
+        } = self.parts();
+        let shared = Arc::downgrade(&shared);
+        move || {
+            Some(RunParts {
+                shared: shared.upgrade()?,
+                provider: Arc::clone(&provider),
+                system_prompt: Arc::clone(&system_prompt),
+                tool_execution,
+                compactor: compactor.clone(),
+                on_compacted: on_compacted.clone(),
+                tool_cwd: tool_cwd.clone(),
+                permission: permission.clone(),
+                wall: wall.clone(),
+            })
+        }
+    }
+
+    /// Resolves once the session is retired or dropped: what ends a task that serves it.
+    pub(crate) fn gone(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut retired = self.shared.retired.subscribe();
+        async move {
+            let _a_dropped_session_is_gone_too = retired.wait_for(|retired| *retired).await;
+        }
+    }
+
+    /// Runs `observe` over this session's events until [`Self::gone`].
+    pub(crate) fn observe(
+        &self,
+        mut observe: impl FnMut(&yi_types::event::AgentEvent) + Send + 'static,
+    ) {
+        let (mut events, gone) = (self.subscribe(), self.gone());
+        tokio::spawn(async move {
+            let mut gone = std::pin::pin!(gone);
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    event = events.recv() => event,
+                    () = &mut gone => break,
+                };
+                match event {
+                    Ok(event) => observe(&event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     pub fn set_environment(&self, hook: Arc<EnvironmentFn>) {
         if let Ok(mut slot) = self.shared.environment.lock() {
             *slot = Some(hook);
@@ -179,25 +250,13 @@ impl AgentSession {
     }
 
     pub(super) fn restore_from_ledger(&self, entries: &[Entry]) {
-        let mut effort = None;
+        let (mut effort, mut last) = (None, None);
         for entry in entries {
             match entry {
                 Entry::ModelChange {
                     provider, model_id, ..
                 } => {
-                    let model = match crate::provider::select_model(provider, model_id) {
-                        Ok(model) => model,
-                        Err(error) => {
-                            record_store_error(
-                                &self.shared,
-                                &yi_session::SessionError::InvalidPayload(format!(
-                                    "the ledger switched to {provider}/{model_id}, which the catalog no longer resolves: {error}"
-                                )),
-                            );
-                            continue;
-                        }
-                    };
-                    let _ = write_slot(&self.shared.model, model);
+                    last = Some((provider, model_id));
                 }
                 Entry::ThinkingLevelChange { thinking_level, .. } => {
                     match thinking_level.parse::<Effort>() {
@@ -211,6 +270,18 @@ impl AgentSession {
                     }
                 }
                 _ => {}
+            }
+        }
+        // Invariant: waited for, or the next prompt would go to another model and nobody be told.
+        if let Some((provider, id)) = last {
+            match crate::provider::discover::select_model(provider, id) {
+                Ok(model) => drop(write_slot(&self.shared.model, model)),
+                Err(error) => record_store_error(
+                    &self.shared,
+                    &yi_session::SessionError::InvalidPayload(format!(
+                        "the ledger switched to {provider}/{id}, which the catalog does not resolve: {error}"
+                    )),
+                ),
             }
         }
         let restored = self.model().clamp_effort(effort.unwrap_or(self.effort()));
@@ -232,15 +303,14 @@ impl AgentSession {
         }
     }
 
-    /// Invariant: the stop check holds the session weakly, since the session holds the broker.
+    /// Invariant: the stop check holds the session weakly, since the session holds the broker; a
+    /// session that is gone answers no ask, so it reads as stopped.
     pub(super) fn wire_broker(&self, broker: &crate::permission::PermissionBroker) {
-        broker.set_rule_journal(crate::wiring::journal_into(self.store_handle()));
-        let shared = Arc::downgrade(&self.shared);
-        broker.set_stop(Arc::new(move || {
-            shared
-                .upgrade()
-                .is_some_and(|shared| shared.signal.is_fired())
-        }));
+        let (shared, journal) = (Arc::downgrade(&self.shared), Arc::downgrade(&self.shared));
+        let store = move || journal.upgrade().and_then(|shared| store_of(&shared));
+        broker.set_rule_journal(crate::wiring::journal_into(Arc::new(store)));
+        let over = |shared: Arc<Shared>| shared.signal.is_fired() || *shared.retired.borrow();
+        broker.set_stop(Arc::new(move || shared.upgrade().is_none_or(over)));
     }
 
     pub fn abort(&self) {
@@ -255,8 +325,13 @@ impl AgentSession {
 
     /// [`Self::stops`] for what outlives a borrow of the session.
     pub(crate) fn stop_count(&self) -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync> {
-        let shared = std::sync::Arc::clone(&self.shared);
-        std::sync::Arc::new(move || shared.stops.load(std::sync::atomic::Ordering::SeqCst))
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move || {
+            let shared = shared.upgrade();
+            shared.map_or(0, |shared| {
+                shared.stops.load(std::sync::atomic::Ordering::SeqCst)
+            })
+        })
     }
 
     /// Stops the running run and has its end start the steers queued behind it, which a plain
@@ -311,8 +386,9 @@ impl AgentSession {
 
     /// True from an [`Self::abort`] until the next run starts: what stops work between runs.
     pub(crate) fn abort_flag(&self) -> yi_tools::CancelFlag {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || shared.signal.is_fired())
+        let shared = Arc::downgrade(&self.shared);
+        // A session that is gone is a stopped one.
+        Arc::new(move || (shared.upgrade()).is_none_or(|shared| shared.signal.is_fired()))
     }
 
     /// The interrupt's epoch, read when a run is requested for [`Self::prompt_requested`].
@@ -343,29 +419,30 @@ impl AgentSession {
     }
 
     pub fn ext_hook(&self) -> ExtHook {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move |event| dispatch_ext(&shared, &event))
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move |event| {
+            if let Some(shared) = shared.upgrade() {
+                dispatch_ext(&shared, &event);
+            }
+        })
     }
 
     /// Read per call: the engine attaches after the heartbeat service is wired.
     pub fn rules_handle(
         &self,
     ) -> Arc<dyn Fn() -> Option<Arc<crate::rules::RuleEngine>> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || shared.rules.lock().ok().and_then(|slot| slot.clone()))
+        self.later(|shared| shared.rules.lock().ok().and_then(|slot| slot.clone()))
     }
 
     pub fn store_handle(
         &self,
     ) -> std::sync::Arc<dyn Fn() -> Option<yi_session::SharedSession> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        std::sync::Arc::new(move || store_of(&shared))
+        self.later(store_of)
     }
 
     /// The environment block as the host would render it now, for checks that count its facts.
     pub fn environment_handle(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             let hook = shared
                 .environment
                 .lock()
@@ -378,39 +455,46 @@ impl AgentSession {
     /// Incident: snapshotting these left `rlm.run` and `model.info` on the
     /// startup model once the TUI could switch.
     pub fn kernel_state_handle(&self) -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
-        let kernel = Arc::clone(&self.kernel);
+        let kernel = Arc::downgrade(&self.kernel);
         Arc::new(move || {
-            kernel
-                .lock()
-                .ok()
-                .and_then(|slot| slot.as_ref().map(|service| service.state()))
+            let kernel = kernel.upgrade()?;
+            let service = kernel.lock().ok()?.clone();
+            service.map(|service| service.state())
         })
     }
 
     pub fn settings_handle(&self) -> Arc<dyn Fn() -> (Model, Effort) + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || settings_of(&shared))
+        let (shared, last) = (Arc::downgrade(&self.shared), settings_of(&self.shared));
+        Arc::new(move || match shared.upgrade() {
+            Some(shared) => settings_of(&shared),
+            None => last.clone(),
+        })
     }
 
     /// A steer wakes an idle session through the one queue; a follow-up waits for a turn's answer.
     pub fn heartbeat_hook(
         &self,
     ) -> Arc<dyn Fn(AgentMessage, yi_types::schedule::DeliveryMode) + Send + Sync> {
-        let parts = self.parts();
-        Arc::new(move |message, mode| match mode {
-            yi_types::schedule::DeliveryMode::Steer => {
-                run::enqueue(&parts, Queued::new(message, true, None));
-            }
-            yi_types::schedule::DeliveryMode::FollowUp => {
-                run::follow(&parts, message, None);
+        let parts = self.later_parts();
+        Arc::new(move |message, mode| {
+            let Some(parts) = parts() else { return };
+            match mode {
+                yi_types::schedule::DeliveryMode::Steer => {
+                    run::enqueue(&parts, Queued::new(message, true, None));
+                }
+                yi_types::schedule::DeliveryMode::FollowUp => {
+                    run::follow(&parts, message, None);
+                }
             }
         })
     }
 
     pub fn deliver_hook(&self) -> Arc<dyn Fn(AgentMessage, bool) + Send + Sync> {
-        let parts = self.parts();
+        let parts = self.later_parts();
         Arc::new(move |message, wakes| {
-            run::enqueue(&parts, Queued::new(message, wakes, None));
+            if let Some(parts) = parts() {
+                run::enqueue(&parts, Queued::new(message, wakes, None));
+            }
         })
     }
 
@@ -440,33 +524,22 @@ impl AgentSession {
         custom_type: &'static str,
         mut observe: impl FnMut(&yi_types::event::AgentEvent) -> Option<String> + Send + 'static,
     ) {
-        let mut events = self.subscribe();
         let deliver = self.deliver_hook();
-        tokio::spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        if let Some(text) = observe(&event) {
-                            let notice =
-                                AgentMessage::host_note(custom_type, text, yi_session::now_ms());
-                            deliver(notice, false);
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
+        self.observe(move |event| {
+            if let Some(text) = observe(event) {
+                let notice = AgentMessage::host_note(custom_type, text, yi_session::now_ms());
+                deliver(notice, false);
             }
         });
     }
 
     pub fn mail_hook(&self) -> Arc<dyn Fn() -> Vec<serde_json::Value> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             let taken = shared
                 .steer
                 .lock()
                 .map(|mut queue| run::take_mail(&mut queue));
-            crate::mail::received(store_of(&shared), taken.unwrap_or_default())
+            crate::mail::received(store_of(shared), taken.unwrap_or_default())
         })
     }
 
@@ -478,9 +551,11 @@ impl AgentSession {
     /// Incident: under a client's cell every finished child woke the idle root, a paid model
     /// turn for news the cell was about to read itself; while one runs, the notice only queues.
     pub fn wake_idle_hook(&self) -> Arc<dyn Fn(AgentMessage, Option<StillNews>) + Send + Sync> {
-        let parts = self.parts();
-        let kernel = Arc::clone(&self.kernel);
+        let (parts, kernel) = (self.later_parts(), Arc::downgrade(&self.kernel));
         Arc::new(move |message, news| {
+            let (Some(parts), Some(kernel)) = (parts(), kernel.upgrade()) else {
+                return;
+            };
             let cell = kernel
                 .lock()
                 .ok()
@@ -493,8 +568,11 @@ impl AgentSession {
     /// Running ⇒ steer queue (next tool boundary); idle ⇒ follow-up queue: a
     /// message sent through here never wakes an idle session.
     pub fn advisory_hook(&self) -> Arc<dyn Fn(AgentMessage) + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
+        let shared = Arc::downgrade(&self.shared);
         Arc::new(move |message| {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
             let Ok(status) = shared.status.lock() else {
                 return;
             };
@@ -511,8 +589,7 @@ impl AgentSession {
     /// What a fork is seeded with: the history as this session's requests send it, cut results as
     /// placeholders, so a child never carries bytes this session's model already stopped seeing.
     pub fn history_handle(&self) -> Arc<dyn Fn() -> Vec<AgentMessage> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             let messages = shared
                 .messages
                 .lock()
@@ -525,9 +602,8 @@ impl AgentSession {
     /// Invariant: a judgement reads the tail plus the last typed user text, found once and then
     /// tracked by index, so its cost is the bound and not the session.
     pub fn history_tail(&self, tail: usize) -> Arc<dyn Fn() -> Vec<AgentMessage> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
         let task = Mutex::new(Task::default());
-        Arc::new(move || {
+        self.later(move |shared| {
             let Ok(messages) = shared.messages.lock() else {
                 return Vec::new();
             };
@@ -548,8 +624,7 @@ impl AgentSession {
     /// Summed under the lock, not over a history clone; `None` when poisoned, never a fake `0.0`.
     /// The flag is true when a reply came back without usage, so the sum is a lower bound.
     pub fn cost_handle(&self) -> Arc<dyn Fn() -> Option<(f64, bool)> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             let messages = shared.messages.lock().ok()?;
             let usages = messages.iter().filter_map(|message| match message {
                 AgentMessage::Assistant { usage, .. } => Some(usage),
@@ -566,8 +641,7 @@ impl AgentSession {
     }
 
     pub fn usage_handle(&self) -> Arc<dyn Fn() -> Option<Usage> + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             shared
                 .last_usage
                 .lock()
@@ -577,8 +651,7 @@ impl AgentSession {
     }
 
     pub fn activity_handle(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move || {
+        self.later(|shared| {
             shared
                 .status
                 .lock()
@@ -588,8 +661,9 @@ impl AgentSession {
     }
 
     pub fn halt_hook(&self) -> Arc<dyn Fn(bool) -> bool + Send + Sync> {
-        let parts = self.parts();
+        let parts = self.later_parts();
         Arc::new(move |on| {
+            let Some(parts) = parts() else { return false };
             let held = &parts.shared.held;
             let was = held.swap(on, std::sync::atomic::Ordering::SeqCst);
             if !on {
@@ -630,11 +704,12 @@ impl AgentSession {
     /// Invariant: an idle queue holds inboxed notices and held follow-ups waiting for another
     /// turn, so only a queue behind a running turn is pending work that defers a heartbeat.
     pub fn heartbeat_deliverer(&self) -> Arc<crate::schedule::DeliverFn> {
-        let shared = Arc::clone(&self.shared);
+        let shared = Arc::downgrade(&self.shared);
         let compactor = self.compactor.clone();
         let checker = self.checker();
         let (hook, quiet) = (self.heartbeat_hook(), self.deliver_hook());
         Arc::new(move |job, firing| {
+            let shared = shared.upgrade().ok_or("the session has ended")?;
             let is_streaming = shared
                 .status
                 .lock()
@@ -678,15 +753,11 @@ impl AgentSession {
     /// Job reports (§4.3) start a turn on an idle session; false once retired, ending the loop.
     /// Each carries its `news`: a report already read by a wait on the job is dropped unread.
     pub fn job_report_hook(&self) -> Arc<super::run::JobReportFn> {
-        let parts = self.parts();
+        let parts = self.later_parts();
         Arc::new(move |reports: Vec<(String, StillNews)>| {
-            if parts
-                .shared
-                .retired
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            let Some(parts) = parts().filter(|parts| !*parts.shared.retired.borrow()) else {
                 return false;
-            }
+            };
             for (text, news) in reports {
                 run::follow(
                     &parts,
@@ -699,50 +770,7 @@ impl AgentSession {
     }
 
     pub fn is_retired(&self) -> bool {
-        self.shared
-            .retired
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Incident: the kernel pump's monitor task owns the tokio Child, so a dropped session
-    /// leaks its IPython process. Every path that retires a session calls this.
-    pub fn retire(&self) {
-        self.shared
-            .retired
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        crate::testing::retire(self.shared.job_owner);
-        crate::debug::retire(self.shared.job_owner);
-        for report in yi_tools::jobs::registry().retire(self.shared.job_owner) {
-            let _settled_once = self.tasks().settle_job(&report);
-        }
-        if let Some(lane) = self.lane() {
-            let _kept = lane.release();
-        }
-        let _the_shells_this_session_was_holding_will_never_report_their_own_end =
-            self.tasks().settle_open(
-                &yi_types::task::TaskKind::Shell,
-                yi_types::task::TaskOutcome::Killed,
-            );
-        let Some(kernel) = self.kernel_service() else {
-            return;
-        };
-        match super::run::reactor(&self.shared) {
-            Some(handle) => {
-                handle.spawn(async move { kernel.dispose().await });
-            }
-            None => {
-                // Incident: a session built off-runtime still owns an IPython Child; a throwaway
-                // runtime disposes it so retire never skips the pump.
-                std::thread::spawn(move || {
-                    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        runtime.block_on(kernel.dispose());
-                    }
-                });
-            }
-        }
+        *self.shared.retired.borrow()
     }
 
     pub fn job_owner(&self) -> yi_tools::jobs::JobOwner {
@@ -757,9 +785,11 @@ impl AgentSession {
         &self,
         source: yi_types::message::HostSource,
     ) -> Arc<dyn Fn(&str) + Send + Sync> {
-        let parts = self.parts();
+        let parts = self.later_parts();
         Arc::new(move |text: &str| {
-            run::enqueue(&parts, Queued::new(host_text(source, text), false, None));
+            if let Some(parts) = parts() {
+                run::enqueue(&parts, Queued::new(host_text(source, text), false, None));
+            }
         })
     }
 
@@ -769,18 +799,55 @@ impl AgentSession {
         &self,
     ) -> Option<Arc<dyn Fn() -> crate::compaction::CompactStatus + Send + Sync>> {
         let compactor = self.compactor.clone()?;
-        let shared = Arc::clone(&self.shared);
+        let shared = Arc::downgrade(&self.shared);
         let model = self.model();
-        Some(Arc::new(move || match shared.messages.lock() {
-            Ok(messages) => compactor.status(&messages, &model),
-            Err(_) => compactor.status(&[], &model),
+        Some(Arc::new(move || {
+            let shared = shared.upgrade();
+            match shared.as_ref().map(|shared| shared.messages.lock()) {
+                Some(Ok(messages)) => compactor.status(&messages, &model),
+                _ => compactor.status(&[], &model),
+            }
         }))
     }
 
-    /// Usable after the session moves — the hook holds only shared state.
+    /// Usable after the session ends: a child's late usage still lands on the ledger and the bill.
     pub fn attribution_handle(&self) -> Arc<dyn Fn(&Usage) + Send + Sync> {
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move |child: &Usage| attribute_to_shared(&shared, child))
+        let (book, shared) = (self.book(), Arc::downgrade(&self.shared));
+        let bill = Arc::clone(&self.shared.bill);
+        Arc::new(move |child: &Usage| {
+            if let Some(bill) = bill.get() {
+                bill(child);
+            }
+            if let Some(shared) = shared.upgrade()
+                && let Ok(mut messages) = shared.messages.lock()
+                && let Some(AgentMessage::Assistant { usage, .. }) = messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| matches!(message, AgentMessage::Assistant { .. }))
+            {
+                yi_context::attribution::attribute_child_usage(usage, child);
+            }
+            book(
+                yi_context::attribution::CHILD_USAGE_CAUSE,
+                child.clone(),
+                None,
+            );
+        })
+    }
+
+    /// Writes one usage row on the ledger of the store attached when it is called. Invariant: it
+    /// holds the store's slot, never the session, since a turn's usage can settle after both.
+    fn book(&self) -> impl Fn(&str, Usage, Option<serde_json::Value>) + Send + Sync + use<> {
+        let (store, shared) = (Arc::clone(&self.shared.store), Arc::downgrade(&self.shared));
+        move |cause, usage, details| {
+            let Some(store) = store.lock().ok().and_then(|slot| slot.clone()) else {
+                return;
+            };
+            let booked = crate::spend::append_main_usage(&store, cause.to_owned(), usage, details);
+            if let (Err(error), Some(shared)) = (booked, shared.upgrade()) {
+                record_store_error(&shared, &error);
+            }
+        }
     }
 
     /// A turn's usage settled after it ended is a `settled` main-lane row with its upstream;
@@ -789,20 +856,10 @@ impl AgentSession {
         &self,
         parent: Option<Arc<crate::subagent::AttributeFn>>,
     ) -> yi_ai::settle::Settle {
-        let shared = Arc::clone(&self.shared);
+        let book = self.book();
         yi_ai::settle::Settle(Arc::new(move |usage: Usage, upstream: Option<String>| {
-            if let Some(store) = store_of(&shared) {
-                let details = upstream.map(|name| serde_json::json!({"provider": name}));
-                let booked = crate::spend::append_main_usage(
-                    &store,
-                    crate::spend::SETTLED_CAUSE.to_owned(),
-                    usage.clone(),
-                    details,
-                );
-                if let Err(error) = booked {
-                    record_store_error(&shared, &error);
-                }
-            }
+            let details = upstream.map(|name| serde_json::json!({"provider": name}));
+            book(crate::spend::SETTLED_CAUSE, usage.clone(), details);
             if let Some(attribute) = &parent {
                 attribute(&usage);
             }
@@ -817,6 +874,50 @@ mod tests {
     use yi_types::message::Usage;
     use yi_types::model::Effort;
     use yi_types::record::LaneRecord;
+
+    /// Dies with an ask that outlives its session: nobody is left to answer it for, and it held
+    /// its thread until the process ended.
+    #[test]
+    fn an_ask_ends_with_the_session_it_is_for() {
+        for retired in [true, false] {
+            let (events, _) = tokio::sync::broadcast::channel(8);
+            let asker: crate::permission::Asker =
+                Arc::new(|ask| match ask.stop.is_some_and(|stop| stop()) {
+                    true => crate::permission::AskOutcome::Reject,
+                    false => crate::permission::AskOutcome::AllowOnce,
+                });
+            let (mode, cwd) = (yi_permission::PermissionMode::Ask, std::env::temp_dir());
+            let broker = crate::permission::PermissionBroker::new(
+                mode,
+                cwd,
+                Vec::new(),
+                Some(asker),
+                events,
+            );
+            let provider = Arc::new(crate::provider::ProviderStream::new(None));
+            let session = crate::session::AgentSession::new(settle_test_config(), provider);
+            session.wire_broker(&broker);
+            let waits = || {
+                let ask = crate::permission::PermissionAsk {
+                    stop: None,
+                    agent: None,
+                    title: "a",
+                    description: "b",
+                    patch: None,
+                    changes: &[],
+                    grants: &[],
+                    tool_call_id: None,
+                };
+                broker.confirm(&ask).allows()
+            };
+            assert!(waits());
+            match retired {
+                true => drop(session.retire()),
+                false => drop(session),
+            }
+            assert!(!waits(), "an ask waits on a session that is gone");
+        }
+    }
 
     fn settle_test_config() -> crate::session::SessionConfig {
         crate::session::SessionConfig {
@@ -978,6 +1079,89 @@ mod tests {
             billed,
             [1, 2, 3],
             "a child's settled usage missed the parent"
+        );
+        Ok(())
+    }
+
+    /// Dies with a hook that holds the session: each of them kept a closed session, its family and
+    /// its transcript in memory for the life of the process.
+    #[test]
+    fn a_closed_session_is_freed_and_what_its_child_owes_late_still_reaches_the_bill()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let _reactor = runtime.enter();
+        let dir = crate::scratch::Scratch::new("yi-freed")?;
+        std::fs::create_dir_all(dir.join("cwd"))?;
+        std::fs::create_dir_all(dir.join("home"))?;
+        let stream = Arc::new(crate::provider::ProviderStream::new(None));
+        let mut root = super::AgentSession::new(settle_test_config(), Arc::clone(&stream));
+        let ledger = store("root");
+        root.attach_store(Arc::clone(&ledger))?;
+        let host = crate::attach_runtime(&mut root, wiring(&stream, &dir, None));
+        root.prompt("one turn")?;
+        runtime.block_on(root.wait_idle());
+        let kwargs = serde_json::json!({"name": "done", "role": "root"});
+        let reply = host.spawn(
+            "reply".to_owned(),
+            kwargs.as_object().cloned().ok_or("kwargs")?,
+        )?;
+        let id = reply["rlm_child_id"].as_str().ok_or("no child id")?;
+        let (late, child) = {
+            let children = host.children.lock().map_err(|_| "poisoned")?;
+            let child = &children.get(id).ok_or("no child")?.session;
+            let hook = child.provider().settle_wired_for_test().ok_or("no hook")?;
+            (hook, Arc::downgrade(&child.shared))
+        };
+        let wait = |what: &str, met: &dyn Fn() -> bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !met() {
+                if std::time::Instant::now() >= until {
+                    return Err(format!("{what} is held still"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(())
+        };
+        wait("the child's run", &|| {
+            (host.children.lock()).is_ok_and(|all| all.values().all(|one| one.exit.is_some()))
+        })?;
+        let session = Arc::downgrade(&root.shared);
+        let kernel = root.kernel_service().map(|kernel| Arc::downgrade(&kernel));
+        let family = Arc::downgrade(&host);
+
+        host.close();
+        let ended = root.retire();
+        runtime.block_on(Arc::clone(&host).finish());
+        assert!(runtime.block_on(ended.within(std::time::Duration::from_secs(30))));
+        let refused = host.spawn("late".to_owned(), serde_json::Map::new());
+        assert!(
+            refused.is_err_and(|why| why.contains(crate::PARENT_CLOSED)),
+            "a closed parent took another child"
+        );
+        drop((root, host));
+
+        wait("the session", &|| session.upgrade().is_none())?;
+        wait("its kernel", &|| {
+            kernel
+                .as_ref()
+                .is_none_or(|kernel| kernel.upgrade().is_none())
+        })?;
+        wait("its family", &|| family.upgrade().is_none())?;
+        wait("its child", &|| child.upgrade().is_none())?;
+        let mut usage = Usage::zero();
+        usage.output = 3089;
+        (late.0)(usage, None);
+        let records = yi_session::lock_session(&ledger).find_records(&Default::default())?;
+        assert!(
+            records.iter().any(|record| matches!(
+                record,
+                LaneRecord::Usage { cause, usage, .. }
+                    if cause == yi_context::attribution::CHILD_USAGE_CAUSE && usage.output == 3089
+            )),
+            "a child's cost settled after the close missed the bill"
         );
         Ok(())
     }

@@ -468,6 +468,7 @@ fn replace(
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return fell_back(file);
     };
+    drop_left_temps(parent);
     static TEMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = TEMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temp = parent.join(format!(
@@ -517,6 +518,26 @@ fn replace(
         let _already_gone = std::fs::remove_file(&temp);
     }
     landed
+}
+
+/// The copies `replace` staged in `dir` and died before it renamed: an hour old, and made by a
+/// process that is gone.
+fn drop_left_temps(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let pid = (name.to_str())
+            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".tmp"))
+            .and_then(|name| name.rsplit_once(".yi-")?.1.split_once('-'))
+            .filter(|(_, serial)| serial.parse::<u64>().is_ok())
+            .and_then(|(pid, _)| pid.parse::<u32>().ok());
+        let old = || {
+            let written = entry.metadata().and_then(|meta| meta.modified());
+            written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 3600))
+        };
+        if pid.is_some_and(|pid| old() && crate::process::is_gone(pid)) {
+            let _the_next_edit_tries_again = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(unix)]

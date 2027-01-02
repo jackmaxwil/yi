@@ -198,11 +198,15 @@ pub fn blank(hub: &mut Hub, window: WindowId) {
 /// Steps what the workers sent, opens on the wire and on disk whatever thread this window
 /// now shows, and keeps the user's files and the settings that show state in step.
 pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
+    yd_ui::shown::look(win, tx.window_visible());
     let windows = windows::hub::poll(win, tx);
     let settled = start::settle(win);
     // Before the drain, so a poll it holds asks for no folder that is gone.
     new_chat::forget_gone(win, seconds);
     let drained = drain(win);
+    if win.window == MAIN {
+        start::rest(win);
+    }
     let shown = yd_ui::shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
     let orbed = yd_panes::chat::orb::tick(win, tx);

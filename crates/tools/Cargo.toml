@@ -11,6 +11,7 @@ autotests = false
 serde_json.workspace = true
 globset.workspace = true
 regex.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 xxhash-rust.workspace = true
 yi-permission.workspace = true

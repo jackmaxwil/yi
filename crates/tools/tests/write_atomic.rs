@@ -36,7 +36,7 @@ fn readers_polling_during_rewrites_never_read_a_short_file() -> TestResult {
     let readers: Vec<_> = (0..4)
         .map(|_| {
             let (done, short, path) = (Arc::clone(&done), Arc::clone(&short), path.clone());
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 while !done.load(Ordering::Relaxed) {
                     if fs::read(&path).is_ok_and(|bytes| bytes.len() != MB) {
                         short.fetch_add(1, Ordering::Relaxed);
@@ -101,5 +101,41 @@ fn a_rewritten_file_keeps_a_group_its_directory_does_not_have() -> TestResult {
     write("shared.txt", "new\n", &context)?;
     assert_eq!(fs::read_to_string(&path)?, "new\n");
     assert_eq!(fs::metadata(&path)?.gid(), gid);
+    Ok(())
+}
+
+/// A Yi killed between making its copy and renaming it left that copy beside the person's file.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a copy is aged by the file's own clock"
+)]
+fn the_next_edit_in_a_folder_clears_a_dead_writers_copy_and_nothing_else() -> TestResult {
+    let dir = temp_dir("write-atomic-litter")?;
+    let context = ToolContext::new(dir.to_path_buf());
+    fs::write(dir.join("a.txt"), "old\n")?;
+    let mut ended = std::process::Command::new("true").spawn()?;
+    let (dead, live) = (ended.id(), std::process::id());
+    ended.wait()?;
+    let hours =
+        |age: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(age * 3600);
+    let left = |name: String, age: u64| -> Result<String, Box<dyn Error>> {
+        fs::File::create(dir.join(&name))?.set_modified(hours(age))?;
+        Ok(name)
+    };
+    let gone = left(format!(".b.txt.yi-{dead}-0.tmp"), 2)?;
+    let kept = [
+        left(format!(".b.txt.yi-{live}-7.tmp"), 2)?,
+        left(format!(".c.txt.yi-{dead}-0.tmp"), 0)?,
+        left(format!("b.txt.yi-{dead}-0.tmp"), 2)?,
+        left(format!(".b.txt.yi-{dead}-0.tmp.mine"), 2)?,
+        left(format!(".b.txt.yi-{dead}-x.tmp"), 2)?,
+        left(".notes.yi-tmp.tmp".to_owned(), 2)?,
+    ];
+    write("a.txt", "new\n", &context)?;
+    assert!(!dir.join(&gone).exists(), "{gone} is still there");
+    for name in kept {
+        assert!(dir.join(&name).exists(), "{name} went");
+    }
     Ok(())
 }

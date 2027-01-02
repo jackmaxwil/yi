@@ -40,6 +40,7 @@ impl Default for Limits {
     }
 }
 
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 const HEAD_MAX_BYTES: usize = 8 * 1024;
 const RELAY_STACK_BYTES: usize = 64 * 1024;
 
@@ -198,7 +199,7 @@ struct Holder {
     rows: Mutex<Vec<String>>,
     /// `None` once its lease is gone, so a tunnel opening in that gap closes at once. Each entry
     /// leaves when its tunnel ends, or a kernel's long lease would hold every socket it ever used.
-    tunnels: Mutex<Option<HashMap<usize, TcpStream>>>,
+    tunnels: Mutex<Option<HashMap<usize, [TcpStream; 2]>>>,
     connections: AtomicUsize,
     limits: Limits,
 }
@@ -292,8 +293,15 @@ impl Holder {
         }
     }
 
-    fn ask(&self, domain: &Domain) {
-        let allowed = self.broker.egress_ask(domain);
+    fn ended(&self) -> bool {
+        self.tunnels.lock().is_ok_and(|tunnels| tunnels.is_none())
+    }
+
+    /// Ends with the command that wanted the host, whose lease is then gone.
+    fn ask(self: &Arc<Self>, domain: &Domain) {
+        let holder = Arc::clone(self);
+        let stop: yi_tools::CancelFlag = Arc::new(move || holder.ended());
+        let allowed = self.broker.egress_ask(domain, &stop);
         if let Ok(mut decisions) = self.decisions.lock() {
             let decision = if allowed {
                 Decision::Allowed
@@ -373,7 +381,7 @@ impl Proxy {
         std::thread::Builder::new()
             .name("yi-egress".to_owned())
             .spawn(move || {
-                for stream in listener.incoming().flatten() {
+                for stream in listener.incoming().filter_map(accepted) {
                     accept(&accepting, stream);
                 }
             })
@@ -480,10 +488,18 @@ impl Drop for Lease {
             holders.remove(&self.key);
         }
         let open = (self.holder.tunnels.lock().ok()).and_then(|mut tunnels| tunnels.take());
-        for tunnel in open.into_iter().flat_map(HashMap::into_values) {
-            let _gone_already_is_fine = tunnel.shutdown(Shutdown::Both);
+        for end in open.into_iter().flat_map(HashMap::into_values).flatten() {
+            let _gone_already_is_fine = end.shutdown(Shutdown::Both);
         }
     }
+}
+
+/// Incident: an accept refused for want of files is refused again at once, and the loop span a core
+/// until some were freed; it pauses and tries again.
+pub(crate) fn accepted(stream: io::Result<TcpStream>) -> Option<TcpStream> {
+    stream
+        .inspect_err(|_| std::thread::sleep(ACCEPT_PAUSE))
+        .ok()
 }
 
 fn answer(stream: &mut TcpStream, status: &str) {
@@ -621,18 +637,20 @@ fn serve(mut counted: Counted, mut client: TcpStream) {
     }
 }
 
-/// Two copies, one each way, each passing EOF on as a half-close so a protocol that shuts one side
-/// keeps the other. A spawn's end closes the tunnel through the clone the holder keeps.
+/// Two copies, one each way, each passing EOF on as a half-close. A spawn's end closes both sides
+/// through the clones the holder keeps, since a silent host would hold the copy from it.
 fn relay(holder: &Holder, id: usize, mut client: TcpStream, upstream: TcpStream) {
     {
         let Ok(mut tunnels) = holder.tunnels.lock() else {
             return;
         };
-        let (Some(open), Ok(kept)) = (tunnels.as_mut(), client.try_clone()) else {
+        let (Some(open), Ok(ours), Ok(theirs)) =
+            (tunnels.as_mut(), client.try_clone(), upstream.try_clone())
+        else {
             unauthorized(&mut client);
             return;
         };
-        open.insert(id, kept);
+        open.insert(id, [ours, theirs]);
     }
     let (Ok(mut client_up), Ok(mut upstream_up)) = (client.try_clone(), upstream.try_clone())
     else {
@@ -659,4 +677,24 @@ fn relay(holder: &Holder, id: usize, mut client: TcpStream, upstream: TcpStream)
         let _ = client_down.shutdown(Shutdown::Write);
     }
     let _ = up.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with an accept loop that spins when files run out: refusals come back at once, and
+    /// each must cost a pause. The connection after them is still taken.
+    #[test]
+    fn a_refused_accept_pauses_and_the_next_connection_is_taken() -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let _client = TcpStream::connect(listener.local_addr()?)?;
+        let out_of_files = || Err(io::Error::other("Too many open files"));
+        let began = Instant::now();
+        let refused = std::iter::repeat_with(out_of_files).take(5);
+        let taken = refused.chain(listener.incoming()).find_map(accepted);
+        assert!(taken.is_some());
+        assert!(began.elapsed() >= ACCEPT_PAUSE * 5, "{:?}", began.elapsed());
+        Ok(())
+    }
 }

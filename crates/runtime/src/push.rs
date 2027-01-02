@@ -51,7 +51,7 @@ mod tests {
         let url = format!("http://{}/v1/push", listener.local_addr()?);
         let (reached, seen) = mpsc::channel();
         let answer = format!("HTTP/1.1 {status}\r\n{header}content-length: 0\r\n\r\n");
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
                 let _ = stream.read(&mut [0; 4096]);

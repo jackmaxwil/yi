@@ -79,6 +79,7 @@ pub(crate) struct AgentConfig {
     pub redirect_auth_headers: RedirectAuthHeaders,
     pub user_agent: String,
     pub default_headers: bool,
+    pub interrupt: Option<fn() -> bool>,
     pub tls_config: TlsConfig,
 }
 
@@ -264,6 +265,7 @@ impl AgentBuilder {
                 redirect_auth_headers: RedirectAuthHeaders::Never,
                 user_agent: format!("ureq/{}", env!("CARGO_PKG_VERSION")),
                 default_headers: true,
+                interrupt: None,
                 tls_config: TlsConfig(crate::default_tls_config()),
             },
             #[cfg(feature = "proxy-from-env")]
@@ -591,6 +593,12 @@ impl AgentBuilder {
 
     pub fn without_default_headers(mut self) -> Self {
         self.config.default_headers = false;
+        self
+    }
+
+    /// Ends a waiting read or write, and so its request, within a second of this turning true.
+    pub fn interrupt(mut self, interrupt: fn() -> bool) -> Self {
+        self.config.interrupt = Some(interrupt);
         self
     }
 

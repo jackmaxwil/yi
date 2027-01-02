@@ -10,6 +10,7 @@ use yd_core::ids::{PaneId, WindowId};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::narrow;
+use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::win::{Hub, Win};
 use yi_orb::{Orb, OrbFrame, OrbState};
@@ -40,6 +41,8 @@ pub(crate) struct Lit {
     at: Option<f64>,
     /// Reduced motion: the state's entry pose, held.
     still: bool,
+    /// The chat it was last pinned in: out of sight, its orb holds its pose.
+    pane: PaneId,
     /// The ink and the ground the shape was painted in, so a theme change repaints a still orb.
     tone: Tone,
 }
@@ -67,6 +70,7 @@ impl Lit {
             shape,
             at: None,
             still: false,
+            pane: SCENE_PANE,
             tone,
         }
     }
@@ -164,7 +168,7 @@ pub fn pinned(hub: &Hub, key: &str, (pane, thread): (PaneId, &Thread), cx: &Cx<W
         let lit = windows
             .entry(window)
             .or_insert_with(|| Lit::new(want, tokens));
-        lit.still = still;
+        (lit.still, lit.pane) = (still, pane);
         lit.retone(want, tokens);
         Some((lit.shape.clone(), lit.orb.at_rest(want)))
     })?;
@@ -245,6 +249,9 @@ pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
         .with(|windows| {
             let mut windows = windows.try_borrow_mut().ok()?;
             let lit = windows.get_mut(&window)?;
+            if !yd_ui::shown::seen(&hub, window) || !yd_ui::shown::in_sight(&hub, lit.pane) {
+                return None;
+            }
             let was = lit.at.is_some();
             let moving = lit.step(want, tx.t(), &hub.model.tokens);
             Some((moving, was && !moving))

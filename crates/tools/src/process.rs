@@ -11,10 +11,16 @@ use crate::jobs::LiveOutput;
 use crate::spill::{Spill, Stream};
 use crate::tool::CancelFlag;
 
+pub mod runs;
 mod tree;
 
+pub use rustix::process::Signal;
+pub(crate) use tree::is_gone;
 use tree::kill_tree;
-pub use tree::{BEGAN, Program, cwds_of, descendants, end_group, group_signal};
+pub use tree::{
+    BEGAN, Below, Program, command_lines, cwds_of, days_from_civil, descendants, end_group,
+    group_runs, group_signal,
+};
 
 pub const OUTPUT_CAP: usize = 30_000;
 
@@ -197,6 +203,22 @@ pub struct CommandCapture {
 }
 
 impl CommandCapture {
+    /// The end of a command whose output or exit could not be read: `why`, and no exit code.
+    pub(crate) fn lost(why: String) -> Self {
+        Self {
+            stdout: String::new(),
+            stderr: format!("[the command's end was not read: {why}]"),
+            exit_code: None,
+            cancelled: false,
+            truncated: false,
+            kill_error: None,
+            spill: None,
+            cut: None,
+            stdout_cut: false,
+            rows: Vec::new(),
+        }
+    }
+
     /// What a cut capture ends with: the spill that holds every byte, else the bare cut.
     pub fn cut_note(&self) -> Option<String> {
         let kept = self.spill.clone();
@@ -302,21 +324,21 @@ impl Piped {
     fn new(
         mut pipe: impl Read + Send + 'static,
         ended: &Arc<OnceLock<std::time::Instant>>,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let (chunk, chunks) = std::sync::mpsc::sync_channel(Self::QUEUE);
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let mut bytes = [0_u8; 8192];
             // It reads on though nobody listens, so what was left behind never meets a dead pipe.
             while let Ok(n @ 1..) = pipe.read(&mut bytes) {
                 let _not_kept = chunk.send(bytes.get(..n).unwrap_or_default().to_vec());
             }
-        });
-        Self {
+        })?;
+        Ok(Self {
             chunks,
             ended: Arc::clone(ended),
             left: VecDeque::new(),
             spare: Self::QUEUE,
-        }
+        })
     }
 }
 
@@ -384,13 +406,16 @@ pub fn run_told(
     for mut pipe in pipes.into_iter().flatten() {
         let (live, reading) = (Arc::clone(live), reading.clone());
         // It reads on for as long as anyone writes, so what was left behind never meets a dead pipe.
-        std::thread::spawn(move || {
+        let started = std::thread::Builder::new().spawn(move || {
             let _reading = reading;
             let mut chunk = [0_u8; 8192];
             while let Ok(n @ 1..) = pipe.read(&mut chunk) {
                 live.push(chunk.get(..n).unwrap_or_default());
             }
         });
+        if let Err(error) = started {
+            return Err(unfollowed(&mut child, &error));
+        }
     }
     drop(reading);
     let mut stopped = false;
@@ -439,7 +464,10 @@ pub(crate) fn run_captured_live(
     } else {
         Stdio::null()
     };
+    let since = runs::now();
     let (child, program) = spawn_captured(command, input)?;
+    let board = spill_dir.and_then(Path::parent);
+    let _noted = runs::command(child.id(), since, board);
     run_child_captured_live(child, &program, stdin, cancelled, cap, live, spill_dir)
 }
 
@@ -485,6 +513,24 @@ pub(crate) fn spawn_captured(
     Ok((child, program))
 }
 
+/// Ends a command that no thread could be started to follow, and says so.
+fn unfollowed(child: &mut Child, error: &std::io::Error) -> String {
+    let _gone = kill_tree(child);
+    let _reaped = child.wait();
+    format!("the command was ended, as nothing could follow it: {error}")
+}
+
+/// Starts `command` and a thread that waits for it, so that no zombie of it is left and no
+/// program is started that nothing would reap.
+pub fn spawn_reaped(command: &mut Command) -> std::io::Result<u32> {
+    let (begun, given) = std::sync::mpsc::channel::<Child>();
+    std::thread::Builder::new().spawn(move || given.recv().map(|mut child| child.wait()))?;
+    let child = command.spawn()?;
+    let pid = child.id();
+    let _its_reaper_waits_for_it = begun.send(child);
+    Ok(pid)
+}
+
 pub(crate) fn run_child_captured_live(
     mut child: Child,
     program: &str,
@@ -497,15 +543,18 @@ pub(crate) fn run_child_captured_live(
     let _running = yi_types::trace::span("proc.run").arg("program", program);
 
     if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        std::thread::spawn(move || {
+        let writing = std::thread::Builder::new().spawn(move || {
             let _ignored_broken_pipe = pipe.write_all(&bytes);
         });
+        writing.map_err(|error| unfollowed(&mut child, &error))?;
     }
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let ended = Arc::new(OnceLock::new());
+    let stdout_pipe = (child.stdout.take()).map(|pipe| Piped::new(pipe, &ended));
+    let stderr_pipe = (child.stderr.take()).map(|pipe| Piped::new(pipe, &ended));
+    let pipes = (stdout_pipe.transpose()).and_then(|out| Ok((out, stderr_pipe.transpose()?)));
+    let (stdout_pipe, stderr_pipe) = pipes.map_err(|error| unfollowed(&mut child, &error))?;
 
     let child: Arc<Mutex<Child>> = Arc::new(Mutex::new(child));
-    let ended = Arc::new(OnceLock::new());
     let done = Arc::new(AtomicBool::new(false));
     let was_cancelled = Arc::new(AtomicBool::new(false));
 
@@ -517,7 +566,7 @@ pub(crate) fn run_child_captured_live(
         let was_cancelled = Arc::clone(&was_cancelled);
         let cancelled = Arc::clone(cancelled);
         let ended = Arc::clone(&ended);
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             while !done.load(Ordering::SeqCst) {
                 if cancelled() {
                     was_cancelled.store(true, Ordering::SeqCst);
@@ -540,11 +589,9 @@ pub(crate) fn run_child_captured_live(
     };
 
     let stderr_live = live.clone();
-    let stderr_pipe = stderr_pipe.map(|pipe| Piped::new(pipe, &ended));
-    let stdout_pipe = stdout_pipe.map(|pipe| Piped::new(pipe, &ended));
     let spill = Arc::new(Mutex::new(Spill::new(spill_dir)));
     let stderr_spill = Arc::clone(&spill);
-    let stderr_reader = std::thread::spawn(move || match stderr_pipe {
+    let stderr_reader = std::thread::Builder::new().spawn(move || match stderr_pipe {
         Some(pipe) => drain_capped(
             pipe,
             cap,
@@ -553,6 +600,14 @@ pub(crate) fn run_child_captured_live(
         ),
         None => (String::new(), None),
     });
+    let followed = watchdog.and_then(|watchdog| Ok((watchdog, stderr_reader?)));
+    let (watchdog, stderr_reader) = followed.map_err(|error| {
+        done.store(true, Ordering::SeqCst);
+        let mut child = child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unfollowed(&mut child, &error)
+    })?;
     let (stdout, stdout_cut) = match stdout_pipe {
         Some(pipe) => drain_capped(pipe, cap, live.as_deref(), (&spill, Stream::Out)),
         None => (String::new(), None),
@@ -637,14 +692,14 @@ mod tests {
 
         // Some 80 MB, so that no thread reads for ever.
         let loud = std::io::repeat(b'y').take(80_000_000);
-        let mut loud = Piped::new(loud, &Arc::new(OnceLock::from(long_ago)));
+        let mut loud = Piped::new(loud, &Arc::new(OnceLock::from(long_ago)))?;
         assert!(loud.read_to_end(&mut Vec::new())? <= Piped::QUEUE * 8192);
 
         let (quiet, _held) = std::os::unix::net::UnixStream::pair()?;
         let ended = Arc::new(OnceLock::new());
-        let mut quiet = Piped::new(quiet, &ended);
+        let mut quiet = Piped::new(quiet, &ended)?;
         let begun = Instant::now();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             std::thread::sleep(DRAIN / 5);
             ended.get_or_init(Instant::now);
         });

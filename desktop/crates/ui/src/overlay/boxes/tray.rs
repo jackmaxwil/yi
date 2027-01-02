@@ -170,6 +170,7 @@ pub fn tray(hub: &Hub, key: &str) -> Option<El> {
     let active = active.filter(on).unwrap_or(&last.address);
     let shown = lit.unwrap_or(active).to_string();
     let links: Vec<String> = things.iter().map(|t| t.address.to_string()).collect();
+    let all = things.clone();
     let header = row()
         .w_full()
         .gap(9.0)
@@ -188,8 +189,11 @@ pub fn tray(hub: &Hub, key: &str) -> Option<El> {
                 .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(links.join("\n"))),
         )
         .child(
-            word(tokens, format!("{key}.clear"), "Clear", false)
-                .on_press(|win: &mut Win| dispatch(win, Msg::Attach(AttachMsg::Clear))),
+            word(tokens, format!("{key}.clear"), "Clear", false).on_press(move |win: &mut Win| {
+                for thing in all.clone() {
+                    dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+                }
+            }),
         );
     let chips = things.iter().enumerate().map(|(index, thing)| {
         Chip {

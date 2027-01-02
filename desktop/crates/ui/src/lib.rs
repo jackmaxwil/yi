@@ -8,6 +8,7 @@ pub mod chrome;
 pub mod code;
 pub mod disk;
 pub mod grid_view;
+pub mod kept;
 pub mod kit;
 pub mod list;
 pub mod menu;

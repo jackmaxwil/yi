@@ -8,6 +8,9 @@ mod ask;
 mod gate;
 mod origin;
 mod router;
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 mod trace_sink;
 
 pub use origin::{
@@ -220,10 +223,15 @@ pub fn profile_root(home: &Path) -> PathBuf {
 
 /// A profile per browser, removed when it drops.
 pub fn profile_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    profile_in(&profile_root(&home))
+}
+
+/// A profile under `root`, by the one name [`profile_orphaned`] reads.
+pub fn profile_in(root: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    profile_root(&home).join(format!("{}-{n}", std::process::id()))
+    root.join(format!("{}-{n}", std::process::id()))
 }
 
 /// Incident: a crash or SIGHUP skips [`Browser`]'s drop and left its profile for good. True
@@ -255,6 +263,8 @@ pub struct Browser {
     gate: std::sync::Arc<gate::Gate>,
     /// When the last frame came that the engine drew at one pixel a point.
     soft: Option<Instant>,
+    /// What [`Browser::hold_until_exit`] was given.
+    held: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// Incident: Moli's screencast is one pixel a point whatever the page's scale, so words were
@@ -365,6 +375,7 @@ impl Browser {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()?;
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
@@ -375,8 +386,8 @@ impl Browser {
         let (outbox, commands) = sync_channel::<Vec<u8>>(256);
         let gate = std::sync::Arc::new(gate::Gate::default());
         let (judging, answers) = (std::sync::Arc::clone(&gate), outbox.clone());
-        std::thread::spawn(move || read_frames(stdout, &frames, &judging, &answers));
-        std::thread::spawn(move || {
+        let read = move || read_frames(stdout, &frames, &judging, &answers);
+        let write = move || {
             for bytes in commands {
                 if stdin
                     .write_all(&bytes)
@@ -386,7 +397,14 @@ impl Browser {
                     break;
                 }
             }
-        });
+        };
+        let started = (std::thread::Builder::new().spawn(read))
+            .and_then(|_| std::thread::Builder::new().spawn(write));
+        if let Err(error) = started {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         let mut origins = Vec::new();
         let url = served(engine, &mut origins, url);
         Ok(Self {
@@ -399,7 +417,13 @@ impl Browser {
             origins,
             gate,
             soft: None,
+            held: None,
         })
+    }
+
+    /// Holds what `hold` makes of the engine's process id until the engine is gone.
+    pub fn hold_until_exit<T: Send + 'static>(&mut self, hold: impl FnOnce(u32) -> T) {
+        self.held = Some(Box::new(hold(self.child.id())));
     }
 
     /// Pauses every request the page makes until `allow` judges its address; one it refuses, or
@@ -462,6 +486,11 @@ impl Drop for Browser {
         // The writer thread closes the pipe only once it wakes, so the kill usually lands first
         // and Chrome never quits on its own; the profile goes after the wait.
         self.outbox = None;
+        // Its helpers are in its group, and a killed engine ends none of them.
+        let group = i32::try_from(self.child.id()).ok();
+        if let Some(group) = group.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.profile);
@@ -691,7 +720,7 @@ mod tests {
         let bytes = [&paused[..], &[0], &paused[..], &[0]].concat();
         let (frames, inbox) = sync_channel(8);
         let (answers, _unread) = sync_channel(1);
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             read_frames(bytes.as_slice(), &frames, &gate::Gate::default(), &answers);
         });
         let first = inbox.recv_timeout(std::time::Duration::from_secs(5));

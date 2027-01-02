@@ -9,6 +9,8 @@ use yi_session::{
 
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 use scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -98,7 +100,9 @@ fn loads_repairing_one_torn_file_at_once_all_succeed() -> TestResult {
     let loads: Vec<_> = (0..8)
         .map(|_| {
             let path = path.clone();
-            std::thread::spawn(move || load_session(&path).map(|store| store.metadata().id.clone()))
+            crate::threads::spawn(move || {
+                load_session(&path).map(|store| store.metadata().id.clone())
+            })
         })
         .collect();
     for load in loads {

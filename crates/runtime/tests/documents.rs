@@ -758,7 +758,7 @@ fn parallel_first_reads_of_one_document_all_succeed() -> TestResult {
                 let read = Arc::clone(&read);
                 let cwd = scratch.cwd.clone();
                 let name = name.clone();
-                std::thread::spawn(move || {
+                crate::threads::spawn(move || {
                     call(&read, &cwd, json!({"path": name, "offset": offset + 1}))
                         .map(|out| (out.is_error, text(&out)))
                         .map_err(|error| error.to_string())

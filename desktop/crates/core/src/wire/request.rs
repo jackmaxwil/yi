@@ -84,6 +84,7 @@ pub use yi_types::acp_app::{AcpSkill, SKILLS_METHOD as SKILLS};
 pub const QUOTA: &str = "_yi/quota";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
+pub const DETACH: &str = yi_types::acp_app::DETACH_METHOD;
 /// The recap of the span since the thread's last user message: `_yi/recap`.
 pub const RECAP: &str = "_yi/recap";
 pub const FORK: &str = "_yi/fork";

@@ -499,9 +499,7 @@ impl PlanEngine {
     /// under the temp dir, so the checker's writes never move the token the checkout is judged by.
     fn run_verifier(&self, prepared: &Prepared) -> Verdict {
         let artifacts = self.store.artifacts(&prepared.id);
-        let workspace = Workspace(
-            std::env::temp_dir().join(format!("yi-verify-{}", self.store.request_nonce())), // nosemgrep: yi-rust-temp-dir request_nonce gives each verifier a unique workspace.
-        );
+        let workspace = Workspace(crate::retention::verify_dir(&self.store.request_nonce()));
         if let Err(reason) =
             self.snapshotter
                 .materialize(&self.cwd, &prepared.token.snapshot, &workspace.0)

@@ -474,15 +474,22 @@ impl PermissionBroker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub fn set_mode_and_fragment(&self, mode: PermissionMode, session: &crate::AgentSession) {
-        let previous = self.mode();
+        let service = session.kernel_service();
+        let opens = || service.as_ref().map(|service| service.openness());
+        let before = opens();
         self.set_mode(mode);
-        if previous != mode
-            && let Some(service) = session.kernel_service()
+        // Invariant: nothing runs on past a stricter mode. A looser one ends no work: the next cell
+        // gets a kernel of its own, and jobs begun under the stricter one go on.
+        let stricter = (before.zip(opens())).is_some_and(|(was, now)| now.stricter_than(was));
+        if stricter
+            && let Some(service) = service
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
-            handle.spawn(async move {
-                service.kill().await;
-            });
+            let why = format!(
+                "the permission mode became {}",
+                format!("{mode:?}").to_lowercase()
+            );
+            handle.spawn(async move { service.kill(&why).await });
         }
         if let Some(host) = session.extensions()
             && let Ok(mut host) = host.lock()

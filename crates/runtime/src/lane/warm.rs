@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::hostgit::{git, identity, sha_of};
-use super::{ClaimBase, Lane, LaneError, Pool, Sha};
+use super::{ClaimBase, Lane, LaneError, Pool, Sha, SlotIndex};
 
 /// How long a check may wait for a directory when the session names no deadline.
 pub const CHECK_QUEUE: Duration = Duration::from_secs(3_600);
@@ -60,35 +60,71 @@ impl Pool {
 }
 
 impl Lane {
+    pub(super) fn let_go(&mut self) {
+        self.released = true;
+        crate::lsp_service::leave(&self.path);
+    }
+
     /// Unlike a discard, cargo's output stays for the next borrower's build. Incident: a check that
     /// wrote `Cargo.lock` left the slot dirty, the pool read it as an orphan, and the next check waited.
     pub fn release_warm(mut self) -> Result<(), LaneError> {
         self.released = true;
         let _pool = self.pool.lock()?;
-        let cleaned = git(&self.path, &["reset", "-q", "--hard"]).and_then(|_| scrub(&self.path));
+        self.pool.empty_warm(self.slot, Some(self.branch.as_str()))
+    }
+}
+
+impl Pool {
+    fn empty_warm(&self, slot: SlotIndex, branch: Option<&str>) -> Result<(), LaneError> {
+        let path = self.slot_path(slot);
+        let cleaned = git(&path, &["reset", "-q", "--hard"]).and_then(|_| scrub(&path));
         if let Err(error) = cleaned {
-            self.remove_warm_tree()?;
+            self.remove_warm_tree(slot, branch)?;
             return Err(error);
         }
-        let branch = self.branch.as_str().to_owned();
-        self.pool
-            .detach(self.slot, None, super::reap::Handback::Deleted)?;
-        let _kept_only_by_its_own_name = self.pool.drop_branch("-D", &branch, None);
-        self.pool.clear_session(self.slot)
+        self.detach(slot, None, super::reap::Handback::Deleted)?;
+        if let Some(branch) = branch {
+            let _kept_only_by_its_own_name = self.drop_branch("-D", branch, None);
+        }
+        self.clear_session(slot)
+    }
+
+    /// Frees every slot whose holder is gone, ending first what its check left running.
+    /// Invariant: a dirty warm tree is nobody's work, so a free lock is all a free slot needs.
+    fn free_dead(&self) -> Result<(), LaneError> {
+        let _pool = self.lock()?;
+        for slot in (0..self.slots).map(SlotIndex) {
+            let (_guard, None) = self.probe(slot)? else {
+                continue;
+            };
+            let session = self.read_state(slot)?.session;
+            if let Some(holder) = session.as_deref().and_then(holder_of) {
+                crate::runs::reap_host(&self.home, holder);
+            }
+            if !self.slot_path(slot).is_dir() || self.repo_gone(slot) {
+                continue;
+            }
+            if session.is_some() || self.dirty(slot) {
+                let branch = self.branch_of(slot);
+                let _removed_when_it_cannot_be_cleaned = self.empty_warm(slot, branch.as_deref());
+            }
+        }
+        Ok(())
     }
 
     /// Incident: a reset or a scrub that failed left the slot dirty with its session recorded, so
     /// every later check waited on it. A warm tree holds no work; gone, the next claim makes a new one.
-    fn remove_warm_tree(&self) -> Result<(), LaneError> {
-        let (repo, text) = (&self.pool.repo, self.path.to_string_lossy().into_owned());
+    fn remove_warm_tree(&self, slot: SlotIndex, branch: Option<&str>) -> Result<(), LaneError> {
+        let (repo, path) = (&self.repo, self.slot_path(slot));
+        let text = path.to_string_lossy().into_owned();
         let _gone_already_is_fine = git(repo, &["worktree", "unlock", &text]);
-        self.pool.stop_warmer(self.slot)?;
-        std::fs::remove_dir_all(&self.path).map_err(super::io_error(&self.path))?;
+        self.stop_warmer(slot)?;
+        std::fs::remove_dir_all(&path).map_err(super::io_error(&path))?;
         let _the_next_add_prunes_too = git(repo, &["worktree", "prune", "--expire=now"]);
-        let branch = self.branch.as_str();
-        let _kept_only_by_its_own_name = self.pool.drop_branch("-D", branch, None);
-        self.pool
-            .write_state(self.slot, &yi_types::lane::SlotState::default())
+        if let Some(branch) = branch {
+            let _kept_only_by_its_own_name = self.drop_branch("-D", branch, None);
+        }
+        self.write_state(slot, &yi_types::lane::SlotState::default())
     }
 }
 
@@ -224,6 +260,12 @@ fn fresh_session() -> String {
     )
 }
 
+/// The other Yi that a [`fresh_session`] names.
+fn holder_of(session: &str) -> Option<u32> {
+    let (pid, _) = session.strip_prefix("warm-")?.split_once('-')?;
+    pid.parse().ok().filter(|pid| *pid != std::process::id())
+}
+
 /// Flocks across processes have nothing to block on, so a full pool polls. Order is not FIFO, and
 /// the wait is reported.
 fn claim(
@@ -234,6 +276,7 @@ fn claim(
     let mut pause = BACKOFF_START;
     let base = || ClaimBase::Commit(commit.as_str().to_owned());
     loop {
+        warm.free_dead().map_err(Err)?;
         match warm.claim(&fresh_session(), base()) {
             Ok(lane) => return Ok(lane),
             Err(LaneError::PoolFull { .. }) if Instant::now() < queue_until => {
@@ -302,7 +345,10 @@ pub fn check_commit(
     }
     let ran = Instant::now();
     let until = ran.checked_add(budget).unwrap_or(ran);
-    let capture = crate::goal::run_check_in(&path, command, &[], None, until, None, checker);
+    let capture = crate::goal::ShellCheck::new(command, &path, checker)
+        .env(crate::goal::Env::Allowlist(&[]))
+        .until(until)
+        .run();
     let ran = ran.elapsed();
     let run = |verdict, capture| WarmRun {
         verdict,

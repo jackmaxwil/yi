@@ -365,7 +365,7 @@ fn clangd_checks_a_file_whose_letter_was_taken_back() -> Done {
     for _ in 0..3 {
         std::fs::write(&at, good.replace("two() *", "ytwo() *"))?;
         let (service, query) = (project.service.clone(), ask.clone());
-        let typed = std::thread::spawn(move || service.ask(&query).err());
+        let typed = crate::threads::spawn(move || service.ask(&query).err());
         std::thread::sleep(Duration::from_millis(10));
         std::fs::write(&at, good)?;
         let back = project.service.ask(&ask).map_err(|why| why.to_string())?;

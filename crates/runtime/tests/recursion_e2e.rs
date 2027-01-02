@@ -2445,17 +2445,16 @@ async fn a_service_respawns_under_its_name_and_keeps_its_inbox() -> TestResult {
     Ok(())
 }
 
-/// Dies with `FailClass::KernelDeath` matched but never built: a service whose kernel died under
-/// a cell kept its run, lost its state, and stayed incarnation 1.
-#[tokio::test]
-async fn a_service_whose_kernel_dies_respawns_with_its_pending_mail() -> TestResult {
-    let root = Scratch::new("yi-kernel-death")?;
+const DIE: &str = "import os\nos._exit(3)";
+
+/// A host whose first child runs each of `cells` in one kernel and then replies.
+fn kernel_children(root: &std::path::Path, cells: Vec<&'static str>) -> Arc<SubagentHost> {
     let builds = Arc::new(AtomicU32::new(0));
     let (counted, dir) = (Arc::clone(&builds), root.to_path_buf());
     let store = support::memory_store("kernel-death");
-    let (events, _keep) = tokio::sync::broadcast::channel(256);
+    let (events, _) = tokio::sync::broadcast::channel(256);
     yi_runtime::admission::fix_roomy_sample();
-    let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+    Arc::new(SubagentHost::new(SubagentHostOptions {
         own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
@@ -2479,16 +2478,16 @@ async fn a_service_whose_kernel_dies_respawns_with_its_pending_mail() -> TestRes
                 provider.queue_faux(vec![child_reply("serving"), child_reply("serving")]);
                 return Ok(AgentSession::new(config, provider));
             }
-            let code = json!({"code": "import os\nos._exit(3)"});
-            let cell = yi_ai::faux::faux_tool_call(
-                "die",
-                "ipython",
-                code.as_object().cloned().unwrap_or_default(),
-            );
-            provider.queue_faux(vec![
-                faux_assistant_message(vec![cell], StopReason::ToolUse),
-                child_reply("carried on without my state"),
-            ]);
+            let mut said: Vec<_> = (cells.iter().enumerate())
+                .map(|(at, code)| {
+                    let code = json!({ "code": code });
+                    let code = code.as_object().cloned().unwrap_or_default();
+                    let cell = yi_ai::faux::faux_tool_call(&format!("c{at}"), "ipython", code);
+                    faux_assistant_message(vec![cell], StopReason::ToolUse)
+                })
+                .collect();
+            said.push(child_reply("carried on without my state"));
+            provider.queue_faux(said);
             let mut child = AgentSession::new(config, provider);
             let registry = HostRegistry::default();
             let kernel = Arc::new(KernelService::new(KernelServiceOptions {
@@ -2525,7 +2524,43 @@ async fn a_service_whose_kernel_dies_respawns_with_its_pending_mail() -> TestRes
         store: Arc::new(move || Some(store.clone())),
         plans_dir: root.join(".yi/plans"),
         family_live: yi_runtime::fetch::KernelServiceMap::new(),
-    }));
+    }))
+}
+
+/// Dies with a child's whole run lost to one death of its kernel, which a main session survives.
+#[tokio::test]
+async fn a_childs_kernel_that_dies_once_is_started_again() -> TestResult {
+    let root = Scratch::new("yi-kernel-once")?;
+    let host = kernel_children(
+        &root,
+        vec![
+            "import os\nos.kill(os.getpid(), 9)",
+            "print('alive', 6 * 7)",
+        ],
+    );
+    host.service("index", "serve the index".to_owned(), Map::new(), 3)?;
+    let row = || host.status()["members"][0].clone();
+    for _ in 0..1_000 {
+        if row()["state"] == "finished" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS)).await;
+    }
+    let now = host.children_view().pop().ok_or("no service")?;
+    let texts = serde_json::to_string(&now.session.messages())?;
+    assert_eq!(row()["incarnation"], json!(1), "{}: {texts}", row());
+    for said in ["killed, most likely for memory", "alive 42", "carried on"] {
+        assert!(texts.contains(said), "`{said}` is missing: {texts}");
+    }
+    Ok(())
+}
+
+/// Dies with `FailClass::KernelDeath` matched but never built: a service whose kernel died
+/// twice under a cell kept its run, lost its state, and stayed incarnation 1.
+#[tokio::test]
+async fn a_service_whose_kernel_dies_respawns_with_its_pending_mail() -> TestResult {
+    let root = Scratch::new("yi-kernel-death")?;
+    let host = kernel_children(&root, vec![DIE, DIE]);
     host.service("index", "serve the index".to_owned(), Map::new(), 3)?;
     let first = host.children_view().pop().ok_or("no service")?;
     while first.session.status() != yi_runtime::Status::Running {

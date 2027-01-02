@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use yi_types::acp_method::AcpUnpairParams;
 use yi_types::pairing::{
     LINK_NAME_MAX, PAIR_CODE_ENDED, PairCodeParams, PairCodeResult, PairHello, PairLink,
@@ -80,18 +81,25 @@ impl Peers {
             };
             let (mut retry, mut told) = (RETRY_FIRST, String::new());
             loop {
+                let dialed = Instant::now();
                 let joined = match relay::connect(&self.url).await {
                     Ok(stream) => {
-                        retry = RETRY_FIRST;
                         self.say(format!("waiting at {} for paired laptops", self.url));
                         let joined = (Role::Host, Purpose::Connect);
-                        relay::enter(stream, &self.url, joined, &id, None).await
+                        relay::enter(stream, &self.url, joined, &id, relay::WAIT).await
                     }
                     Err(error) => Err(error),
                 };
                 match joined {
-                    Ok(stream) => drop(tokio::spawn(self.clone().serve(stream, me.clone(), None))),
+                    Ok(stream) => {
+                        retry = RETRY_FIRST;
+                        drop(tokio::spawn(self.clone().serve(stream, me.clone(), None)));
+                    }
                     Err(error) => {
+                        // Incident: a relay that connected and then refused was dialed each second.
+                        if dialed.elapsed() >= RETRY_MAX {
+                            retry = RETRY_FIRST;
+                        }
                         let row = format!("{error}; trying again in {} s", retry.as_secs());
                         if error != told {
                             eprintln!("relay: {row}");
@@ -181,7 +189,7 @@ impl Peers {
         while let Some(left) = self.pairing.left(&code) {
             let entered = match stream {
                 Ok(stream) => tokio::select! {
-                    entered = relay::enter(stream, &self.url, joined, &id, Some(left)) => entered,
+                    entered = relay::enter(stream, &self.url, joined, &id, left) => entered,
                     () = &mut newer => break,
                 },
                 Err(error) => Err(error),
@@ -333,8 +341,6 @@ impl super::Supervisor {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -355,6 +361,62 @@ mod tests {
         })
     }
 
+    /// The times a fake relay read a join line from the dialing daemon, which it answers with
+    /// `reply`, or with nothing; the connection stays open either way.
+    async fn joins(
+        name: &str,
+        reply: &'static str,
+        count: usize,
+    ) -> Result<Vec<Instant>, Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut peers = relayed(name).await?;
+        peers.url = listener.local_addr()?.to_string();
+        let (told, mut heard) = mpsc::unbounded_channel();
+        let relay = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
+                    let _gone = stream.write_all(reply.as_bytes()).await;
+                    let _gone = told.send(Instant::now());
+                }
+                held.push(stream);
+            }
+        });
+        let dialing = peers.dial();
+        // The first dial asks the machine its name, which takes real time; the waits after do not.
+        let mut times = vec![heard.recv().await.ok_or("the relay ended")?];
+        tokio::time::pause();
+        while times.len() < count {
+            let next = tokio::time::timeout(Duration::from_secs(3600), heard.recv()).await;
+            times.push(next?.ok_or("the relay ended")?);
+        }
+        dialing.abort();
+        relay.abort();
+        Ok(times)
+    }
+
+    /// Dies when a relay that took the join and then went silent, as after a lost network, is
+    /// waited on for ever: no paired phone reaches the daemon again.
+    #[tokio::test]
+    async fn a_relay_gone_silent_is_dialed_again_past_its_own_limit() -> TestResult {
+        let times = joins("silent", "", 2).await?;
+        let waited = times[1] - times[0];
+        assert!(waited > relay::LIMITS.idle, "{waited:?}");
+        Ok(())
+    }
+
+    /// Dies when a relay that connects and refuses is dialed every second for ever.
+    #[tokio::test]
+    async fn a_relay_that_refuses_each_join_is_dialed_less_and_less() -> TestResult {
+        let times = joins("refusing", "refused no room\n", 9).await?;
+        let last = times[8] - times[7];
+        assert!(last >= RETRY_MAX, "still dialed after {last:?}");
+        Ok(())
+    }
+
     async fn typed(peers: &Peers) -> Result<PairingCode, Box<dyn std::error::Error>> {
         let answer = peers.clone().open_pairing(false, None).await?;
         Ok(serde_json::from_value::<PairCodeResult>(answer)?.code)
@@ -363,7 +425,7 @@ mod tests {
     async fn knock(peers: &Peers, code: &PairingCode) -> Result<TcpStream, String> {
         let id = pair::pairing_rendezvous(code)?;
         let peer = (Role::Peer, Purpose::Pair);
-        relay::join(&peers.url, peer, &id, Some(Duration::from_secs(2))).await
+        relay::join(&peers.url, peer, &id, Duration::from_secs(2)).await
     }
 
     /// Dies when a code's wait at the relay outlives the code: a re-wait asked for the whole ten
@@ -372,7 +434,7 @@ mod tests {
     async fn a_codes_wait_ends_with_the_codes_life() -> TestResult {
         let peers = relayed("life").await?;
         let code = PairingCode::parse("7K4M-2P9Q")?;
-        let minted = Instant::now()
+        let minted = std::time::Instant::now()
             .checked_sub(pair::CODE_LIFE - Duration::from_millis(300))
             .ok_or("clock too young")?;
         peers.pairing.open(code.clone(), minted);
@@ -444,7 +506,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let id = pair::pairing_rendezvous(&code)?;
         let host = (Role::Host, Purpose::Pair);
-        let squat = relay::join(&peers.url, host, &id, Some(Duration::from_secs(10))).await;
+        let squat = relay::join(&peers.url, host, &id, Duration::from_secs(10)).await;
         let displaced = squat.err().ok_or("a peer joined the squatter")?;
         assert!(
             displaced.ends_with("another host took this id"),

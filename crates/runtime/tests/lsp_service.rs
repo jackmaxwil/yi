@@ -656,7 +656,7 @@ fn a_daemon_permit_is_acquired_and_released_over_the_socket() -> Result<(), Box<
     let socket = root.join("permits.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket)?;
     let (actions, heard) = std::sync::mpsc::channel();
-    let daemon = std::thread::spawn(move || -> Result<(), Box<dyn Error + Send + Sync>> {
+    let daemon = crate::threads::spawn(move || -> Result<(), Box<dyn Error + Send + Sync>> {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept()?;
             let mut lines = std::io::BufReader::new(stream.try_clone()?).lines();

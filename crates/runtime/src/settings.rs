@@ -151,7 +151,6 @@ pub fn open(home: &Path, name: &str, text: &str) -> Result<Vec<String>, String> 
     let dir = home.join(".yi/exports");
     yi_session::create_owner_only_dir(&dir)
         .map_err(|error| format!("{}: {error}", dir.display()))?;
-    prune(&dir);
     let n = STAGED.fetch_add(1, Ordering::Relaxed);
     let file = dir.join(format!(
         "{}-{}-{n}.md",
@@ -173,24 +172,8 @@ pub fn open(home: &Path, name: &str, text: &str) -> Result<Vec<String>, String> 
 
 /// How long a message saved for an app is kept: an app reads it when it opens, and a reply
 /// may hold code or secrets that should not sit on disk.
-const EXPORT_KEPT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
-
-fn prune(dir: &Path) {
-    let Ok(listed) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for file in listed.flatten() {
-        let old = file
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|at| at.elapsed().ok())
-            .is_some_and(|age| age > EXPORT_KEPT);
-        if old {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
-}
+pub(crate) const EXPORT_KEPT: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static STAGED: AtomicU64 = AtomicU64::new(0);
@@ -490,25 +473,6 @@ mod tests {
         assert_eq!(
             twice.err().as_deref(),
             Some("two apps are named twice under `open` in config.json")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_saved_message_older_than_a_week_is_pruned() -> Result<(), Box<dyn std::error::Error>> {
-        let home = with_apps("yi-open-prune", json!([{"name": "a", "command": ["true"]}]))?;
-        let dir = home.join(".yi/exports");
-        std::fs::create_dir_all(&dir)?;
-        let stale = dir.join("stale.md");
-        let file = std::fs::File::create(&stale)?;
-        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(60);
-        file.set_modified(old)?;
-        open(&home, "a", "fresh")?;
-        assert!(!stale.exists(), "a week-old export survived");
-        assert_eq!(
-            std::fs::read_dir(&dir)?.count(),
-            1,
-            "the fresh export is kept"
         );
         Ok(())
     }

@@ -552,6 +552,18 @@ impl Checkpoints {
         Ok(tree)
     }
 
+    /// A shared lock on the store while a git of this process runs in it. Invariant: git's own `lock`
+    /// is removed only under the whole lock, which no Yi with a git running there lets go.
+    fn hold(&self, lock: &Path) -> Option<std::fs::File> {
+        let store = std::fs::File::open(&self.git_dir).ok()?;
+        if age(lock).is_some_and(|age| age > LOCK_STALE) && store.try_lock().is_ok() {
+            let _the_next_git_says_why = std::fs::remove_file(lock);
+            store.unlock().ok()?;
+        }
+        store.lock_shared().ok()?;
+        Some(store)
+    }
+
     fn stage(&self) -> Result<String, CheckpointError> {
         self.git(&self.staged.iter().map(String::as_str).collect::<Vec<_>>())
     }
@@ -581,6 +593,7 @@ impl Checkpoints {
         }
         let index = (self.index.clone()).unwrap_or_else(|| self.git_dir.join("index"));
         let lock = lock_for(&index);
+        let _capturing = self.hold(&lock);
         let not_ours = lock.exists();
         let until = self.until;
         let past: crate::tool::CancelFlag =
@@ -605,6 +618,15 @@ impl Checkpoints {
         }
         Ok(capture.stdout)
     }
+}
+
+/// Incident: a git killed in a capture left its lock, and every later checkpoint of that project
+/// failed in silence. Its age alone proves nothing: a capture slowed by its disk may run this long.
+const LOCK_STALE: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn age(path: &Path) -> Option<std::time::Duration> {
+    let written = std::fs::symlink_metadata(path).and_then(|meta| meta.modified());
+    written.ok()?.elapsed().ok()
 }
 
 /// The lock git takes for `index`: `.lock` appended to its name, never a replaced extension.

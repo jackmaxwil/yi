@@ -63,6 +63,7 @@ use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::drive::{
     Control, Deadline, Step, WaitPoll, keep_frame, key_event, poll_condition, typed_events,
 };
+use yi_tui::stop::{Stop, join_within};
 use yi_tui::term::{ControlPictures, Squiggle};
 
 use crate::app::{App, MouseKind};
@@ -103,13 +104,16 @@ pub struct ConsoleOptions {
 }
 
 /// Asked at each connect: `Some(Ok)` when this console's own installed file was replaced by
-/// one that starts, so it quits for its caller to run that file; `Some(Err)` says why not.
-pub type Restart = std::sync::Arc<dyn Fn() -> Option<Result<(), String>> + Send + Sync>;
+/// one that starts, so it quits to run it, `Some(Err)` says why not; false only asks whether.
+pub type Restart = std::sync::Arc<dyn Fn(bool) -> Option<Result<(), String>> + Send + Sync>;
+
+const RESTART_WAITS: &str =
+    "yi was updated; this console restarts once its shells and browser panes are closed";
 
 /// Invariant: asked once per connect, so a console restarts only with its server back to resume
 /// its panes on; a reconnect inside one drain still counts.
 fn restart_due(app: &mut App, connected: bool, restart: Option<&Restart>) -> bool {
-    match restart.filter(|_| connected).and_then(|check| check()) {
+    match restart.filter(|_| connected).and_then(|check| check(true)) {
         Some(Ok(())) => true,
         Some(Err(why)) => {
             app.note(&why);
@@ -291,6 +295,8 @@ fn tick(
 
 /// The idle tick: request deadlines, the list poll and animations advance at least this often.
 const IDLE_POLL: Duration = Duration::from_millis(50);
+/// Time for a busy daemon to read what was queued before the quit; a stuck one reads nothing.
+const LEAVE: Duration = Duration::from_secs(2);
 
 /// Whether a connect was among the events.
 fn drain(
@@ -361,7 +367,7 @@ fn draw<B: Backend>(
     Ok(())
 }
 
-pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
+pub fn run_console(options: &ConsoleOptions, control: Option<Control>, stop: &Stop) -> i32 {
     let theme = yi_tui::theme_file::startup(options.theme.as_ref());
     let setup = yi_types::trace::span("console.setup");
     yi_tui::highlight::prewarm();
@@ -388,6 +394,8 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
         eprintln!("error: raw mode: {error}");
         return 1;
     }
+    yi_tui::term::restore_on_panic(restore_terminal);
+    stop.attend(restore_terminal);
     let mut stdout = std::io::stdout();
     let _ = execute!(
         stdout,
@@ -424,10 +432,11 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
         &outbound,
         control,
         restart,
+        stop,
     );
     stop_input.store(true, std::sync::atomic::Ordering::SeqCst);
     restore_terminal();
-    let _ = input.join();
+    join_all([input]);
     let kept = app.kept_line();
     teardown(&mut app, &outbound, events, threads);
     if let Some(kept) = kept {
@@ -443,14 +452,27 @@ fn run_interactive(
     outbound: &Outbound,
     mut control: Option<Control>,
     restart: Option<&Restart>,
+    stop: &Stop,
 ) -> i32 {
     let mut orb_owners = std::collections::HashMap::new();
     let mut scheduler = yi_tui::frame::FrameScheduler::default();
-    let mut connected = false;
+    let (mut connected, mut fresh) = (false, false);
     while !app.state.quit {
-        connected |= drain(app, outbound, events);
-        // Invariant: a restart drops what is typed, so it waits for the host to keep it.
-        let safe = connected && !app.owes_drafts();
+        if let Some(code) = stop.screen_over() {
+            return code;
+        }
+        fresh |= drain(app, outbound, events);
+        connected |= fresh;
+        // Invariant: a restart drops what is typed, so it waits for the host to keep it; a shell
+        // and a page are this process's own, and no host keeps them.
+        let held = app.holds_restart();
+        if std::mem::take(&mut fresh) && held && restart.is_some_and(|check| check(false).is_some())
+        {
+            // The transcript is drawn again at a connect, which takes a row in it away.
+            app.state.banner = Some(RESTART_WAITS.to_owned());
+            app.dirty = true;
+        }
+        let safe = connected && !held && !app.owes_drafts();
         if safe && restart_due(app, std::mem::take(&mut connected), restart) {
             return 0;
         }
@@ -472,17 +494,20 @@ fn run_interactive(
         // Incident: a 50 ms input poll delayed every daemon frame; any event now wakes the loop.
         match events.recv_timeout(wake) {
             Ok(ClientEvent::InputClosed(error)) => {
-                eprintln!("error: input: {error}");
-                return 1;
+                let over = stop.screen_over();
+                if over.is_none() {
+                    eprintln!("error: input: {error}");
+                }
+                return over.unwrap_or(1);
             }
             Ok(event) => {
-                connected |= matches!(event, ClientEvent::Connected);
+                fresh |= matches!(event, ClientEvent::Connected);
                 app.reduce_client(outbound, event);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return 1,
         }
-        connected |= drain(app, outbound, events);
+        fresh |= drain(app, outbound, events);
         if yi_tui::drive::serve(&mut control, |step, at| {
             timing_step(app, outbound, events, step, at)
         }) {
@@ -495,7 +520,7 @@ fn run_interactive(
         app.flush_osc(&mut out);
         let owners = &mut orb_owners;
         if step_frame(app, terminal, &mut scheduler, owners, &mut out, sound::ping).is_err() {
-            return 1;
+            return stop.screen_over().unwrap_or(1);
         }
     }
     0
@@ -575,6 +600,13 @@ fn place_avatars(app: &mut App, out: &mut impl std::io::Write) {
     app.avatars.sync(out, &rows);
 }
 
+fn in_sight(app: &App, id: PaneId) -> bool {
+    app.hits.as_ref().is_some_and(|hits| {
+        hits.rect_of(id)
+            .is_some_and(|rect| !hits.overlays.iter().any(|cover| cover.intersects(rect)))
+    })
+}
+
 /// Incident: the reveal's clock was missing here, so a streaming chat stepped only when the orb
 /// or the idle poll woke the loop and drew at 28 fps in 2-row lurches.
 fn chat_wake(app: &App) -> Duration {
@@ -587,13 +619,17 @@ fn chat_wake(app: &App) -> Duration {
             PaneContent::Session {
                 chat: Some(chat), ..
             } => {
-                let orb =
-                    (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
-                let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
-                    .min(chat.app.suggest_wake())
+                let shown = (app.hits.as_ref()).is_none_or(|hits| hits.rect_of(*id).is_some());
+                let moves = Some(*id) == focused && chat.app.orb_animating();
+                let orb = (moves && in_sight(app, *id)).then(|| chat.orb.wake());
+                let reveal = shown.then(|| chat.app.reveal_wake());
+                let wake = (chat.app.suggest_wake().min(chat.app.assist_wake()))
                     .min(chat.app.recap_wake())
                     .min(chat.app.expiry_wake());
-                Some(wake.min(orb.unwrap_or(Duration::MAX)))
+                Some(
+                    wake.min(reveal.unwrap_or(Duration::MAX))
+                        .min(orb.unwrap_or(Duration::MAX)),
+                )
             }
             _ => None,
         })
@@ -611,18 +647,12 @@ fn chat_wake(app: &App) -> Duration {
 fn place_chat_orbs(app: &mut App, out: &mut impl std::io::Write) {
     use crate::model::PaneContent;
     let focused = app.state.focused_pane_id();
-    let shown = |id: PaneId| {
-        app.hits.as_ref().is_some_and(|hits| {
-            hits.rect_of(id)
-                .is_some_and(|rect| !hits.overlays.iter().any(|cover| cover.intersects(rect)))
-        })
-    };
     let shown: Vec<PaneId> = app
         .state
         .panes
         .keys()
         .copied()
-        .filter(|id| shown(*id))
+        .filter(|id| in_sight(app, *id))
         .collect();
     for (id, pane) in &mut app.state.panes {
         let PaneContent::Session {
@@ -726,15 +756,13 @@ fn teardown(
     app.flush_drafts(outbound);
     outbound.shutdown();
     drop(events);
-    join_with_deadline(threads);
+    // The writer first: it closes the socket, which is what ends the reader.
+    join_all([threads.writer, threads.reader]);
 }
 
-fn join_with_deadline(threads: client::ClientThreads) {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    for handle in [threads.reader, threads.writer] {
-        if Instant::now() < deadline {
-            let _ = handle.join();
-        }
+fn join_all<const N: usize>(threads: [Option<std::thread::JoinHandle<()>>; N]) {
+    for thread in threads.into_iter().flatten() {
+        join_within(thread, LEAVE);
     }
 }
 

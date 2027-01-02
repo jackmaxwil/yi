@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::process::Stdio;
 
 use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin};
@@ -19,6 +18,7 @@ pub(crate) use client::{error_frame, result_frame};
 mod feed;
 pub(crate) mod handover;
 mod host;
+mod idle;
 mod lend;
 mod mail;
 mod manage;
@@ -29,11 +29,15 @@ mod ps;
 mod pty;
 mod push;
 mod replay;
+mod run;
 use client::{Origin, spawn_client};
+pub use run::{run_daemon, spawn_detached};
 mod settings;
 mod show;
+mod sole;
 mod turns;
 use mail::SUPERVISOR;
+pub use sole::{ENDING, holder};
 use turns::{opt_in, readers, without_turn};
 pub struct DaemonOptions {
     pub socket: PathBuf,
@@ -96,14 +100,14 @@ struct ClientRequest {
     turns: Option<bool>,
     /// The session a prompt naming a schema went to: its run's record is its client's.
     schema: Option<String>,
-    /// The session a `session/close` unloaded, marked unloaded when the worker answers.
-    closes: Option<String>,
+    ends: Option<ps::Ends>,
     lends: Option<Value>,
 }
 pub(crate) struct Worker {
     pub(crate) child: Child,
     pub(crate) stdin: ChildStdin,
     pub(crate) generation: u64,
+    pub(crate) idle: idle::Sign,
 }
 
 /// Per-session routing plus the unseen ledger (in-memory, survives detach not restart).
@@ -213,10 +217,10 @@ fn spawn_ledger_writer(
     path: PathBuf,
 ) -> (
     std::sync::mpsc::Sender<DaemonLedger>,
-    std::thread::JoinHandle<()>,
+    Option<std::thread::JoinHandle<()>>,
 ) {
     let (sender, snapshots) = std::sync::mpsc::channel::<DaemonLedger>();
-    let writer = std::thread::spawn(move || {
+    let writer = std::thread::Builder::new().spawn(move || {
         while let Ok(mut ledger) = snapshots.recv() {
             while let Ok(newer) = snapshots.try_recv() {
                 ledger = newer;
@@ -226,7 +230,8 @@ fn spawn_ledger_writer(
             }
         }
     });
-    (sender, writer)
+    let unsaved = |error: &_| eprintln!("warning: the list of sessions is not saved: {error}");
+    (sender, writer.inspect_err(unsaved).ok())
 }
 
 fn load_ledger(socket: &std::path::Path) -> HashMap<String, SessionEntry> {
@@ -284,13 +289,14 @@ pub(crate) struct Supervisor {
     pub(crate) swap: crate::swap::Swaps,
     pub(crate) input: mpsc::UnboundedSender<Input>,
     settings_tail: Option<tokio::task::JoinHandle<()>>,
-    cwd_from_disk: HashMap<String, Option<String>>,
+    cwd_from_disk: HashMap<String, String>,
     peers: Option<peer::Peers>,
     shared: feed::Shared,
     pushes: push::Pushes,
     terminals: pty::Terminals,
     blank: blank::Seen,
     lsp_permits: yi_lsp::admission::Permits,
+    idle: idle::Idle,
 }
 
 impl Supervisor {
@@ -372,6 +378,7 @@ impl Supervisor {
             }
             return;
         }
+        self.used(root);
         if let Some(original) = id {
             self.next_request = self.next_request.wrapping_add(1);
             let rewritten = self.next_request;
@@ -381,7 +388,7 @@ impl Supervisor {
                 .map(str::to_owned);
             let (turns, schema) = self.turn_asks(client, resumed.as_ref(), &mut frame);
             let lends = self.lend_through(client, &mut frame);
-            let closes = ps::closes_of(&frame);
+            let ends = ps::ends_of(&frame);
             let request = ClientRequest {
                 client,
                 original,
@@ -390,7 +397,7 @@ impl Supervisor {
                 blocking: host::blocking_session(&frame),
                 turns,
                 schema,
-                closes,
+                ends,
                 lends,
             };
             self.requests.insert(rewritten, request);
@@ -499,6 +506,7 @@ impl Supervisor {
             "_yi/pending" => self.pending(client, id, &frame),
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
+            yi_types::acp_app::DETACH_METHOD => self.detach(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             verb if manage::VERBS.contains(&verb) => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
@@ -526,7 +534,10 @@ impl Supervisor {
     /// One event of the main loop; a handover pumps the same events through here.
     pub(crate) async fn step(&mut self, event: Input) {
         match event {
-            Input::Client(client, sink, origin) => self.register(client, sink, origin),
+            Input::Client(client, sink, origin) => {
+                self.idle.touch();
+                self.register(client, sink, origin);
+            }
             Input::ClientLine(client, _) if !self.clients.contains_key(&client) => {}
             Input::ClientLine(client, frame) => {
                 let _span = yi_types::trace::span(format!(
@@ -540,9 +551,10 @@ impl Supervisor {
             }
             Input::ClientClosed(client) => self.handle_client_closed(client).await,
             Input::WorkerLine(root, generation, frame, line) => {
-                if !self.serves(&root, generation) {
+                if !self.serves(&root, generation) || self.exit_answered(&root, &frame) {
                     return;
                 }
+                self.used(&root);
                 let _span = yi_types::trace::span(format!(
                     "daemon worker {}",
                     frame
@@ -558,6 +570,7 @@ impl Supervisor {
             }
             Input::WorkerNotification(root, generation, session_id, to, line) => {
                 if self.serves(&root, generation) {
+                    self.used(&root);
                     let _span = yi_types::trace::span("daemon worker session/update");
                     self.relay_notification(root, session_id, to, line);
                 }
@@ -626,12 +639,15 @@ impl Supervisor {
             return Some(root);
         }
         if let Some(cached) = self.cwd_from_disk.get(session_id) {
-            return cached.clone();
+            return Some(cached.clone());
         }
         let found = yi_runtime::history::session_cwd(&self.options.session_dir, session_id)
             .map(|cwd| cwd.to_string_lossy().into_owned());
-        self.cwd_from_disk
-            .insert(session_id.to_owned(), found.clone());
+        // Only what was found: another program may make the session a moment after it was asked for.
+        if let Some(cwd) = &found {
+            self.cwd_from_disk
+                .insert(session_id.to_owned(), cwd.clone());
+        }
         found
     }
 
@@ -652,6 +668,7 @@ impl Supervisor {
         if self.swap_refusal(root).is_some() {
             return;
         }
+        self.used(root);
         if !self.write_worker(root, frame.to_string()).await {
             self.handle_worker_closed(root.to_owned());
         }
@@ -679,7 +696,7 @@ impl Supervisor {
                 resumed,
                 turns,
                 schema,
-                closes,
+                ends,
                 lends,
                 ..
             }) = self.requests.remove(&rewritten)
@@ -687,7 +704,7 @@ impl Supervisor {
                 return;
             };
             let answered = frame.get("result").is_some();
-            self.closes(closes, answered);
+            self.ends(ends, answered);
             self.schema_taken(&frame, schema, client);
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
@@ -811,9 +828,7 @@ impl Supervisor {
     fn handle_worker_closed(&mut self, root: String) {
         self.lsp_permits.release_root(&root);
         let gone = self.end_worker(&root);
-        if let Some((_, Some(pid))) = gone {
-            self.lsp_permits.release_process(pid);
-        }
+        self.keep_serving_permits();
         self.answer_open(&root);
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
@@ -837,13 +852,11 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.idle.touch();
         self.page_left(client).await;
         self.swap.versions.remove(&client);
         self.lender_left(client);
-        for entry in self.sessions.values_mut() {
-            entry.attached.remove(&client);
-            turns::forget(entry, client);
-        }
+        self.let_go(client, None);
         self.drop_unconfirmed();
         let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
             .extract_if(|_, request| request.client == client)
@@ -853,131 +866,6 @@ impl Supervisor {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the daemon is the one place the CLI forks itself; the console only connects"
-)]
-pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    std::process::Command::new(std::env::current_exe()?)
-        .arg("serve")
-        .arg("--socket")
-        .arg(socket)
-        .args(worker_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(drop)
-}
-
-pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i32 {
-    runtime.block_on(async move {
-        let listener = match handover::listen(&options) {
-            Ok(listener) => listener,
-            Err(running) if running.is_empty() => {
-                eprintln!("daemon already running at {}", options.socket.display());
-                return 0;
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                return 1;
-            }
-        };
-        let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
-        // What a keychain refused one chat stays refused for all of this server's, one by one.
-        let _refusals = yi_runtime::secret::running(&options.home);
-        let _recorded = record_invocation(&options.socket, &options.worker_args);
-        let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
-        let adopt = options.adopt;
-        let mut supervisor = Supervisor {
-            sessions: load_ledger(&options.socket),
-            woken: HashSet::new(),
-            cwd_from_disk: HashMap::new(),
-            options,
-            ledger,
-            workers: HashMap::new(),
-            clients: HashMap::new(),
-            origins: HashMap::new(),
-            requests: HashMap::new(),
-            worker_requests: HashMap::new(),
-            lenders: HashMap::new(),
-            parked: HashMap::new(),
-            settings_tail: None,
-            next_request: 0,
-            swap: crate::swap::Swaps::default(),
-            peers: None,
-            shared: feed::Shared::default(),
-            pushes: push::Pushes::default(),
-            terminals: pty::Terminals::default(),
-            blank: blank::Seen::default(),
-            lsp_permits: yi_lsp::admission::Permits::default(),
-            input: input_tx.clone(),
-        };
-        supervisor
-            .swap
-            .image
-            .pin(&supervisor.options.socket, !adopt);
-        let mut served = handover::Served::new(listener, ledger_writer);
-        supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
-        if !handover::adopt(&mut supervisor, &mut input_rx, adopt).await {
-            return 1;
-        }
-        if let Err(error) = served.accept(input_tx.clone()) {
-            eprintln!(
-                "error: cannot accept on {}: {error}",
-                supervisor.options.socket.display()
-            );
-            return 1;
-        }
-        let (mut handed_over, mut drop_workers, mut stop) =
-            (false, false, crate::stop::Stop::listen());
-        loop {
-            let event = tokio::select! {
-                event = input_rx.recv() => event,
-                _ = stop.next() => {
-                    let _ = std::fs::write(stopped_marker(&supervisor.options.socket), b"");
-                    None
-                }
-            };
-            let Some(event) = event else { break };
-            match event {
-                Input::Upgrade(trigger) => {
-                    let upgrade =
-                        handover::upgrade(&mut supervisor, &mut input_rx, &mut served, trigger);
-                    if upgrade.await {
-                        handed_over = true;
-                        break;
-                    }
-                }
-                Input::Shutdown => break,
-                Input::ShutdownNow => {
-                    drop_workers = true;
-                    break;
-                }
-                event => supervisor.step(event).await,
-            }
-        }
-        supervisor.clients.clear();
-        let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
-        let settle = ps::settle(handed_over, drop_workers);
-        let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let socket = supervisor.options.socket.clone();
-        supervisor.swap.image.unpin();
-        drop(supervisor);
-        if let Some(writer) = served.writer.take() {
-            let _flushed = writer.join();
-        }
-        // Invariant: after a handover the path and the socket are the successor's.
-        if !handed_over {
-            let _ = std::fs::remove_file(&socket);
-        }
-        code
-    })
-}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1006,6 +894,7 @@ pub(crate) mod tests {
                 .map_err(|error| error.to_string())?;
         }
         drop(ledger);
+        let writer = writer.ok_or("no writer")?;
         writer.join().map_err(|_| "writer panicked".to_owned())?;
         let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         let stored: DaemonLedger =
@@ -1057,6 +946,7 @@ pub(crate) mod tests {
             terminals: pty::Terminals::default(),
             blank: blank::Seen::default(),
             lsp_permits: yi_lsp::admission::Permits::default(),
+            idle: idle::Idle::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
@@ -1220,7 +1110,7 @@ pub(crate) mod tests {
             blocking: None,
             turns,
             schema: schema.map(str::to_owned),
-            closes: None,
+            ends: None,
             lends: None,
         };
         supervisor.requests.insert(at, request);
@@ -1578,8 +1468,8 @@ pub(crate) mod tests {
         }))
         .map_err(|error| error.to_string())?;
         let mut stub = tokio::process::Command::new("cat");
-        stub.stdin(Stdio::piped())
-            .stdout(Stdio::null())
+        stub.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .kill_on_drop(true);
         let mut child = stub.spawn().map_err(|error| error.to_string())?;
         let stdin = child.stdin.take().ok_or("the stub worker has no stdin")?;
@@ -1589,6 +1479,7 @@ pub(crate) mod tests {
                 child,
                 stdin,
                 generation: 0,
+                idle: Default::default(),
             },
         );
         let mut sibling = SessionEntry::new("/repo".to_owned(), None);
@@ -1691,12 +1582,25 @@ pub(crate) mod tests {
             "{letter}"
         );
         supervisor.wake(vec![waiting()]).await;
+        // An answer that nobody could be started for is told to nobody.
+        let mut answer = waiting();
+        (answer.request.kind, answer.request.id.0) =
+            (yi_types::mail::Kind::Reply, "asker-reply".to_owned());
+        supervisor.wake(vec![answer]).await;
+        // A loaded session may end before it reads one, so that one is still to be tried.
+        let mut loaded = waiting();
+        loaded.session = "loaded".to_owned();
+        let mut entry = SessionEntry::new("/repo".to_owned(), None);
+        entry.loaded = true;
+        supervisor.sessions.insert("loaded".to_owned(), entry);
+        supervisor.wake(vec![loaded]).await;
+        assert!(!(supervisor.woken.iter()).any(|(session, _)| session == "loaded"));
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let mailbox = yi_runtime::schedule::channel::Channel::at(channels.join("mail-asker.jsonl"));
         let failures = mailbox
             .entries()
             .into_iter()
-            .filter(|entry| entry.data["inReplyTo"] == "asker-retry")
+            .filter(|entry| entry.data["kind"] == "failure")
             .count();
         assert_eq!(
             failures, 1,

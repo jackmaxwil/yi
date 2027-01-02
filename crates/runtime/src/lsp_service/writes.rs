@@ -114,22 +114,26 @@ impl LspService {
 
 /// Tells the server what moved, off the asker's thread, once for all the writes of one [`REST`].
 fn look_soon(handle: &Handle, root: &Path, language: &LanguageRef, named: &[PathBuf]) {
-    let mut soon = locked(&handle.soon);
-    let waits = soon.is_some();
+    let mut pending = locked(&handle.soon);
+    let waits = pending.is_some();
     let here = named.iter().filter(|path| path.starts_with(root)).cloned();
-    soon.get_or_insert_default().extend(here);
+    pending.get_or_insert_default().extend(here);
     if waits {
         return;
     }
     let (soon, project) = (Arc::clone(&handle.soon), Arc::clone(&handle.project));
     let (to, root, language) = (handle.to.clone(), root.to_path_buf(), language.clone());
-    std::thread::spawn(move || {
+    let looking = std::thread::Builder::new().spawn(move || {
         let looked = locked(&project).looked;
         std::thread::sleep((looked + REST).saturating_duration_since(Instant::now()));
         // A write from here on is looked for again.
         let named = locked(&soon).take().unwrap_or_default();
         tell_changes(&mut locked(&project), &to, &root, &language, Some(&named));
     });
+    if looking.is_err() {
+        // The next write asks again; what this one named is looked for before the next question.
+        *pending = None;
+    }
 }
 
 /// Tells the server which files moved: before a `whole` question, and beside another at most every
@@ -156,7 +160,7 @@ pub(super) fn look_around(
     }
     let (project, to) = (Arc::clone(project), to.clone());
     let (root, language) = (root.to_path_buf(), language.clone());
-    std::thread::spawn(move || {
+    let _the_next_question_tries = std::thread::Builder::new().spawn(move || {
         let mut project = locked(&project);
         if due(&project) {
             tell_changes(&mut project, &to, &root, &language, None);

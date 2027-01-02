@@ -85,6 +85,18 @@ pub fn prefix(bytes: &[u8], max: usize) -> &[u8] {
     }
 }
 
+/// The next ask: at most `every` away while someone looks, however long while no one does.
+pub(crate) fn next(
+    cmds: &Receiver<SourceCmd>,
+    seen: bool,
+    every: Duration,
+) -> Result<SourceCmd, RecvTimeoutError> {
+    match seen {
+        true => cmds.recv_timeout(every),
+        false => cmds.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    }
+}
+
 /// Invariant: nothing is read until `SourceCmd::Root` names a folder, since a Finder launch
 /// starts in `/`; then the tree and the files asked for are read again on every poll.
 pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
@@ -92,11 +104,13 @@ pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let mut also: Option<PathBuf> = None;
     let mut reads = VecDeque::new();
     let mut mirror = Mirror::default();
+    let mut seen = true;
     loop {
-        if let Some(root) = &root {
+        if let Some(root) = root.as_ref().filter(|_| seen) {
             mirror.publish(&out, rows(root, also.as_deref(), &reads))?;
         }
-        match cmds.recv_timeout(POLL) {
+        match next(&cmds, seen, POLL) {
+            Ok(SourceCmd::Seen(on)) => seen = on,
             Ok(SourceCmd::Root(folder)) => {
                 if moved(&mut root, folder) {
                     reads.clear();
@@ -336,6 +350,41 @@ pub(crate) mod tests {
         } else {
             Err(format!("git {args:?} failed").into())
         }
+    }
+
+    /// Every ask is queued first and the channel closed, so the source ends by itself once it has
+    /// answered them: what it read is what it was asked for, whatever the machine's load.
+    pub(crate) fn told(
+        run: fn(FeedTx, Receiver<SourceCmd>) -> Result<(), Closed>,
+        feed: FeedId,
+        asks: impl IntoIterator<Item = SourceCmd>,
+    ) -> Result<usize, Box<dyn Error>> {
+        let (sender, inbox) = yd_core::inbox::inbox(|| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        asks.into_iter().try_for_each(|ask| tx.send(ask))?;
+        drop(tx);
+        run(sender.feed(feed), rx)?;
+        let mut model = yd_core::model::Model::default();
+        inbox.drain(&mut model);
+        Ok(model.tables.get(feed).map_or(0, yd_core::row::Rows::len))
+    }
+
+    #[test]
+    fn a_folder_no_one_sees_is_not_read_until_someone_does() -> Result<(), Box<dyn Error>> {
+        let at = scratch("folder-unseen")?;
+        // A repository of its own: the folder lies in this one's ignored target.
+        sh(&at, &["init", "-q"])?;
+        std::fs::write(at.join("top.txt"), "x")?;
+        let unseen = [SourceCmd::Seen(false), SourceCmd::Root(at)];
+        assert_eq!(told(run, FILES, unseen.clone())?, 0, "read unseen");
+        let back = unseen.into_iter().chain([SourceCmd::Seen(true)]);
+        assert_ne!(told(run, FILES, back)?, 0, "not read once seen");
+        // Unseen, no time of its own wakes a source: only an ask does, or the end.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ask = std::thread::spawn(move || tx.send(SourceCmd::Refresh));
+        assert_eq!(next(&rx, false, Duration::ZERO), Ok(SourceCmd::Refresh));
+        ask.join().map_err(|_| "the asker died")??;
+        Ok(())
     }
 
     #[test]

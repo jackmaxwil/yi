@@ -64,6 +64,10 @@ impl App {
             self.tests_answered(session, *ask, reply);
             return true;
         }
+        if let RequestKind::Detach(session) = kind {
+            self.detached(session, reply);
+            return true;
+        }
         if let RequestKind::Debug(session, look) = kind {
             self.debug_answered(session, *look, reply);
             return true;

@@ -719,11 +719,15 @@ fn a_hosts_details_rename_it_on_disk_and_unpair_it() -> Check {
     let (forge, _) = forge("relay.example:7421")?;
     save(&dir, std::slice::from_ref(&forge))?;
     let mut phone = Phone::start(crate::root::tests::ALLOWED)?;
+    let cache = dir.join("cache");
+    fs::create_dir_all(cache.join("forge"))?;
+    fs::write(cache.join("forge/s1.jsonl"), "kept")?;
+    let caches = cache.clone();
     phone.runtime.update(|win, _| {
         begin(
             win,
             dir.clone(),
-            None,
+            Some(caches),
             Credentials::memory(),
             Arc::new(|| {}),
         );
@@ -746,7 +750,54 @@ fn a_hosts_details_rename_it_on_disk_and_unpair_it() -> Check {
     phone.press("phone.hosts.rename")?;
     let names: Vec<String> = load(&dir).into_iter().map(|host| host.name).collect();
     assert_eq!(names, ["forge mini"], "kept on disk");
+    assert!(
+        cache.join("forge_mini/s1.jsonl").exists(),
+        "the saved view is not where the next start looks for it"
+    );
     phone.press("phone.hosts.forget.forge mini")?;
     assert_eq!(load(&dir), [], "unpaired here");
+    Ok(())
+}
+
+/// Dies with a lock, a theme or a project lost after joining another host: they were kept in
+/// memory alone until the next start read the file again.
+#[test]
+fn another_host_keeps_the_phones_own_settings_and_their_file() -> Check {
+    use yd_core::settings::schema::SettingValue;
+    use yd_core::settings::store::SettingsMsg;
+
+    let dir = scratch("settings")?;
+    let (forge, _) = forge("relay.example:7421")?;
+    let studio = Host {
+        name: "studio".to_owned(),
+        hello: "studio".to_owned(),
+        key: Keys::make()?.public,
+        relay: "relay.example:7421".to_owned(),
+    };
+    save(&dir, &[forge, studio])?;
+    let key = crate::root::lock::SETTING.key;
+    let set = |win: &mut Win, on: bool| -> Check {
+        let value = Some(SettingValue::Flag(on));
+        dispatch(win, Msg::Settings(SettingsMsg::Set(key.clone(), value)));
+        let mut hub = win.hub.try_borrow_mut()?;
+        Ok(yd_panes::settings::pane::file::keep(&mut hub, &key)?)
+    };
+    let locked = |win: &Win| -> Result<Option<SettingValue>, &'static str> {
+        let hub = win.hub.try_borrow().map_err(|_| "hub")?;
+        Ok(hub.model.settings.value(key.as_str()).cloned())
+    };
+    let mut phone = Phone::bare()?;
+    start::keep_settings_at(&phone.runtime.state, &dir);
+    let places = dir.clone();
+    phone.runtime.update(move |win, _| {
+        begin(win, places, None, Credentials::memory(), Arc::new(|| {}));
+    });
+    let win = &mut phone.runtime.state;
+    set(win, true)?;
+    pick(win, "studio");
+    assert_eq!(locked(win)?, Some(SettingValue::Flag(true)), "set before");
+    set(win, false)?;
+    pick(win, "forge");
+    assert_eq!(locked(win)?, Some(SettingValue::Flag(false)), "set after");
     Ok(())
 }

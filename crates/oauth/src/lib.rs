@@ -18,6 +18,9 @@ pub mod registry;
 pub mod relay;
 pub mod roots;
 pub mod store;
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 pub mod tls;
 pub mod url;
 

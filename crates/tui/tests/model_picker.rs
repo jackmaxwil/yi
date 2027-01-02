@@ -316,7 +316,7 @@ fn a_slow_provider_does_not_hold_the_picker_open() -> Result<(), Box<dyn std::er
     let port = listener.local_addr()?.port();
     let release = Arc::new(AtomicBool::new(false));
     let server_release = Arc::clone(&release);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
         };
@@ -339,7 +339,7 @@ fn a_slow_provider_does_not_hold_the_picker_open() -> Result<(), Box<dyn std::er
         let _ = stream.write_all(response.as_bytes());
     });
     let watchdog_release = Arc::clone(&release);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
         watchdog_release.store(true, Ordering::SeqCst);
     });

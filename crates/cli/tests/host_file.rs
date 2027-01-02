@@ -22,7 +22,8 @@ type TestResult = Result<(), Box<dyn Error>>;
 const MANAGER: &str = r#"#!/bin/sh
 f="$(cd "$(dirname "$0")/.." && pwd)"; echo "$*" >> "$f/calls"
 case "$*" in
-"list yi.daemon"|*is-active*) [ -f "$f/active" ] && echo active; exit ;;
+"list yi.daemon") [ -f "$f/active" ] && echo '	"PID" = 1;'; exit ;;
+*is-active*) [ -f "$f/active" ] && echo active; exit ;;
 bootout*|*" stop yi.service")
   rm -f "$f/active"; p="$(cat "$f/daemon.pid" 2>/dev/null)" && kill "$p" 2>/dev/null \
     && while ps -o stat= -p "$p" | grep -q '^[^Z]'; do sleep 0.1; done ;;

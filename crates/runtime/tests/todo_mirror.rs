@@ -864,7 +864,7 @@ fn churn(
     stop: Arc<std::sync::atomic::AtomicBool>,
     wrote: std::sync::mpsc::Sender<()>,
 ) -> std::thread::JoinHandle<Result<(), String>> {
-    std::thread::spawn(move || -> Result<(), String> {
+    crate::threads::spawn(move || -> Result<(), String> {
         let mut wrote = Some(wrote);
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             engine
@@ -995,7 +995,7 @@ fn a_wait_under_constant_plan_churn_never_unblocks_after_the_budget() -> TestRes
         first_writes.recv()?;
     }
     let timer = Arc::clone(&stop);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(2600));
         timer.store(true, std::sync::atomic::Ordering::Relaxed);
     });
@@ -1061,7 +1061,7 @@ fn a_wait_unblocks_once_the_plan_churn_stops() -> TestResult {
     first_write.recv()?;
     let timer = {
         let stop = Arc::clone(&stop);
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(400));
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         })

@@ -1,7 +1,7 @@
 //! One kernel cell: its input highlighted as Python, then its outputs as a notebook draws them.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rune::{
@@ -15,6 +15,7 @@ use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::code::colour::Colours;
 use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::view::Look;
+use yd_ui::kept::Kept;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{BODY, CODE_LINE, META, colour};
 use yd_ui::theme::prose::prose;
@@ -29,8 +30,8 @@ const PROMPT_W: f32 = 38.0;
 pub const MAX_OUTPUT: usize = 20_000;
 /// Lines of a cell's code drawn, its first ones; the rest is named in a notice where it is cut.
 pub const MAX_INPUT_LINES: usize = 500;
-/// Pictures kept decoded for the view to draw again.
-const KEPT: usize = 32;
+/// Bytes of pictures kept decoded for the view to draw again, at four a pixel.
+const KEPT: usize = 256 * 1024 * 1024;
 /// Bytes of a picture decoded on the UI thread before it is drawn, a millisecond or two, so the
 /// first frame (a headless picture) has it; larger ones decode on Rune's workers.
 const INLINE: usize = 256 * 1024;
@@ -389,7 +390,7 @@ impl std::fmt::Display for Duration {
 }
 
 /// One picture kept decoded: its key, which body it is, its handle and its side.
-struct Kept {
+struct Decoded {
     key: String,
     body: (usize, String),
     image: Image,
@@ -397,8 +398,7 @@ struct Kept {
 }
 
 thread_local! {
-    /// Invariant: at most `KEPT` pictures, oldest first; a view cannot keep one itself.
-    static SHOWN: RefCell<VecDeque<Kept>> = const { RefCell::new(VecDeque::new()) };
+    static SHOWN: RefCell<Kept<Decoded>> = const { RefCell::new(Kept::new(KEPT, 256 * 1024)) };
     static CACHE: ImageCache = ImageCache::new(Arc::new(|| {}));
 }
 
@@ -409,8 +409,8 @@ pub(crate) fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32
     let body = (picture.data.len(), tail);
     SHOWN.with(|kept| {
         let mut kept = kept.try_borrow_mut().ok()?;
-        let same = |entry: &&Kept| entry.key == key && entry.body == body;
-        if let Some(found) = kept.iter().find(same) {
+        let same = |entry: &Decoded| entry.key == key && entry.body == body;
+        if let Some(found) = kept.find(same) {
             return Some((found.image.clone(), found.side));
         }
         let bytes = picture.bytes()?;
@@ -421,15 +421,15 @@ pub(crate) fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32
             // A picture that will not decode draws nothing; its error is Rune's to keep.
             let _ = image.wait();
         }
-        if kept.len() >= KEPT {
-            kept.pop_front();
-        }
-        kept.push_back(Kept {
+        let pixels = u64::from(side.0).saturating_mul(u64::from(side.1));
+        let bytes = usize::try_from(pixels.saturating_mul(4)).unwrap_or(usize::MAX);
+        let decoded = Decoded {
             key: key.to_owned(),
             body,
             image: image.clone(),
             side,
-        });
+        };
+        kept.push(bytes, decoded);
         Some((image, side))
     })
 }

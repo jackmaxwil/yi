@@ -174,3 +174,28 @@ fn the_poll_asks_for_frames_only_while_the_orb_moves() -> Result<(), Box<dyn Err
     );
     Ok(())
 }
+
+/// Dies with a covered window asking for sixty frames a second for as long as a turn runs.
+#[test]
+fn the_orb_holds_its_pose_while_no_one_can_see_the_window() -> Result<(), Box<dyn Error>> {
+    use crate::chat::pane::{scenes, tests::draw};
+    fn polled(win: &mut yd_ui::win::Win, _: f64, tx: &mut rune::Tx) -> bool {
+        yd_ui::shown::look(win, tx.window_visible());
+        super::tick(win, tx)
+    }
+    let mut runtime = draw(scenes::planning, (390.0, 844.0))?;
+    runtime.poll = Some(polled);
+    runtime.frame(0.016);
+    runtime.set_live_visible(false);
+    runtime.frame(0.016);
+    runtime.frame(0.016);
+    assert_eq!(
+        runtime.wake_deadline(),
+        None,
+        "a hidden orb asked for a frame"
+    );
+    runtime.set_live_visible(true);
+    runtime.frame(0.016);
+    assert!(runtime.wake_deadline().is_some(), "the orb did not go on");
+    Ok(())
+}

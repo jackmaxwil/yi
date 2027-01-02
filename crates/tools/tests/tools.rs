@@ -812,7 +812,7 @@ fn checkpoints_on_one_project_serialize_across_handles() -> TestResult {
             project.to_path_buf(),
             Arc::clone(&failures),
         );
-        workers.push(std::thread::spawn(move || {
+        workers.push(crate::threads::spawn(move || {
             for _ in 0..8 {
                 let attempt = yi_tools::Checkpoints::open(&shadow, &project)
                     .and_then(|checkpoints| checkpoints.capture());
@@ -1595,7 +1595,7 @@ fn an_interrupt_ends_a_poll_within_a_second() -> TestResult {
     let job = started.result.details["job"].as_u64().ok_or("no job id")?;
     let (poll, fire) = interruptible(&dir);
     let clock = std::time::Instant::now();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(1));
         fire.store(true, std::sync::atomic::Ordering::SeqCst);
     });
@@ -1622,7 +1622,7 @@ fn a_command_that_finishes_in_the_turn_is_never_announced() -> TestResult {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let listener = {
         let stop = Arc::clone(&stop);
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let (mut seen, mut taken) = (0, Vec::new());
             while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                 seen = yi_tools::jobs::registry().wait_settle(seen);

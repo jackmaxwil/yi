@@ -39,11 +39,14 @@ impl Permits {
         before.saturating_sub(self.owners.len())
     }
 
-    /// Every permit of the process `pid`, which its owners' names begin with: a worker spells its
-    /// folders its own way, and a lane's is not the worker's.
-    pub fn release_process(&mut self, pid: u32) {
-        let of = format!("lsp:{pid}:");
-        self.owners.retain(|owner, _| !owner.starts_with(&of));
+    /// Drops every permit of a process not in `serving`; an owner's name begins with its process:
+    /// a worker spells its folders its own way, and a lane's is not the worker's.
+    pub fn keep_processes(&mut self, serving: &[u32]) {
+        self.owners.retain(|owner, _| {
+            let pid = (owner.strip_prefix("lsp:"))
+                .and_then(|rest| rest.split_once(':')?.0.parse::<u32>().ok());
+            pid.is_none_or(|pid| serving.contains(&pid))
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -82,7 +85,7 @@ mod tests {
         for owner in ["lsp:12:1", "lsp:12:2", "lsp:123:1"] {
             assert!(permits.acquire(owner.into(), "/lane".into(), 8).is_ok());
         }
-        permits.release_process(12);
+        permits.keep_processes(&[123]);
         assert_eq!(
             permits.len(),
             1,

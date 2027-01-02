@@ -18,8 +18,17 @@ pub(crate) struct Reduced {
     pub(crate) state: RootState,
 }
 
-// ponytail: one slot per journal path for the process's life; evict when roots number thousands.
 static SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Slot<Reduced>>>>> = OnceLock::new();
+
+/// Lets go of every plan nobody reads now, as a session ends. A plan still worked on is read from
+/// its journal once more.
+pub(crate) fn let_go() {
+    let slots = SLOTS.get_or_init(Mutex::default);
+    let mut slots = slots
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    slots.retain(|_, slot| Arc::strong_count(slot) > 1);
+}
 
 fn stamp(journal: &Journal) -> Result<Option<Stamp>, StoreError> {
     let tail = journal.tail()?;

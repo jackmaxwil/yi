@@ -625,6 +625,7 @@ impl App {
             .get(session)
             .map_or_else(|| self.state.root.clone(), |row| row.root.clone());
         self.state.edged.remove(session);
+        self.hold(session);
         self.send_request(
             outbound,
             RequestKind::Resume(session.clone()),
@@ -1212,6 +1213,20 @@ mod tests {
             "a reveal behind its text sleeps {:?}, past one {:?} frame",
             crate::chat_wake(&app),
             yi_tui::reveal::FRAME
+        );
+        app.state.new_tab();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))?;
+        let mut owners = std::collections::HashMap::new();
+        crate::present(
+            &mut app,
+            &mut terminal,
+            &theme,
+            &mut owners,
+            &mut Vec::new(),
+        )?;
+        assert!(
+            crate::chat_wake(&app) > yi_tui::reveal::FRAME,
+            "a reply behind another tab redraws the console every frame"
         );
         Ok(())
     }

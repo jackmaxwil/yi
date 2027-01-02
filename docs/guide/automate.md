@@ -32,7 +32,8 @@ agent_start turn_start message_start message_end message_start message_end turn_
 
 `--schema` makes the answer a checked contract: the output is the JSON and nothing else, or the
 exit code says it was not. The exit codes are 0 an answer, 1 the run failed, 2 refused before
-starting, 3 the answer misses `--schema`, 4 a tool was denied or a quota ran out:
+starting, 3 the answer misses `--schema`, 4 a tool was denied or a quota ran out, and 128 plus a
+signal's number when one stopped it, which also stops the command it was running:
 
 ```bash
 yi ask --schema '{"type":"object"}' "list the risks as JSON" > risks.json

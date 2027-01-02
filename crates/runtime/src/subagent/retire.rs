@@ -70,9 +70,11 @@ impl SubagentHost {
                     .unwrap_or_else(|| INTERRUPTED.to_owned()),
                 other => crate::family::read_exit(Some(other)).verb.to_owned(),
             };
+            // Off the roster no run can end it any more, which is all a repossession holds back.
+            record.phase = crate::family::Phase::Live;
             record.step(Step::Exit(exit, Some(cause)));
         }
-        SubagentHost::retire_child(&record.session);
+        self.retire_child(&record.session);
         // The lane settles under the journaled choice; one that cannot restores the record.
         let (mut record, settled) = self.settle_or_restore(&key, record)?;
         if let Err(reason) = commit(&record, settled.as_ref().map(|(_, candidate)| candidate)) {
@@ -170,8 +172,16 @@ impl SubagentHost {
         self.claims.lock().ok()?.remove(name)
     }
 
-    pub(crate) fn retire_child(session: &AgentSession) {
-        session.retire();
+    pub(crate) fn retire_child(&self, session: &AgentSession) {
+        self.ending(session.retire());
+    }
+
+    /// Held until it is done, for a close that has to wait for it.
+    pub(crate) fn ending(&self, ending: crate::session::ending::Ending) {
+        if let Ok(mut endings) = self.endings.lock() {
+            endings.retain_mut(|ending| !ending.done());
+            endings.push(ending);
+        }
     }
 }
 

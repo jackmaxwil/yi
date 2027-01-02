@@ -7,10 +7,13 @@ use yi_runtime::session_store::{
     CreateOptions, EntryOrder, EntryQuery, ForkPosition, ForkScope, JsonlRepo, LogOptions,
     SessionRepo, SharedSession, lock_session,
 };
+use yi_runtime::stop::{Stop, gone};
 use yi_runtime::{AgentSession, Status, listed_models, select_model};
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, UserContent};
 use yi_types::model::Model;
+
+const UNREAD_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 fn levels_of(model: &Model) -> Vec<String> {
     model
@@ -94,6 +97,13 @@ fn write_line(value: &Value) {
     if serde_json::to_writer(&mut stdout, value).is_ok() {
         let _stdout_gone_means_exit = stdout.write_all(b"\n");
         let _flush = stdout.flush();
+    }
+}
+
+/// Once nobody reads what this prints.
+async fn unread() {
+    while !gone(std::io::stdout()) {
+        tokio::time::sleep(UNREAD_POLL).await;
     }
 }
 
@@ -506,6 +516,7 @@ pub fn run_rpc(
     session: AgentSession,
     options: &RpcOptions,
     runtime: &tokio::runtime::Runtime,
+    mut stop: Stop,
 ) -> i32 {
     let mut repo = JsonlRepo::new(
         options.session_dir.clone(),
@@ -530,7 +541,7 @@ pub fn run_rpc(
 
     runtime.block_on(async move {
         let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        std::thread::spawn(move || {
+        let reading = std::thread::Builder::new().spawn(move || {
             let stdin = std::io::stdin();
             for line in stdin.lock().lines() {
                 let Ok(line) = line else { break };
@@ -539,11 +550,20 @@ pub fn run_rpc(
                 }
             }
         });
+        if let Err(error) = reading {
+            eprintln!("error: stdin was not read: {error}");
+            return 1;
+        }
         let mut events = state.session.subscribe();
         let mut answers = tokio::task::JoinSet::new();
         let mut ahead: Option<tokio::sync::oneshot::Receiver<()>> = None;
+        let mut code = 0;
         loop {
             tokio::select! {
+                signalled = stop.next() => {
+                    code = signalled;
+                    break;
+                }
                 line = command_rx.recv() => {
                     let Some(line) = line else { break };
                     let trimmed = line.trim_end_matches('\r');
@@ -592,16 +612,32 @@ pub fn run_rpc(
                 _ = answers.join_next(), if !answers.is_empty() => {}
             }
         }
-        let mut open = true;
-        while !answers.is_empty() {
-            tokio::select! {
-                _ = answers.join_next() => {}
-                event = yi_runtime::next_event(&mut events), if open => {
-                    open = relay(event);
+        // Incident: a killed program's `yi rpc` read the end of its input and finished the turn,
+        // paid for and read by nobody.
+        if code == 0 {
+            let finishing = async {
+                let mut open = true;
+                while !answers.is_empty() {
+                    tokio::select! {
+                        _ = answers.join_next() => {}
+                        event = yi_runtime::next_event(&mut events), if open => {
+                            open = relay(event);
+                        }
+                    }
                 }
-            }
+                state.session.wait_idle().await;
+            };
+            code = tokio::select! {
+                () = finishing => 0,
+                signalled = stop.next() => signalled,
+                () = unread() => 1,
+            };
         }
-        state.session.wait_idle().await;
+        if code != 0 {
+            state.session.abort();
+            let _ended_or_late =
+                tokio::time::timeout(crate::SHUTDOWN_GRACE, state.session.wait_idle()).await;
+        }
         loop {
             let value = match events.try_recv() {
                 Ok(event) => serde_json::to_value(&event),
@@ -614,7 +650,7 @@ pub fn run_rpc(
                 write_line(&value);
             }
         }
-        0
+        code
     })
 }
 

@@ -535,10 +535,10 @@ fn timed_stand_in(
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (sender, bodies) = mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let sender = sender.clone();
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 let mut reader = BufReader::new(stream);
                 let (mut length, mut line) = (0usize, String::new());
                 while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {

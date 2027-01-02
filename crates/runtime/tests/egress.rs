@@ -22,9 +22,9 @@ const TOKEN_HEX: usize = 32;
 fn stand_in() -> Result<Dialer, Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 let mut bytes = [0u8; 256];
                 while let Ok(read) = stream.read(&mut bytes) {
                     if read == 0 {
@@ -209,6 +209,64 @@ fn a_spawns_end_closes_its_tunnels() -> TestResult {
     let mut rest = Vec::new();
     stream.read_to_end(&mut rest)?;
     assert!(rest.is_empty(), "a revoked tunnel still carried {rest:?}");
+    Ok(())
+}
+
+/// Dies with a host that says nothing more holding its side, and the copy's thread, for as long as
+/// it likes after the command that reached it ended: only the command's side was closed.
+#[test]
+fn a_spawns_end_closes_the_hosts_side_too() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let dial: Dialer = Arc::new(move |_: &Domain, _: u16| TcpStream::connect(address));
+    let connections = 1;
+    let proxy = Proxy::start(
+        dial,
+        Limits {
+            connections,
+            ..limits()
+        },
+    )?;
+    let lease = proxy.lease(headless()?, wall())?;
+    let (status, _client) = through(&lease, SEEDED)?;
+    assert!(status.contains("200"), "{status}");
+    let _silent_host = listener.accept()?;
+    let _no_refusals = lease.revoke();
+    let next = proxy.lease(headless()?, wall())?;
+    let taken = || through(&next, SEEDED).is_ok_and(|(status, _)| status.contains("200"));
+    assert!(
+        wait_for(taken),
+        "the ended command still holds the one connection"
+    );
+    Ok(())
+}
+
+/// Dies with an ask left open for a command that is over: the person is asked for nobody, and
+/// its thread waits on them for ever.
+#[test]
+fn a_spawns_end_ends_its_open_ask() -> TestResult {
+    let (tell, ended) = std::sync::mpsc::channel();
+    let (asked, asks) = (Arc::new(AtomicUsize::new(0)), Mutex::new(tell));
+    let count = Arc::clone(&asked);
+    let asker: Asker = Arc::new(move |ask| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let stopped = || ask.stop.is_some_and(|stop| stop());
+        let _ = (asks.lock()).map(|tell| tell.send(wait_for(stopped)));
+        AskOutcome::Reject
+    });
+    let patience = Duration::from_millis(20);
+    let proxy = Proxy::start(
+        stand_in()?,
+        Limits {
+            patience,
+            ..limits()
+        },
+    )?;
+    let lease = proxy.lease(broker(PermissionMode::Ask, Some(asker))?, wall())?;
+    assert!(through(&lease, "slow.example")?.0.contains("403"));
+    assert!(wait_for(|| asked.load(Ordering::SeqCst) == 1));
+    let _rows = lease.revoke();
+    assert!(ended.recv()?, "the ask outlived its command");
     Ok(())
 }
 

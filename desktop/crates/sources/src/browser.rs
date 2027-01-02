@@ -25,6 +25,8 @@ pub use yd_core::feed::WEB as FEED;
 
 /// How often an open page is read while no command comes: a frame at most this late.
 const TICK: Duration = Duration::from_millis(16);
+/// How often a page no one sees is read: it draws nothing, and only its address may change.
+const UNSEEN: Duration = Duration::from_millis(500);
 /// Device pixels a CSS pixel is drawn at, at least and at most: a window that opened on a plain
 /// display is moved to a sharp one with no new size, and an iPhone has three.
 const SHARP: std::ops::RangeInclusive<u32> = 2..=3;
@@ -47,6 +49,8 @@ pub trait Page {
     fn reload(&mut self);
     /// The viewport in CSS pixels at `scale` device pixels each.
     fn resize(&mut self, size: (u32, u32), scale: u32);
+    /// Draws frames, or stops and keeps the last one as the page's picture.
+    fn draw(&mut self, on: bool);
     fn text(&mut self, text: &str);
     fn mouse(&mut self, input: &MouseInput);
     fn key(&mut self, input: &KeyInput);
@@ -72,6 +76,12 @@ impl Page for Browser {
     }
     fn resize(&mut self, size: (u32, u32), scale: u32) {
         self.router.resize(size, scale);
+    }
+    fn draw(&mut self, on: bool) {
+        match on {
+            true => self.router.thaw(),
+            false => self.router.freeze(),
+        }
     }
     fn text(&mut self, text: &str) {
         self.router.insert_text(text);
@@ -172,11 +182,12 @@ pub struct Chrome {
     /// A program to use instead of looking for one.
     pub chrome: Option<PathBuf>,
     /// Where each browser's profile folder goes; the browser removes its own when it ends.
+    /// Incident: under the temp folder no one removed what a crash of the app left.
     pub profiles: PathBuf,
 }
 
 impl Chrome {
-    /// The installed `yi`, the engine and path Yi's config names, profiles under the temp folder.
+    /// The installed `yi`, the engine and path Yi's config names, profiles where Yi sweeps its own.
     pub fn installed() -> Self {
         let yi = crate::server::installed_yi();
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -184,7 +195,9 @@ impl Chrome {
             yi: yi.unwrap_or_else(|missing| missing.fallback),
             engine: home.as_deref().map(configured_engine).unwrap_or_default(),
             chrome: home.as_deref().and_then(configured_chrome),
-            profiles: std::env::temp_dir(),
+            profiles: home
+                .as_deref()
+                .map_or_else(std::env::temp_dir, yi_browser::profile_root),
         }
     }
 
@@ -194,10 +207,7 @@ impl Chrome {
         }
         let program = self.program()?;
         probe(&self.yi)?;
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("yi-desktop-browser-{}-{n}", std::process::id());
-        let profile = self.profiles.join(name);
+        let profile = yi_browser::profile_in(&self.profiles);
         Browser::launch(
             &self.yi,
             self.engine,
@@ -367,10 +377,11 @@ pub fn serve<P: Page>(
     let mut pointer = Held::default();
     let mut design = Design::default();
     let (mut field, mut tapped) = (None::<u64>, None::<Instant>);
+    let mut seen = true;
     out.send(FeedEvent::Status(FeedStatus::Empty))?;
     loop {
         let cmd = match &page {
-            Some(_) => match cmds.recv_timeout(TICK) {
+            Some(_) => match cmds.recv_timeout(if seen { TICK } else { UNSEEN }) {
                 Ok(cmd) => Some(cmd),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -417,7 +428,10 @@ pub fn serve<P: Page>(
                         viewport(size, tab.width),
                         sharp(viewport(size, tab.width).0),
                     ) {
-                        Ok(started) => {
+                        Ok(mut started) => {
+                            if !seen {
+                                started.draw(false);
+                            }
                             page = Some(started);
                             out.send(FeedEvent::Status(FeedStatus::Live))?;
                         }
@@ -466,6 +480,12 @@ pub fn serve<P: Page>(
                     open.resize(size, sharp(size.0));
                 }
             }
+            Some(SourceCmd::Seen(on)) => {
+                seen = on;
+                if let Some(open) = page.as_mut() {
+                    open.draw(on);
+                }
+            }
             Some(SourceCmd::Screen(input)) => {
                 if let Some(open) = page.as_mut() {
                     let released = matches!(
@@ -487,7 +507,6 @@ pub fn serve<P: Page>(
                 | SourceCmd::Root(_)
                 | SourceCmd::Read(_)
                 | SourceCmd::Revert { .. }
-                | SourceCmd::Seen(_)
                 | SourceCmd::Labels(_)
                 | SourceCmd::Readable(_),
             ) => {}

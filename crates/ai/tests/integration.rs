@@ -45,6 +45,8 @@ mod resend;
 mod strict_tools;
 mod strip;
 mod structured;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 mod tool_args_stream;
 mod tool_choice;
 mod web_search;

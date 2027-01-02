@@ -47,7 +47,7 @@ impl Attached {
         let stdin = child.stdin.take().ok_or("attach stdin")?;
         let stdout = child.stdout.take().ok_or("attach stdout")?;
         let (sender, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if sender.send(line).is_err() {
                     return;

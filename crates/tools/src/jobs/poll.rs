@@ -2,12 +2,23 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::{Job, JobId, JobOwner, JobReport, JobState, Jobs, Outcome, owned_by, state};
+use super::{
+    Announcement, Job, JobId, JobOwner, JobReport, JobState, Jobs, Outcome, Reaper, owned_by, state,
+};
 use crate::tool::{ToolContext, ToolOutput, error_output, text_output};
 
 impl Jobs {
+    /// Invariant: a finished job counts until its result is announced. A session unloaded between the
+    /// two would lose it.
     pub fn running_for(&self, owner: JobOwner) -> bool {
-        let running = |job: &Job| owned_by(job, Some(owner)) && state(job) == JobState::Running;
+        let untold = |job: &Job| {
+            matches!(job.reaper, Reaper::Poller { reported, .. } if !reported)
+                && !job.polled
+                && job.announcement != Announcement::Announced
+        };
+        let running = |job: &Job| {
+            owned_by(job, Some(owner)) && (state(job) == JobState::Running || untold(job))
+        };
         self.lock().values().any(running)
     }
 }

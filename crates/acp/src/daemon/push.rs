@@ -340,7 +340,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/v1/push", listener.local_addr()?);
         let (said, bodies) = std_mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(stream);
                 let mut length = 0;
@@ -580,7 +580,7 @@ mod tests {
         let url = format!("http://{}/v1/push", listener.local_addr()?);
         let (held, holding) = std_mpsc::channel();
         let (release, released) = std_mpsc::channel::<()>();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let stream = listener.accept();
             let _ = held.send(());
             let _ = released.recv();

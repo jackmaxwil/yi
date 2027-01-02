@@ -93,6 +93,12 @@ impl Inbox {
         }
         drained
     }
+
+    /// Takes and drops every message until the last sender is gone: the app is quitting, and a
+    /// thread that waits for room here could not end its child.
+    pub fn discard(self) {
+        self.rx.into_iter().for_each(drop);
+    }
 }
 
 /// A bounded channel into the UI thread. `wake` is called after every send, from any thread.

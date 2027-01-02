@@ -217,11 +217,7 @@ fn publish(out: &FeedTx) -> Result<(), Closed> {
 pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let mut seen = false;
     loop {
-        let got = match seen {
-            true => cmds.recv_timeout(POLL),
-            false => cmds.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        match got {
+        match crate::fs::next(&cmds, seen, POLL) {
             Ok(SourceCmd::Seen(on)) => {
                 if on && !std::mem::replace(&mut seen, on) {
                     publish(&out)?;

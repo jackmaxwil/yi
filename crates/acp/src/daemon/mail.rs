@@ -3,7 +3,7 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
-use yi_types::mail::Envelope;
+use yi_types::mail::{Envelope, Kind};
 
 use super::{ClientId, Input, SessionEntry, Supervisor, now_ms};
 
@@ -20,7 +20,7 @@ pub(super) fn poll(sessions: &std::path::Path, input: mpsc::UnboundedSender<Inpu
             tokio::time::sleep(MAIL_POLL).await;
             let dir = channels.clone();
             let scan = tokio::task::spawn_blocking(move || {
-                let waiting = yi_runtime::post::waiting_requests(&dir, now_ms(), &mut quiet);
+                let waiting = yi_runtime::post::waiting_letters(&dir, now_ms(), &mut quiet);
                 (waiting, quiet)
             });
             let Ok((waiting, kept)) = scan.await else {
@@ -83,11 +83,13 @@ impl Supervisor {
     }
 
     pub(super) fn tell(&self, requests: &[Envelope], why: &str) {
+        let channels = self.options.session_dir.join("channels");
+        // An answer that could not be read is answered with nothing.
+        let asks = requests.iter().filter(|it| it.kind == Kind::Request);
+        let requests: Vec<Envelope> = asks.cloned().collect();
         if requests.is_empty() {
             return;
         }
-        let channels = self.options.session_dir.join("channels");
-        let requests = requests.to_vec();
         let why = why.to_owned();
         let _tell = tokio::task::spawn_blocking(move || {
             for request in requests {
@@ -127,6 +129,11 @@ impl Supervisor {
         self.tell(owed, &why);
     }
 
+    /// An answer starts only a session listed here: what a one-shot command asked ended with it.
+    pub(super) fn starts(&self, session: &str, letter: &Envelope) -> bool {
+        letter.kind == Kind::Request || self.sessions.contains_key(session)
+    }
+
     /// Starts the stopped sessions mail is waiting on: the worker for the session's repository
     /// resumes it with no replay and no turn, which binds its mailbox, and the letter is read.
     pub(super) async fn wake(&mut self, waiting: Vec<Waiting>) {
@@ -136,13 +143,18 @@ impl Supervisor {
             root,
         } in waiting
         {
-            if !self.woken.insert((session.clone(), request.id.0.clone())) {
-                continue;
-            }
+            // Invariant: one a loaded session has yet to read is not tried, as its worker may end
+            // first, and then only this starts it.
             if let Some(entry) = self.sessions.get_mut(&session).filter(|e| e.loaded) {
-                if entry.headless {
+                if entry.headless && !entry.owed.iter().any(|owed| owed.id == request.id) {
                     entry.owed.push(request);
                 }
+                continue;
+            }
+            if !self.starts(&session, &request) {
+                continue;
+            }
+            if !self.woken.insert((session.clone(), request.id.0.clone())) {
                 continue;
             }
             let Some(root) = root else {

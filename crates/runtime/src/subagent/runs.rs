@@ -8,6 +8,7 @@ use super::ending::{exit_of, failed};
 use super::{Standing, Step, SubagentHost, preview};
 use crate::family::Cause;
 use crate::session::AgentSession;
+use yi_types::event::AgentEvent;
 
 pub(crate) fn schema_answer(messages: &[AgentMessage]) -> Option<&[AgentMessage]> {
     let start = messages.iter().rposition(|message| {
@@ -625,6 +626,51 @@ impl SubagentHost {
                 }
             }
         }
+    }
+}
+
+impl SubagentHost {
+    pub(super) fn watch(self: &Arc<Self>, child_id: String, session: &Arc<AgentSession>) {
+        // Held by name alone: the host holds the child whose events are waited for.
+        let host = Arc::downgrade(self);
+        let (mut events, watched) = (session.subscribe(), Arc::downgrade(session));
+        tokio::spawn(async move {
+            loop {
+                let event = events.recv().await;
+                let Some(host) = host.upgrade() else {
+                    break;
+                };
+                // A continued child keeps its id, so a dead session's last events are not its own.
+                let own = || host.runs_in(&child_id, watched.as_ptr());
+                match event {
+                    Ok(event) => {
+                        if matches!(event, AgentEvent::AgentStart) && own() {
+                            host.resume(&child_id);
+                        }
+                        let moved = host
+                            .children
+                            .lock()
+                            .ok()
+                            .and_then(|mut children| {
+                                children
+                                    .get_mut(&child_id)
+                                    .filter(|record| record.runs(watched.as_ptr()))
+                                    .map(|record| record.step(Step::Event(&event)))
+                            })
+                            .unwrap_or(false);
+                        if moved {
+                            host.publish(&child_id);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if own() && host.refold(&child_id) {
+                            host.resume(&child_id);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
     }
 }
 

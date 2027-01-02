@@ -229,7 +229,7 @@ impl Uncommitted {
 
 /// Every thread's uncommitted work, as far as a view has asked.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Commits(BTreeMap<ThreadId, Uncommitted>);
+pub struct Commits(pub(super) BTreeMap<ThreadId, Uncommitted>);
 
 impl Commits {
     pub fn get(&self, thread: &ThreadId) -> Option<&Uncommitted> {

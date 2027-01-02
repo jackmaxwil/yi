@@ -1058,7 +1058,7 @@ fn search_case(primary: &str, explicit_role: bool) -> TestResult {
     let journey = Journey::new("web-search")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let served = std::thread::spawn(move || -> std::io::Result<String> {
+    let served = crate::threads::spawn(move || -> std::io::Result<String> {
         let (stream, _) = listener.accept()?;
         let mut reader = BufReader::new(stream);
         let request = crate::loopback::read_request(&mut reader);

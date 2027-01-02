@@ -1,7 +1,7 @@
 //! Searches of a session's folder: each session keeps one [`Finder`], which says what to ask the
 //! server and what a press of Replace changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use yi_types::edits::{EDITS_METHOD, EditsResult};
@@ -71,6 +71,10 @@ pub struct Searches {
 impl Searches {
     pub fn get(&self, thread: &ThreadId) -> Option<&Finder> {
         self.of.get(thread).map(|search| &search.finder)
+    }
+
+    pub(super) fn forget(&mut self, gone: &BTreeSet<ThreadId>) {
+        self.of.retain(|thread, _| !gone.contains(thread));
     }
 
     fn open(&mut self, thread: &ThreadId) -> &mut Search {

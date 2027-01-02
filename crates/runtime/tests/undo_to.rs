@@ -372,7 +372,7 @@ async fn a_tree_too_slow_to_capture_stops_trying_and_says_so() -> TestResult {
     Ok(())
 }
 
-fn tool_results(store: &SharedSession) -> Result<Vec<String>, Box<dyn Error>> {
+pub(crate) fn tool_results(store: &SharedSession) -> Result<Vec<String>, Box<dyn Error>> {
     let mut texts = Vec::new();
     for entry in lock_session(store).find_entries(&yi_session::EntryQuery {
         order: yi_session::EntryOrder::OldestFirst,

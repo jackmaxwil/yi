@@ -27,8 +27,8 @@ pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 21] = [
     ".yi/kernel-connections",
     // What a Yi notes that it wrote to git's settings, which another Yi believes.
     ".yi/seals",
-    // Where a run of tests notes the program that a Yi ends once the run's host is dead.
-    ".yi/test-runs",
+    // Where a Yi notes each program that another ends once it is dead itself.
+    ".yi/runs",
     ".config/gh",
     ".config/fgj",
     ".config/gcloud",

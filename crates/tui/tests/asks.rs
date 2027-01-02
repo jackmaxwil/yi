@@ -359,6 +359,8 @@ fn the_reply_box_answers_a_childs_question() -> TestResult {
         kwargs.insert("name".to_owned(), json!("writer"));
         host.spawn("write a greeting file".to_owned(), kwargs)?;
     }
+    // Held here: the host lets its children go as the run ends.
+    let child = host.children_view().pop().ok_or("no child")?;
     let frames = dir.join("frames");
     let script = yi_tui::parse_script(
         "wait-frame 10000 Asks you\nkey alt-down\nwait-frame 5000 reply to writer\ntype notes.md\nkey enter\nwait-frame 10000 you → writer (answering writer-1): notes.md\nwait-frame 10000 Writer                   Done\nquit\n",
@@ -382,7 +384,6 @@ fn the_reply_box_answers_a_childs_question() -> TestResult {
         },
     );
     assert_eq!(code, 0, "the drive script ran clean");
-    let child = host.children_view().pop().ok_or("no child")?;
     let transcript = serde_json::to_string(&child.session.messages())?;
     assert!(transcript.contains("answered: notes.md"), "{transcript}");
     let prompted = parent.messages().into_iter().any(|message| {

@@ -241,6 +241,51 @@ async fn cells_stream_error_host_request_interrupt_and_shutdown() -> TestResult 
     Ok(())
 }
 
+/// Dies with a kernel nothing reaches any more counted as running: its next cell, or an interrupt,
+/// went into a closed channel and the caller waited for ever. Only the connections are shut.
+#[tokio::test]
+async fn a_kernel_whose_channel_closes_is_ended() -> TestResult {
+    const CUT: &str = "import ipykernel, json, os, socket, time\ndef cut(name):\n    port = json.load(open(ipykernel.get_connection_file()))[name + '_port']\n    for fd in range(3, 512):\n        try:\n            held = socket.socket(fileno=os.dup(fd))\n            held.getpeername()\n            if held.getsockname()[1] == port:\n                held.shutdown(socket.SHUT_RDWR)\n            held.close()\n        except Exception:\n            pass\n";
+    let within = std::time::Duration::from_secs(20);
+    for channel in ["iopub", "shell", "control"] {
+        let kernel = manager()?;
+        kernel.execute(CUT, ExecuteOptions::default()).await?;
+        let told = match channel {
+            "iopub" => {
+                let cell = "cut('iopub')\ntime.sleep(60)";
+                let run = kernel.execute(cell, ExecuteOptions::default());
+                Some(tokio::time::timeout(within, run).await)
+            }
+            "shell" => {
+                let cut = kernel.execute("cut('shell')", ExecuteOptions::default());
+                cut.await?;
+                let next = kernel.execute("1 + 1", ExecuteOptions::default());
+                Some(tokio::time::timeout(within, next).await)
+            }
+            _ => {
+                let cut = kernel.execute("cut('control')", ExecuteOptions::default());
+                cut.await?;
+                kernel.interrupt();
+                None
+            }
+        };
+        if let Some(told) = told {
+            let told = told.map_err(|_| format!("a cell waits for ever once {channel} closed"))?;
+            let error = told.err().ok_or("the cell succeeded")?.to_string();
+            assert!(error.contains("channel closed"), "{channel}: {error}");
+        }
+        let ended = async {
+            while kernel.is_running() || !kernel.exited() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        (tokio::time::timeout(within, ended).await)
+            .map_err(|_| format!("a kernel whose {channel} closed still counts as running"))?;
+        kernel.dispose().await;
+    }
+    Ok(())
+}
+
 /// Dies with the host task outliving its comm: an `rlm.receive` the cell stopped awaiting
 /// kept polling for 300 s, marked the mail it took as read and replied to a closed comm.
 #[tokio::test]
@@ -925,10 +970,11 @@ async fn a_cells_displayed_image_and_html_reach_the_result() -> TestResult {
 }
 
 /// Incident: a kernel that died of SIGSEGV inside CPython left no Python line in its stderr;
-/// fd 2 is ipykernel's pipe, so faulthandler must be armed on the saved copy at boot.
+/// fd 2 is ipykernel's pipe, so faulthandler must be armed on the saved copy at boot. On Linux
+/// the kernel is also first in line when memory runs out, or a cell takes its worker down.
 #[tokio::test]
 #[ignore = "tier-2 journey: `just journeys`"]
-async fn a_kernel_boots_with_faulthandler_armed() -> TestResult {
+async fn a_kernel_boots_with_faulthandler_armed_and_first_to_go() -> TestResult {
     let kernel = manager()?;
     let armed = kernel
         .execute(
@@ -936,8 +982,16 @@ async fn a_kernel_boots_with_faulthandler_armed() -> TestResult {
             ExecuteOptions::default(),
         )
         .await?;
+    let score = "int(open('/proc/self/oom_score_adj').read()) >= 500";
+    let first = match cfg!(target_os = "linux") {
+        true => Some(kernel.execute(score, ExecuteOptions::default()).await?),
+        false => None,
+    };
     kernel.dispose().await;
     assert_eq!(armed.result.as_deref(), Some("True"), "{armed:?}");
+    if let Some(first) = first {
+        assert_eq!(first.result.as_deref(), Some("True"), "{first:?}");
+    }
     Ok(())
 }
 

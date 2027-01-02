@@ -521,7 +521,7 @@ fn sixteen_readers_at_once_run_git_status_once() -> TestResult {
     let readers: Vec<_> = (0..16)
         .map(|_| {
             let (summary, gate) = (Arc::clone(&summary), Arc::clone(&gate));
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 gate.wait();
                 summary.read()
             })

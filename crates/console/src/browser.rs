@@ -132,13 +132,17 @@ impl Chrome {
 /// Runs [`yi_browser::add_pinned`] off the frame loop.
 fn spawn_install(yi: Option<PathBuf>, engine: BrowserEngine) -> Receiver<Result<(), String>> {
     let (done, outcome) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    let refused = done.clone();
+    let installing = std::thread::Builder::new().spawn(move || {
         let result = match yi {
             Some(yi) => yi_browser::add_pinned(&yi, engine).map(drop),
             None => Err("couldn't find the running yi to install the page engine with".into()),
         };
         let _ = done.send(result);
     });
+    if let Err(error) = installing {
+        let _ = refused.try_send(Err(error.to_string()));
+    }
     outcome
 }
 
@@ -146,7 +150,8 @@ fn spawn_install(yi: Option<PathBuf>, engine: BrowserEngine) -> Receiver<Result<
 /// by the page engine, whose frames take the place the newest plot takes.
 pub struct NotebookPage {
     body: u64,
-    _origin: yi_browser::Origin,
+    /// None for a page that could not be made: it is remembered, so no pass tries it again.
+    origin: Option<yi_browser::Origin>,
     pane: BrowserPane,
 }
 
@@ -193,8 +198,20 @@ impl NotebookPage {
         pane.editing = None;
         Ok(Self {
             body: key,
-            _origin: origin,
+            origin: Some(origin),
             pane,
+        })
+    }
+
+    pub fn of(page: std::io::Result<Self>, key: u64) -> Self {
+        page.unwrap_or_else(|why| {
+            let mut pane = BrowserPane::new(None);
+            pane.fail(why.to_string());
+            Self {
+                body: key,
+                origin: None,
+                pane,
+            }
         })
     }
 
@@ -205,6 +222,9 @@ impl NotebookPage {
 
     /// Sizes the page to `area` and drains the engine; true when a redraw is due.
     pub fn pump(&mut self, area: Rect, cell: (usize, usize), chrome: &mut Chrome) -> bool {
+        if self.origin.is_none() {
+            return false;
+        }
         self.pane.page = area;
         self.pane.pump(true, cell, chrome)
     }
@@ -242,6 +262,8 @@ pub struct BrowserPane {
     scale: u32,
     clicks: Clicks,
     pressed: bool,
+    /// No one sees the page, so it draws nothing; it lives on, and its last frame stays.
+    resting: bool,
     /// A picture pane: its own bytes sit in the frame, with no page engine to fail to paint it.
     still: bool,
     /// The still picture's pixel size, so its placement fits the pane keeping its aspect ratio.
@@ -264,6 +286,7 @@ impl BrowserPane {
             scale: 1,
             clicks: Clicks::default(),
             pressed: false,
+            resting: false,
         }
     }
     pub fn view(
@@ -327,6 +350,18 @@ impl BrowserPane {
         pane
     }
 
+    pub fn rest(&mut self) {
+        if self.resting {
+            return;
+        }
+        if let Some(browser) = self.live() {
+            browser.router.freeze();
+            let updates = browser.poll();
+            self.resting = true;
+            self.absorb(updates);
+        }
+    }
+
     /// Starts Chrome once the page has a size, follows it, and drains its updates; true when
     /// the pane needs a redraw.
     pub fn pump(&mut self, kitty: bool, cell: (usize, usize), chrome: &mut Chrome) -> bool {
@@ -354,6 +389,9 @@ impl BrowserPane {
                 true
             }
             Engine::Live(browser) => {
+                if std::mem::take(&mut self.resting) {
+                    browser.router.thaw();
+                }
                 if (size, scale) != (self.size, self.scale) {
                     (self.size, self.scale) = (size, scale);
                     browser.router.resize(size, scale);
@@ -823,6 +861,18 @@ pub fn fitted(page: Rect, dims: Option<(u32, u32)>, (cell_w, cell_h): (usize, us
         height: rows,
     }
 }
+#[cfg(test)]
+impl BrowserPane {
+    pub(crate) fn driven(browser: Browser, page: Rect) -> Self {
+        let mut pane = Self::new(Some("http://localhost:1/".to_owned()));
+        let cell = crate::chrome::cell_pixels();
+        (pane.page, pane.scale) = (page, device_scale(cell));
+        pane.size = css_size(page, css_cell(cell));
+        pane.engine = Engine::Live(Box::new(browser));
+        pane
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

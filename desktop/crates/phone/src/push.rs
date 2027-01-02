@@ -184,6 +184,14 @@ pub fn open(win: &mut Win, link: &str) {
     edit(win, |state| state.tapped = Some(link.to_owned()));
 }
 
+/// Tells a host about to be forgotten to send this phone nothing more, while its link is up.
+pub fn leave(win: &mut Win, key: &NoiseKey) {
+    let here = joined(win).is_some_and(|(joined, _)| joined == *key) && up(win).is_some();
+    if here && gateway(win).is_some() {
+        start::last_word(win, "_yi/push_forget", ANSWER);
+    }
+}
+
 /// A host was forgotten: what it was given and any tap waiting on it go.
 pub fn forgot(win: &mut Win, key: &NoiseKey) {
     edit(win, |state| {

@@ -100,7 +100,7 @@ fn status_names_a_kept_relay_that_answers_no_other_device() -> Result<(), Box<dy
     let at = mute.local_addr()?;
     let config = format!(r#"{{"relay": {{"url": "127.0.0.1:9", "listen": "{at}"}}}}"#);
     std::fs::write(home.join(".yi/config.json"), config)?;
-    std::thread::spawn(move || mute.incoming().for_each(drop));
+    crate::threads::spawn(move || mute.incoming().for_each(drop));
     let said = run(&home, &["daemon", "status", "--socket", &socket])?;
     assert!(
         said.contains(&format!("\nrelay: no answer at {at}")),
@@ -310,7 +310,7 @@ pub(crate) fn paired_with(
 pub(crate) struct Connection {
     pub(crate) stdin: std::process::ChildStdin,
     pub(crate) lines: std::sync::mpsc::Receiver<String>,
-    _child: crate::reaped::Reaped,
+    child: crate::reaped::Reaped,
 }
 
 impl Connection {
@@ -323,7 +323,7 @@ impl Connection {
         let stdin = connect.stdin.take().ok_or("no stdin")?;
         let stdout = connect.stdout.take().ok_or("no stdout")?;
         let (tx, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             use std::io::BufRead;
             let mut reader = std::io::BufReader::new(stdout);
             loop {
@@ -336,7 +336,7 @@ impl Connection {
         Ok(Self {
             stdin,
             lines,
-            _child: crate::reaped::Reaped(connect),
+            child: crate::reaped::Reaped(connect),
         })
     }
 
@@ -401,15 +401,21 @@ fn a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection()
     let opened = live.ask(1, "_yi/open", r#"{"name":"copier","text":"x"}"#)?;
     let sentence = format!("refused for {}, a paired device", pair.name);
     assert!(opened.contains(&sentence), "{opened}");
+    let mut idle = Connection::open(&pair)?;
+    idle.ask(1, "_yi/open", r#"{"name":"copier","text":"x"}"#)?;
     let said = run(
         &pair.host,
         &["daemon", "unpair", &pair.name, "--socket", &pair.socket],
     )?;
-    assert!(said.contains("closed 1 open connection"), "{said}");
+    assert!(said.contains("closed 2 open connection"), "{said}");
+    // Its stdin is still open and nobody types, which is how an app leaves it.
+    crate::serve_signals::exit_within(&mut idle.child.0, std::time::Duration::from_secs(10))
+        .map_err(|why| format!("`yi host connect` outlived the host: {why}"))?;
     // A local client is answered to any `_yi/open`, so no answer means the line was never run.
     let request =
         r#"{"jsonrpc":"2.0","id":2,"method":"_yi/open","params":{"name":"copier","text":"x"}}"#;
-    std::io::Write::write_all(&mut live.stdin, format!("{request}\n").as_bytes())?;
+    // A refused write says the same: nobody carries the line any more.
+    let _ = std::io::Write::write_all(&mut live.stdin, format!("{request}\n").as_bytes());
     let wait = std::time::Duration::from_secs(5);
     let heard: Vec<String> = std::iter::from_fn(|| live.lines.recv_timeout(wait).ok()).collect();
     assert!(
@@ -439,7 +445,7 @@ fn gateway() -> Result<(String, std::sync::mpsc::Receiver<String>), Box<dyn Erro
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/v1/push", listener.local_addr()?);
     let (said, bodies) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = std::io::BufReader::new(stream);
             let (mut length, mut header) = (0, String::new());

@@ -159,12 +159,19 @@ impl PlanTimer {
     }
 }
 
-pub fn spawn(timer: Arc<PlanTimer>) {
+/// Runs until `gone`, its session's end: what it reads holds the session's whole family.
+pub fn spawn(timer: Arc<PlanTimer>, gone: impl Future<Output = ()> + Send + 'static) {
     let (due, clock) = (Arc::clone(&timer.due), Arc::clone(&timer.clock));
-    tokio::spawn(due.pump(clock, move || {
+    let pump = due.pump(clock, move || {
         timer.wake_once();
         true
-    }));
+    });
+    tokio::spawn(async move {
+        tokio::select! {
+            () = pump => {}
+            () = gone => {}
+        }
+    });
 }
 
 /// A due-time pump: the times registered from outside and the loop that runs its caller's job

@@ -1,3 +1,5 @@
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -9,7 +11,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn serve(chunks: usize, gap: Duration) -> Result<String, Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/pin.zip", listener.local_addr()?);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
         };

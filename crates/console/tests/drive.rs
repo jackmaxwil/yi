@@ -335,7 +335,7 @@ fn fixture_loop(listener: &UnixListener, script: Vec<Step>) -> Result<(), String
 fn spawn_fixture(socket: PathBuf, script: Vec<Step>) -> JoinHandle<Result<(), String>> {
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).map_err(|error| format!("fixture bind: {error}"));
-    std::thread::spawn(move || fixture_loop(&listener?, script))
+    crate::threads::spawn(move || fixture_loop(&listener?, script))
 }
 
 fn init_reply(frame: &Value) -> Vec<Value> {

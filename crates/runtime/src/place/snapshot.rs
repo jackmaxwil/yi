@@ -8,8 +8,9 @@ use yi_types::place_state::{
 };
 
 use super::hosts::{configured, default_host};
+use super::owner::owned;
 use super::spec::{Egress, Spec};
-use super::{BOXLITE_ON_PATH, PROGRAM, Place, Program, pid_in, ssh_run};
+use super::{BOXLITE_ON_PATH, PROGRAM, Place, Program, ssh_run};
 use crate::node::LOCAL_HOST;
 
 const PROBE: std::time::Duration = std::time::Duration::from_secs(12);
@@ -65,6 +66,10 @@ fn read_box(dir: &Path) -> Option<BoxState> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(BOX_FILE)).ok()?).ok()
 }
 
+pub(super) fn runs(dir: &Path) -> bool {
+    read_box(dir).is_some_and(|state| state.status == "running")
+}
+
 pub(super) fn update_box(dir: &Path, change: impl FnOnce(&mut BoxState)) {
     if let Some(mut state) = read_box(dir) {
         change(&mut state);
@@ -76,7 +81,7 @@ fn boxes_in(root: &Path) -> Vec<BoxState> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let dir = entry.path();
-        if pid_in(&dir.join("owner.pid")).is_some_and(crate::local::alive)
+        if owned(&dir)
             && let Some(state) = read_box(&dir)
         {
             found.push(state);

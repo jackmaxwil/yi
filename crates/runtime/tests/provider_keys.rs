@@ -34,7 +34,7 @@ fn listen() -> Result<(u16, mpsc::Receiver<String>), Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (sender, requests) = mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut buf = [0u8; 8192];
             let read = stream.read(&mut buf).unwrap_or(0);
@@ -188,7 +188,7 @@ async fn a_401_evicts_the_cached_credential() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (sender, requests) = mpsc::channel();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut buf = [0u8; 8192];
             let read = stream.read(&mut buf).unwrap_or(0);

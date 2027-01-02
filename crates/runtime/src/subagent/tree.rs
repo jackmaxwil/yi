@@ -709,22 +709,48 @@ impl SubagentHost {
 
 /// Stops what runs in a free tree, settles it and hands its lane slot back; the stopped jobs' row.
 fn discard_free(tree: ChildTree, deadline: Option<Instant>) -> Result<Option<String>, String> {
+    settle_free(tree, Choice::Discarded, deadline)
+}
+
+fn settle_free(
+    tree: ChildTree,
+    choice: Choice,
+    deadline: Option<Instant>,
+) -> Result<Option<String>, String> {
     warm::forget_tickets(&tree.path().to_string_lossy());
     let (stopped, quiescence) =
         crate::lane::settle::stop_jobs_under(tree.path(), Duration::from_secs(5));
     let settled = tree
-        .settle(Choice::Discarded, &quiescence, deadline)
+        .settle(choice, &quiescence, deadline)
         .map_err(|(_kept, error)| error.to_string())?;
-    settled.discard().map_err(|error| error.to_string())?;
+    if choice == Choice::Discarded {
+        settled.discard().map_err(|error| error.to_string())?;
+    }
     Ok(stopped)
 }
 
 /// A deleted session's free trees are discarded with it, so none holds its name or slot after.
 pub fn discard_session_forks(session: &str) -> Vec<String> {
+    settle_forks(Some(session), Choice::Discarded)
+}
+
+/// The names of the trees no child holds.
+pub fn held_forks() -> Vec<String> {
+    let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
+    trees.keys().map(|(_, name)| name.clone()).collect()
+}
+
+/// Every free tree is handed back as the process ends, its work committed to its branch. A close
+/// leaves one, since the session can be resumed and asks for it by name.
+pub fn release_forks() -> Vec<String> {
+    settle_forks(None, Choice::Retained)
+}
+
+fn settle_forks(session: Option<&str>, choice: Choice) -> Vec<String> {
     let owned: Vec<ChildTree> = {
         let mut trees = free().lock().unwrap_or_else(PoisonError::into_inner);
         let keys: Vec<_> = (trees.iter())
-            .filter(|(_, (_, owner, _))| owner.as_deref() == Some(session))
+            .filter(|(_, (_, owner, _))| session.is_none() || owner.as_deref() == session)
             .map(|(key, _)| key.clone())
             .collect();
         keys.iter()
@@ -733,7 +759,7 @@ pub fn discard_session_forks(session: &str) -> Vec<String> {
             .collect()
     };
     (owned.into_iter())
-        .filter_map(|tree| discard_free(tree, None).err())
+        .filter_map(|tree| settle_free(tree, choice, None).err())
         .collect()
 }
 
@@ -781,6 +807,18 @@ fn cut_patch(patch: String, offset: usize, name: &str, file: &str) -> (String, O
             &next,
         )),
     )
+}
+
+/// What the resolver its own host holds reads trees through.
+impl crate::fetch::MemberTrees for std::sync::Weak<SubagentHost> {
+    fn cwd_of(&self, agent: &str) -> Option<PathBuf> {
+        crate::fetch::MemberTrees::cwd_of(&*self.upgrade()?, agent)
+    }
+
+    fn diff_rows(&self, agent: &str) -> Result<Vec<String>, String> {
+        let host = self.upgrade().ok_or("the session has ended")?;
+        host.tree_rows(agent)
+    }
 }
 
 impl crate::fetch::MemberTrees for SubagentHost {

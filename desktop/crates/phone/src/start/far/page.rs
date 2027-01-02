@@ -62,6 +62,8 @@ struct FarPage {
     failed: Option<String>,
     /// The newest frame drawn, which a keep-alive names again in case its first word was lost.
     drawn: Option<u64>,
+    /// Whether anyone sees the page: unseen, a frame is not answered, so the host sends no next.
+    seen: bool,
     alive: Instant,
     /// The number of the last question asked of the page.
     asked: u64,
@@ -130,6 +132,7 @@ impl FarPage {
             phone,
             failed: None,
             drawn: None,
+            seen: true,
             alive: Instant::now(),
             asked: 0,
         };
@@ -189,7 +192,9 @@ impl Page for FarPage {
                 (text("data"), text("url"), text("note"), text("closed"));
             if let (Some(data), Some(seq)) = (data, seq) {
                 self.drawn = Some(seq);
-                self.tell(PAGE_INPUT, "seen", json!(seq));
+                if self.seen {
+                    self.tell(PAGE_INPUT, "seen", json!(seq));
+                }
                 updates.push(Update::Frame(data));
             }
             updates.extend(url.map(Update::Url));
@@ -204,7 +209,7 @@ impl Page for FarPage {
         }
         if self.alive.elapsed() >= ALIVE {
             self.alive = Instant::now();
-            match self.drawn {
+            match self.drawn.filter(|_| self.seen) {
                 Some(seq) => self.tell(PAGE_INPUT, "seen", json!(seq)),
                 None => self.tell(PAGE_INPUT, "page", json!(self.page)),
             }
@@ -232,6 +237,13 @@ impl Page for FarPage {
     fn resize(&mut self, size: (u32, u32), scale: u32) {
         (self.size, self.scale) = (size, scale);
         self.input(json!({"kind": "size", "width": size.0, "height": size.1, "scale": scale}));
+    }
+
+    fn draw(&mut self, on: bool) {
+        self.seen = on;
+        if let Some(seq) = self.drawn.filter(|_| on) {
+            self.tell(PAGE_INPUT, "seen", json!(seq));
+        }
     }
 
     fn text(&mut self, text: &str) {
@@ -577,6 +589,20 @@ pub(super) mod tests {
             let rows = model.tables.get(WEB);
             let element = rows.and_then(|table| table.find(&RowId::new(design::ELEMENT)));
             element.and_then(|row| row.words("name")) == Some("button#b")
+        })?;
+        tx.send(SourceCmd::Seen(false))?;
+        let alive = json!({"sessionId": "s1", "page": number});
+        until("a page no one sees is kept, but asks for no frame", || {
+            hears(PAGE_INPUT, &|params| *params == alive).is_some()
+        })?;
+        while hears(PAGE_INPUT, &|params| *params == drawn).is_some() {}
+        until("it is still kept", || {
+            hears(PAGE_INPUT, &|params| *params == alive).is_some()
+        })?;
+        assert!(hears(PAGE_INPUT, &|params| *params == drawn).is_none());
+        tx.send(SourceCmd::Seen(true))?;
+        until("it draws again once it is seen", || {
+            hears(PAGE_INPUT, &|params| *params == drawn).is_some()
         })?;
         drop(tx);
         until("the page is closed on the host when its pane goes", || {

@@ -50,6 +50,12 @@ impl Local {
             .downcast_mut()
     }
 
+    /// The value of type `T` kept for `pane`, kept no longer.
+    pub fn take<T: 'static>(&mut self, pane: PaneId) -> Option<T> {
+        let kept = self.0.remove(&(Some(pane), TypeId::of::<T>()))?;
+        kept.downcast().ok().map(|kept| *kept)
+    }
+
     /// Every value of type `T`, with the pane it is kept for.
     pub fn all<T: 'static>(&self) -> impl Iterator<Item = (Option<PaneId>, &T)> {
         let of = TypeId::of::<T>();
@@ -111,6 +117,11 @@ impl Hub {
     /// The channel worker threads send into; `drain` empties it.
     pub fn set_inbox(&mut self, inbox: Inbox) {
         self.inbox = Some(inbox);
+    }
+
+    /// The inbox, for who empties it from here on.
+    pub fn take_inbox(&mut self) -> Option<Inbox> {
+        self.inbox.take()
     }
 
     /// Who carries effects out. Without one they are dropped: a scene has no world to ask.

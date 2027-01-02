@@ -102,7 +102,7 @@ fn https_outranks_http_and_no_proxy_exempts_by_suffix() -> Res {
 fn a_provider_request_reaches_the_configured_proxy() -> Res {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let proxy = std::thread::spawn(move || -> std::io::Result<String> {
+    let proxy = crate::threads::spawn(move || -> std::io::Result<String> {
         let (stream, _) = listener.accept()?;
         let mut reader = BufReader::new(stream);
         let mut request_line = String::new();
@@ -186,10 +186,10 @@ fn back_to_back_requests_share_one_connection() -> Res {
     );
     let accepted = std::sync::Arc::new(AtomicUsize::new(0));
     let counter = std::sync::Arc::clone(&accepted);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             counter.fetch_add(1, Ordering::SeqCst);
-            std::thread::spawn(move || serve_ok_until_closed(stream));
+            crate::threads::spawn(move || serve_ok_until_closed(stream));
         }
     });
     for _ in 0..3 {
@@ -216,7 +216,7 @@ fn back_to_back_requests_share_one_connection() -> Res {
 fn a_retried_request_says_which_attempt_and_how_long_it_waits() -> Res {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let server = std::thread::spawn(move || -> std::io::Result<()> {
+    let server = crate::threads::spawn(move || -> std::io::Result<()> {
         for reply in [
             "HTTP/1.1 429 Too Many Requests\r\nretry-after-ms: 10\r\ncontent-length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}",
@@ -276,7 +276,7 @@ fn a_retried_request_says_which_attempt_and_how_long_it_waits() -> Res {
 fn a_dropped_connection_retry_names_the_reason_not_the_url() -> Res {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let server = std::thread::spawn(move || -> std::io::Result<()> {
+    let server = crate::threads::spawn(move || -> std::io::Result<()> {
         drop(listener.accept()?);
         let (stream, _) = listener.accept()?;
         let mut reader = BufReader::new(stream);

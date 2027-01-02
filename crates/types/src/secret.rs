@@ -161,7 +161,11 @@ pub enum BrokerRequest {
     Spawn {
         command: String,
         cwd: std::path::PathBuf,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
     },
+    /// Stops the command of the request before it; it has no answer of its own.
+    Cancel,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,5 +191,8 @@ pub enum BrokerResponse {
         status: i32,
         stdout: String,
         stderr: String,
+        /// It was cancelled, or ran past its `timeout_secs`.
+        #[serde(default)]
+        stopped: bool,
     },
 }

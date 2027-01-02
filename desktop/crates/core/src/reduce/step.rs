@@ -1,6 +1,7 @@
 //! One server event into the model, and one wire-routed command into a request.
 
 pub mod commands;
+pub mod detach;
 pub mod recap;
 pub mod rewrite;
 pub mod suggest;
@@ -321,6 +322,7 @@ impl Wire {
         };
         // The server may be a newer one, which can give them back.
         self.steered.iter_mut().for_each(|held| held.kept = false);
+        self.undetached = false;
         let shown = self.threads.values().filter(|thread| thread.views > 0);
         let shown: Vec<ThreadId> = shown.map(|thread| thread.id.clone()).collect();
         for id in shown {
@@ -370,6 +372,7 @@ impl Wire {
         if !matches!(self.link, Link::Up { .. }) {
             return;
         }
+        self.let_go(at, out);
         self.suggest_due(at, out);
         self.recap_due(at, out);
         self.send_drafts(at, out);
@@ -459,10 +462,12 @@ impl Wire {
                 first,
                 improve,
                 set,
+                things,
             } => {
                 let Some(made) = text(&result, "/sessionId").map(ThreadId::new) else {
                     return;
                 };
+                self.gave(&made, things);
                 let thread = self.thread(&made);
                 thread.cwd = cwd;
                 thread.born = Some(id.clone());
@@ -588,6 +593,7 @@ impl Wire {
                     Err(why) => Ledger::Refused(format!("the plan did not read: {why}")),
                 });
             }
+            Asked::Detach(thread) => self.detached(&thread, at, out),
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
             Asked::Suggest(thread) => self.suggested(&thread, &result, at),
             Asked::Recap { thread, auto } => self.recapped(&thread, auto, result, at),
@@ -775,6 +781,20 @@ impl Wire {
                 if thread.sync == Sync::Resuming {
                     thread.sync = if stands { Sync::Apart } else { Sync::Broken };
                 }
+            }
+            // No failure of the person's: the thread stays attached, as with every older Yi.
+            (Asked::Detach(id), why) => {
+                let refused = match why {
+                    Refusal::Server { code, .. } => Some(*code),
+                    _ => None,
+                };
+                self.undetached |= refused == Some(UNKNOWN);
+                // A session the server does not know is let go of here alone, and asked for once.
+                let left = self.threads.get_mut(id).filter(|thread| thread.views == 0);
+                if let (Some(thread), true) = (left, refused.is_some_and(|code| code != UNKNOWN)) {
+                    thread.sync = Sync::Apart;
+                }
+                return;
             }
             (Asked::Child { thread, child }, Refusal::Server { .. }) => {
                 self.gone(thread, child, true, at);

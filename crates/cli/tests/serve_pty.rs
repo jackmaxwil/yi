@@ -16,7 +16,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     let mut text = String::new();
     for group in bytes.chunks(3) {
         let word = group
@@ -237,6 +237,10 @@ fn pid_in(root: &Path, file: &str) -> Result<String, Box<dyn Error>> {
     Ok(std::fs::read_to_string(path)?.trim().to_owned())
 }
 
+fn stubborn_job(file: &str, tail: &str) -> String {
+    format!("sh -c 'trap \"\" HUP; echo $$ > {file}; exec sleep 300'{tail}\n")
+}
+
 /// A shell with two jobs that ignore their hangup, one behind (`&`) and one in front: the cases
 /// a closed stream, and a kill of the foreground group alone, each leave running. The three pids.
 fn stubborn(host: &mut Host) -> Result<Vec<String>, Box<dyn Error>> {
@@ -244,12 +248,14 @@ fn stubborn(host: &mut Host) -> Result<Vec<String>, Box<dyn Error>> {
     let terminal = open(host, &mut seen)?;
     type_in(host, &mut seen, &terminal, "echo $$ > shell.pid\n")?;
     let shell = pid_in(&host.root, "shell.pid")?;
-    let job = |file: &str, tail: &str| {
-        format!("sh -c 'trap \"\" HUP; echo $$ > {file}; exec sleep 300'{tail}\n")
-    };
-    type_in(host, &mut seen, &terminal, &job("behind.pid", " &"))?;
+    type_in(
+        host,
+        &mut seen,
+        &terminal,
+        &stubborn_job("behind.pid", " &"),
+    )?;
     let behind = pid_in(&host.root, "behind.pid")?;
-    type_in(host, &mut seen, &terminal, &job("front.pid", ""))?;
+    type_in(host, &mut seen, &terminal, &stubborn_job("front.pid", ""))?;
     let front = pid_in(&host.root, "front.pid")?;
     let pids = vec![shell, behind, front];
     assert!(
@@ -527,6 +533,31 @@ fn a_closed_session_takes_its_shell_and_every_job_that_ignores_hangup() -> TestR
     let pids = stubborn(&mut host)?;
     let close = json!({"sessionId": host.session});
     host.device.request("c", "session/close", close)?;
+    gone(&pids)
+}
+
+/// Dies with a job left running on no terminal by a console pane that was closed: its hang-up went
+/// to the shell alone, and a job that ignored it was never killed.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_closed_console_pane_takes_its_shell_and_every_job_that_ignores_hangup() -> TestResult {
+    let root = Scratch::new("yp-pane")?;
+    let yi = crate::yi_bin::yi_command(&root.home()?);
+    let yi = Path::new(yi.get_program());
+    let shell = ["/bin/sh".to_owned()];
+    let cwd = root.display().to_string();
+    let mut pane = yi_console::pty::Pty::spawn(yi, &shell, &cwd, None)?;
+    let mut pids = Vec::new();
+    for (file, line) in [
+        ("shell.pid", "echo $$ > shell.pid\n".to_owned()),
+        ("behind.pid", stubborn_job("behind.pid", " &")),
+        ("front.pid", stubborn_job("front.pid", "")),
+    ] {
+        pane.send(line.as_bytes())?;
+        pids.push(pid_in(&root, file)?);
+    }
+    assert!(pids.iter().all(|pid| alive(pid)), "the shell and its jobs");
+    drop(pane);
     gone(&pids)
 }
 

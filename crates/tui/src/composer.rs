@@ -600,6 +600,18 @@ impl Composer {
         self.take_message().map(|(text, _)| text)
     }
 
+    /// The bytes of what would be sent, as JSON.
+    pub(crate) fn size(&self) -> usize {
+        let text = self.text();
+        let words = serde_json::Value::from(self.expand_markers(&text)).to_string();
+        let images = self.images.iter();
+        let named = images.filter(|(id, _)| text.contains(&format!("[Image #{id}]")));
+        // 64 is an image block without its data.
+        named.fold(words.len(), |sum, (_, image)| {
+            sum.saturating_add(image.data.len()).saturating_add(64)
+        })
+    }
+
     /// The submission and the images its markers still name: deleting a marker drops its image.
     pub fn take_message(&mut self) -> Option<(String, Vec<crate::clipboard::ClipImage>)> {
         let text = self.text();

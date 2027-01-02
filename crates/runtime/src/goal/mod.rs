@@ -188,9 +188,14 @@ impl Checker {
         let placed =
             (self.wall.container.as_deref()).map(|container| match (&self.wall.image, once) {
                 (Some(image), true) => crate::node::run_once(image, cwd, script),
-                _ => yi_tools::jobs::in_container(container, cwd, script),
+                _ => {
+                    let (run, sweep) = yi_tools::jobs::in_container(container, cwd, script);
+                    (run, sweep, None)
+                }
             });
-        let (run, sweep) = placed.map_or((None, None), |(run, sweep)| (Some(run), Some(sweep)));
+        let (run, sweep, noted) = placed.map_or((None, None, None), |(run, sweep, noted)| {
+            (Some(run), Some(sweep), noted)
+        });
         let profile = run.is_none().then(|| self.profile(cwd));
         let profile = profile.transpose()?.flatten();
         let lease = (profile.as_ref().and(self.broker.as_ref()))
@@ -208,6 +213,7 @@ impl Checker {
             lease,
             sweep,
             removes: once,
+            noted,
         })
     }
 
@@ -332,7 +338,7 @@ fn probe_assignment(token: &str) -> bool {
 pub const CHECKER_ENV_BASE: [&str; 4] = ["PATH", "HOME", "LANG", "TMPDIR"];
 
 mod shell_check;
-pub(crate) use shell_check::{ShellCheck, run_check_in};
+pub(crate) use shell_check::{Env, ShellCheck, run_check_in};
 
 pub type StoreHandle = Arc<dyn Fn() -> Option<yi_session::SharedSession> + Send + Sync>;
 
@@ -967,17 +973,8 @@ pub fn attach_goal(
             .with_plans_dir(plans_dir)
             .with_checker(session.checker()),
     );
-    let mut events = session.subscribe();
     let observer = Arc::clone(&service);
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => observer.observe(&event),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    session.observe(move |event| observer.observe(event));
     service
 }
 
@@ -1213,6 +1210,7 @@ mod sweep_tests {
             lease: None,
             sweep: Some(format!("touch '{}'", marker.display())),
             removes: false,
+            noted: None,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;
@@ -1236,6 +1234,7 @@ mod sweep_tests {
             lease: None,
             sweep: Some("exit 23".to_owned()),
             removes: false,
+            noted: None,
         };
         let cancelled: yi_tools::CancelFlag = Arc::new(|| true);
         let capture = captured(shell, None, &cancelled)?;

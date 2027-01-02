@@ -1,7 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use yi_types::secret::Custody;
 
@@ -11,7 +10,7 @@ fn the_broker_injects_the_header_and_binds_the_path() -> Result<(), Box<dyn std:
     let address = upstream.local_addr()?;
     let seen = Arc::new(Mutex::new(String::new()));
     let captured = Arc::clone(&seen);
-    let server = thread::spawn(move || {
+    let server = crate::threads::spawn(move || {
         let Ok((mut stream, _)) = upstream.accept() else {
             return;
         };
@@ -25,7 +24,9 @@ fn the_broker_injects_the_header_and_binds_the_path() -> Result<(), Box<dyn std:
     });
     let home = std::env::temp_dir().join(format!("yi-secret-wire-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(home.join(".yi"))?;
+    let (audit, full) = (home.join(".yi/secrets.audit.jsonl"), 16 * 1024 * 1024 + 1);
+    std::fs::File::create(&audit)?.set_len(full)?;
     let broker = crate::yi_bin::secret_broker(&home)?;
     broker.put("github.token", "ghp-secret-value-12345")?;
     broker.grant_scoped(
@@ -61,7 +62,9 @@ fn the_broker_injects_the_header_and_binds_the_path() -> Result<(), Box<dyn std:
         !named.exists(),
         "a value that dies with the chat is named on disk"
     );
-    let audit = std::fs::read_to_string(home.join(".yi/secrets.audit.jsonl"))?;
+    let old = std::fs::metadata(home.join(".yi/secrets.audit.jsonl.1"))?;
+    assert_eq!(old.len(), full, "the full log was not set aside");
+    let audit = std::fs::read_to_string(audit)?;
     assert!(!audit.contains("ghp-secret-value-12345"));
     drop(broker);
     let _ = std::fs::remove_dir_all(&home);

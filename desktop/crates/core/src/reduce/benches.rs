@@ -36,7 +36,7 @@ pub enum TestsAct {
 /// Every session's tests.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Benches {
-    of: BTreeMap<ThreadId, Bench>,
+    pub(super) of: BTreeMap<ThreadId, Bench>,
     /// No list is asked for before this.
     rest: Millis,
 }

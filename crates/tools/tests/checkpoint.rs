@@ -219,7 +219,7 @@ mod one_store {
             .enumerate()
             .map(|(at, tree)| {
                 let store = store.clone();
-                std::thread::spawn(move || -> Result<(), String> {
+                crate::threads::spawn(move || -> Result<(), String> {
                     let checkpoints =
                         Checkpoints::open(&store, &tree).map_err(|e| e.to_string())?;
                     let captured = checkpoints.capture().map_err(|e| e.to_string())?;
@@ -417,6 +417,44 @@ mod deadline {
         let killed = checkpoints.capture_within(Duration::from_millis(200));
         assert!(killed.is_err(), "{killed:?}");
         assert!(theirs.exists(), "another process's lock went");
+        Ok(())
+    }
+
+    /// A git killed with its Yi left its lock, and every later capture of that project failed unseen.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the lock is aged by the file's own clock"
+    )]
+    fn a_capture_clears_a_lock_no_git_can_still_hold_and_leaves_a_younger_one()
+    -> Result<(), Box<dyn Error>> {
+        let root = Scratch::new("yi-capture-stale")?;
+        let project = root.join("project");
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(project.join("a.txt"), "a\n")?;
+        let store = root.join("store");
+        let checkpoints = Checkpoints::open(&store, &project)?;
+        checkpoints.capture()?;
+        let repo = store_dir(&store)?;
+        let lock = repo.join(format!("{}.lock", index_name(&repo)?));
+        let left = |minutes: u64| -> Result<(), Box<dyn Error>> {
+            let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+            Ok(std::fs::File::create(&lock)?.set_modified(at)?)
+        };
+        left(9)?;
+        let held = checkpoints.capture();
+        assert!(held.is_err(), "another git may still hold it: {held:?}");
+        assert!(lock.exists(), "another git's lock went");
+        left(11)?;
+        // Another Yi, whose capture of this store is slow and not dead.
+        let other = std::fs::File::open(&repo)?;
+        other.lock_shared()?;
+        let held = checkpoints.capture();
+        assert!(held.is_err(), "another Yi's git still holds it: {held:?}");
+        assert!(lock.exists(), "a live git's lock went");
+        drop(other);
+        checkpoints.capture()?;
+        assert!(!lock.exists());
         Ok(())
     }
 

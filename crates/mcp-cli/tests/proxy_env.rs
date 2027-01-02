@@ -1,3 +1,5 @@
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -8,7 +10,7 @@ fn the_shared_agent_honours_the_http_proxy_environment() -> Result<(), Box<dyn s
     let address = listener.local_addr()?;
     let request_line = Arc::new(Mutex::new(String::new()));
     let seen = Arc::clone(&request_line);
-    let proxy = std::thread::spawn(move || {
+    let proxy = crate::threads::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
         };

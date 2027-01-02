@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use rustix::process::{Pid, Signal, WaitId, WaitidOptions, kill_process_group};
 use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd, TERMINAL};
 use yd_core::ids::FeedId;
 use yd_core::inbox::{Closed, FeedTx};
@@ -211,7 +212,6 @@ pub fn serve(
             out.send(FeedEvent::Status(FeedStatus::Error(error.to_string())))?;
         }
     }
-    shell.stop();
     Ok(())
 }
 
@@ -281,11 +281,16 @@ impl Shell {
         drop(slave);
         let reader = master.try_clone().map_err(PtyError::Open)?;
         let writer = master.try_clone().map_err(PtyError::Open)?;
+        let pid = Pid::from_child(&child);
         let child = Arc::new(Mutex::new(Some(child)));
         let (finished, done) = mpsc::channel();
         let (shared, slot) = (screen.clone(), Arc::clone(&child));
         std::thread::spawn(move || {
             read(reader, &shared, &out);
+            // Invariant: this waits without reaping or the lock. Incident: a shell that let go of
+            // its terminal and ran on kept the lock through its wait, and no signal reached it.
+            let left = WaitidOptions::EXITED | WaitidOptions::NOWAIT;
+            let _exited = rustix::process::waitid(WaitId::Pid(pid), left);
             let reaped = lock(&slot).take().map(|mut child| child.wait());
             let exit = match reaped {
                 Some(Ok(status)) => status
@@ -339,18 +344,20 @@ impl Shell {
             winsize(rows, cols),
         )?)
     }
+}
 
-    /// Hangs up the shell's group, then kills it if it is still there after [`GRACE`].
-    fn stop(self) {
+impl Drop for Shell {
+    /// Hangs up the shell's group, then kills it if it is still there after [`GRACE`]. However its
+    /// source ends, for an app that no longer listens too, the shell goes with it.
+    fn drop(&mut self) {
         let signal = |sig| {
             if let Some(child) = lock(&self.child).as_ref() {
-                let group = rustix::process::Pid::from_child(child);
-                let _ = rustix::process::kill_process_group(group, sig);
+                let _ = kill_process_group(Pid::from_child(child), sig);
             }
         };
-        signal(rustix::process::Signal::Hup);
+        signal(Signal::Hup);
         if self.done.recv_timeout(GRACE).is_err() {
-            signal(rustix::process::Signal::Kill);
+            signal(Signal::Kill);
         }
     }
 }
@@ -605,6 +612,47 @@ mod tests {
         assert!(gone, "the shell {pid:?} is still running");
         let table = model.tables.get(FEED).ok_or("no table")?;
         assert_eq!(table.status(), &FeedStatus::Offline);
+        Ok(())
+    }
+
+    /// Dies with a shell no signal reaches: it let go of its terminal and ran on, and the thread
+    /// that waited for its end kept the lock every signal needs.
+    #[test]
+    fn a_shell_that_let_go_of_its_terminal_still_ends_with_its_tab() -> Result<(), Box<dyn Error>> {
+        let at = home()?.join("let-go");
+        std::fs::create_dir_all(&at)?;
+        let told = at.join("pid");
+        let _ = std::fs::remove_file(&told);
+        // A stand-in for Yi's shim: it leads its group as a shell does, and ends by itself.
+        let shim = "exec /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = \"IGNORE\"; \
+            close STDIN; close STDOUT; close STDERR; \
+            open(my $f, \">\", \"pid.new\"); print $f $$; close $f; rename \"pid.new\", \"pid\"; \
+            sleep 60'\n";
+        std::fs::write(at.join("__pty"), shim)?;
+        let mut spawn = Spawn::installed(at);
+        spawn.yi = Ok(PathBuf::from("/bin/sh"));
+        let (sender, _inbox) = inbox(|| {});
+        let (cmds, rx) = mpsc::channel();
+        let out = sender.feed(FEED);
+        let thread = std::thread::spawn(move || {
+            let _ = serve(&Screen::new(24, 80), &spawn, out, rx);
+        });
+        let until = Instant::now() + Duration::from_secs(30);
+        while !told.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: i32 = std::fs::read_to_string(&told)?.parse()?;
+        let pid = rustix::process::Pid::from_raw(pid).ok_or("pid 0")?;
+        drop(cmds);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(thread.is_finished(), "its source waits for it for good");
+        while rustix::process::test_kill_process(pid).is_ok() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(rustix::process::test_kill_process(pid).is_err(), "it runs");
         Ok(())
     }
 

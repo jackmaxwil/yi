@@ -123,8 +123,9 @@ fn listen(redirect: &str, to_host: Sender<Option<String>>) {
             return;
         }
     };
-    std::thread::spawn(
-        move || match loopback::wait_for_callback(&listener, &path) {
+    let refused = to_host.clone();
+    let waiting = std::thread::Builder::new().spawn(move || {
+        match loopback::wait_for_callback(&listener, &path) {
             Ok(callback) => {
                 let _ = to_host.send(Some(callback.target));
             }
@@ -132,8 +133,12 @@ fn listen(redirect: &str, to_host: Sender<Option<String>>) {
                 eprintln!("error: {error}");
                 let _ = to_host.send(None);
             }
-        },
-    );
+        }
+    });
+    if let Err(error) = waiting {
+        eprintln!("error: {error}");
+        let _ = refused.send(None);
+    }
 }
 
 /// `alone`: only `--no-browser` rides beside `--on`; `--key` would put the key on a command line.
@@ -181,11 +186,11 @@ pub fn login_on(host: &str, provider: Option<&str>, alone: bool, no_browser: boo
         return 1;
     };
     let (to_host, lines) = channel();
-    std::thread::spawn(move || write_lines(stdin, lines));
+    let writing = std::thread::Builder::new().spawn(move || write_lines(stdin, lines));
     let typed = to_host.clone();
     // Invariant: what is typed here (a pasted code, an API key) reaches the host's prompt over
     // the ssh channel and nowhere else; it is never an argument.
-    std::thread::spawn(move || {
+    let typing = std::thread::Builder::new().spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else {
                 return;
@@ -195,6 +200,11 @@ pub fn login_on(host: &str, provider: Option<&str>, alone: bool, no_browser: boo
             }
         }
     });
+    if let Err(error) = writing.and(typing) {
+        eprintln!("error: {error}");
+        let _ = child.kill();
+        return 1;
+    }
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else {
             break;

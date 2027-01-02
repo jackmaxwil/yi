@@ -19,6 +19,11 @@ const PACKAGES: [(&str, &str); 2] = [
     ),
 ];
 
+/// Where under the home this Yi's own version is.
+pub(crate) fn installed_at() -> PathBuf {
+    Path::new(".yi/lsp").join(PACKAGE).join(VERSION)
+}
+
 pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
     if !matches!(language.id(), "typescript" | "javascript")
         || language.program() != "typescript-language-server"
@@ -26,9 +31,7 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
         return None;
     }
     let path = home
-        .join(".yi/lsp")
-        .join(PACKAGE)
-        .join(VERSION)
+        .join(installed_at())
         .join("node_modules/.bin/typescript-language-server");
     path.is_file().then_some(path)
 }
@@ -42,7 +45,7 @@ fn install_npm(npm: &Path, home: &Path, packages: [(&str, &str); 2]) -> Result<P
     std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
     let [server, typescript] = packages.map(|package| fetch_verified(npm, home, package));
     let (server, typescript) = (server?, typescript?);
-    let prefix = home.join(".yi/lsp").join(PACKAGE).join(VERSION);
+    let prefix = home.join(installed_at());
     let parent = prefix
         .parent()
         .ok_or("the TypeScript prefix has no parent")?;

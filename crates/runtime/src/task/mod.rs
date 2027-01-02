@@ -7,7 +7,7 @@ pub mod view;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use serde_json::Map;
 use yi_types::task::{RunId, TaskBoard, TaskBoardRecord, TaskId, TaskKind, TaskOutcome, TaskRef};
@@ -50,10 +50,22 @@ impl TaskStore {
         let mut map = interned_map()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(map.entry(path).or_insert_with(|| {
-            let session = session.clone();
-            Self::new(Arc::new(move || Some(session.clone())))
-        }))
+        if let Some(store) = map.get(&path).and_then(Weak::upgrade) {
+            return store;
+        }
+        map.retain(|_, store| store.strong_count() > 0);
+        let held = session.clone();
+        let store = Self::new(Arc::new(move || Some(held.clone())));
+        map.insert(path, Arc::downgrade(&store));
+        store
+    }
+
+    /// A session that ended gives up its name here, so its resume reads the board anew and numbers
+    /// on from it. Incident: it was handed the old store, whose every write was refused.
+    pub(crate) fn release(self: &Arc<Self>) {
+        let ended = Arc::downgrade(self);
+        let mut map = (interned_map().lock()).unwrap_or_else(PoisonError::into_inner);
+        map.retain(|_, held| held.strong_count() > 0 && !held.ptr_eq(&ended));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -221,8 +233,8 @@ pub fn latest_record(session: &yi_session::SharedSession) -> Option<TaskBoardRec
         .pop()
 }
 
-fn interned_map() -> &'static Mutex<HashMap<PathBuf, Arc<TaskStore>>> {
-    static MAP: OnceLock<Mutex<HashMap<PathBuf, Arc<TaskStore>>>> = OnceLock::new();
+fn interned_map() -> &'static Mutex<HashMap<PathBuf, Weak<TaskStore>>> {
+    static MAP: OnceLock<Mutex<HashMap<PathBuf, Weak<TaskStore>>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -232,4 +244,35 @@ fn minted_run() -> RunId {
     static RUN: OnceLock<RunId> = OnceLock::new();
     RUN.get_or_init(|| RunId::new(format!("{}-{}", std::process::id(), yi_session::now_ms())))
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a closed session's board, and through it the session's whole transcript, kept in
+    /// this map for the life of the process.
+    #[test]
+    fn fifty_sessions_closed_leave_no_board_behind() -> Result<(), Box<dyn std::error::Error>> {
+        use yi_session::SessionRepo as _;
+        let root = crate::scratch::Scratch::new("yi-boards")?;
+        let mut repo = yi_session::JsonlRepo::new(root.join("sessions"), "/wörk".to_owned());
+        for _ in 0..50 {
+            let session = crate::AgentSession::new(
+                crate::SessionConfig {
+                    system_prompt: String::new(),
+                    model: yi_ai::faux::faux_model(),
+                    thinking_level: None,
+                    tool_execution: yi_loop::ExecutionMode::Sequential,
+                },
+                Arc::new(crate::ProviderStream::new(None)),
+            );
+            session.attach_store(repo.create(yi_session::CreateOptions::default())?)?;
+            assert!(session.tasks().list().tasks.is_empty());
+            session.retire();
+        }
+        let left = interned_map().lock().map_err(|_| "poisoned")?.len();
+        assert_eq!(left, 0);
+        Ok(())
+    }
 }

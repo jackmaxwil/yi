@@ -15,6 +15,8 @@ use crate::permission::{PermissionAsk, PermissionBroker};
 
 mod hosts;
 mod lane;
+mod owner;
+mod rest;
 mod serve;
 mod snapshot;
 mod spec;
@@ -22,6 +24,10 @@ use hosts::host_ssh;
 pub(crate) use hosts::verb as host_verb;
 pub use hosts::{configure_hosts, switch};
 pub(crate) use lane::{LaneBox, run_once};
+pub use owner::held;
+pub(crate) use owner::sweep;
+use owner::{note_serve, own};
+pub use rest::{forget, forget_all};
 pub use snapshot::snapshot;
 use spec::{Egress, Spec, spec_of};
 
@@ -83,7 +89,10 @@ struct Live {
     dir: PathBuf,
     port: u16,
     key: String,
-    serve: u32,
+    /// `None` while the box rests: its session was unloaded, and its next use starts it again.
+    serve: Option<u32>,
+    /// Whether it ran as it was put to rest: one stopped by hand stays stopped.
+    resumes: bool,
     image: String,
     ports: Vec<(u16, u16)>,
     lane: Option<PathBuf>,
@@ -111,7 +120,7 @@ impl Drop for Boxes {
                 &self.cwd,
                 &live.dir,
                 &name,
-                Some(live.serve),
+                live.serve,
                 live.remote.as_ref(),
             );
         }
@@ -126,7 +135,7 @@ pub(crate) struct Place {
     broker: Option<Arc<PermissionBroker>>,
     boxes: Arc<Mutex<Boxes>>,
     store: hosts::Store,
-    swept: Arc<AtomicBool>,
+    adopted: Arc<AtomicBool>,
     staged: Arc<AtomicU64>,
 }
 
@@ -297,6 +306,8 @@ fn run(
     })
 }
 
+/// Whether the box is gone. Incident: one on a host that ssh could not reach ran on for good, as
+/// the folder that said where it was went all the same; that stays now, for [`sweep`] to try again.
 fn teardown(
     program: &Program,
     cwd: &Path,
@@ -304,17 +315,17 @@ fn teardown(
     name: &str,
     serve: Option<u32>,
     remote: Option<&Remote>,
-) {
+) -> bool {
     if let Some(pid) = serve {
         stop_group(pid);
     }
-    match remote {
+    let gone = match remote {
         Some(remote) => {
             let (rdir, name) = (yi_tools::quoted(&remote.dir), yi_tools::quoted(name));
             let script = format!(
                 "kill $(cat {rdir}/serve.pid) 2>/dev/null; {BOXLITE_ON_PATH} --home {rdir} rm --force {name}; rm -r -f -- {rdir}"
             );
-            let _a_remote_already_gone_is_fine = ssh_run(program, cwd, &remote.dest, &script, CALL);
+            ssh_run(program, cwd, &remote.dest, &script, CALL).is_ok_and(|out| out.code == Some(0))
         }
         None => {
             let args = [
@@ -324,10 +335,15 @@ fn teardown(
                 "--force".to_owned(),
                 name.to_owned(),
             ];
-            let _a_box_already_gone_is_fine = run(program, cwd, &args, &[], CALL);
+            // A box that is gone already ends this with an error of its own.
+            run(program, cwd, &args, &[], CALL).is_ok_and(|out| out.code.is_some())
         }
-    }
-    let _a_dir_already_gone_is_fine = std::fs::remove_dir_all(dir);
+    };
+    let _a_dir_already_gone_is_fine = match gone {
+        true => std::fs::remove_dir_all(dir),
+        false => std::fs::remove_file(dir.join("owner.pid")),
+    };
+    gone
 }
 
 const BOXLITE_ON_PATH: &str = "env PATH=\"$HOME/.local/bin:$PATH\" boxlite";
@@ -370,10 +386,6 @@ fn remote_in(dir: &Path) -> Option<Remote> {
     })
 }
 
-fn pid_in(path: &Path) -> Option<u32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
 impl Place {
     pub(crate) fn new(
         program: Program,
@@ -394,7 +406,7 @@ impl Place {
             broker,
             boxes: Arc::new(Mutex::new(boxes)),
             store,
-            swept: Arc::new(AtomicBool::new(false)),
+            adopted: Arc::default(),
             staged: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -435,37 +447,14 @@ impl Place {
 
     fn live(&self, payload: &Map<String, Value>) -> Result<(String, Live), String> {
         let name = payload.str_of("box").unwrap_or_default();
-        let boxes = lock(&self.boxes)?;
-        let live = boxes.live.get(name).ok_or_else(|| {
+        let mut boxes = self.held()?;
+        let live = boxes.live.get_mut(name).ok_or_else(|| {
             format!("place: no box named {name:?} in this session; `place.list` names them")
         })?;
+        if live.serve.is_none() {
+            self.wake(name, live)?;
+        }
         Ok((name.to_owned(), live.clone()))
-    }
-
-    fn sweep_once(&self) {
-        if self.swept.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if pid_in(&dir.join("owner.pid")).is_some_and(crate::local::alive) {
-                continue;
-            }
-            let name = std::fs::read_to_string(dir.join("name")).unwrap_or_default();
-            if valid_name(name.trim()) {
-                teardown(
-                    &self.program,
-                    &self.cwd,
-                    &dir,
-                    name.trim(),
-                    pid_in(&dir.join("serve.pid")),
-                    remote_in(&dir).as_ref(),
-                );
-            }
-        }
     }
 
     fn judge(&self, what: &str, reasons: &[String]) -> Result<(), String> {
@@ -530,9 +519,8 @@ impl Place {
 
     fn up(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let spec = spec_of(payload, &hosts::default_host((self.store)().as_ref()))?;
-        self.sweep_once();
         {
-            let boxes = lock(&self.boxes)?;
+            let boxes = self.held()?;
             if boxes.live.contains_key(&spec.name) {
                 return Err(format!(
                     "place: a box named {:?} is already up; `place.down` it or pick another name",
@@ -550,14 +538,13 @@ impl Place {
         let dir = self.root.join(format!("{}-{}", spec.name, random_hex(4)?));
         std::fs::create_dir_all(dir.join("home"))
             .map_err(|error| format!("{}: {error}", dir.display()))?;
-        let _ = std::fs::write(dir.join("name"), &spec.name);
-        let _ = std::fs::write(dir.join("owner.pid"), std::process::id().to_string());
         if let Some(remote) = &remote {
             let _ = std::fs::write(
                 dir.join("remote"),
                 format!("{}\n{}", remote.dest, remote.dir),
             );
         }
+        own(&dir, &spec.name)?;
         let live = match self.start(&spec, &dir, remote.as_ref()) {
             Ok(live) => live,
             Err((error, serve)) => {
@@ -622,15 +609,16 @@ impl Place {
         ]);
         let (port, key) = (free_port().map_err(fail)?, random_hex(16).map_err(fail)?);
         let serve = match remote {
-            None => self.serve_local(dir, &args, port, &key).map_err(fail)?,
-            Some(remote) => self.serve_remote(dir, remote, &args, port, &key)?,
+            None => (self.serve_local(dir, Some(&args), port, &key)).map_err(fail)?,
+            Some(remote) => self.serve_remote(dir, remote, Some(&args), port, &key)?,
         };
-        let _ = std::fs::write(dir.join("serve.pid"), serve.to_string());
+        note_serve(dir, serve);
         let live = Live {
             dir: dir.to_path_buf(),
             port,
             key,
-            serve,
+            serve: Some(serve),
+            resumes: true,
             image: spec.image.as_str().to_owned(),
             ports: spec.ports.clone(),
             lane: (spec.lane && remote.is_none()).then(|| self.cwd.clone()),
@@ -646,7 +634,7 @@ impl Place {
             .unwrap_or_else(Instant::now);
         let list = ["list".to_owned(), "--format".to_owned(), "json".to_owned()];
         loop {
-            if !crate::local::alive(live.serve) {
+            if !live.serve.is_some_and(crate::local::alive) {
                 let log = std::fs::read_to_string(live.dir.join("serve.log")).unwrap_or_default();
                 return Err(format!(
                     "place: {PROGRAM} serve exited before answering: {}",
@@ -871,7 +859,7 @@ impl Place {
 
     fn down(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
         let name = payload.str_of("box").unwrap_or_default().to_owned();
-        let live = lock(&self.boxes)?.live.remove(&name);
+        let live = self.held()?.live.remove(&name);
         let live = live.ok_or_else(|| {
             format!("place: no box named {name:?} in this session; `place.list` names them")
         })?;
@@ -880,7 +868,7 @@ impl Place {
             &self.cwd,
             &live.dir,
             &name,
-            Some(live.serve),
+            live.serve,
             live.remote.as_ref(),
         );
         Ok(json!({"down": name})
@@ -890,7 +878,7 @@ impl Place {
     }
 
     fn list(&self) -> Result<Map<String, Value>, String> {
-        let boxes = lock(&self.boxes)?;
+        let boxes = self.held()?;
         let rows: Vec<Value> = boxes
             .live
             .iter()
@@ -924,6 +912,7 @@ pub(crate) fn register(
         session.store_handle(),
     );
     register_with(registry, &place);
+    let _one_kernel_per_session = session.place.set(place);
 }
 
 pub(crate) fn register_with(registry: &mut crate::kernel::HostRegistry, place: &Place) {
@@ -1193,7 +1182,7 @@ esac
         let (serve, state) = {
             let boxes = lock(&place.boxes)?;
             let live = boxes.live.get("gone").ok_or("not up")?;
-            (live.serve, live.dir.clone())
+            (live.serve.ok_or("at rest")?, live.dir.clone())
         };
         assert!(crate::local::alive(serve));
         place.down(&map(json!({"box": "gone"})))?;
@@ -1213,21 +1202,164 @@ esac
         Ok(())
     }
 
+    /// Dies with an unloaded session's box removed, left running, or not started again by the next
+    /// use; or with one a close should remove kept.
+    #[tokio::test]
+    async fn an_unloaded_sessions_box_rests_starts_at_its_next_use_and_goes_at_the_close()
+    -> TestResult {
+        let dir = scratch("rest")?;
+        let session = "rests-and-wakes";
+        let store = || {
+            let meta = yi_session::SessionMetadata {
+                id: session.to_owned(),
+                created_at: 0,
+                parent_session_id: None,
+                name: None,
+            };
+            Arc::new(Mutex::new(yi_session::SessionStore::in_memory(meta)))
+        };
+        let open = || -> Result<Place, Box<dyn std::error::Error>> {
+            let (store, mut place) = (store(), fake(&dir)?);
+            place.store = Arc::new(move || Some(store.clone()));
+            Ok(place)
+        };
+        let verbs = |word: &str| {
+            let calls = calls(&dir);
+            (calls.iter())
+                .filter(|call| call.iter().any(|said| said == word))
+                .count()
+        };
+        let serving = |place: &Place| -> Result<u32, String> {
+            let boxes = lock(&place.boxes)?;
+            boxes
+                .live
+                .get("kept")
+                .and_then(|live| live.serve)
+                .ok_or("not served".to_owned())
+        };
+        let first = open()?;
+        first.up(&map(
+            json!({"image": "alpine", "name": "kept", "network": false}),
+        ))?;
+        let before = serving(&first)?;
+        first.park(Some(session)).rest();
+        assert!(
+            !crate::local::alive(before),
+            "a resting box is still served"
+        );
+        assert_eq!((verbs("stop"), verbs("rm")), (1, 0), "{:?}", calls(&dir));
+
+        let second = open()?;
+        second.exec(&map(json!({"box": "kept", "argv": ["true"]})))?;
+        let after = serving(&second)?;
+        assert!(
+            crate::local::alive(after),
+            "the next use did not start it again"
+        );
+        assert_eq!((verbs("start"), verbs("rm")), (1, 0), "{:?}", calls(&dir));
+
+        second.park(Some(session)).rest();
+        let config = crate::SessionConfig {
+            system_prompt: String::new(),
+            model: yi_ai::faux::faux_model(),
+            thinking_level: None,
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+        };
+        let closing = crate::AgentSession::new(config, Arc::new(crate::ProviderStream::new(None)));
+        closing.attach_store(store())?;
+        let ending = closing.retire();
+        // Opened again before this thread has run what the close still has to do.
+        let third = open()?;
+        third.up(&map(
+            json!({"image": "alpine", "name": "next", "network": false}),
+        ))?;
+        third.park(Some(session)).rest();
+        assert!(ending.within(Duration::from_secs(20)).await);
+        assert_eq!(verbs("rm"), 1, "a close kept the box: {:?}", calls(&dir));
+        let kept = forget(session).ok_or("the close took the next one's box")?;
+        drop(kept);
+        assert_eq!(verbs("rm"), 2, "{:?}", calls(&dir));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Dies with the box of a live host removed: by what the files say of when it was made, which a
+    /// clock set since has moved, or as an older Yi notes only its number. Or with a dead one's kept.
     #[test]
-    fn a_box_an_owner_that_died_left_is_swept_by_the_next_session() -> TestResult {
+    fn a_box_an_owner_that_died_left_is_swept() -> TestResult {
         let dir = scratch("sweep")?;
-        let place = fake(&dir)?;
-        let orphan = dir.join(".yi").join("place").join("orphan-1");
-        std::fs::create_dir_all(orphan.join("home"))?;
-        std::fs::write(orphan.join("name"), "orphan")?;
-        std::fs::write(orphan.join("owner.pid"), "2147483646")?;
-        let live = dir.join(".yi").join("place").join("live-1");
-        std::fs::create_dir_all(live.join("home"))?;
-        std::fs::write(live.join("name"), "live")?;
-        std::fs::write(live.join("owner.pid"), std::process::id().to_string())?;
-        place.sweep_once();
-        assert!(!orphan.exists(), "a dead owner's box was kept");
-        assert!(live.exists(), "a live owner's box was swept");
+        let program = fake(&dir)?.program;
+        let root = dir.join(".yi").join("place");
+        let (dead, own_pid) = ("2147483646", std::process::id().to_string());
+        let boxes = [
+            ("orphan", dead, None),
+            ("reused", &own_pid, Some("2147483646-0")),
+            ("older", &own_pid, None),
+            ("live", &own_pid, Some("")),
+        ];
+        for (name, pid, run) in boxes {
+            let at = root.join(format!("{name}-1"));
+            std::fs::create_dir_all(at.join("home"))?;
+            own(&at, name)?;
+            std::fs::write(at.join("owner.pid"), pid)?;
+            match run {
+                None => std::fs::remove_file(at.join("owner.run"))?,
+                Some("") => {}
+                Some(run) => std::fs::write(at.join("owner.run"), run)?,
+            }
+            let owner = std::fs::File::options();
+            let owner = owner.clone().write(true).open(at.join("owner.pid"))?;
+            owner.set_modified(yi_tools::runs::now() - Duration::from_secs(365 * 24 * 3600))?;
+        }
+        let checks = [
+            "2147483646-3",
+            "2147483646-0-3",
+            &format!("{}-3", owner::host(&dir)),
+        ];
+        for check in checks {
+            std::fs::create_dir_all(root.join("checks").join(check))?;
+        }
+        let mut ended = sweep(&program, &dir);
+        ended.sort();
+        let gone = |name: &str| format!("box {name}");
+        let old_check = "yi-check-2147483646-3";
+        let check = "yi-check-2147483646-0-3";
+        assert_eq!(ended, ["orphan", "reused", check, old_check].map(gone));
+        let there = |name: &str| root.join(name).exists();
+        assert_eq!(["orphan-1", "reused-1"].map(there), [false; 2]);
+        assert_eq!(["older-1", "live-1"].map(there), [true; 2]);
+        let checks = checks.map(|check| there(&format!("checks/{check}")));
+        assert_eq!(checks, [false, false, true]);
+        Ok(())
+    }
+
+    /// Dies with a box on another host forgotten when ssh could not reach that host once.
+    #[test]
+    fn a_remote_box_is_kept_in_mind_until_ssh_reached_it() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("remote")?;
+        let (ssh, off) = (dir.join("ssh"), dir.join("off"));
+        std::fs::write(&off, "")?;
+        let script = format!(
+            "#!/bin/sh\necho x >> '{0}.log'\nif [ -e '{1}' ]; then rm '{1}'; exit 255; fi\n",
+            ssh.display(),
+            off.display()
+        );
+        std::fs::write(&ssh, script)?;
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+        let program = Program::at(fake(&dir)?.program.boxlite.ok_or("no boxlite")?, Some(ssh));
+        let at = dir.join(".yi").join("place").join("far-1");
+        std::fs::create_dir_all(&at)?;
+        std::fs::write(at.join("remote"), "far.example\n.yi-place/far-1")?;
+        std::fs::write(at.join("name"), "far")?;
+        assert!(sweep(&program, &dir).is_empty());
+        assert!(
+            at.exists(),
+            "what said where the box is went, and the box runs on"
+        );
+        assert_eq!(sweep(&program, &dir), ["box far"]);
+        assert!(!at.exists());
+        assert_eq!(std::fs::read_to_string(dir.join("ssh.log"))?, "x\nx\n");
         Ok(())
     }
 

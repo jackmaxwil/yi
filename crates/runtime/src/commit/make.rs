@@ -28,6 +28,14 @@ const LOCK_TRIES: u32 = 50;
 /// work aside while it runs, and one ended after two seconds, by TERM, never put it back.
 const HOOK_GRACE: Duration = Duration::from_secs(15);
 
+/// What is left of a hook's grace `since` it was told. Invariant: a process that ends keeps 5 s of
+/// its own time, 2 of them to kill the hook, or it would leave with the folder still locked.
+fn grace_left(since: Instant) -> Duration {
+    let own = crate::stop::left().map(|left| left.saturating_sub(Duration::from_secs(5)));
+    let hook = HOOK_GRACE.saturating_sub(since.elapsed());
+    own.map_or(hook, |own| own.min(hook))
+}
+
 /// One commit or push on its way, for as long as a [`Guard`] holds it.
 pub struct Run {
     doing: Doing,
@@ -295,16 +303,15 @@ pub(super) fn told(
         }
         let (_, since) = asked.get_or_init(|| {
             // What Ctrl-C in a terminal sends: a hook puts back on it what it set aside.
-            let _none_is_left = yi_tools::group_signal("INT", git);
+            let _none_is_left = yi_tools::group_signal(yi_tools::Signal::Int, git);
             (git, Instant::now())
         });
-        since.elapsed() > HOOK_GRACE
+        grace_left(*since).is_zero()
     };
     let (code, killed) = yi_tools::run_told(command, &cancelled, &run.live)?;
     if let Some((git, since)) = asked.get().filter(|_| !killed) {
         // A hook may outlive its git.
-        let _told_by_what_it_left =
-            yi_tools::end_group(*git, HOOK_GRACE.saturating_sub(since.elapsed()));
+        let _told_by_what_it_left = yi_tools::end_group(*git, grace_left(*since));
     }
     let stopped = killed || asked.get().is_some();
     // What a hook changed is named in the result; the gits that see to the rest go on.

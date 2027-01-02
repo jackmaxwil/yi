@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use yd_core::command::tools::{container, plugin, service, web};
 use yd_core::feed::{
-    CONTAINERS, DAEMONS, FILES, FeedEvent, Pointer, REPORT, ScreenInput, SourceCmd, TERMINAL, WEB,
+    CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, Pointer, REPORT, ScreenInput, SourceCmd,
+    TERMINAL, WEB,
 };
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{FeedId, PaneId, RowId, SettingKey, ThreadId};
@@ -426,6 +427,117 @@ fn closing_the_last_web_or_report_pane_stops_its_browser() -> Check {
         }
     }
     assert_eq!(closes(&asks), [WEB, REPORT]);
+    Ok(())
+}
+
+/// Dies with a shell for every Terminal pane ever closed and every thread ever deleted, each
+/// running on where no one can reach it; or with the one of a thread that is only out of sight.
+#[test]
+fn the_shells_of_a_closed_pane_and_of_a_deleted_thread_end_and_no_others() -> Check {
+    use yd_core::feed::TERMINAL;
+    use yd_ui::term::view::state::Shells;
+    let (mut runtime, asks) = sourced("shell/everything")?;
+    let show = picker::show(PaneKind::Terminal).ok_or("no show command")?;
+    run(&mut runtime, Run::new(show));
+    let pane = pane_of(&runtime, PaneKind::Terminal)?;
+    let shell = |runtime: &Runtime<Win>| -> Result<FeedId, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        let shells = hub.panes.get::<Shells>(Some(pane)).ok_or("no shells")?;
+        Ok(shells.tabs.first().ok_or("no shell")?.feed)
+    };
+    let hung = |asks: &Asked| -> Vec<FeedId> {
+        let all = asks.borrow_mut().split_off(0).into_iter();
+        let ended =
+            all.filter(|(feed, ask)| feed.source == TERMINAL.source && *ask == SourceCmd::Close);
+        ended.map(|(feed, _)| feed).collect()
+    };
+    let (first, here, there) = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let here = yd_ui::shown::thread(&hub, root::MAIN)
+            .ok_or("no thread")?
+            .id
+            .clone();
+        let mut threads = hub.model.wire.threads.keys();
+        let there = threads.find(|id| **id != here).cloned();
+        (shell(&runtime)?, here, there.ok_or("one thread only")?)
+    };
+    let turn = |runtime: &mut Runtime<Win>, to: &ThreadId| {
+        let to = to.clone();
+        runtime.update(move |win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                yd_ui::shown::pick(&mut hub, root::MAIN, to.clone());
+            }
+        });
+        rest(runtime);
+    };
+    turn(&mut runtime, &there);
+    let second = shell(&runtime)?;
+    assert_ne!(first, second, "the other thread has a shell of its own");
+    assert_eq!(hung(&asks), [], "a living thread's shell was ended");
+    let gone = here.clone();
+    runtime.update(move |win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.wire.gone.insert(gone.clone());
+        }
+    });
+    rest(&mut runtime);
+    assert_eq!(hung(&asks), [first], "the deleted thread's shell runs on");
+    // The pane is open in both threads: it is gone once it is closed in the last of them.
+    for thread in [&there, &here] {
+        turn(&mut runtime, thread);
+        runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Close(pane))));
+        rest(&mut runtime);
+    }
+    assert!(
+        runtime
+            .state
+            .hub
+            .try_borrow()?
+            .model
+            .grid
+            .kind(pane)
+            .is_none()
+    );
+    let ended = hung(&asks);
+    assert!(ended.contains(&second), "the closed pane's shell runs on");
+    Ok(())
+}
+
+/// Dies with ten git processes every 2 seconds under a window no one can see, and with a page a
+/// pane still holds drawing frames there.
+#[test]
+fn a_hidden_window_rests_its_files_git_logs_and_page_until_it_is_back() -> Check {
+    let (mut runtime, asks) = sourced("shell/everything")?;
+    let show = picker::show(PaneKind::Web).ok_or("no show command")?;
+    run(&mut runtime, Run::new(show));
+    let words = |asks: &Asked| -> Vec<(FeedId, SourceCmd)> {
+        let all = asks.borrow_mut().split_off(0);
+        let mut ours: Vec<_> = all
+            .into_iter()
+            .filter(|(_, ask)| matches!(ask, SourceCmd::Seen(_) | SourceCmd::Close))
+            .filter(|(feed, _)| [FILES, CHANGES, WEB].contains(feed))
+            .collect();
+        ours.sort_by_key(|(feed, _)| feed.source);
+        ours
+    };
+    words(&asks);
+    runtime.set_live_visible(false);
+    rest(&mut runtime);
+    let told = words(&asks);
+    for feed in [FILES, CHANGES, WEB] {
+        assert!(
+            told.contains(&(feed, SourceCmd::Seen(false))),
+            "{} works on unseen: {told:?}",
+            feed.source
+        );
+    }
+    assert!(!told.iter().any(|(_, ask)| *ask == SourceCmd::Close));
+    runtime.set_live_visible(true);
+    rest(&mut runtime);
+    let told = words(&asks);
+    for feed in [FILES, CHANGES, WEB] {
+        assert!(told.contains(&(feed, SourceCmd::Seen(true))), "{told:?}");
+    }
     Ok(())
 }
 

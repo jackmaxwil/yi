@@ -8,7 +8,7 @@ use rune::{
     Cursor, El, FileDialogOptions, Icon, KeyEvent, PhotoPickerError, PhotoPickerOptions, PopupItem,
     PopupMenu, TextEdit, TextStyle, Tx, col, el, row, spacer, text, text_input,
 };
-use yd_core::address::attach::AttachMsg;
+use yd_core::address::attach::{AttachMsg, over};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
@@ -46,7 +46,7 @@ pub(crate) mod back;
 mod boxed;
 pub mod editor;
 pub(crate) mod history;
-mod image;
+pub(crate) mod image;
 pub(crate) mod limits;
 mod list;
 pub(crate) mod lists;
@@ -312,6 +312,9 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         return;
     }
     let words = paste::expand(win, pane, &words);
+    if !fits(win, pane, &words) {
+        return;
+    }
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
         return;
     };
@@ -397,6 +400,17 @@ fn note(win: &mut Win, pane: PaneId, why: Option<String>) {
     }
 }
 
+/// Whether `words` and what is attached go in one message; else the box keeps both and says why.
+fn fits(win: &mut Win, pane: PaneId, words: &str) -> bool {
+    let hub = win.hub.try_borrow().ok();
+    let why = hub.and_then(|hub| over(words, &hub.model.attached.things));
+    let fits = why.is_none();
+    if !fits {
+        note(win, pane, why);
+    }
+    fits
+}
+
 fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
     let options = FileDialogOptions {
         title: title.to_owned(),
@@ -449,7 +463,9 @@ pub(crate) fn add(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, words: &s
 
 /// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.
 pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
-    if let Some(run) = thread_run(win, pane, says(win, pane), Some(words.to_owned())) {
+    if fits(win, pane, words)
+        && let Some(run) = thread_run(win, pane, says(win, pane), Some(words.to_owned()))
+    {
         dispatch(win, Msg::Command(Route::Wire, run));
         dispatch(win, Msg::Attach(AttachMsg::Clear));
     }

@@ -1,7 +1,11 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
+
+use crate::http::{SILENCE, capped_line};
 
 // Incident: a server that logs over stdout would otherwise spin this loop
 // forever waiting for an id that is never coming.
@@ -11,7 +15,20 @@ const MAX_SKIPPED_MESSAGES: u32 = 256;
 pub struct StdioTransport {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// Each line the server says, read on a thread of its own, since a pipe read has no limit.
+    said: Receiver<std::io::Result<Vec<u8>>>,
+    silence: Duration,
+}
+
+fn say(stdout: ChildStdout, line: &SyncSender<std::io::Result<Vec<u8>>>) {
+    let mut stdout = BufReader::new(stdout);
+    loop {
+        let next = capped_line(&mut stdout);
+        let over = !matches!(&next, Ok(line) if !line.is_empty());
+        if line.send(next).is_err() || over {
+            return;
+        }
+    }
 }
 
 /// Invariant: a server runs from `~/.yi`, the host's own config dir, never the workspace: `npx`
@@ -58,10 +75,19 @@ impl StdioTransport {
             .stdout
             .take()
             .ok_or_else(|| "child stdout was not piped".to_owned())?;
+        let (line, said) = std::sync::mpsc::sync_channel(0);
+        std::thread::Builder::new()
+            .spawn(move || say(stdout, &line))
+            .map_err(|error| {
+                let _ = child.kill();
+                let _ = child.wait();
+                format!("`{command}` could not be read: {error}")
+            })?;
         Ok(Self {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            said,
+            silence: SILENCE,
         })
     }
 
@@ -78,19 +104,22 @@ impl StdioTransport {
         self.send(message)?;
         let mut skipped: u32 = 0;
         loop {
-            let mut line = String::new();
-            let read = self
-                .stdout
-                .read_line(&mut line)
-                .map_err(|error| format!("read from server failed: {error}"))?;
-            if read == 0 {
+            let line = match self.said.recv_timeout(self.silence) {
+                Ok(line) => line.map_err(|error| format!("read from server failed: {error}"))?,
+                Err(RecvTimeoutError::Timeout) => {
+                    let silent = self.silence.as_secs();
+                    return Err(format!("server said nothing for {silent} s"));
+                }
+                Err(RecvTimeoutError::Disconnected) => Vec::new(),
+            };
+            if line.is_empty() {
                 return Err("server closed the stream before replying".to_owned());
             }
-            let trimmed = line.trim();
+            let trimmed = line.trim_ascii();
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(parsed) = serde_json::from_slice::<Value>(trimmed) else {
                 skipped = skipped.saturating_add(1);
                 if skipped > MAX_SKIPPED_MESSAGES {
                     return Err("server sent no reply to the request".to_owned());
@@ -116,7 +145,20 @@ impl StdioTransport {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use serde_json::json;
+
+    /// Dies with `yi mcp` waiting for ever on a server that took the request and says nothing.
+    #[test]
+    fn a_silent_server_ends_the_call() -> Result<(), String> {
+        let args = ["-c", "sleep 20"].map(str::to_owned);
+        let mut transport = StdioTransport::spawn("/bin/sh", &args, &Map::new())?;
+        transport.silence = Duration::from_secs(1);
+        let reply = transport.round_trip(&json!({"jsonrpc": "2.0", "id": 1}), 1);
+        transport.close();
+        assert_eq!(reply, Err("server said nothing for 1 s".to_owned()));
+        Ok(())
+    }
 
     #[test]
     fn a_tool_argument_holding_a_newline_cannot_break_framing()

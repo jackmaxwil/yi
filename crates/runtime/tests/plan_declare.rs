@@ -333,7 +333,7 @@ fn an_op_waits_out_a_short_lease_hold() -> TestResult {
     let rig = rig("lease")?;
     let plan = opened(&rig, json!([{"label": "first"}]))?;
     let held = rig.store.lease()?;
-    let release = std::thread::spawn(move || {
+    let release = crate::threads::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(held);
     });

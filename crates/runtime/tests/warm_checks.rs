@@ -15,7 +15,7 @@ use yi_runtime::lane::{ClaimBase, Pool, Sha};
 type TestResult = Result<(), Box<dyn Error>>;
 
 struct Rig {
-    _root: Scratch,
+    _root: Option<Scratch>,
     repo: PathBuf,
     warm: Pool,
     checker: yi_runtime::goal::Checker,
@@ -36,7 +36,7 @@ fn rig(tag: &str, slots: u8) -> Result<Rig, Box<dyn Error>> {
     std::fs::write(home.join(".yi/node.json"), serde_json::to_vec(&card)?)?;
     let warm = Pool::open(&home, &repo, 1)?.warm()?;
     Ok(Rig {
-        _root: root,
+        _root: Some(root),
         repo,
         warm,
         checker: yi_runtime::goal::Checker::default(),
@@ -113,6 +113,80 @@ fn a_check_that_writes_and_edits_still_frees_its_directory() -> TestResult {
         &rig.checker,
     );
     assert_eq!(next.verdict, Verdict::Green, "{next:?}");
+    Ok(())
+}
+
+/// Dies with a directory lost for good to a check whose process was killed: a dirty tree read as
+/// somebody's work, so a one-slot pool never answered again, and what the check ran ran on.
+#[test]
+fn a_killed_holders_dirty_directory_is_free_and_its_check_is_ended() -> TestResult {
+    const HOLDER: &str = "WARM_CHECK_HOLDER";
+    if let Some(root) = std::env::var_os(HOLDER).map(PathBuf::from) {
+        let repo = root.join("repo");
+        let holder = Rig {
+            warm: Pool::open(&root.join("home"), &repo, 1)?.warm()?,
+            _root: None,
+            repo,
+            checker: yi_runtime::goal::Checker::default(),
+        };
+        let _killed_before_it_answers = holder.check(&format!(
+            "echo y >> a.txt; echo $$ > '{}/pid'; exec sleep 60",
+            root.display()
+        ))?;
+        return Ok(());
+    }
+    let rig = rig("killed", 1)?;
+    let root = rig._root.as_ref().ok_or("no root")?.to_path_buf();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the holder is this test again, in a process of its own to be killed"
+    )]
+    let mut holder = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "warm_checks::a_killed_holders_dirty_directory_is_free_and_its_check_is_ended",
+        ])
+        .env(HOLDER, &root)
+        .env("HOME", root.join("home"))
+        .spawn()?;
+    let noted = root.join("pid");
+    let until = Instant::now() + Duration::from_secs(40);
+    let check = loop {
+        let text = std::fs::read_to_string(&noted).unwrap_or_default();
+        if let Some(check) = text.trim().parse().ok().and_then(yi_tools::Program::of) {
+            break check;
+        }
+        if Instant::now() > until {
+            let _ended = (holder.kill(), holder.wait());
+            return Err("the holder's check never ran".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let within = |is: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !is() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        is()
+    };
+    // The holder notes the check a moment after it starts; killed before that, it leaves no row.
+    let rows = || std::fs::read_dir(root.join("home/.yi/runs"));
+    let noted = within(&|| rows().is_ok_and(|mut rows| rows.next().is_some()));
+    holder.kill()?;
+    holder.wait()?;
+    assert!(noted, "no row names the check");
+    assert!(check.runs(), "the check ended by itself");
+    let next = check_commit(
+        &rig.warm,
+        &rig.head()?,
+        &rig.repo,
+        "test \"$(cat a.txt)\" = a",
+        Instant::now() + Duration::from_secs(5),
+        Duration::from_secs(20),
+        &rig.checker,
+    );
+    assert_eq!(next.verdict, Verdict::Green, "{next:?}");
+    assert!(within(&|| !check.runs()), "the dead holder's check runs on");
     Ok(())
 }
 

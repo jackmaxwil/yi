@@ -55,7 +55,9 @@ See [Run models locally](local-models.md#when-it-fails).
   lanes and active watchers, and prints the command that stops each row.
 - `yi quit` and `yi exit` are not commands. They answer one line naming `yi kill`.
 - SIGTERM or SIGINT to `yi serve` (`pkill -f "yi serve"`) stops it on the same graceful path as
-  `yi kill`. In the console, Ctrl+C twice only detaches, and Esc cancels a turn.
+  `yi kill`; SIGHUP does too, but leaves clients free to start it again. A signal to `yi ask`,
+  `yi rpc`, `yi tui` or the console ends its running command, gives the terminal back and exits 128
+  plus the signal's number. In the console, Ctrl+C twice only detaches, and Esc cancels a turn.
 
 ## Still stuck
 

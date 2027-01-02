@@ -53,7 +53,7 @@ pub type Quiet = std::collections::HashMap<
     ),
 >;
 
-/// A request still unread in the mailbox of `session`, with its repository when one exists.
+/// A letter still unread in the mailbox of `session`, with its repository when one exists.
 #[derive(Debug, Clone)]
 pub struct Waiting {
     pub session: String,
@@ -61,8 +61,18 @@ pub struct Waiting {
     pub root: Option<PathBuf>,
 }
 
+/// Whether an unread letter starts the session it is for. Invariant: an answer does only while its
+/// chain still counts, or a daemon's start would open every session that never read an old one.
+fn wakes(letter: &Envelope, now: u64) -> bool {
+    match letter.kind {
+        Kind::Request => true,
+        Kind::Reply | Kind::Failure => letter.sent_at.saturating_add(CHAIN_QUIET_MS) > now,
+        _ => false,
+    }
+}
+
 fn eligible(request: &Envelope, now: u64) -> bool {
-    request.kind == Kind::Request
+    wakes(request, now)
         && request.sent_at.saturating_add(HELD_READS_WITHIN_MS) <= now
         && request.deadline_ms.is_none_or(|deadline| deadline > now)
 }
@@ -75,9 +85,9 @@ fn resolve_roots(channels: &Path, session: &str, waiting: &mut [Waiting]) {
     }
 }
 
-/// Requests no subscription has read, older than a held session would leave them and not past
+/// Requests and answers no subscription has read, older than a held session would leave them and not past
 /// their deadline; unchanged mailboxes replay their cached result until a young request ages.
-pub fn waiting_requests(channels: &Path, now: u64, quiet: &mut Quiet) -> Vec<Waiting> {
+pub fn waiting_letters(channels: &Path, now: u64, quiet: &mut Quiet) -> Vec<Waiting> {
     let Ok(files) = std::fs::read_dir(channels) else {
         return Vec::new();
     };
@@ -114,7 +124,7 @@ pub fn waiting_requests(channels: &Path, now: u64, quiet: &mut Quiet) -> Vec<Wai
         for letter in
             letters.filter_map(|entry| serde_json::from_value::<Envelope>(entry.data).ok())
         {
-            if letter.kind != Kind::Request {
+            if !wakes(&letter, now) {
                 continue;
             }
             let due = letter.sent_at.saturating_add(HELD_READS_WITHIN_MS);
@@ -135,6 +145,20 @@ pub fn waiting_requests(channels: &Path, now: u64, quiet: &mut Quiet) -> Vec<Wai
     found
 }
 
+/// Requests and answers no session has read, a young one among them, which [`waiting_letters`] still leaves to
+/// a session that is held.
+pub fn unread_letters(channels: &Path, now: u64) -> Vec<Waiting> {
+    let aged = now.saturating_add(HELD_READS_WITHIN_MS);
+    waiting_letters(channels, aged, &mut Quiet::new())
+}
+
+/// Starts a daemon if none answers, set once by the binary: this crate knows none.
+static WAKER: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+pub fn wakes_with(start: impl Fn() + Send + Sync + 'static) {
+    let _first_wins = WAKER.set(Box::new(start));
+}
+
 /// Answers `request` with a `failure` letter in its sender's mailbox, so the sender is told
 /// instead of waiting on a session that could not do it.
 pub fn refuse(channels: &Path, request: &Envelope, why: &str) -> Result<(), String> {
@@ -142,6 +166,13 @@ pub fn refuse(channels: &Path, request: &Envelope, why: &str) -> Result<(), Stri
     let sender = address(&request.from).ok_or("the request names no sender")?;
     let own = address(&request.to).unwrap_or_else(|| request.to.clone());
     let channel = open(channels, &sender)?;
+    // A request stays unread when its session cannot start, and the next daemon meets it again.
+    let told = |letter: &yi_types::channel::ChannelEntry| {
+        letter.data["kind"] == "failure" && letter.data["inReplyTo"] == request.id.0
+    };
+    if channel.entries().iter().any(told) {
+        return Ok(());
+    }
     let mut draft = Draft::of(Kind::Failure, why);
     draft.reply_to = Some(request.id.clone());
     draft.conversation = Some(request.conversation.clone());
@@ -308,6 +339,10 @@ impl SubagentHost {
             Appended::Refused(why) => return Err(why),
         }
         crate::schedule::shared::poke_now(channel.path());
+        // Invariant: after the letter is written: a daemon about to end looks for letters last.
+        if let Some(wake) = WAKER.get().filter(|_| draft.kind == Kind::Request) {
+            wake();
+        }
         let receipt = json!({
             "target": envelope.to,
             "id": envelope.id,
@@ -544,15 +579,15 @@ mod tests {
         request_in(&dir, Kind::Request, 1_002, Some(50_000))?;
         let now = 1_000 + 75_000;
         let mut quiet = Quiet::new();
-        let found = waiting_requests(&dir, now, &mut quiet);
+        let found = waiting_letters(&dir, now, &mut quiet);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].request.id, old.request.id);
         assert!(!quiet.is_empty(), "the unread mailbox was not cached");
-        let cached = waiting_requests(&dir, now, &mut quiet);
+        let cached = waiting_letters(&dir, now, &mut quiet);
         assert_eq!(cached.len(), 1, "{cached:?}");
         assert_eq!(cached[0].request.id, old.request.id);
         assert!(
-            waiting_requests(&dir, now - 1, &mut Quiet::new()).is_empty(),
+            waiting_letters(&dir, now - 1, &mut Quiet::new()).is_empty(),
             "a held session reads it first"
         );
         let channel = open(&dir, "sleeper")?;
@@ -563,14 +598,29 @@ mod tests {
             serde_json::to_string(&meta)?,
         )?;
         assert!(
-            waiting_requests(&dir, now, &mut quiet).is_empty(),
+            waiting_letters(&dir, now, &mut quiet).is_empty(),
             "an acked letter is read"
         );
         let newer = request_in(&dir, Kind::Request, 999, None)?;
-        let appended = waiting_requests(&dir, now, &mut quiet);
+        let appended = waiting_letters(&dir, now, &mut quiet);
         assert_eq!(appended.len(), 1, "{appended:?}");
         assert_eq!(appended[0].request.id, newer.request.id);
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Dies with an answer that lands after its asker's worker ended starting nobody, or with an old
+    /// unread one opening its session at every start of a daemon.
+    #[test]
+    fn an_answer_starts_its_asker_while_its_chain_still_counts() -> TestResult {
+        for kind in [Kind::Reply, Kind::Failure] {
+            let dir = scratch(&format!("answer-{}", kind.as_str()))?;
+            request_in(&dir, kind, 1_000, None)?;
+            let waiting = |now| waiting_letters(&dir, now, &mut Quiet::new()).len();
+            assert_eq!(waiting(1_000 + 75_000), 1);
+            assert_eq!(waiting(1_000 + CHAIN_QUIET_MS), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         Ok(())
     }
 
@@ -581,10 +631,10 @@ mod tests {
         request_in(&dir, Kind::Request, 1_000, Some(76_500))?;
         let now = 1_000 + 76_000;
         let mut quiet = Quiet::new();
-        assert!(waiting_requests(&dir, now, &mut quiet).is_empty());
+        assert!(waiting_letters(&dir, now, &mut quiet).is_empty());
         let next = quiet.values().next().ok_or("the mailbox was not cached")?.2;
         assert_eq!(next, None, "an expired request armed a rescan at {next:?}");
-        assert!(waiting_requests(&dir, now, &mut quiet).is_empty());
+        assert!(waiting_letters(&dir, now, &mut quiet).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
@@ -598,12 +648,12 @@ mod tests {
         request_in(&channels, Kind::Request, 1_000, None)?;
         let now = 1_000 + 75_000;
         let mut quiet = Quiet::new();
-        let found = waiting_requests(&channels, now, &mut quiet);
+        let found = waiting_letters(&channels, now, &mut quiet);
         assert_eq!(found.first().and_then(|item| item.root.clone()), None);
         std::fs::create_dir_all(sessions.join("repo"))?;
         let header = r#"{"kind":"header","version":4,"id":"sleeper","createdAt":1,"cwd":"/repo"}"#;
         std::fs::write(sessions.join("repo/1_sleeper.jsonl"), format!("{header}\n"))?;
-        let cached = waiting_requests(&channels, now, &mut quiet);
+        let cached = waiting_letters(&channels, now, &mut quiet);
         let first = cached.first().ok_or("the cached request disappeared")?;
         assert_eq!(first.root, None, "the absent root was resolved again");
         let _ = std::fs::remove_dir_all(&sessions);

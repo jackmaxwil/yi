@@ -885,7 +885,7 @@ pub(crate) mod tests {
             .map(|_| {
                 let (sections, parses, gate) = (sections.clone(), parses.clone(), gate.clone());
                 let content = text("[src/lib.rs#BDF3]");
-                std::thread::spawn(move || {
+                crate::threads::spawn(move || {
                     gate.wait();
                     sections.memo(&content, |_| {
                         parses.fetch_add(1, Ordering::SeqCst);

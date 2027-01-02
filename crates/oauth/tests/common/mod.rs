@@ -9,6 +9,8 @@ use serde_json::Value;
 
 #[path = "../../../types/tests/support/loopback.rs"]
 mod loopback;
+#[path = "../../../types/tests/support/threads.rs"]
+pub mod threads;
 #[allow(
     unused_imports,
     reason = "not every test binary parses a JSON request body"
@@ -67,7 +69,7 @@ fn serve_script(script: Vec<(u16, Vec<u8>, String)>) -> Res<(u16, Seen)> {
     let port = listener.local_addr()?.port();
     let seen: Seen = Arc::default();
     let log = Arc::clone(&seen);
-    std::thread::spawn(move || {
+    threads::spawn(move || {
         for (status, body, encoding) in script {
             let Ok((stream, _)) = listener.accept() else {
                 return;

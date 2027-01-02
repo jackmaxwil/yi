@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
-use yi_kernel::client::{HostFuture, HostHandlers};
+use yi_kernel::client::{HostFuture, HostHandlers, KernelEnd};
 use yi_tools::CancelFlag;
+use yi_types::task::{TaskId, TaskOutcome};
 
 use crate::args::Args;
 
@@ -14,22 +15,88 @@ pub type HostHandlerFn = dyn Fn(Map<String, Value>) -> HostFuture + Send + Sync;
 pub type TreeLookup =
     dyn Fn(&str) -> Option<(PathBuf, crate::subagent::tree::Walled)> + Send + Sync;
 
+/// What a kernel's end closes on the host, and the names of what that lost.
+type EndFn = dyn Fn(&KernelEnd) -> Vec<String> + Send + Sync;
+
+/// What a cell only waits on: a kernel's end answers these, and lets any other request finish.
+const WAITS: [&str; 2] = ["rlm.wait", "rlm.receive"];
+/// What an idle Python starts for itself: no program of the user's ends with it.
+const PYTHONS_OWN: [&str; 2] = [
+    "multiprocessing.resource_tracker",
+    "multiprocessing.forkserver",
+];
+const ENDED_SHOWN: usize = 20;
+const ENDED_CHARS: usize = 120;
+
+#[derive(Default)]
+struct Jobs {
+    held: Vec<(yi_tools::JobId, Option<TaskId>)>,
+    /// How many kernels' jobs have been ended, so a spawn that lands after one ends too.
+    ends: u64,
+}
+
+/// The programs a kernel's own Python started, as last looked at.
+#[derive(Default)]
+struct Programs {
+    below: yi_tools::Below,
+    lines: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct HostRegistry {
     handlers: HashMap<String, Arc<HostHandlerFn>>,
-    handles: Arc<Mutex<Vec<yi_tools::JobId>>>,
+    handles: Arc<Mutex<Jobs>>,
+    tasks: Option<yi_tools::task::TaskSink>,
+    on_end: Vec<Box<EndFn>>,
+    /// Counts the ends, each with its why, which a request that only waits is answered by.
+    closing: tokio::sync::watch::Sender<String>,
+    programs: Mutex<Programs>,
+    ended: Mutex<Vec<String>>,
     wall: crate::wall::Wall,
     trees: Arc<std::sync::OnceLock<Arc<TreeLookup>>>,
     /// The wall's container, read as `exec.spawn` runs, since the wall is set after it registers.
     container: Arc<std::sync::OnceLock<String>>,
+    /// The family's, which what a command of this kernel leaves running is ended with.
+    pub(crate) board: Option<PathBuf>,
 }
 
 impl HostRegistry {
     /// A job a cell of this kernel started is still running; stopping the kernel would kill it.
     pub(crate) fn busy(&self) -> bool {
         let registry = yi_tools::jobs::registry();
-        lock(&self.handles).iter().any(|id| {
+        lock(&self.handles).held.iter().any(|(id, _)| {
             (registry.report(*id)).is_some_and(|job| job.state == yi_tools::jobs::JobState::Running)
+        })
+    }
+
+    /// Runs as a kernel ends, for what a handler holds open on that kernel's behalf.
+    pub(crate) fn on_end(
+        &mut self,
+        close: impl Fn(&KernelEnd) -> Vec<String> + Send + Sync + 'static,
+    ) {
+        self.on_end.push(Box::new(close));
+    }
+
+    /// Looks at what the kernel process `pid` has started, so its end finds all of it.
+    pub(crate) fn look(&self, pid: u32) {
+        let mut programs = lock(&self.programs);
+        let _kept_from_the_last_look = programs.below.look(Some(pid));
+        programs.lines = running(&programs.below);
+    }
+
+    pub(crate) fn runs_programs(&self) -> bool {
+        !lock(&self.programs).lines.is_empty()
+    }
+
+    /// What ended with the last kernel and why, told once, by the next cell.
+    pub(crate) fn take_ended(&self) -> Option<String> {
+        let ended = std::mem::take(&mut *lock(&self.ended));
+        let why = self.closing.borrow().clone();
+        let next = "start them again if you need them";
+        (!ended.is_empty()).then(|| {
+            let named =
+                crate::listed::listed(&ended, "things ended", "ENDED_SHOWN", ENDED_SHOWN, next);
+            format!("[Ended with the last kernel ({why}): {named}]")
         })
     }
 
@@ -75,9 +142,12 @@ impl HostRegistry {
     ) {
         let (spawned, trees) = (Arc::clone(&self.handles), Arc::clone(&self.trees));
         let container = Arc::clone(&self.container);
+        let board = self.board.clone();
         let spawn_tasks = tasks.clone();
+        self.tasks.clone_from(&tasks);
         self.register("exec.spawn", move |payload| {
             let (cwd, trees) = (cwd.clone(), trees.get().cloned());
+            let board = board.clone();
             let container = container.get().cloned();
             let sandbox = sandbox();
             let spawn = spawn.clone();
@@ -96,19 +166,22 @@ impl HostRegistry {
                 let command = command.to_owned();
                 let subject = command.clone();
                 let tree = payload.str_of("tree").map(str::to_owned);
-                let id = tokio::task::spawn_blocking(move || {
+                let ends = lock(&spawned).ends;
+                let started = move || {
+                    let board = board.as_deref();
                     // Invariant: a contained session's cell starts no command on the host (D286).
                     if let Some(container) = &container {
                         if tree.is_some() {
                             return Err("exec.spawn tree= runs in a child's fork, outside this session's container: run bash in the child".to_owned());
                         }
                         let (run, sweep) = yi_tools::jobs::in_container(container, &cwd, &command);
-                        return yi_tools::jobs::spawn_placed_job(&command, &cwd, &cancelled, (&run, &sweep));
+                        let placed = Some((run.as_str(), sweep.as_str()));
+                        return yi_tools::jobs::spawn_job_of(board, &command, &cwd, &cancelled, None, placed);
                     }
                     let Some(name) = tree else {
-                        let (sandbox, spawn) = (sandbox.as_ref(), spawn.as_ref());
-                        return yi_tools::jobs::spawn_job(
-                            &command, &cwd, &cancelled, sandbox, spawn,
+                        let contained = sandbox.as_ref().map(|sandbox| (sandbox, spawn.as_ref()));
+                        return yi_tools::jobs::spawn_job_of(
+                            board, &command, &cwd, &cancelled, contained, None,
                         );
                     };
                     let found = match &trees {
@@ -127,14 +200,25 @@ impl HostRegistry {
                         let globs = (sandbox.scope.as_ref()).map(|scope| scope.globs.clone());
                         sandbox.scoped(&at, &globs.unwrap_or_default())
                     });
-                    yi_tools::jobs::spawn_job(&command, &at, &cancelled, sandbox.as_ref(), None)
+                    let contained = sandbox.as_ref().map(|sandbox| (sandbox, None));
+                    yi_tools::jobs::spawn_job_of(board, &command, &at, &cancelled, contained, None)
+                };
+                // Invariant: recorded where it is spawned, since a kernel's end drops this future
+                // but not the thread, and a job nobody recorded is a job nobody ends.
+                let id = tokio::task::spawn_blocking(move || {
+                    let id = started()?;
+                    let row = (tasks.as_ref()).and_then(|sink| sink.register_shell(&subject, id));
+                    let mut jobs = lock(&spawned);
+                    if jobs.ends == ends {
+                        jobs.held.push((id, row));
+                        return Ok(id);
+                    }
+                    drop(jobs);
+                    end_job((id, row), tasks.as_ref(), KERNEL_GONE);
+                    Err(KERNEL_GONE.to_owned())
                 })
                 .await
                 .map_err(|error| error.to_string())??;
-                if let Some(sink) = &tasks {
-                    let _row = sink.register_shell(&subject, id);
-                }
-                lock(&spawned).push(id);
                 let mut reply = Map::new();
                 reply.insert("job_id".to_owned(), Value::from(id.0));
                 Ok(reply)
@@ -203,7 +287,7 @@ impl HostRegistry {
                 if let Some(sink) = &tasks {
                     sink.settle_job(&report);
                 }
-                lock(&released).retain(|held| *held != id);
+                lock(&released).held.retain(|(held, _)| *held != id);
                 Ok(job_report_reply(&report))
             })
         });
@@ -215,11 +299,11 @@ impl HostRegistry {
 fn job_id_of(
     payload: &Map<String, Value>,
     request: &str,
-    held: &Mutex<Vec<yi_tools::JobId>>,
+    jobs: &Mutex<Jobs>,
 ) -> Result<yi_tools::JobId, String> {
     let id = (payload.u64_of("job_id").map(yi_tools::JobId))
         .ok_or_else(|| format!("{request} requires an integer \"job_id\" argument"))?;
-    let owned = lock(held).contains(&id);
+    let owned = lock(jobs).held.iter().any(|(held, _)| *held == id);
     owned
         .then_some(id)
         .ok_or_else(|| yi_tools::jobs::JobError::UnknownJob(id).to_string())
@@ -245,10 +329,49 @@ fn job_report_reply(report: &yi_tools::JobReport) -> Map<String, Value> {
     reply
 }
 
-fn lock(handles: &Mutex<Vec<yi_tools::JobId>>) -> std::sync::MutexGuard<'_, Vec<yi_tools::JobId>> {
-    handles
-        .lock()
+fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    held.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+const KERNEL_GONE: &str = "the kernel that started it ended first";
+
+/// Ends one job and its row, whose reader learns `why`; its command, when it was still running.
+fn end_job(
+    (id, row): (yi_tools::JobId, Option<TaskId>),
+    tasks: Option<&yi_tools::task::TaskSink>,
+    why: &str,
+) -> Option<String> {
+    let registry = yi_tools::jobs::registry();
+    let was = registry.report(id);
+    let _a_settled_job_is_already_retired = registry.kill(id);
+    let _releasing_an_unknown_job_is_the_same_absence = registry.release(id);
+    let was = was?;
+    if was.state != yi_tools::jobs::JobState::Running {
+        if let Some(sink) = tasks {
+            sink.settle_job(&was);
+        }
+        return None;
+    }
+    if let (Some(sink), Some(row)) = (tasks, row) {
+        sink.settle(row, TaskOutcome::Failed(format!("stopped: {why}")));
+    }
+    Some(was.command)
+}
+
+fn running(below: &yi_tools::Below) -> Vec<String> {
+    (yi_tools::command_lines(&below.pids()).into_iter())
+        .filter(|line| !PYTHONS_OWN.iter().any(|own| line.contains(own)))
+        .collect()
+}
+
+fn named(kind: &str, line: &str) -> String {
+    let all = line.chars().count();
+    if all <= ENDED_CHARS {
+        return format!("{kind} `{line}`");
+    }
+    let head: String = line.chars().take(ENDED_CHARS).collect();
+    format!("{kind} `{head}` [… {ENDED_CHARS} of {all} chars, ENDED_CHARS {ENDED_CHARS}]")
 }
 
 impl HostHandlers for HostRegistry {
@@ -266,16 +389,50 @@ impl HostHandlers for HostRegistry {
         if let Some(denied) = denied {
             return Some(Box::pin(async move { Err(denied) }));
         }
-        Some(handler(payload))
+        let answer = handler(payload);
+        let waits = WAITS.contains(&request_type) || request_type.starts_with("browser.");
+        if !waits || super::client::from_client() {
+            return Some(answer);
+        }
+        let mut closing = self.closing.subscribe();
+        Some(Box::pin(async move {
+            tokio::select! {
+                answer = answer => answer,
+                Ok(()) = closing.changed() => Err(format!("the kernel ended: {}", *closing.borrow())),
+            }
+        }))
+    }
+
+    fn closing(&self, end: &KernelEnd) {
+        self.closing.send_replace(match end {
+            KernelEnd::Replaced => "a newer one took its place".to_owned(),
+            KernelEnd::Stopped(why) => why.clone(),
+        });
     }
 
     /// Incident: only `exec.release` retired a handle job, so a disposed or crashed kernel
     /// left its children and their registry entries for the host's lifetime.
-    fn retire(&self) {
-        let registry = yi_tools::jobs::registry();
-        for id in lock(&self.handles).drain(..) {
-            let _a_settled_job_is_already_retired = registry.kill(id);
-            let _releasing_an_unknown_job_is_the_same_absence = registry.release(id);
+    fn retire(&self, end: &KernelEnd) {
+        let mut lost: Vec<String> = self.on_end.iter().flat_map(|close| close(end)).collect();
+        // A kernel that ended by itself left what it had started; `end_tree` took the others'.
+        let mut programs = lock(&self.programs);
+        programs.below.end(None);
+        let programs = std::mem::take(&mut *programs).lines;
+        lost.extend(programs.iter().map(|line| named("program", line)));
+        if let KernelEnd::Stopped(why) = end {
+            let jobs = {
+                let mut jobs = lock(&self.handles);
+                jobs.ends = jobs.ends.saturating_add(1);
+                std::mem::take(&mut jobs.held)
+            };
+            let ended = (jobs.into_iter()).filter_map(|job| end_job(job, self.tasks.as_ref(), why));
+            lost.extend(ended.map(|line| named("job", &line)));
         }
+        lock(&self.ended).extend(lost);
+    }
+
+    fn end_tree(&self, pid: u32) {
+        self.look(pid);
+        lock(&self.programs).below.end(Some(pid));
     }
 }

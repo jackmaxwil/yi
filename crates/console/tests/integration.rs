@@ -17,3 +17,5 @@ mod quit_flush;
 mod redraw;
 mod review;
 mod sessions;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;

@@ -156,8 +156,6 @@ async fn ask(
     match tokio::time::timeout(DEADLINE, call).await {
         Ok(answered) => answered,
         Err(_) => {
-            // The stream's thread runs on unless told; a late answer is a bill for nothing.
-            signal.cut();
             let late = format!(
                 "no answer in {} s; its cost is not known",
                 DEADLINE.as_secs()

@@ -15,9 +15,11 @@ mod forward;
 mod history;
 pub mod host;
 mod launch;
+mod owes;
 pub use launch::{Admit, Admitted};
 pub mod method;
 pub mod pair;
+mod parent;
 mod quota;
 mod read;
 mod recap;
@@ -29,10 +31,14 @@ mod rewrite;
 mod search;
 mod settle;
 pub mod show;
+mod shutdown;
 mod stop;
 mod suggest;
 pub(crate) mod swap;
 mod testing;
+#[cfg(test)]
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 mod trial;
 mod turn;
 pub mod update;
@@ -47,7 +53,7 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
-use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, select_model};
+use yi_runtime::{AgentSession, Asker, Shower, SubagentHost};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
@@ -163,6 +169,8 @@ struct AcpState {
     repo: JsonlRepo,
     schedules_root: std::path::PathBuf,
     sessions: HashMap<String, SessionHandle>,
+    /// Sessions out of memory that still end their kernel, children and boxes.
+    endings: tokio::task::JoinSet<()>,
     building: HashMap<String, attach::Building>,
     failed: HashMap<String, String>,
     /// Incident: [`Self::ensure_loaded`] opened disk sessions after close, so cancel put them back.
@@ -327,6 +335,40 @@ impl AcpState {
         (self.sink)(&update_notification(session_id, update));
     }
 
+    /// Incident: a local engine loads for up to an hour, and the wait held every session here.
+    fn choose_model(
+        &self,
+        handle: &SessionHandle,
+        session_id: &str,
+        provider: &str,
+        model_id: &str,
+    ) -> Result<(), String> {
+        let route = format!("{provider}/{model_id}");
+        let (sink, wake) = (Arc::clone(&self.sink), self.wake.clone());
+        let (id, asked) = (session_id.to_owned(), route.clone());
+        let chosen = handle
+            .session
+            .choose_model(provider, model_id, move |chosen| {
+                let text = match chosen {
+                    Ok(()) => format!("this session now uses {asked}"),
+                    Err(error) => format!("{asked} was not chosen: {error}"),
+                };
+                (sink)(&update_notification(&id, crate::update::notice(text)));
+                if let Some(wake) = wake.upgrade() {
+                    let _the_worker_is_gone = wake.send(attach::Incoming::Chosen(id));
+                }
+            });
+        chosen.unwrap_or_else(|| {
+            let on = handle.session.model();
+            let text = format!(
+                "{route} is not loaded yet: it is started now, and this session stays on {}/{} until it answers",
+                on.provider, on.id
+            );
+            (self.sink)(&update_notification(session_id, crate::update::notice(text)));
+            Ok(())
+        })
+    }
+
     fn set_config_option(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let (handle, id) = self.session(params)?;
         let config_id = params.get("configId").and_then(Value::as_str).unwrap_or("");
@@ -340,9 +382,8 @@ impl AcpState {
                 let (provider, model_id) = value
                     .split_once('/')
                     .ok_or((INVALID_PARAMS, format!("unknown model {value}")))?;
-                let model =
-                    select_model(provider, model_id).map_err(|error| (INVALID_PARAMS, error))?;
-                handle.session.set_model(model);
+                let chosen = self.choose_model(handle, &id, provider, model_id);
+                chosen.map_err(|error| (INVALID_PARAMS, error))?;
             }
             "thought_level" => {
                 let effort = value
@@ -501,9 +542,8 @@ impl AcpState {
                 let _left = yi_runtime::discard_session_forks(&id);
                 self.launched.remove(&id);
                 self.closed.insert(id.clone());
-                self.repo
-                    .delete(&id)
-                    .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+                yi_runtime::retention::delete_session(&self.sessions_dir, &self.home, &id)
+                    .map_err(|error| (INVALID_PARAMS, error))?;
                 Ok(json!({}))
             }
             "session/set_config_option" => self.set_config_option(params),
@@ -750,28 +790,6 @@ pub(crate) fn meta_map(meta: &AcpMeta) -> acp::Meta {
     }
 }
 
-impl AcpState {
-    async fn settle_all(&self) {
-        // A signal ends the loop while the reader still blocks on stdin, so its asks fail here.
-        if let Ok(mut map) = self.pending.lock() {
-            *map = None;
-        }
-        let mut kernels = tokio::task::JoinSet::new();
-        for handle in self.sessions.values() {
-            handle.session.abort();
-            if let Some(kernel) = handle.session.kernel_service() {
-                kernels.spawn(async move { kernel.dispose().await });
-            }
-        }
-        kernels.join_all().await;
-        for handle in self.sessions.values() {
-            if let Some(lane) = handle.session.lane() {
-                lane.teardown();
-            }
-        }
-    }
-}
-
 fn respond(sink: &LineSink, id: Value, outcome: Result<Value, (i64, String)>) {
     let frame = match outcome {
         Ok(result) => update::result_envelope(id, result),
@@ -784,7 +802,7 @@ fn respond(sink: &LineSink, id: Value, outcome: Result<Value, (i64, String)>) {
 }
 
 fn read_stdin(line_tx: tokio::sync::mpsc::UnboundedSender<attach::Incoming>, pending: PendingAsks) {
-    std::thread::spawn(move || {
+    let reading = std::thread::Builder::new().spawn(move || {
         use std::io::BufRead;
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
@@ -812,15 +830,21 @@ fn read_stdin(line_tx: tokio::sync::mpsc::UnboundedSender<attach::Incoming>, pen
                 break;
             }
         }
+        yi_runtime::stop::worker_ends();
         // Incident: a bash ask in flight when stdin closed waited forever on a reply, and the
         // runtime's drop waited on that blocking task, so `yi acp` never exited (Linux asks).
         if let Ok(mut map) = pending.lock() {
             *map = None;
         }
     });
+    if let Err(error) = reading {
+        eprintln!("error: this worker cannot read what it is asked, so it ends: {error}");
+    }
 }
 
 pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
+    let mut stop = yi_runtime::stop::Stop::worker();
+    let pool = shutdown::hold_a_thread(&runtime);
     let schedules_root = yi_runtime::schedule::schedules_root(&options.session_dir);
     let sessions_dir = options.session_dir.clone();
     let repo = JsonlRepo::new(options.session_dir, options.cwd.display().to_string());
@@ -833,6 +857,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         repo,
         schedules_root,
         sessions: HashMap::new(),
+        endings: tokio::task::JoinSet::new(),
         building: HashMap::new(),
         failed: HashMap::new(),
         closed: HashSet::new(),
@@ -861,18 +886,10 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     };
     let code = runtime.block_on(async move {
         read_stdin(line_tx, pending);
-        let mut stop = stop::Stop::listen();
         let mut tick = resident::lifecycle();
         loop {
-            let incoming = state.next(&mut line_rx, &mut stop, &mut tick).await;
-            let Some(incoming) = incoming else { break };
-            let line = match incoming {
-                attach::Incoming::Line(line) => line,
-                attach::Incoming::Built(session_id) => {
-                    state.reload(&session_id);
-                    state.settle(&session_id);
-                    continue;
-                }
+            let Some(line) = state.next(&mut line_rx, &mut stop, &mut tick).await else {
+                break;
             };
             let frame = serde_json::from_str::<Value>(&line).ok();
             let taken = |key: &str| frame.as_ref()?.get(key).cloned();
@@ -907,6 +924,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                             Some(Ok(state
                                 .prepare_replace(inventory, loss, asked("carryInput"))
                                 .await))
+                        }
+                        yi_types::acp_app::PREPARE_EXIT_METHOD => {
+                            Some(Ok(state.prepare_exit().await))
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
@@ -946,27 +966,21 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         respond(&sink, id, outcome);
                     }
                 }
-                None if method == "session/cancel" => {
-                    let _ = state.handle("session/cancel", &params);
-                }
+                None if method == "session/cancel" => drop(state.handle("session/cancel", &params)),
                 None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => state.withdraw(&params),
                 None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
                     state.host_requests.release(&params, &sink);
                 }
+                None if method == yi_types::subagent::PING_METHOD => parent::pinged(),
                 None => state.page_told(&method, &params),
             }
         }
-        // A commit is ended here, not cut with the runtime: it still has the folder's lock.
-        let commits = tokio::task::spawn_blocking(yi_runtime::commit::wind_down);
-        let settled = async {
-            let _it_is_over = commits.await;
-            state.settle_all().await;
-        };
         tokio::select! {
-            () = settled => 0,
+            () = state.settle_all() => 0,
             forced = stop.next() => forced,
         }
     });
+    drop(pool);
     runtime.shutdown_timeout(BLOCKING_GRACE);
     code
 }

@@ -2,6 +2,7 @@
 //! name its parent. Fixtures are real repositories and real cargo builds; `.d` files are also written
 //! by hand where the test is the limit, which a contained process could write.
 use crate::git_lane::git;
+use crate::retention::{DAY, HOUR, age_dir, none_wrong};
 use crate::scratch::Scratch;
 
 use std::error::Error;
@@ -513,6 +514,80 @@ fn gc_and_retention_keep_a_live_fork() -> TestResult {
     assert!(tree.path().join("README.md").is_file());
     assert_eq!(forks_dir(&rig.home), rig.home.join(".yi/forks"));
     Ok(())
+}
+
+fn idle(home: &Path, id: &str, age: std::time::Duration) -> Result<PathBuf, Box<dyn Error>> {
+    let tree = forks_dir(home).join(id);
+    age_dir(&tree, age)?;
+    Ok(tree)
+}
+
+/// Dies with a dead child's tree and files kept for good or removed before their time, one removed
+/// with the work only it has, or a reclaim that fails without a word.
+#[test]
+fn a_dead_childs_tree_goes_when_idle_and_a_failure_says_why() -> TestResult {
+    let rig = Rig::new("sweep")?;
+    let (live, _) = rig.fork("live")?;
+    for id in ["work", "young", "stuck"] {
+        let (tree, _) = rig.fork(id)?;
+        std::fs::write(tree.path().join("work.txt"), "kept\n")?;
+    }
+    // Git's own record of this tree is gone, so its work has no branch to go to.
+    std::fs::remove_dir_all(rig.repo.join(".git/worktrees/stuck"))?;
+    let stuck = idle(&rig.home, "stuck", 400 * DAY)?;
+    // What a reopened child had before it took the repository's side is nowhere else.
+    let earlier = "refs/yi/before/long-gone";
+    git(&rig.repo, &["update-ref", earlier, "HEAD"])?;
+    age_dir(&rig.repo.join(".git").join(earlier), 400 * DAY)?;
+    let _a_slot_names_the_repository = rig.pool()?.claim("s", yi_runtime::lane::ClaimBase::Main)?;
+    let mut cases = vec![
+        (idle(&rig.home, "live", 400 * DAY)?, true),
+        (idle(&rig.home, "work", 2 * HOUR)?, false),
+        (idle(&rig.home, "young", HOUR / 2)?, true),
+        (stuck.clone(), true),
+    ];
+    for (name, age) in [
+        ("left.json", 8),
+        ("left.held", 8),
+        ("new.json", 6),
+        ("live.json", 400),
+    ] {
+        let path = forks_dir(&rig.home).join(name);
+        if !path.exists() {
+            std::fs::write(&path, "{}")?;
+        }
+        age_dir(&path, age * DAY)?;
+        cases.push((path, age != 8));
+    }
+    none_wrong(&rig.home, &cases)?;
+    drop(live);
+    git(&rig.repo, &["rev-parse", "--verify", earlier])?;
+    let said = git(&rig.repo, &["show", "yi/work:work.txt"])?;
+    assert_eq!(said, "kept", "the work went with its tree");
+    let report: Vec<String> = yi_runtime::retention::sweep(&rig.home, false)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let why = format!("\n  kept {}: ", stuck.display());
+    assert!(report.iter().any(|row| row.contains(&why)), "{report:?}");
+    Ok(())
+}
+
+/// Dies with the only copy of a child's or a lane's work removed since its repository was renamed,
+/// or is on a disk or a machine that is not here now.
+#[test]
+fn a_tree_and_a_pool_stay_when_their_repository_is_not_there() -> TestResult {
+    let rig = Rig::new("sweep-away")?;
+    drop(rig.fork("old")?);
+    let pool = rig.pool()?;
+    drop(pool.claim("s", yi_runtime::lane::ClaimBase::Main)?);
+    std::fs::rename(&rig.repo, rig.repo.with_extension("renamed"))?;
+    crate::retention::age_all(pool.dir(), 400 * DAY)?;
+    let cases = [
+        (idle(&rig.home, "old", 400 * DAY)?, true),
+        (pool.dir().to_path_buf(), true),
+    ];
+    none_wrong(&rig.home, &cases)
 }
 
 /// A profile by hand: `hash` names one unit across `.fingerprint`, `build` and `deps`.

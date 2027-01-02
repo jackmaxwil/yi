@@ -960,7 +960,6 @@ pub fn stream(
     options: &AnthropicOptions,
     api_key: &str,
 ) -> Receiver<AssistantMessageEvent> {
-    let (sender, receiver) = tokio::sync::mpsc::channel(256);
     let claude_prompt = options
         .claude_code
         .then(|| yi_oauth::clients::random_uuid(&claude_session(options)));
@@ -972,7 +971,7 @@ pub fn stream(
     let oauth = options.oauth;
     let extra_headers = options.extra_headers.clone();
     let claude_session = options.claude_code.then(|| claude_session(options));
-    tokio::task::spawn_blocking(move || {
+    crate::request::spawn_provider_stream(stop.clone(), move |sender| {
         let Err(message) = run_request(
             &model,
             &body,
@@ -988,13 +987,12 @@ pub fn stream(
             },
             claude_session.as_deref(),
             claude_prompt.as_deref(),
-            &sender,
+            sender,
         ) else {
             return;
         };
         let mut mapper = Mapper::new(&model);
         let event = mapper.fail(&message);
         let _ = sender.blocking_send(event);
-    });
-    receiver
+    })
 }

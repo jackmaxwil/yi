@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 SCENES = ROOT / "scripts" / "proof" / "tui_see"
 sys.path.insert(0, str(ROOT / "evals"))
 import record  # noqa: E402  the record-time scrub (§10) harvest must apply before a seed lands
-from scratch_home import scratch_config  # noqa: E402
+from scratch_home import scratch_config, temp_dir  # noqa: E402
 # Loud caps: a cut names what it kept, the cap and the call that gets the rest (045-loud-caps).
 MAX_REGIONS = 6
 MAX_CROP_PX = 1200
@@ -157,7 +157,7 @@ def play(scene: Path, surface: str, extra: list[str], run_dir: Path, binary: Pat
         code = subprocess.run(argv, env=env, timeout=timeout, stderr=stderr).returncode
     else:
         # A unix socket path is capped near 100 bytes, so it lives under the system temp dir.
-        sock = Path(tempfile.mkdtemp(prefix="yi-see.")) / "d.sock"
+        sock = temp_dir("yi-see.") / "d.sock"
         log = open(run_dir / "serve.log", "w")
         serve = subprocess.Popen(
             [str(binary), "serve", "--socket", str(sock), "--model", "faux/faux-1",

@@ -724,7 +724,9 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         rewrite: None,
         improve: hub.model.wire.improving(),
         search: None,
-        unattached: None,
+        unattached: pane
+            .state::<crate::chat::composer::Unattached>()
+            .and_then(|kept| kept.0.as_deref()),
         again: None,
         back: None,
         skills: lists::known(&hub.model.wire, folder),

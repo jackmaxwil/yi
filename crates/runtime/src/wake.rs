@@ -19,7 +19,8 @@ pub(crate) fn wire_job_completions(session: &AgentSession) {
         session.job_owner(),
         session.tasks(),
     );
-    tokio::spawn(crate::session::until(job_settled(), move || {
+    let gone = session.gone();
+    let reports = crate::session::until(job_settled(), move || {
         let finished = yi_tools::jobs::registry().take_finished(owner);
         for done in &finished {
             let _settled_once = tasks.settle_job(done);
@@ -43,7 +44,13 @@ pub(crate) fn wire_job_completions(session: &AgentSession) {
         } else {
             std::ops::ControlFlow::Break(())
         }
-    }));
+    });
+    tokio::spawn(async move {
+        tokio::select! {
+            () = reports => {}
+            () = gone => {}
+        }
+    });
 }
 
 /// One thread turns the job registry's settles into a wake the per-session loops can await.

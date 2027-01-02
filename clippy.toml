@@ -17,3 +17,7 @@ reason = "clock reads are I/O; inject time, scoped allow where a timestamp is th
 [[disallowed-methods]]
 path = "std::string::String::truncate"
 reason = "byte index; use chars().take(n), strip_suffix, or walk back with is_char_boundary"
+
+[[disallowed-methods]]
+path = "std::thread::spawn"
+reason = "it panics when the system has no thread left, which took a whole worker down; use thread::Builder and say what was not done"

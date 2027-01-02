@@ -10,6 +10,7 @@ use yi_types::settings::{SettingKind, SettingRow};
 use yi_types::settle::BringAsk;
 
 use crate::address::thing::Thing;
+use crate::address::uri::Address;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::benches::Benches;
@@ -57,8 +58,15 @@ pub struct Wire {
     /// The panels a host fills for an app that reads nothing itself, a phone's far sources; none
     /// for an app that reads its own.
     pub served: Option<Vec<crate::pane::PaneKind>>,
+    /// The threads one list of their folder left out, with that folder: gone once the next does too.
+    pub(crate) missed: BTreeMap<ThreadId, String>,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
+    /// The threads their own folder's list stopped naming: deleted, not only idle.
+    pub gone: BTreeSet<ThreadId>,
+    /// What was attached to a prompt and the thread it went to, until the app notes it beside a
+    /// picture it keeps: a picture sent whole is named in its message by its label alone.
+    pub sent: Vec<(Address, ThreadId)>,
     /// Permission asks waiting on the user, oldest first.
     pub asks: Vec<Ask>,
     /// Yi's own settings, as the server last sent them.
@@ -131,6 +139,8 @@ pub struct Wire {
     /// Threads stopped with prompts unsent: those wait until the person sends them.
     pub(crate) stopped: BTreeSet<ThreadId>,
     pub(crate) next: u64,
+    /// The server is older than `_yi/detach`, so every thread stays attached.
+    pub(crate) undetached: bool,
     /// The project folders the last poll listed on their own.
     pub(crate) folders: Vec<String>,
     /// The latest time any wire event carried.
@@ -203,6 +213,7 @@ pub enum Asked {
         first: Vec<Value>,
         improve: bool,
         set: Vec<(String, String)>,
+        things: Vec<Address>,
     },
     Resume(ThreadId),
     Prompt {
@@ -212,6 +223,8 @@ pub enum Asked {
     Options(ThreadId),
     Pin(ThreadId),
     Seen(ThreadId),
+    /// No view shows the thread: `_yi/detach`.
+    Detach(ThreadId),
     /// Where the work stands: `_yi/recap`; `auto` when nobody typed `/recap`.
     Recap {
         thread: ThreadId,
@@ -541,6 +554,7 @@ impl Asked {
                 first: Vec::new(),
                 improve: false,
                 set: Vec::new(),
+                things: Vec::new(),
             },
             (request::PROMPT, Some(thread)) => Self::Prompt {
                 thread,
@@ -559,6 +573,7 @@ impl Asked {
             (request::SET_OPTION, Some(thread)) => Self::Options(thread),
             (request::PIN, Some(thread)) => Self::Pin(thread),
             (request::SEEN, Some(thread)) => Self::Seen(thread),
+            (request::DETACH, Some(thread)) => Self::Detach(thread),
             (request::RECAP, Some(thread)) => Self::Recap {
                 thread,
                 auto: params.get("auto") == Some(&Value::Bool(true)),
@@ -649,6 +664,7 @@ impl Wire {
             Asked::Update => self.update = Some(Updating::default()),
             Asked::Unsteer { thread, text, .. } => self.untyped(thread, text),
             Asked::Threads(_)
+            | Asked::Detach(_)
             | Asked::Prompt { .. }
             | Asked::Steer { .. }
             | Asked::Local

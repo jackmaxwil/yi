@@ -163,7 +163,8 @@ impl Ask {
     fn later(self: Arc<Self>, stopped: impl Fn() -> bool + Send + 'static) {
         // Incident: a notice wakes an idle session, which spawns; a plain thread has no reactor.
         let runtime = tokio::runtime::Handle::try_current().ok();
-        std::thread::spawn(move || {
+        let asked = Arc::clone(&self);
+        let waiting = std::thread::Builder::new().spawn(move || {
             let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
             if let Waited::Ended(advice) = self.wait(&stopped, None)
                 && let Some(host) = self.host.upgrade()
@@ -171,6 +172,11 @@ impl Ask {
                 (host.options.notice)(&enclosed(ASKED_EARLIER, &advice.text), None);
             }
         });
+        if let (Err(error), Some(host)) = (waiting, asked.host.upgrade()) {
+            let _already_gone = host.delete(&asked.name);
+            let why = format!("No answer will come, as nothing could wait for it: {error}");
+            (host.options.notice)(&enclosed(ASKED_EARLIER, &why), None);
+        }
     }
 
     /// Blocks its thread. With no `limit` it waits for the answer however long that takes.

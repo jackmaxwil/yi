@@ -64,6 +64,8 @@ clip=, full=, path=)`, `pdf(path, **printToPDF options)`, `events()`, `errors()`
   blank, SVG ones (d3) draw; live screencast frames ignore the device scale, screenshots honour it.
 - A session holds 8 pages at once and each keeps its last 200 events; both caps are named in
   the refusal or as a `dropped` event. Close pages you are done with.
+- A page lives as long as its kernel. One that ended with the kernel is named in the next cell's
+  result; open it again. A page whose engine died gives its place back at the next `open`.
 - Prefer `read()` or `tree()` over screenshots for what a page says: text is cheaper than pixels.
 
 ## Moli's command line in bash

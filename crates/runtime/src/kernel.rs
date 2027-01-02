@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use boot::Boot;
+use ending::{BootStop, InUse};
 use yi_kernel::client::{
-    AbortFlag, ExecuteError, ExecuteOptions, HostHandlers, KernelManager, KernelOptions,
+    AbortFlag, ExecuteError, ExecuteOptions, HostHandlers, KernelEnd, KernelManager,
 };
 use yi_tools::{CancelFlag, KernelCellOutcome, ToolOutput};
 
+use crate::kernel_bootstrap::failed_save_note;
 pub use crate::kernel_bootstrap::{
     BootFn, RLM_BOOTSTRAP_CODE, compaction_notice, restore_notice_text, rlm_bootstrap_code,
 };
@@ -16,13 +19,15 @@ use crate::kernel_variables::{
 pub use crate::kernel_variables::{VariableName, VariableReadError};
 use crate::wiring::make_board;
 
+mod boot;
 pub(crate) mod client;
+mod ending;
 pub mod lifecycle;
 mod registry;
 
 pub use registry::{HostHandlerFn, HostRegistry};
 
-pub type RestoreNoticeFn = dyn Fn(&yi_types::kernel::KernelRestoreResult) + Send + Sync;
+pub type RestoreNoticeFn = dyn Fn(&str) + Send + Sync;
 
 pub struct KernelServiceOptions {
     pub cwd: PathBuf,
@@ -109,13 +114,22 @@ pub struct KernelService {
     last_error: Mutex<Option<String>>,
     on_death: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     died: std::sync::atomic::AtomicBool,
+    /// A child's kernel died once and its next cell got another, as a main session's does.
+    died_before: std::sync::atomic::AtomicBool,
+    /// Counts the ends somebody asked for: a boot under way stops when one comes.
+    ends: std::sync::atomic::AtomicU64,
     disposed: std::sync::atomic::AtomicBool,
     names: Mutex<Option<Vec<String>>>,
     restarted: Mutex<Option<String>>,
     surface: Mutex<Option<String>>,
     surface_shown: std::sync::atomic::AtomicBool,
     snapshot_lock: Mutex<Option<(PathBuf, Option<std::fs::File>)>>,
-    waited: Mutex<Option<String>>,
+    /// What a boot has to say, told by the next cell.
+    waited: Mutex<Vec<String>>,
+    /// Why the last kernel was ended, for a cell it took with it.
+    why: Mutex<Option<String>>,
+    /// Cells holding the live kernel, counted under the slot's lock.
+    in_use: Arc<tokio::sync::watch::Sender<usize>>,
     /// The plugin directories the live kernel's PATH currently leads with.
     kernel_path: Mutex<Vec<PathBuf>>,
     own_paths: Option<crate::wiring::OwnPathsFn>,
@@ -162,13 +176,17 @@ impl KernelService {
             last_error: Mutex::new(None),
             on_death: Mutex::new(None),
             died: std::sync::atomic::AtomicBool::new(false),
+            died_before: std::sync::atomic::AtomicBool::new(false),
+            ends: std::sync::atomic::AtomicU64::new(0),
             disposed: std::sync::atomic::AtomicBool::new(false),
             names: Mutex::new(None),
             restarted: Mutex::new(None),
             surface: Mutex::new(None),
             surface_shown: std::sync::atomic::AtomicBool::new(false),
             snapshot_lock: Mutex::new(None),
-            waited: Mutex::new(None),
+            waited: Mutex::default(),
+            why: Mutex::default(),
+            in_use: Arc::default(),
             kernel_path: Mutex::new(Vec::new()),
             own_paths: None,
             fence: None,
@@ -206,11 +224,9 @@ impl KernelService {
         if let Some((broker, wall)) = &self.holder {
             profile.network = broker.held_network(wall);
         }
-        let fenced = self
-            .holder
-            .as_ref()
-            .is_none_or(|(broker, _)| broker.mode() != yi_permission::PermissionMode::Auto);
-        if fenced && let Some(fence) = &self.fence {
+        if self.fenced()
+            && let Some(fence) = &self.fence
+        {
             fence(&mut profile)?;
         }
         Ok(Some(profile))
@@ -255,41 +271,6 @@ impl KernelService {
         })
     }
 
-    /// Idle time (no cell, host request or job) and whether the save holds every name.
-    fn idle_in(&self, slot: &Option<Arc<KernelManager>>) -> Option<(std::time::Duration, bool)> {
-        let cells = self.cells.load(std::sync::atomic::Ordering::SeqCst);
-        if cells > 0 || self.registry.as_ref().is_some_and(|host| host.busy()) {
-            return None;
-        }
-        let kernel = slot.as_ref()?;
-        Some((kernel.idle_for()?, !kernel.unsaved()))
-    }
-
-    pub(crate) fn idle(&self) -> Option<(std::time::Duration, bool)> {
-        self.idle_in(&*self.manager.try_lock().ok()?)
-    }
-
-    /// Saves then stops the kernel if still idle `min`, with a whole save unless `lossy`.
-    pub async fn sleep_if(&self, min: std::time::Duration, lossy: bool) -> bool {
-        let mut slot = self.manager.lock().await;
-        let due = self.idle_in(&slot);
-        if !due.is_some_and(|(idle, whole)| idle >= min && (whole || lossy)) {
-            return false;
-        }
-        // Invariant: disposed under the slot's lock, so a cell waiting to boot restores from the
-        // finished save rather than from one still being written.
-        if let Some(kernel) = slot.take() {
-            kernel.dispose().await;
-        }
-        drop(slot);
-        // Incident: a worker ran out of open files; a sleeping kernel's state lock was one.
-        if let Ok(mut held) = self.snapshot_lock.lock() {
-            *held = None;
-        }
-        self.options.host.retire();
-        true
-    }
-
     pub fn take_death(&self) -> bool {
         self.died.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
@@ -302,7 +283,9 @@ impl KernelService {
             .as_ref()
             .is_some_and(|held| Arc::ptr_eq(held, manager));
         let hook = self.on_death.lock().ok().and_then(|slot| slot.clone());
-        if let (true, false, false, Some(hook)) = (ours, cancelled(), manager.is_running(), hook) {
+        if let (true, false, false, Some(hook)) = (ours, cancelled(), manager.is_running(), hook)
+            && (self.died_before).swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
             self.died.store(true, std::sync::atomic::Ordering::SeqCst);
             hook();
         }
@@ -453,18 +436,32 @@ impl KernelService {
     /// Boot the kernel now so the first cell pays execution only. A failed prewarm, or one a
     /// full node turned away, stays quiet: the next cell repeats [`Self::ensure`] and reports it.
     pub async fn prewarm(&self) {
-        let _first_cell_will_report = self.ensure(&(Arc::new(|| true) as CancelFlag)).await;
+        let _first_cell_will_report = self.ensure(None).await;
     }
 
-    async fn ensure(&self, cancelled: &CancelFlag) -> Result<Arc<KernelManager>, String> {
-        let outcome = self.ensure_inner(cancelled).await;
+    /// `None` boots for nobody in particular: it waits for no cell and no place on the node.
+    async fn ensure(
+        &self,
+        cancelled: Option<&CancelFlag>,
+    ) -> Result<(Arc<KernelManager>, InUse), String> {
+        let outcome = loop {
+            let stop = BootStop::new(&self.ends, cancelled);
+            let outcome = self.ensure_inner(&stop).await;
+            // A mode that became stricter ends the boot begun under the old one, not the cell.
+            if outcome.is_ok() || !stop.ended() || stop.cancelled() || self.is_disposed() {
+                break outcome;
+            }
+        };
         if let Ok(mut slot) = self.last_error.lock() {
             *slot = outcome.as_ref().err().cloned();
         }
         outcome
     }
 
-    async fn ensure_inner(&self, cancelled: &CancelFlag) -> Result<Arc<KernelManager>, String> {
+    async fn ensure_inner(
+        &self,
+        stop: &BootStop<'_>,
+    ) -> Result<(Arc<KernelManager>, InUse), String> {
         let _span = yi_types::trace::span("kernel.ensure");
         // Only an on-disk session is revivable (§9). Incident: `/new`, `switch_session` and
         // `fork` swap the store under a live kernel, which kept writing under the old id.
@@ -489,7 +486,10 @@ impl KernelService {
                 max_variable_bytes: None,
                 debounce_ms: None,
             });
-        let mut slot = self.manager.lock().await;
+        let mut slot = tokio::select! {
+            slot = self.free_slot(wrap.as_ref(), &stop.no_wait) => slot?,
+            stopped = stop.asked() => return Err(stopped),
+        };
         let booting = !slot
             .as_ref()
             .is_some_and(|manager| manager.is_running() && manager.wrap() == wrap.as_ref());
@@ -504,122 +504,40 @@ impl KernelService {
             && manager.wrap() == wrap.as_ref()
             && manager.snapshot_path() == snapshot.as_ref().map(|config| config.path.as_path())
         {
-            return Ok(Arc::clone(manager));
+            return Ok((Arc::clone(manager), InUse::new(&self.in_use)));
         }
+        let mut died = None;
         if let Some(old) = slot.take() {
-            old.dispose().await;
+            died = old.death();
+            self.end(Some(old), KernelEnd::Replaced).await;
         }
         // Invariant: a rekeyed kernel's final flush runs under its old session's lock.
         drop(displaced);
-        let snapshot_existed = snapshot
-            .as_ref()
-            .is_some_and(|config| config.path.is_file());
-        let booting = crate::kernel_bootstrap::Booting::new(self.options.on_boot.clone());
-        let holder = format!(
-            "pid {} in {}",
-            std::process::id(),
-            self.options.cwd.display()
-        );
-        let (home, family) = (&self.options.home, self.options.family_dir.as_deref());
-        let progress = booting.progress();
-        let admitted = crate::node::admit(home, &holder, family, &*progress, cancelled).await?;
-        // Incident: Landlock grants only paths that exist as the profile is built, so a first boot
-        // wrapped before its venv and connection dir existed could not exec its own python.
-        let (python, wrap) = match wrap {
-            Some(_) => {
-                let python = crate::kernel_bootstrap::venv_python(home, progress).await?;
-                // Incident: a link left at the kernel's own connection directory failed the whole
-                // boot; unlinking the link (never its target) makes the directory afresh instead.
-                if self.connection_dir.is_symlink() {
-                    let _ = std::fs::remove_file(&self.connection_dir);
-                }
-                yi_tools::private_dir(&self.connection_dir).map_err(|error| error.to_string())?;
-                (
-                    Some(python),
-                    self.kernel_wrap(profile.as_ref(), state.as_deref()),
-                )
-            }
-            None => (None, None),
-        };
-        let manager = Arc::new(KernelManager::new(KernelOptions {
-            python,
-            cwd: Some(self.options.cwd.clone()),
-            env: (self
-                .kernel_env(state.as_deref(), wrap.is_some())
-                .into_iter())
-            .chain(self.egress_env(wrap.is_some())?)
-            .collect(),
-            username: "yi".to_owned(),
-            home: self.options.home.clone(),
-            runtime_source_dir: yi_kernel::bootstrap::default_runtime_source_dir(),
-            host: Some(Arc::clone(&self.options.host)),
-            on_progress: Some(booting.progress()),
+        let boot = Boot {
             snapshot,
             wrap,
-            connection_dir: Some(self.connection_dir.clone()),
-        })?);
-        manager.hold_until_exit(admitted.slot);
-        *self.waited.lock().map_err(|error| error.to_string())? = admitted.waited;
-        manager.start().await?;
-        // Revive before the bootstrap cell, so the bootstrap overwrites live
-        // handles (rlm, skills) on top of anything restored.
-        let pending_restore = if snapshot_existed {
-            Some(manager.restore_state().await.unwrap_or_default())
-        } else {
-            None
+            state,
+            profile,
+            died,
         };
-        let imports: Vec<&str> = yi_kernel::bootstrap::PYTHON_SKILLS
-            .iter()
-            .map(|(import_name, _)| *import_name)
-            .collect();
-        let booting = yi_types::trace::span("kernel.bootstrap_cell");
-        let bootstrap = manager
-            .execute(&rlm_bootstrap_code(&imports), ExecuteOptions::default())
-            .await
-            .map_err(|error| error.to_string())?;
-        drop(booting);
-        if bootstrap.status != yi_types::kernel::ExecuteStatus::Ok {
-            let mut details = bootstrap.stderr;
-            if let Some(error) = bootstrap.error {
-                if !details.is_empty() {
-                    details.push('\n');
-                }
-                details.push_str(&error.traceback.join("\n"));
+        let made = Mutex::new(None);
+        let booted = tokio::select! {
+            booted = self.boot(boot, &stop.no_wait, &made) => booted,
+            stopped = stop.asked() => Err(stopped),
+        };
+        let made = made.into_inner().ok().flatten();
+        let manager = match (booted, made) {
+            (Ok(manager), _) => manager,
+            (Err(why), None) => return Err(why),
+            (Err(why), Some(begun)) => {
+                // Jobs begun under the kernel before it are not this one's to end.
+                begun.abandon();
+                begun.dispose().await;
+                return Err(why);
             }
-            manager.dispose().await;
-            return Err(format!(
-                "Failed to initialize rlm runtime in the IPython kernel:\n{details}"
-            ));
-        }
-        // Only tell the model what was revived once the kernel is actually
-        // usable — a restore notice must never outlive a failed bootstrap.
-        if let (Some(restore), Some(on_restore)) = (pending_restore, &self.options.on_restore) {
-            on_restore(&restore);
-        }
-        if self.surface.lock().is_ok_and(|table| table.is_none())
-            && let Ok(table) = manager
-                .execute(
-                    crate::kernel_bootstrap::SURFACE_CODE,
-                    ExecuteOptions::default(),
-                )
-                .await
-            && let Ok(mut slot) = self.surface.lock()
-        {
-            *slot = Some(table.stdout.trim_end().to_owned()).filter(|table| !table.is_empty());
-        }
+        };
         *slot = Some(Arc::clone(&manager));
-        Ok(manager)
-    }
-
-    pub async fn kill(&self) {
-        if let Ok(mut restarted) = self.restarted.lock() {
-            *restarted = None;
-        }
-        let manager = self.manager.lock().await.take();
-        if let Some(manager) = manager {
-            manager.dispose().await;
-        }
-        self.options.host.retire();
+        Ok((manager, InUse::new(&self.in_use)))
     }
 
     /// A peek, never a boot: post-compaction sync must not spawn a kernel
@@ -648,9 +566,20 @@ impl KernelService {
     pub async fn dispose(&self) {
         self.disposed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.kill().await;
+        self.kill("its session ended").await;
         if let Ok(mut held) = self.snapshot_lock.lock() {
             *held = None;
+        }
+    }
+
+    /// Has the next cell say each of these, once.
+    fn tell(&self, said: impl IntoIterator<Item = String>) {
+        if let Ok(mut waited) = self.waited.lock() {
+            for said in said {
+                if !waited.contains(&said) {
+                    waited.push(said);
+                }
+            }
         }
     }
 
@@ -682,10 +611,10 @@ impl KernelService {
         };
         let owned = file.is_some();
         if !owned && cached.is_none() {
-            eprintln!(
-                "kernel: another yi process holds this session's kernel state ({}); this kernel starts empty and saves nothing",
+            self.tell([format!(
+                "[Another yi process holds this session's saved kernel state ({}), so this kernel started empty and nothing in it is saved]",
                 path.display()
-            );
+            )]);
         }
         let displaced = held.replace((path, file));
         (owned, displaced.and_then(|(_, file)| file))
@@ -740,11 +669,16 @@ impl KernelService {
             .cell_ceiling
             .unwrap_or(std::time::Duration::from_secs(yi_tools::MAX_TIMEOUT_SECS));
         loop {
-            let manager = self.ensure(cancelled).await?;
+            let (manager, in_use) = self.ensure(Some(cancelled)).await?;
             if kernel_restarted && notes.is_empty() {
                 notes.push(self.restart_note(&manager).await);
             }
-            notes.extend(self.waited.lock().ok().and_then(|mut waited| waited.take()));
+            notes.extend(
+                (self.waited.lock().ok())
+                    .into_iter()
+                    .flat_map(|mut waited| std::mem::take(&mut *waited)),
+            );
+            notes.extend(self.registry.as_ref().and_then(|host| host.take_ended()));
             self.refresh_path(&manager).await;
             let abort = AbortFlag::default();
             let live = self.live_cell();
@@ -776,10 +710,15 @@ impl KernelService {
                 )
                 .await;
             watcher.abort();
-            drop(live);
+            drop((live, in_use));
+            if let (Some(pid), Some(host)) = (manager.pid(), self.registry.clone()) {
+                // A program is found by its parent, which may be gone by the time the kernel is.
+                drop(tokio::task::spawn_blocking(move || host.look(pid)));
+            }
             match outcome {
                 Ok(result) => {
                     notes.extend(spill.note(yi_kernel::DEFAULT_MAX_OUTPUT_CHARS));
+                    notes.extend(manager.take_save_fault().as_deref().map(failed_save_note));
                     if !kernel_restarted && let Ok(mut restarted) = self.restarted.lock() {
                         *restarted = None;
                     }
@@ -818,12 +757,18 @@ impl KernelService {
                     if cancelled() {
                         return Err(ExecuteError::BusyAfterInterrupt.to_string());
                     }
-                    self.kill().await;
+                    self.kill("a cell in it ignored its interrupt").await;
                     kernel_restarted = true;
                 }
                 Err(error) => {
                     self.died_under(&manager, cancelled).await;
-                    return Err(error.to_string());
+                    let why = self.why.lock().ok().and_then(|why| why.clone());
+                    return Err(match (error, why) {
+                        (ExecuteError::ShutDown, Some(why)) => {
+                            format!("{}: {why}", ExecuteError::ShutDown)
+                        }
+                        (error, _) => error.to_string(),
+                    });
                 }
             }
         }
@@ -1507,7 +1452,7 @@ mod tests {
     #[ignore = "tier-2 journey: `just journeys`"]
     async fn a_live_kernel_answers_one_name_and_admits_the_rest() -> TestResult {
         let service = service();
-        let manager = service.ensure(&(Arc::new(|| false) as CancelFlag)).await?;
+        let (manager, _in_use) = service.ensure(None).await?;
         manager
             .execute("answer = 6 * 7", ExecuteOptions::default())
             .await?;

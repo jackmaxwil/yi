@@ -28,6 +28,7 @@ use yd_ui::win::{Field, Hub, Win, dispatch, hand_over};
 use yi_types::pairing::{NoiseKey, PairHello, PairLink, PairingCode};
 
 use crate::link::{self, KeySource, Keys, NoiseLink, Refusal};
+use crate::start::far::plugins;
 use crate::{cache, push, root, start};
 
 #[cfg(test)]
@@ -264,6 +265,27 @@ fn join(win: &mut Win, host: &Host) {
 fn empty(win: &mut Win, same: bool) {
     win.hub = root::init().hub;
     win.edits.retain(|(pane, _), _| same || pane.is_none());
+    // Incident: the new hub was given no settings file, so a lock, a theme or a project set after
+    // a switch was lost, and those set before it did not hold until the next start.
+    if let Some(dir) = kept_in(win) {
+        start::keep_settings_at(win, &dir);
+    }
+}
+
+/// Where the app keeps the list and its settings.
+fn kept_in(win: &Win) -> Option<PathBuf> {
+    let places = held(win)?.places.as_ref()?;
+    Some(places.dir.clone())
+}
+
+/// The key of the host the window is joined to.
+pub(crate) fn joined_key(win: &Win) -> Option<NoiseKey> {
+    let name = joined(win)?;
+    let hosts = &held(win)?.hosts;
+    hosts
+        .iter()
+        .find(|host| host.name == name)
+        .map(|host| host.key)
 }
 
 /// The hosts this device is paired with.
@@ -356,7 +378,7 @@ fn rename(win: &mut Win, from: &str) {
         }
         // The saved view is kept under the name, so it moves with it.
         if let Some(cache) = places.and_then(|at| at.cache.as_ref()) {
-            fs::rename(cache.join(from), cache.join(&to)).ok();
+            cache::rename(cache, from, &to);
         }
     });
 }
@@ -410,7 +432,9 @@ pub(crate) fn forget(win: &mut Win, name: &str) {
         return;
     }
     let key = held(win).and_then(|state| state.hosts.iter().find(|host| host.name == name));
-    if let Some(key) = key.map(|host| host.key) {
+    let key = key.map(|host| host.key);
+    if let Some(key) = key {
+        push::leave(win, &key);
         push::forgot(win, &key);
     }
     let left = edit(win, |state| {
@@ -433,6 +457,9 @@ pub(crate) fn forget(win: &mut Win, name: &str) {
     };
     if let Some(dir) = cache {
         cache::forget(&dir, name);
+    }
+    if let (Some(dir), Some(key)) = (kept_in(win), key) {
+        plugins::forget(&dir.join(start::PANES), &key.hex());
     }
     if was_joined {
         empty(win, false);

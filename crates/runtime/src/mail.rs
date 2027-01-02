@@ -142,8 +142,6 @@ struct Waiter {
 /// Mail state under one lock held across a routing, so `seq` order is queue order.
 #[derive(Default)]
 pub(crate) struct Desk {
-    // ponytail: ids restart with the host, as its children do; seed from the inbox if a
-    // restarted host ever adopts live children.
     minted: u64,
     seqs: HashMap<(String, String), u64>,
     waiters: HashMap<MailId, Waiter>,
@@ -155,6 +153,19 @@ impl Desk {
     fn mint(&mut self, from: &str) -> MailId {
         self.minted = self.minted.saturating_add(1);
         MailId(format!("{from}-{}", self.minted))
+    }
+
+    /// Numbers on from what a child brought back was sent by an earlier host: under a number it has
+    /// had, its new mail would be taken for the old.
+    pub(crate) fn number_past(&mut self, child: &yi_session::SharedSession) {
+        let query = yi_session::EntryQuery {
+            custom_type: Some(INBOX_ENTRY.to_owned()),
+            ..Default::default()
+        };
+        let sent = yi_session::lock_session(child).find_entries(&query);
+        let number = |sent: Envelope| sent.id.0.rsplit_once('-')?.1.parse().ok();
+        let last = inboxed(&sent.unwrap_or_default()).filter_map(number).max();
+        self.minted = self.minted.max(last.unwrap_or_default());
     }
 
     /// `between` is the sender's and the receiver's incarnation, read off the registry.
@@ -422,22 +433,24 @@ pub(crate) fn resumed(
     queued
 }
 
-/// Invariant: an inbox entry with no presented message entry is queued again; `progress` never.
-pub(crate) fn unread(entries: &[yi_types::entry::Entry]) -> Vec<AgentMessage> {
+fn inboxed(entries: &[yi_types::entry::Entry]) -> impl Iterator<Item = Envelope> {
     use yi_types::entry::Entry;
+    entries.iter().filter_map(|entry| match entry {
+        Entry::Custom {
+            custom_type, data, ..
+        } if custom_type == INBOX_ENTRY => serde_json::from_value(data.clone()?).ok(),
+        _ => None,
+    })
+}
+
+/// Invariant: an inbox entry with no presented message entry is queued again; `progress` never,
+/// nor a `cancel`, since the run it was to end is over.
+pub(crate) fn unread(entries: &[yi_types::entry::Entry]) -> Vec<AgentMessage> {
     let shown = shown(entries);
-    entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Custom {
-                custom_type, data, ..
-            } if custom_type == INBOX_ENTRY => {
-                serde_json::from_value::<Envelope>(data.clone()?).ok()
-            }
-            _ => None,
-        })
+    inboxed(entries)
         .filter(|envelope| {
-            envelope.kind != Kind::Progress && !shown.contains(envelope.id.0.as_str())
+            !matches!(envelope.kind, Kind::Progress | Kind::Cancel)
+                && !shown.contains(envelope.id.0.as_str())
         })
         .map(|envelope| present(&envelope))
         .collect()

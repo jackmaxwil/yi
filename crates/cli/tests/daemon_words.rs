@@ -79,10 +79,10 @@ fn rig_with(tag: &str, lanes: bool, titles: std::time::Duration) -> Result<Rig, 
     let port = listener.local_addr()?.port();
     let bodies: Bodies = std::sync::Arc::default();
     let kept = std::sync::Arc::clone(&bodies);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let kept = std::sync::Arc::clone(&kept);
-            std::thread::spawn(move || {
+            crate::threads::spawn(move || {
                 let mut reader = BufReader::new(stream);
                 let request = crate::loopback::read_request(&mut reader);
                 let body = crate::loopback::json_body(&request).unwrap_or(Value::Null);

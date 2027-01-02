@@ -150,6 +150,8 @@ fn build_session(
     reload_config();
     let args = &refreshed(args);
     drop(yi_runtime::retention::sweep_home_hourly(home()));
+    let _the_next_start_tries =
+        std::thread::Builder::new().spawn(|| yi_runtime::runs::reap(home()));
     let sessions = default_session_dir(args);
     // The day's one check is the person's: a harness with its own session directory leaves it.
     let own = !unattended && sessions == home().join(".yi/sessions");
@@ -322,6 +324,7 @@ fn build_session(
     if prompts_close {
         broker.prompts_close_on_settle();
     }
+    shells::mail_starts_daemon(args);
     yi_runtime::post::configure(config().mail.as_ref().and_then(|mail| mail.hop_limit));
     let tools_home = home.clone();
     let extensions = yi_types::trace::span("build_session.install_extensions");
@@ -481,13 +484,21 @@ fn run_gc(args: &Args) -> i32 {
     if !args.fix {
         println!("preview: `yi gc --fix` removes and trims what these lines count");
     }
-    for report in yi_runtime::retention::sweep(home(), !args.fix) {
-        println!("{report}");
-    }
+    use yi_runtime::retention as kept;
+    let reports = kept::sweep(home(), !args.fix);
+    (reports.iter().filter(|report| !report.is_empty())).for_each(|report| println!("{report}"));
+    let (found, bytes) = kept::transcripts_size(home());
+    println!(
+        "transcripts: {found}, {}, never removed by age",
+        kept::size(bytes)
+    );
+    (kept::images(home()).iter().chain(&kept::stranded(home())))
+        .for_each(|line| println!("{line}"));
     let cwd = effective_cwd(args);
     if let Ok(pool) = yi_runtime::lane::Pool::open(home(), &cwd, lanes::lane_slots()) {
         match pool.gc(&cwd, !args.fix) {
-            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Ok(lines) => (lines.iter().chain(&kept::branches(home(), &cwd)))
+                .for_each(|line| println!("{line}")),
             Err(error) => {
                 eprintln!("error: worktrees: {error}");
                 return 1;
@@ -809,7 +820,7 @@ fn main() {
         std::process::exit(2);
     });
     let code = dispatch(args);
-    yi_runtime::kill_running_jobs();
+    yi_runtime::stop::end_jobs();
     yi_runtime::lsp_service::finish();
     std::process::exit(code);
 }
@@ -879,6 +890,7 @@ fn run_ask(args: &Args) -> i32 {
 }
 
 fn run_rpc(args: &Args) -> i32 {
+    let stop = yi_runtime::stop::Stop::client();
     let runtime = match current_thread() {
         Ok(runtime) => runtime,
         Err(code) => return code,
@@ -894,8 +906,9 @@ fn run_rpc(args: &Args) -> i32 {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
     };
+    stop.attend(|| {});
     let lane = session.lane();
-    let code = rpc::run_rpc(session, &options, &runtime);
+    let code = rpc::run_rpc(session, &options, &runtime, stop);
     // A client that hung up ends its children first, so none of their lanes outlives it.
     end_host(runtime, &host, SHUTDOWN_GRACE);
     release_lane(lane.as_deref());

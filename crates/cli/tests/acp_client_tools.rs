@@ -866,7 +866,7 @@ fn stand_in_model(dir: &std::path::Path) -> Result<Bodies, Box<dyn Error>> {
     let port = listener.local_addr()?.port();
     let bodies: Bodies = std::sync::Arc::default();
     let kept = std::sync::Arc::clone(&bodies);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let request = crate::loopback::read_request(&mut reader);

@@ -29,6 +29,8 @@ mod program_values;
 mod sandbox;
 mod spell;
 mod stop;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 mod tools;
 mod write_atomic;
 

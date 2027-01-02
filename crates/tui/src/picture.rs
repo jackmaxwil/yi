@@ -74,11 +74,14 @@ impl Pictures {
                 return;
             };
             self.running = self.running.saturating_add(1);
-            let sent = self.sent.clone();
-            std::thread::spawn(move || {
+            let (sent, id) = (self.sent.clone(), job.id);
+            let drawing = std::thread::Builder::new().spawn(move || {
                 let bytes = draw(&job);
                 let _ = sent.send((job.id, bytes));
             });
+            if drawing.is_err() {
+                let _ = self.sent.send((id, None));
+            }
         }
     }
 }

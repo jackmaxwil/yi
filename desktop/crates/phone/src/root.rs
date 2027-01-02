@@ -322,6 +322,7 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
+    shown::look(win, tx.window_visible());
     let asked = lock::poll(win, tx);
     let paired = hosts::poll(win);
     let settled = start::settle(win);
@@ -364,6 +365,7 @@ pub fn app(native: bool) -> App<Win> {
     let app = App::new(spec(native))
         .on_visibility(lock::away)
         .on_focus(lock::active)
+        .on_memory_warning(start::lean)
         .on_open_url(|win, url, _| hosts::open_link(win, url));
     let handle = app.handle();
     // A tapped alert's user info is the gateway's payload, its link, or this app's own notice.

@@ -94,6 +94,28 @@ pub struct AcpQuotaWindow {
 /// `_yi/skills`: the skills a session of `cwd` may use, asked before any session exists too.
 pub const SKILLS_METHOD: &str = "_yi/skills";
 
+/// Asked with [`crate::acp_method::AcpSessionParams`]: the client shows the session nowhere, so
+/// nothing more of it is sent there. It runs on; `session/resume` attaches again.
+pub const DETACH_METHOD: &str = "_yi/detach";
+
+/// The most bytes one line between a client and the daemon may hold.
+pub const LINE_MAX: usize = 32 * 1024 * 1024;
+
+/// Why a message whose words and pictures take `bytes` as JSON cannot be sent in one line; none
+/// when it can. The ids and names around them have 1 KiB of the line.
+pub fn over_line(bytes: usize) -> Option<String> {
+    let line = bytes.saturating_add(1024);
+    (line > LINE_MAX).then(|| {
+        let tenths = line.div_ceil(LINE_MAX / 320);
+        let (whole, part) = (tenths / 10, tenths % 10);
+        format!("Not sent: this message is {whole}.{part} MiB and one holds 32 MiB at most")
+    })
+}
+
+/// A host asks a worker nobody uses whether it may end: `{"owes": [..]}`, empty once the worker
+/// has written and let go of every session it held.
+pub const PREPARE_EXIT_METHOD: &str = "_yi/prepare_exit";
+
 /// `_yi/skills` params: `cwd` is a folder's absolute path on the host.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpSkillsParams {

@@ -35,6 +35,8 @@ mod rpc;
 mod scratch;
 #[path = "support/session_files.rs"]
 mod session_files;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 #[path = "../../tui/tests/support/tool_cell.rs"]
 mod tool_cell_support;
 #[path = "../../types/tests/support/usage_record.rs"]
@@ -57,6 +59,7 @@ mod bind_remote;
 mod browser;
 mod catalog_live;
 mod cli_surfaces;
+mod client_signals;
 mod commit_console;
 mod commit_wire;
 mod config_shadow;
@@ -105,6 +108,7 @@ mod serve_daemon;
 mod serve_handover;
 mod serve_pty;
 mod serve_signals;
+mod session_ends;
 mod settle_wire;
 mod tests_wire;
 mod tool_import;

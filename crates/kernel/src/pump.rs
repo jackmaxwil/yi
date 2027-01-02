@@ -6,18 +6,24 @@ use tokio::sync::mpsc;
 use yi_types::kernel::{ConnectionInfo, JupyterMessage};
 use zeromq::{Socket, SocketRecv, SocketSend};
 
-use crate::client::{ExecuteError, Inner, Lifecycle};
+use crate::client::{CRASHED, ExecuteError, HostHandlers, Inner, KILLED, KernelEnd, Lifecycle};
 use crate::framing::{decode, encode, frames_of, zmq_message};
 use crate::reduce::{Reduction, StreamChunk, parent_msg_id, reduce};
 use crate::{HOST_COMM_TARGET, IOPUB_PROBE_RESEND_MS, READY_TIMEOUT_MS};
 
 const STDERR_DRAIN: Duration = Duration::from_millis(500);
+/// A dying kernel closes its channels before it is reaped, and its own exit says more.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+const CHANNEL_LOOK: Duration = Duration::from_secs(1);
+
+type Kill = mpsc::WeakUnboundedSender<()>;
 
 pub(crate) struct ChildTasks {
     pub(crate) kill_tx: mpsc::UnboundedSender<()>,
-    pub(crate) monitor: tokio::task::JoinHandle<()>,
     pub(crate) stderr: tokio::task::JoinHandle<()>,
 }
+
+pub(crate) type Hold = Box<dyn FnOnce(u32) -> Box<dyn std::any::Any + Send> + Send>;
 
 pub(crate) fn spawn_child_tasks(
     inner: &Arc<Inner>,
@@ -43,19 +49,35 @@ pub(crate) fn spawn_child_tasks(
         })
     };
     let (kill_tx, mut kill_rx) = mpsc::unbounded_channel::<()>();
+    let pid = child.id();
+    if let Ok(mut slot) = inner.pid.lock() {
+        *slot = pid;
+    }
+    inner.gone.send_replace(false);
     let held = inner.held.lock().ok().and_then(|mut held| held.take());
-    let monitor = {
+    let held = held.zip(pid).map(|(hold, pid)| hold(pid));
+    {
         let inner = Arc::clone(inner);
         tokio::spawn(async move {
             let _held_until_the_child_is_reaped = held;
+            let mut asked = false;
             loop {
                 tokio::select! {
+                    biased;
                     status = child.wait() => {
                         // Invariant: an exited kernel reads shut down before anyone hears of it, and
                         // its cell is taken so no other failure can answer it while stderr drains.
                         let unexpected = inner.state() != Lifecycle::Shutdown;
                         inner.set_state(Lifecycle::Shutdown);
                         let cell = unexpected.then(|| inner.take_active()).flatten();
+                        if let Ok(mut pid) = inner.pid.lock() {
+                            *pid = None;
+                        }
+                        let signal = (status.as_ref().ok())
+                            .and_then(std::os::unix::process::ExitStatusExt::signal);
+                        if let Ok(mut slot) = inner.exit_signal.lock() {
+                            *slot = signal;
+                        }
                         if let Ok(mut exited) = inner.exited.lock() {
                             *exited = true;
                         }
@@ -67,30 +89,75 @@ pub(crate) fn spawn_child_tasks(
                                 .map(|status| status.to_string())
                                 .unwrap_or_else(|error| error.to_string());
                             inner.diagnostic(&format!("unexpected exit {detail}"));
+                            let why = inner.why_ended();
                             if let Some(cell) = cell {
                                 let _ = cell.send(Err(ExecuteError::Failed(format!(
-                                    "Kernel exited unexpectedly. stderr tail:\n{}",
+                                    "Kernel exited unexpectedly: {why}. stderr tail:\n{}",
                                     inner.stderr_tail()
                                 ))));
                             }
                             inner.cleanup_resources();
+                            let end = KernelEnd::Stopped(why);
+                            inner.on_host(move |host| {
+                                host.closing(&end);
+                                host.retire(&end);
+                            }).await;
                         }
                         break;
                     }
-                    signal = kill_rx.recv() => {
-                        if signal.is_none() {
-                            continue;
+                    // A dropped sender asks too: nobody is left to run a cell.
+                    _asked = kill_rx.recv(), if !asked => {
+                        asked = true;
+                        if let Some(pid) = pid {
+                            inner.on_host(move |host| host.end_tree(pid)).await;
                         }
                         let _already_gone = child.start_kill();
                     }
                 }
             }
-        })
-    };
+            inner.gone.send_replace(true);
+        });
+    }
     ChildTasks {
         kill_tx,
-        monitor,
         stderr: stderr_task,
+    }
+}
+
+impl Inner {
+    /// Why a kernel nobody asked to go is gone.
+    pub(crate) fn why_ended(&self) -> String {
+        let deaf = self.deaf.lock().ok().and_then(|deaf| deaf.clone());
+        let killed = self
+            .exit_signal
+            .lock()
+            .is_ok_and(|signal| *signal == Some(9));
+        deaf.unwrap_or_else(|| if killed { KILLED } else { CRASHED }.to_owned())
+    }
+
+    /// A kernel with a channel closed can no longer be asked or heard, so it ends as one that
+    /// exited: its cell fails, its host side is let go, and the next cell starts another.
+    async fn deaf(&self, channel: &str, kill: &Kill) {
+        let mut gone = self.gone.subscribe();
+        let exits = tokio::time::timeout(EXIT_GRACE, gone.wait_for(|gone| *gone)).await;
+        if exits.is_ok() || self.state() == Lifecycle::Shutdown {
+            return;
+        }
+        let why = format!("its {channel} channel closed, so Yi ended it");
+        self.diagnostic(&why);
+        if let Ok(mut deaf) = self.deaf.lock() {
+            *deaf = Some(why);
+        }
+        if let Some(kill) = kill.upgrade() {
+            let _already_ended = kill.send(());
+        }
+    }
+
+    /// Invariant: letting the host's side go can wait seconds on a program's end, so never here.
+    async fn on_host(&self, work: impl FnOnce(&dyn HostHandlers) + Send + 'static) {
+        if let Some(host) = self.host.clone() {
+            let _panicked = tokio::task::spawn_blocking(move || work(&*host)).await;
+        }
     }
 }
 
@@ -194,6 +261,7 @@ pub(crate) fn spawn_control_task(
     inner: &Arc<Inner>,
     mut control: zeromq::DealerSocket,
     mut control_rx: mpsc::UnboundedReceiver<Vec<Vec<u8>>>,
+    kill: Kill,
 ) -> tokio::task::JoinHandle<()> {
     let inner = Arc::clone(inner);
     tokio::spawn(async move {
@@ -203,14 +271,13 @@ pub(crate) fn spawn_control_task(
                     let Some(frames) = outbound else { break };
                     if let Some(message) = zmq_message(frames)
                         && control.send(message).await.is_err() {
+                            inner.deaf("control", &kill).await;
                             break;
                         }
                 }
                 incoming = control.recv() => {
                     let Ok(message) = incoming else {
-                        if inner.state() != Lifecycle::Shutdown {
-                            inner.diagnostic("control pump failed");
-                        }
+                        inner.deaf("control", &kill).await;
                         break;
                     };
                     let Some(decoded) = decode(&frames_of(message)) else { continue };
@@ -233,18 +300,25 @@ pub(crate) fn spawn_control_task(
 pub(crate) fn spawn_iopub_task(
     inner: &Arc<Inner>,
     mut iopub: zeromq::SubSocket,
+    kill: Kill,
 ) -> tokio::task::JoinHandle<()> {
     let inner = Arc::clone(inner);
+    // A receive waits for ever on a connection the other side closed; only this says it did.
+    let mut events = iopub.monitor();
+    let mut look = tokio::time::interval(CHANNEL_LOOK);
     tokio::spawn(async move {
         loop {
-            let incoming = iopub.recv().await;
-            let Ok(message) = incoming else {
-                if inner.state() != Lifecycle::Shutdown {
-                    inner.diagnostic("iopub pump failed");
-                    inner.reject_active(ExecuteError::Failed(
-                        "Kernel IOPub channel failed".to_owned(),
-                    ));
+            let incoming = tokio::select! {
+                incoming = iopub.recv() => incoming.ok(),
+                _ = look.tick() => {
+                    match events.try_recv() {
+                        Ok(zeromq::SocketEvent::Disconnected(_)) => None,
+                        _ => continue,
+                    }
                 }
+            };
+            let Some(message) = incoming else {
+                inner.deaf("output", &kill).await;
                 break;
             };
             if let Some(decoded) = decode(&frames_of(message)) {
@@ -260,6 +334,7 @@ pub(crate) fn spawn_shell_task(
     inner: &Arc<Inner>,
     mut shell: zeromq::DealerSocket,
     mut shell_rx: mpsc::UnboundedReceiver<Vec<Vec<u8>>>,
+    kill: Kill,
 ) -> tokio::task::JoinHandle<()> {
     let inner = Arc::clone(inner);
     tokio::spawn(async move {
@@ -269,11 +344,15 @@ pub(crate) fn spawn_shell_task(
                     let Some(frames) = outbound else { break };
                     if let Some(message) = zmq_message(frames)
                         && shell.send(message).await.is_err() {
+                            inner.deaf("shell", &kill).await;
                             break;
                         }
                 }
                 incoming = shell.recv() => {
-                    let Ok(message) = incoming else { break };
+                    let Ok(message) = incoming else {
+                        inner.deaf("shell", &kill).await;
+                        break;
+                    };
                     if let Some(reply) = decode(&frames_of(message)) {
                         inner.take_reply(&reply);
                     }

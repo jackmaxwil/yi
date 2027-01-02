@@ -1,16 +1,16 @@
-//! Which feeds some window shows. The sources that read on a timer are told when the first
-//! pane of theirs opens and when the last closes; a page's browser is closed with its last pane.
+//! Which feeds someone can see. The sources that read on a timer are told when the first pane of
+//! theirs comes in sight and when the last goes; the files, git and logs rest with the windows.
 
 use std::collections::BTreeSet;
 
-use yd_core::command::table::Run;
-use yd_core::command::tools::web;
-use yd_core::feed::{CHAT_PAGE, CONTAINERS, DAEMONS, HOSTS, NOTEBOOK, REPORT, SourceCmd, WEB};
-use yd_core::ids::{FeedId, PaneId};
+use yd_core::feed::{CHANGES, CONTAINERS, DAEMONS, FILES, HOSTS, SourceCmd};
+use yd_core::ids::FeedId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_panes::daemons::pane::labels;
-use yd_panes::web::pane::{State as Browser, page_row};
+use yd_panes::live_page;
+use yd_panes::logs::pane::FEED as LOGS;
+use yd_ui::shown::{seen, sees};
 use yd_ui::win::{Win, dispatch};
 
 /// The feeds whose sources read on a timer, each with the pane kind that shows it.
@@ -19,77 +19,59 @@ const POLLED: &[(FeedId, PaneKind)] = &[
     (DAEMONS, PaneKind::Daemons),
     (HOSTS, PaneKind::Hosts),
 ];
-/// The pages, each with the pane kind that shows it: Chrome runs while a window holds one.
-const PAGES: &[(FeedId, PaneKind)] = &[
-    (WEB, PaneKind::Web),
-    (REPORT, PaneKind::Report),
-    (NOTEBOOK, PaneKind::IPython),
-    (CHAT_PAGE, PaneKind::Chat),
-];
+/// The panes that read the log lines: their own, a container's, and a plugin's.
+const LOGGED: [PaneKind; 3] = [PaneKind::Logs, PaneKind::Containers, PaneKind::Script];
 
 /// What the sources were last told, kept in the hub so every window's poll agrees.
 #[derive(Debug, Default)]
 struct Told {
     seen: BTreeSet<FeedId>,
+    /// The feeds another ask starts, which no one can see now.
+    resting: BTreeSet<FeedId>,
     labels: Vec<String>,
 }
 
-/// Sends the word when it changed: `Seen` to a polled source, `Close` to a page whose last pane
-/// went, and the launchd labels.
+/// Sends the word when it changed: `Seen` to a source, and the launchd labels.
 pub fn poll(win: &mut Win) {
+    live_page::watch(win);
     let asks = {
         let Ok(mut hub) = win.hub.try_borrow_mut() else {
             return;
         };
-        let grid = &hub.model.grid;
-        let open = |kind: PaneKind, held: bool| {
-            let mut panes = grid.panes.iter().filter(|pane| pane.kind == kind);
-            let home = |pane: PaneId| grid.home_of(pane).filter(|_| held);
-            panes.any(|pane| grid.window_of(pane.id).or(home(pane.id)).is_some())
-        };
-        // Incident: a page's browser was stopped when its pane went behind a tab or the person
-        // looked at another session, and the pane came back to a dead picture.
-        let polled = POLLED.iter().filter(|(_, kind)| open(*kind, false));
-        let pages = PAGES.iter().filter(|(_, kind)| open(*kind, true));
-        let seen: BTreeSet<FeedId> = polled.chain(pages).map(|(feed, _)| *feed).collect();
+        let polled = POLLED.iter().filter(|(_, kind)| sees(&hub, *kind));
+        let now: BTreeSet<FeedId> = polled.map(|(feed, _)| *feed).collect();
+        let mut windows = hub.model.grid.windows.iter();
+        // Every pane may name a file or a branch, the chat and the status bar too.
+        let open = windows.any(|window| seen(&hub, window.id));
+        let logged = open && LOGGED.into_iter().any(|kind| sees(&hub, kind));
+        let rests = [(FILES, open), (CHANGES, open), (LOGS, logged)];
         let labels = labels(&hub.model);
-        let url = page_row(hub.model.tables.get(WEB), WEB).and_then(|row| row.words("url"));
-        let url = url.filter(|url| !url.is_empty()).map(str::to_owned);
-        let browsers = grid.panes.iter().filter(|pane| pane.kind == PaneKind::Web);
-        let browsers: Vec<PaneId> = browsers.map(|pane| pane.id).collect();
-        // Invariant: the source finds its screen in a Browser pane's state, made before the ask.
-        for pane in &browsers {
-            hub.panes.get_mut::<Browser>(Some(*pane));
-        }
         let Some(told) = hub.panes.get_mut::<Told>(None) else {
             return;
         };
         // Invariant: a source starts on its first ask, so only a change is sent: a source no
         // pane ever showed is never started to be told it is unseen.
         let mut asks = Vec::new();
-        if seen.contains(&DAEMONS) && told.labels != labels {
+        if now.contains(&DAEMONS) && told.labels != labels {
             asks.push((DAEMONS, SourceCmd::Labels(labels.clone())));
             told.labels = labels;
         }
         for (feed, _) in POLLED {
-            let (was, now) = (told.seen.contains(feed), seen.contains(feed));
-            if was != now {
-                asks.push((*feed, SourceCmd::Seen(now)));
+            let (was, is) = (told.seen.contains(feed), now.contains(feed));
+            if was != is {
+                asks.push((*feed, SourceCmd::Seen(is)));
             }
         }
-        let gone = PAGES.iter().map(|(feed, _)| *feed);
-        let gone = gone.filter(|feed| told.seen.contains(feed) && !seen.contains(feed));
-        asks.extend(gone.map(|feed| (feed, SourceCmd::Close)));
-        // Incident: a Browser reopened after its last pane closed showed the old address over
-        // a blank page; the derived pages ask for theirs again, the typed one is asked here.
-        if let Some(url) = url.filter(|_| seen.contains(&WEB) && !told.seen.contains(&WEB)) {
-            let open = Run {
-                text: Some(url),
-                ..Run::new(web::OPEN)
+        told.seen = now;
+        for (feed, seen) in rests {
+            let changed = match seen {
+                true => told.resting.remove(&feed),
+                false => told.resting.insert(feed),
             };
-            asks.push((WEB, SourceCmd::Run(open)));
+            if changed {
+                asks.push((feed, SourceCmd::Seen(seen)));
+            }
         }
-        told.seen = seen;
         asks
     };
     for (feed, ask) in asks {

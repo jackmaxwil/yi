@@ -194,6 +194,11 @@ pub fn forget(dir: &Path, host: &str) {
     }
 }
 
+/// Moves what `dir` saved of a host to the name it has now.
+pub fn rename(dir: &Path, from: &str, to: &str) {
+    fs::rename(folder(dir, from), folder(dir, to)).ok();
+}
+
 /// Plays what `dir` saved of the link's host into the window's model, and wraps `link` so what
 /// it brings is saved. Each host has its own folder: a second host never shows the first's.
 pub fn keep(win: &mut Win, dir: PathBuf, link: Box<dyn Link>, clock: Clock) -> Box<dyn Link> {

@@ -4,6 +4,8 @@ mod recorded_read;
 mod repo;
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+#[path = "../../types/tests/support/threads.rs"]
+mod threads;
 
 use std::error::Error;
 
@@ -984,7 +986,7 @@ fn an_unanswered_ask_is_released_when_its_session_is_stopped() -> TestResult {
     });
     let asker = yi_acp::bridge_asker("s1".to_owned(), sink, Arc::clone(&pending));
     let raise = stopped.clone();
-    let stopper = std::thread::spawn(move || {
+    let stopper = crate::threads::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(150));
         raise.store(true, Ordering::SeqCst);
     });
@@ -1158,7 +1160,7 @@ fn a_show_with_no_answer_gives_up_and_leaves_nothing_waiting() -> TestResult {
     // A wait that never ends fails here in ten seconds, where it would hang the suite.
     let within = |shower: yi_runtime::Shower, stopped: bool| {
         let (done, waited) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        crate::threads::spawn(move || {
             let stop: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
             let ask = yi_runtime::ShowAsk {
                 stop: stopped.then_some(&stop),
@@ -1242,4 +1244,63 @@ fn only_the_final_replay_frame_is_marked_last() -> TestResult {
         "the final frame omits last for older clients: {last}"
     );
     Ok(())
+}
+
+/// Dies with a daemon no one talks to never sweeping again: only a session's start did, and one
+/// that ran for weeks kept all its deleted sessions left.
+#[test]
+fn an_idle_daemon_keeps_sweeping() -> TestResult {
+    use std::io::{Read as _, Write as _};
+    use std::time::{Duration, Instant};
+    let scratch = scratch::Scratch::new("yi-daemon-sweep")?;
+    let home = scratch.home()?;
+    let socket = scratch.unix_socket("d.sock");
+    let options = yi_acp::daemon::DaemonOptions {
+        socket: socket.clone(),
+        worker_args: Vec::new(),
+        agent_version: String::new(),
+        session_dir: home.join(".yi/sessions"),
+        home: home.clone(),
+        adopt: false,
+        upgrade_when_stale: false,
+        relay: None,
+    };
+    let old = home.join(".yi/exports/old.html");
+    std::fs::create_dir_all(home.join(".yi/exports"))?;
+    let served = crate::threads::spawn(move || {
+        // A paused clock moves on by itself while all wait, so its ticks are not waited for.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build();
+        runtime.map(|runtime| yi_acp::daemon::run_daemon(options, runtime))
+    });
+    let swept = (1..=2).try_for_each(|round| -> TestResult {
+        std::fs::write(&old, "x")?;
+        std::fs::File::open(&old)?.set_modified(days_ago(8))?;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while old.exists() {
+            if Instant::now() > deadline {
+                return Err(format!("sweep {round} never came").into());
+            }
+            if let Ok(stamp) = std::fs::File::open(home.join(".yi/retention.stamp")) {
+                stamp.set_modified(days_ago(1))?;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    });
+    let mut client = std::os::unix::net::UnixStream::connect(&socket)?;
+    client.write_all(b"{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"_yi/shutdown\"}\n")?;
+    let _closed = client.read_to_end(&mut Vec::new());
+    assert_eq!(served.join().map_err(|_| "the daemon panicked")??, 0);
+    swept
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the sweep reads real ages, so the fixture sets real ones"
+)]
+fn days_ago(days: u64) -> std::time::SystemTime {
+    std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600)
 }

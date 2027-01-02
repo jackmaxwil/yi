@@ -94,7 +94,26 @@ impl Pty {
             Arc::clone(&fresh),
             Arc::clone(&drained),
         );
-        std::thread::spawn(move || {
+        let slot = Arc::clone(&faults);
+        // Made first: dropped, as when no thread can start, it ends the shell.
+        let pty = Self {
+            master,
+            writes,
+            faults,
+            parser,
+            fresh,
+            drained,
+            child: Some(child),
+            exited: None,
+            size: (rows, cols),
+            title: format!(
+                ">_ {} · {}",
+                short_path(argv.first().map_or("", String::as_str)),
+                short_path(cwd)
+            ),
+            watch: None,
+        };
+        std::thread::Builder::new().spawn(move || {
             let mut buf = [0_u8; 8192];
             loop {
                 let read = match reader.read(&mut buf) {
@@ -112,33 +131,16 @@ impl Pty {
                 }
             }
             ended.store(true, Ordering::Release);
-        });
-        let slot = Arc::clone(&faults);
-        std::thread::spawn(move || {
+        })?;
+        std::thread::Builder::new().spawn(move || {
             for bytes in pending {
                 if let Err(error) = writer.write_all(&bytes) {
                     *lock(&slot) = Some(error);
                     break;
                 }
             }
-        });
-        Ok(Self {
-            master,
-            writes,
-            faults,
-            parser,
-            fresh,
-            drained,
-            child: Some(child),
-            exited: None,
-            size: (rows, cols),
-            title: format!(
-                ">_ {} · {}",
-                short_path(argv.first().map_or("", String::as_str)),
-                short_path(cwd)
-            ),
-            watch: None,
-        })
+        })?;
+        Ok(pty)
     }
 
     pub fn watch(session: crate::model::SessionId, job: u64) -> std::io::Result<Self> {
@@ -303,12 +305,13 @@ impl Drop for Pty {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        let group = rustix::process::Pid::from_child(&child);
-        if rustix::process::kill_process_group(group, rustix::process::Signal::Hup).is_err() {
-            let _ = child.kill();
-        }
-        // Invariant: a dropped Child is never reaped; a thread waits the shell out.
-        std::thread::spawn(move || child.wait());
+        // Invariant: hung up before the thread runs, which a console that quits does not wait for.
+        let shell = rustix::process::Pid::from_child(&child);
+        let _hung = rustix::process::kill_process_group(shell, rustix::process::Signal::Hup);
+        let drained = Arc::clone(&self.drained);
+        let _it_was_hung_up_already = std::thread::Builder::new().spawn(move || {
+            yi_tui::hangup::end(&mut child, || drained.load(Ordering::Acquire));
+        });
     }
 }
 

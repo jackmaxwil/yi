@@ -1,7 +1,7 @@
 //! Files being edited: each keeps the text the person sees and Yi's own [`Buffer`], which says
 //! what to ask the server so that text is kept there, shared with other apps and saved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use yi_types::draft::{
@@ -26,8 +26,8 @@ pub const PAUSE: Millis = Millis(150);
 pub const LONGEST: Millis = Millis(500);
 /// How long a refused ask waits before it is made again.
 const AGAIN: Millis = Millis(2_000);
-/// Files kept; past it the ones looked at longest ago go, never one with words of its own.
-const KEPT: usize = 16;
+/// Bytes of files kept; past it the ones looked at longest ago go, never one with words of its own.
+const KEPT: usize = 16 * 1024 * 1024;
 /// JSON-RPC's "method not found", from a server that predates drafts.
 pub(super) const UNKNOWN: i64 = -32601;
 /// JSON-RPC's "invalid params", also from a server that predates the peek.
@@ -263,9 +263,20 @@ impl Drafts {
         }
     }
 
+    /// Lets go of the files of `gone` threads whose every word a server has.
+    pub(super) fn forget(&mut self, gone: &BTreeSet<ThreadId>) {
+        let owes = |draft: &Draft| !draft.safe() || draft.dirty();
+        self.files
+            .retain(|id, draft| !gone.contains(&id.thread) || owes(draft));
+    }
+
     fn open(&mut self, id: &DraftId) -> &mut Draft {
         self.looks = self.looks.saturating_add(1);
-        while self.files.len() >= KEPT && !self.files.contains_key(id) {
+        let held = |files: &BTreeMap<DraftId, Draft>| -> usize {
+            // A file not yet read, or a short one, still counts for what is kept around it.
+            files.values().map(|d| d.text.len().max(64 * 1024)).sum()
+        };
+        while held(&self.files) >= KEPT && !self.files.contains_key(id) {
             let idle = self.files.iter().filter(|(_, d)| d.safe() && !d.dirty());
             let oldest = idle.min_by_key(|(_, draft)| draft.looked);
             let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {

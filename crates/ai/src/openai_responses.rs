@@ -810,6 +810,7 @@ fn run_websocket_request(
             Ok(text) => text,
             // The server may have closed a held socket. A read that timed out is not resent: that
             // request may still be running and billed.
+            Err(_) if crate::request::stopped(wire.stop) => break,
             Err(_) if reused && asked.elapsed() < model.read_timeout() => {
                 reused = false;
                 connection = open()?;
@@ -1104,7 +1105,7 @@ mod websocket_parity_tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let server = std::thread::spawn(move || {
+        let server = crate::threads::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let head = crate::websocket::tests::read_head(&mut socket);
             let key = head
@@ -1155,7 +1156,7 @@ mod websocket_parity_tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let server = std::thread::spawn(move || {
+        let server = crate::threads::spawn(move || {
             let (mut served, mut sockets) = (0, 0);
             while served < 2 {
                 let (mut socket, _) = listener.accept().unwrap();

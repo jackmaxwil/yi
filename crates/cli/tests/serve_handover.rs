@@ -204,6 +204,52 @@ fn a_replaced_install_hands_over_on_connect_and_every_session_resumes() -> TestR
     Ok(())
 }
 
+/// Dies with a stop that waits out a handover: a worker that cannot answer held it for 30 s, and
+/// no signal was read until it was over.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_server_stopped_during_a_handover_ends_without_finishing_it() -> TestResult {
+    use crate::serve_signals::{exit_within, signal};
+    let dir = Scratch::new("yi-handover-stop")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("a");
+    std::fs::create_dir_all(&root)?;
+    let command = yi_command_at(&installed, &home);
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
+    let mut daemon = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    new_session(&mut client, "n", &root)?;
+    let worker = worker_pids(&root)?.first().ok_or("no worker")?.clone();
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    install(&home, &release)?;
+    signal(&worker, "STOP")?;
+    let outcome = (|| -> TestResult {
+        let pid = daemon.0.id().to_string();
+        DaemonClient::connect(&socket)?.send("i2", "initialize", json!({"protocolVersion": 2}))?;
+        std::thread::sleep(Duration::from_secs(2));
+        signal(&pid, "TERM")?;
+        std::thread::sleep(Duration::from_millis(500));
+        signal(&pid, "TERM")?;
+        let code = exit_within(&mut daemon.0, Duration::from_secs(8))?;
+        assert_eq!(
+            code,
+            Some(128 + 15),
+            "the second signal ends the wait for the worker"
+        );
+        assert!(
+            yi_acp::daemon::stopped_marker(&socket).exists(),
+            "a person stopped it"
+        );
+        Ok(())
+    })();
+    let _ = signal(&worker, "KILL");
+    outcome
+}
+
 /// Eleven worktrees run development builds beside the installed server: one started off the
 /// install path keeps serving, and its worker, when a rebuild replaces its file under it.
 #[test]
@@ -467,7 +513,7 @@ fn queued_reload_carries_idle_input_when_a_running_turn_finishes() -> TestResult
     // A provider that takes the request and never answers holds the turn open.
     let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = silent.local_addr()?.port();
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let held: Vec<_> = silent.incoming().take(4).collect();
         std::thread::sleep(Duration::from_secs(120));
         drop(held);
@@ -1288,6 +1334,258 @@ fn said_after_replay(frames: &[Value], said: impl Fn(&str) -> bool) -> bool {
     history.is_some() && shown > history
 }
 
+/// An installed console under a real pty, driven over its control socket.
+struct InstalledConsole {
+    harness: Reaped,
+    stream: std::os::unix::net::UnixStream,
+    control: PathBuf,
+    raw: PathBuf,
+}
+
+impl InstalledConsole {
+    /// It has its server once it is idle, which it is not while connecting.
+    fn start(
+        dir: &Scratch,
+        home: &Path,
+        installed: &Path,
+        socket: &Path,
+    ) -> Result<Self, Box<dyn Error>> {
+        let control = dir.unix_socket("c.sock");
+        let started = std::os::unix::net::UnixListener::bind(&control)?;
+        let raw = dir.join("raw");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the console's exec is only observable under a real pty"
+        )]
+        let harness = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/tui_pty.py"
+            ))
+            .args([
+                "--seconds",
+                "90",
+                "--cols",
+                "140",
+                "--rows",
+                "40",
+                "--stdin",
+                "--binary",
+            ])
+            .arg(installed)
+            .arg("--home")
+            .arg(home)
+            .arg("--raw")
+            .arg(&raw)
+            .args(["--", "console", "--socket"])
+            .arg(socket)
+            .arg("--control")
+            .arg(&control)
+            .envs([("SHELL", "/bin/sh"), ("ENV", "/dev/null")])
+            .current_dir(dir.join("repo"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()?;
+        let harness = Reaped(harness);
+        // The console has read its own file once it dials the control socket, and has its server
+        // once it is idle, which it is not while connecting.
+        started.set_nonblocking(true)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let stream = loop {
+            match started.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(error) => return Err(format!("the console never ran: {error}").into()),
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let console = Self {
+            harness,
+            stream,
+            control,
+            raw,
+        };
+        console.step("wait-idle 20000")?;
+        Ok(console)
+    }
+
+    /// Waits for `text` among what the console wrote. A cell that already holds its letter is
+    /// not written again, so this reads the letters and not the gaps between them.
+    fn drawn(&self, text: &str) -> TestResult {
+        let want: String = text.split_whitespace().collect();
+        let shown = || -> Result<bool, Box<dyn Error>> {
+            let raw = String::from_utf8_lossy(&std::fs::read(&self.raw)?).into_owned();
+            let mut letters = String::new();
+            for (n, part) in raw.split('\x1b').enumerate() {
+                let text = match part.strip_prefix('[') {
+                    Some(rest) if n > 0 => rest
+                        .find(|c: char| c.is_ascii_alphabetic())
+                        .and_then(|end| rest.get(end + 1..))
+                        .unwrap_or_default(),
+                    _ => part,
+                };
+                letters.extend(text.chars().filter(|c| !c.is_whitespace()));
+            }
+            Ok(letters.contains(&want))
+        };
+        wait_until(Instant::now() + Duration::from_secs(20), shown)
+            .map_err(|_| format!("the console never showed {text:?}").into())
+    }
+
+    /// Keys reach a console on a real screen by its terminal only.
+    fn keys(&mut self, bytes: &str) -> TestResult {
+        let typed = self.harness.0.stdin.as_mut().ok_or("no keyboard")?;
+        std::io::Write::write_all(typed, bytes.as_bytes())?;
+        Ok(std::io::Write::flush(typed)?)
+    }
+
+    fn step(&self, step: &str) -> TestResult {
+        std::io::Write::write_all(&mut &self.stream, format!("{step}\n").as_bytes())?;
+        let mut answer = String::new();
+        let mut answers = std::io::BufReader::new(self.stream.try_clone()?);
+        std::io::BufRead::read_line(&mut answers, &mut answer)?;
+        match answer.trim_end() {
+            "ok" => Ok(()),
+            said => Err(format!("the console did not do {step:?}: {said}").into()),
+        }
+    }
+}
+
+/// Puts a file that answers `--version` at the install path and moves the server onto it by
+/// `/reload`; anything else it is run as writes the answered path.
+fn replace_and_reload(
+    dir: &Scratch,
+    home: &Path,
+    socket: &Path,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let marker = dir.join("execed");
+    let probe = dir.join("probe");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nprintf '\\nEXECED\\n'\n{{ echo \"$*\"; stty -a; }} > '{}'\n",
+        marker.display()
+    );
+    std::fs::write(&probe, script)?;
+    std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    install(home, &probe)?;
+    let mut client = DaemonClient::connect(socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let reload = json!({"sessionId": "none", "line": "reload"});
+    // The console's own new session refuses the move until it has started.
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        let moved = client.request("a", "_yi/slash", reload.clone())?;
+        Ok(moved.to_string().contains("now serves yi"))
+    })?;
+    Ok(marker)
+}
+
+/// Dies with a console that restarts under a live shell: the program in it is hung up with the
+/// old console. It says it waits, and restarts once the shell is closed.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn an_installed_console_with_a_shell_open_waits_to_restart() -> TestResult {
+    let dir = Scratch::new("yi-console-held")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    std::fs::create_dir_all(dir.join("repo"))?;
+    let command = crate::yi_bin::yi_command(&home);
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut console = InstalledConsole::start(&dir, &home, &installed, &socket)?;
+    let pid = dir.join("repo").join("job");
+    let mut client = DaemonClient::connect(&socket)?;
+    wait_until(Instant::now() + Duration::from_secs(20), || {
+        let listed = client.request("l", "session/list", json!({}))?;
+        Ok(listed["result"]["sessions"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty()))
+    })?;
+    // The first key a person types only ends the title; an arrow does nothing after it.
+    console.keys("\x1b[C")?;
+    console.keys("\x1by")?;
+    console.keys("sh -c 'echo $$ > job; exec sleep 60'\r")?;
+    wait_until(Instant::now() + Duration::from_secs(20), || {
+        Ok(std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n')))
+    })?;
+    let job = std::fs::read_to_string(&pid)?.trim().to_owned();
+    let marker = replace_and_reload(&dir, &home, &socket)?;
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    console.drawn("this console restarts once its shells and browser panes are closed")?;
+    assert!(
+        crate::serve_signals::alive(&job),
+        "the program went with the restart"
+    );
+    assert!(!marker.exists(), "the console restarted under a live shell");
+    crate::serve_signals::signal(&job, "KILL")?;
+    console.keys("exit\r")?;
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(console.harness.0.try_wait()?.is_some())
+    })?;
+    assert!(
+        marker.exists(),
+        "a console with nothing left to lose restarts"
+    );
+    Ok(())
+}
+
+/// Dies with an install that replaced itself ending the programs in open terminals: a connect
+/// waits for them and says so, and a person's own `/reload` goes ahead.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_terminal_running_a_program_holds_an_automatic_upgrade_and_not_an_asked_one() -> TestResult {
+    use crate::serve_signals::alive;
+    let dir = Scratch::new("yi-handover-held")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("a");
+    std::fs::create_dir_all(&root)?;
+    let mut command = yi_command_at(&installed, &home);
+    command.env("SHELL", "/bin/sh").env("ENV", "/dev/null");
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    prompt(&mut client, "p", &session, "said before the upgrade")?;
+    let opened = client.request("o", "_yi/pty_open", json!({"sessionId": session}))?;
+    let terminal = opened["result"]["terminalId"]
+        .as_str()
+        .ok_or("no terminal")?;
+    let file = root.join("job");
+    let line = "sh -c 'echo $$ > job; exec sleep 60'\n";
+    let data = crate::serve_pty::base64(line.as_bytes());
+    let typed = json!({"sessionId": session, "terminalId": terminal, "data": data});
+    client.request("t", "_yi/pty_input", typed)?;
+    wait_until(Instant::now() + Duration::from_secs(20), || {
+        Ok(std::fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n')))
+    })?;
+    let job = std::fs::read_to_string(&file)?.trim().to_owned();
+
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    install(&home, &release)?;
+    let mut later = DaemonClient::connect(&socket)?;
+    let answer = later.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    assert_eq!(
+        answer["result"]["_meta"]["yi"]["upgrade"]["waiting"],
+        json!(["1 terminal(s) running a program"]),
+        "{answer}"
+    );
+    assert!(alive(&job), "the upgrade ended the program");
+    let reload = json!({"sessionId": "none", "line": "reload"});
+    let moved = later.request("a", "_yi/slash", reload)?;
+    assert!(moved.to_string().contains("now serves yi"), "{moved}");
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(old.0.try_wait()?.is_some())
+    })
+}
+
 /// The owner's console after `yi update`: an installed console whose file was replaced by one
 /// that answers `--version` gives the terminal back (alternate screen left, cursor shown, cooked
 /// mode) and runs that file with its own arguments when its server comes back.
@@ -1306,82 +1604,19 @@ fn an_installed_console_restarts_on_its_replaced_file_with_the_terminal_given_ba
     )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
-    let control = dir.unix_socket("c.sock");
-    let started = std::os::unix::net::UnixListener::bind(&control)?;
-    let (raw, marker) = (dir.join("raw"), dir.join("execed"));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the console's exec is only observable under a real pty"
-    )]
-    let harness = std::process::Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../scripts/tui_pty.py"
-        ))
-        .args(["--seconds", "60", "--binary"])
-        .arg(&installed)
-        .arg("--home")
-        .arg(&home)
-        .arg("--raw")
-        .arg(&raw)
-        .args(["--", "console", "--socket"])
-        .arg(&socket)
-        .arg("--control")
-        .arg(&control)
-        .current_dir(dir.join("repo"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .spawn()?;
-    let mut harness = Reaped(harness);
-    // The console has read its own file once it dials the control socket, and has its server
-    // once it is idle, which it is not while connecting.
-    started.set_nonblocking(true)?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let stream = loop {
-        match started.accept() {
-            Ok((stream, _)) => break stream,
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(format!("the console never ran: {error}").into()),
-        }
-    };
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut steps = std::io::BufReader::new(stream.try_clone()?);
-    std::io::Write::write_all(&mut &stream, "wait-idle 20000\n".as_bytes())?;
-    let mut answer = String::new();
-    std::io::BufRead::read_line(&mut steps, &mut answer)?;
-    assert_eq!(
-        answer.trim_end(),
-        "ok",
-        "the console never reached its server"
-    );
-    let probe = dir.join("probe");
-    let script = format!(
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nprintf '\\nEXECED\\n'\n{{ echo \"$*\"; stty -a; }} > '{}'\n",
-        marker.display()
-    );
-    std::fs::write(&probe, script)?;
-    std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-    install(&home, &probe)?;
-    let mut client = DaemonClient::connect(&socket)?;
-    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
-    let reload = json!({"sessionId": "none", "line": "reload"});
-    // The console's own new session refuses the move until it has started.
-    wait_until(Instant::now() + Duration::from_secs(30), || {
-        let moved = client.request("a", "_yi/slash", reload.clone())?;
-        Ok(moved.to_string().contains("now serves yi"))
-    })?;
+    let mut console = InstalledConsole::start(&dir, &home, &installed, &socket)?;
+    let marker = replace_and_reload(&dir, &home, &socket)?;
     wait_until(Instant::now() + Duration::from_secs(60), || {
         Ok(old.0.try_wait()?.is_some())
     })?;
     wait_until(Instant::now() + Duration::from_secs(60), || {
-        Ok(harness.0.try_wait()?.is_some())
+        Ok(console.harness.0.try_wait()?.is_some())
     })?;
     let said = std::fs::read_to_string(&marker)?;
     let args = format!(
         "console --socket {} --control {} --here",
         socket.display(),
-        control.display()
+        console.control.display()
     );
     assert!(
         said.starts_with(&args),
@@ -1392,7 +1627,7 @@ fn an_installed_console_restarts_on_its_replaced_file_with_the_terminal_given_ba
         modes.contains(&"icanon") && modes.contains(&"echo"),
         "the terminal was left in raw mode: {said}"
     );
-    let raw = std::fs::read(&raw)?;
+    let raw = std::fs::read(&console.raw)?;
     let marker = b"EXECED";
     let at = raw.windows(marker.len()).position(|w| w == marker);
     let before = raw

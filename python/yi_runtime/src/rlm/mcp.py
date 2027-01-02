@@ -10,9 +10,11 @@ No sockets or SDK live in this process.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
+import signal
 from typing import Any
 
 
@@ -72,11 +74,15 @@ async def _run(args: list[str], *, stdin: bytes | None = None, timeout: float) -
         stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        # A group of its own, so that the server it runs ends with it.
+        process_group=0,
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
-    except TimeoutError:
-        proc.kill()
+    except BaseException:
+        # Incident: a cancelled call left its client, and the server under that, running.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
         await proc.wait()
         raise
     if proc.returncode != 0:

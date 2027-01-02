@@ -11,9 +11,15 @@ const PLAYER: &str = "/usr/bin/afplay";
 static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
 static CURRENT: Mutex<Option<Child>> = Mutex::new(None);
 
-/// This process's own copy in `dir`, never written through a file or a link already there.
+/// The one copy in `dir`, which every run plays: a file named by its process was left by each.
+/// Never written through a file or a link already there.
 fn kept(dir: &Path) -> Option<PathBuf> {
-    let path = dir.join(format!("yi-desktop-ping-{}.wav", std::process::id()));
+    let path = dir.join("yi-desktop-ping.wav");
+    let whole = std::fs::symlink_metadata(&path).is_ok_and(|kept| kept.is_file())
+        && std::fs::read(&path).is_ok_and(|kept| kept == PING);
+    if whole {
+        return Some(path);
+    }
     let _ = std::fs::remove_file(&path);
     let mut file = std::fs::File::create_new(&path).ok()?;
     file.write_all(PING).ok()?;
@@ -55,9 +61,12 @@ mod tests {
         std::fs::create_dir_all(&dir)?;
         let other = dir.join("other");
         std::fs::write(&other, "mine")?;
-        let name = dir.join(format!("yi-desktop-ping-{}.wav", std::process::id()));
+        let name = dir.join("yi-desktop-ping.wav");
         std::os::unix::fs::symlink(&other, &name)?;
         let path = kept(&dir).ok_or_else(|| std::io::Error::other("not kept"))?;
+        assert_eq!(kept(&dir).as_ref(), Some(&path));
+        let copies = std::fs::read_dir(&dir)?.count();
+        assert_eq!(copies, 2, "each run leaves a copy of its own");
         let (played, left) = (std::fs::read(&path)?, std::fs::read(&other)?);
         std::fs::remove_dir_all(&dir)?;
         assert!(played == PING && played.starts_with(b"RIFF"));

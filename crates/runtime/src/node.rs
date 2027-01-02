@@ -12,8 +12,8 @@ use yi_types::config::NodeConfig;
 use yi_types::node::{NodeCapacity, NodeCard};
 
 const WORKTREE: &str = "worktree";
-const CONTAINER: &str = "container";
-const PROBE: Duration = Duration::from_secs(10);
+pub(crate) const CONTAINER: &str = "container";
+pub(crate) const PROBE: Duration = Duration::from_secs(10);
 const PULL: Duration = Duration::from_secs(600);
 const START: Duration = Duration::from_secs(120);
 const WAIT_POLL: Duration = Duration::from_millis(200);
@@ -407,6 +407,7 @@ pub struct Container {
     image: Image,
     marker: Option<std::path::PathBuf>,
     boxed: Option<crate::place::LaneBox>,
+    noted: Option<yi_tools::runs::Run>,
 }
 
 fn name_for(lane: &Path) -> String {
@@ -445,21 +446,30 @@ pub fn mounts(container: &str, dir: &Path) -> bool {
 }
 
 /// `sh -c script` in a one-shot container of `image` over `dir`, for a check in a tree no live
-/// container mounts (a warm copy), and the sweep that removes it if the check is killed.
-pub fn run_once(image: &Image, dir: &Path, script: &str) -> (String, String) {
+/// container mounts (a warm copy), what removes it if the check is killed, and if this Yi is.
+pub fn run_once(
+    image: &Image,
+    dir: &Path,
+    script: &str,
+) -> (String, String, Option<yi_tools::runs::Run>) {
     if image.runtime() == Runtime::Boxlite {
-        return crate::place::run_once(image, dir, script);
+        let (run, sweep) = crate::place::run_once(image, dir, script);
+        return (run, sweep, None);
     }
     static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let next = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = format!("yi-check-{}-{next}", std::process::id());
+    // With the time, as a dead host's row by this name may be read while a later one has its number.
+    let (host, now) = (std::process::id(), yi_session::now_ms());
+    let name = format!("yi-check-{host}-{now}-{next}");
     let mut args: Vec<String> = ["docker", "run", "--rm", "--name", &name]
         .map(str::to_owned)
         .to_vec();
     args.extend(mount_args(dir));
     args.extend(["--entrypoint", "sh", "--", image.as_str(), "-c", script].map(str::to_owned));
     let run: Vec<String> = args.iter().map(|arg| yi_tools::quoted(arg)).collect();
-    (run.join(" "), format!("docker rm -f {name}"))
+    let home = yi_tools::plugin::home();
+    let noted = home.and_then(|home| yi_tools::runs::hold(&home, "check", Some(&name)));
+    (run.join(" "), format!("docker rm -f {name}"), noted)
 }
 
 /// Removes the container a dead host left over `lane`, then its `marker`; a docker that does
@@ -499,6 +509,7 @@ impl Container {
                 image: image.clone(),
                 marker: None,
                 boxed: Some(boxed),
+                noted: None,
             });
         }
         let kept = image.clone();
@@ -527,13 +538,17 @@ impl Container {
         // Invariant: `--` ends docker's flags, so even an image spelled as one is never read as one.
         args.extend(["--entrypoint", "tail", "--", image, "-f", "/dev/null"].map(str::to_owned));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        run("docker", &args, START)?;
-        let marker = None;
+        let id = run("docker", &args, START)?;
+        let home = yi_tools::plugin::home();
+        // By its id: the next host gives a container over this lane the same name.
+        let id = Some(id.trim()).filter(|id| !id.is_empty()).unwrap_or(&name);
+        let noted = home.and_then(|home| yi_tools::runs::hold(&home, "container", Some(id)));
         Ok(Self {
             name,
             image: kept,
-            marker,
+            marker: None,
             boxed: None,
+            noted,
         })
     }
 
@@ -557,7 +572,10 @@ impl Container {
 impl Drop for Container {
     fn drop(&mut self) {
         if self.boxed.is_none() {
-            let _gone_already_is_fine = run("docker", &["rm", "-f", &self.name], PROBE);
+            let removed = yi_tools::runs::remove_container(&self.name);
+            if let (Err(_), Some(noted)) = (removed, self.noted.take()) {
+                noted.give_up();
+            }
         }
         if let Some(marker) = &self.marker {
             let _swept_already_is_fine = std::fs::remove_file(marker);

@@ -98,14 +98,22 @@ pub(super) fn ask_or_judge(
     let (sender, receiver) = std::sync::mpsc::channel();
     let claimed = Arc::new(AtomicBool::new(false));
     let theirs = Arc::clone(&claimed);
-    std::thread::spawn(move || {
+    let their = Arc::clone(&asker);
+    let asking = std::thread::Builder::new().spawn(move || {
         let ask = owned.ask();
-        let outcome = asker(&ask);
+        let outcome = their(&ask);
         let stopped = stop_released(&ask);
         if !theirs.swap(true, Ordering::AcqRel) {
             let _ = sender.send((outcome, stopped));
         }
     });
+    if asking.is_err() {
+        // The person is asked from here, so nothing judges for them while they think.
+        return Answered::Person {
+            outcome: asker(ask),
+            stopped: stop_released(ask),
+        };
+    }
     if let Ok((outcome, stopped)) = receiver.recv_timeout(late.delay) {
         return Answered::Person { outcome, stopped };
     }
@@ -151,9 +159,12 @@ impl PermissionBroker {
             .saturating_add(1);
         let tool_call_id = format!("confirm-{ordinal}");
         // The asker's prompt carries the id it settles under, so a front end can close it.
+        let (own, session) = (ask.stop.cloned(), self.stop.get().cloned());
+        let over: yi_tools::CancelFlag =
+            Arc::new(move || [&own, &session].into_iter().flatten().any(|stop| stop()));
         let ask = &PermissionAsk {
             tool_call_id: Some(&tool_call_id),
-            stop: self.stop.get(),
+            stop: Some(&over),
             agent: self.agent.get().map(String::as_str),
             ..*ask
         };

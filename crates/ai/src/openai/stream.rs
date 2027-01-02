@@ -110,9 +110,7 @@ pub(super) fn run_request(
     crate::request::note_reply(&mut mapper.output, resent, &stripped);
     // a cut dropped the stream before its finish and usage chunks: the turn ends as a length
     // stop and is settled from the generation record (D163)
-    let cut = wire
-        .stop
-        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
+    let cut = crate::request::stopped(wire.stop);
     if cut {
         mapper.cut();
     }

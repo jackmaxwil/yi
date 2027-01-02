@@ -941,16 +941,21 @@ impl Tool for BashTool {
     }
 }
 
+pub fn timed_out_note(timeout: std::time::Duration) -> String {
+    format!(
+        "[timed out after {}s; pass timeout_secs up to {} for a longer run, or narrow the command]",
+        timeout.as_secs(),
+        crate::jobs::MAX_TIMEOUT_SECS
+    )
+}
+
 /// The timeout's remedy, unless the nudge names one, and why a `wait` did not make a job.
 fn timed_out_notes(timeout: std::time::Duration, nudged: bool, asked: Option<u64>) -> Vec<String> {
     let secs = timeout.as_secs();
     let mut notes = vec![if nudged {
         format!("[timed out after {secs}s]")
     } else {
-        format!(
-            "[timed out after {secs}s; pass timeout_secs up to {} for a longer run, or narrow the command]",
-            crate::jobs::MAX_TIMEOUT_SECS
-        )
+        timed_out_note(timeout)
     }];
     if let Some(asked) = asked.filter(|asked| crate::jobs::clamp_wait(*asked) >= timeout) {
         let wait = crate::jobs::clamp_wait(asked).as_secs();

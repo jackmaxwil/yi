@@ -31,7 +31,7 @@ fn fake_kimi(denied: bool) -> std::io::Result<(u16, Seen)> {
     let port = listener.local_addr()?.port();
     let seen: Seen = Arc::default();
     let kept = Arc::clone(&seen);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         let mut chats = 0usize;
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);

@@ -92,7 +92,6 @@ pub(super) struct RunClock {
     turn: Option<Instant>,
     longest_answer: Option<Duration>,
     last: Option<LastReply>,
-    bill: Option<Arc<crate::subagent::AttributeFn>>,
 }
 
 impl super::Shared {
@@ -139,7 +138,7 @@ impl super::Shared {
         else {
             return;
         };
-        let bill = {
+        {
             let Ok(mut clock) = self.turn_time.lock() else {
                 return;
             };
@@ -153,8 +152,8 @@ impl super::Shared {
                 error: error_message.clone(),
                 cut: false,
             });
-            clock.bill.clone()
-        };
+        }
+        let bill = self.bills_to();
         // Invariant: a dropped reply's unknown usage is billed once, by the settlement that
         // measures it; one that reported nothing has nothing to bill.
         let broken = matches!(stop_reason, StopReason::Error | StopReason::Aborted);
@@ -164,7 +163,7 @@ impl super::Shared {
     }
 
     pub(super) fn bills_to(&self) -> Option<Arc<crate::subagent::AttributeFn>> {
-        self.turn_time.lock().ok()?.bill.clone()
+        self.bill.get().cloned()
     }
 
     /// The loop's check at its message boundary: out of clock, or cancelled by the parent.
@@ -261,9 +260,7 @@ impl super::AgentSession {
     }
 
     pub(crate) fn bill_into(&self, parent: Arc<crate::subagent::AttributeFn>) {
-        if let Ok(mut clock) = self.shared.turn_time.lock() {
-            clock.bill = Some(parent);
-        }
+        let _billed_to_one_parent_for_life = self.shared.bill.set(parent);
     }
 
     /// A reply another host's worker made for this session, whose own loop never ran it.

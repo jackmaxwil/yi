@@ -865,7 +865,7 @@ fn recorder() -> std::io::Result<(String, std::sync::Arc<std::sync::Mutex<Vec<St
     let address = format!("http://{}", listener.local_addr()?);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = std::sync::Arc::clone(&seen);
-    std::thread::spawn(move || {
+    crate::threads::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
             let mut head = [0u8; 256];

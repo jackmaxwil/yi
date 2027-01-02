@@ -160,6 +160,25 @@ pub(crate) fn store_for(session_id: &str, job_id: &str) -> Option<Arc<JobStore>>
         .find(|store| store.holds(|job| job.id == job_id && job.session_id == session_id))
 }
 
+/// What is still to come due in this process: each clock job and each watch of a session that is
+/// loaded, or was unloaded while idle. Its own mailbox is not one: a letter waits for it.
+pub fn armed() -> Vec<String> {
+    let all = live()
+        .into_iter()
+        .map(|shared| shared.store.snapshot().jobs);
+    all.flatten()
+        .filter(super::claimable)
+        .filter(|job| {
+            let channel = job.channel.as_ref();
+            channel.is_none_or(|sub| !crate::post::is_mailbox(&sub.address))
+        })
+        .map(|job| match job.label {
+            Some(label) => format!("{label} ({}) of session {}", job.id, job.session_id),
+            None => format!("{} of session {}", job.id, job.session_id),
+        })
+        .collect()
+}
+
 pub(crate) fn halt_all(on: bool, now: u64) -> (u64, u64) {
     let all = live();
     all.iter().fold((0, 0), |(jobs, sessions), shared| {
@@ -351,7 +370,7 @@ mod tests {
         hub.register("b".to_owned(), Arc::new(|_, _| Ok(RunOutcome::Ran)));
 
         let hub_a = Arc::clone(&hub);
-        let thread = std::thread::spawn(move || hub_a.dispatch(&job("a"), &Firing::at(0)));
+        let thread = crate::threads::spawn(move || hub_a.dispatch(&job("a"), &Firing::at(0)));
         delivering.recv()?;
         let started = Instant::now();
         assert_eq!(hub.dispatch(&job("b"), &Firing::at(0)), Ok(RunOutcome::Ran));
