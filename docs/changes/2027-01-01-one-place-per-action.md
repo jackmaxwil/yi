@@ -1,4 +1,5 @@
 ---
+version: 0.1667.0
 issue: Closes #3340
 shares: #3284 both edit docs/YI_DESIGN.md: #3284 adds the start pack near lines 420 and 892, this branch adds the palette near line 1641, so git merges them unaided
 raise: tests +91, comments +7, crate console +85, crate tui +21, crate types +4
