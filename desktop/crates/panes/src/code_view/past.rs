@@ -371,9 +371,10 @@ fn change(pane: &PaneCx<'_>, key: &str, open: &Timeline, two: bool) -> El {
             })
     };
     let restore = writable.then(|| press("restore", Button::Primary, "Restore", PastAct::Restore));
-    // The row under it is the version before; under the oldest there is none.
-    let oldest = past.picked().saturating_add(1) == past.rows().len() && !past.goes_on();
-    let before = (writable && oldest && past.has_before())
+    // The row under it is mostly the version before, unless the file was written unseen between them.
+    let older = past.rows().get(past.picked().saturating_add(1));
+    let listed = older.is_some_and(|older| older.now == picked.was);
+    let before = (writable && !listed && past.has_before())
         .then(|| press("before", Button::Plain, "Before", PastAct::Before));
     let presses = row().gap(8.0).center_y().flex_wrap();
     let presses = presses.children(before).children(restore);

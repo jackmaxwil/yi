@@ -68,6 +68,31 @@ fn a_version_goes_back_as_unsaved_words_and_one_undo_takes_it_out() -> Check {
     Ok(())
 }
 
+/// Dies with the text before a change out of reach where no row holds it, or offered twice.
+#[test]
+fn the_text_before_a_change_is_offered_where_no_row_is_it() -> Check {
+    let mut desk = at((900.0, 460.0), false)?;
+    desk.history()?;
+    let [save, step, edit, _] = rows(&desk)?;
+    for (row, offered) in [(&save, false), (&step, false), (&edit, true)] {
+        desk.tap(row)?;
+        assert!(desk.rect("code-0.past.restore").is_some(), "{row}");
+        assert_eq!(desk.rect("code-0.past.before").is_some(), offered, "{row}");
+    }
+    Ok(())
+}
+
+/// The keys of the four recorded changes, newest first.
+fn rows(desk: &Desk) -> Result<[String; 4], Box<dyn Error>> {
+    let all = desk.rt.elements();
+    let keys = all.iter().filter(|e| !e.exiting);
+    let keys = keys.filter_map(|e| e.key.clone());
+    let keys = keys.filter(|key| key.starts_with("code-0.past.row."));
+    let keys: Vec<String> = keys.collect();
+    keys.try_into()
+        .map_err(|keys: Vec<String>| format!("{keys:?}").into())
+}
+
 /// Dies with a phone's timeline showing two columns, no way back to the list, a press too small
 /// for a thumb, or the keys for code under a list nobody can type in.
 #[test]
