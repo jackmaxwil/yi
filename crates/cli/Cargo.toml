@@ -27,6 +27,7 @@ ureq = { workspace = true }
 
 [dev-dependencies]
 agent-client-protocol-schema = { workspace = true }
+rustix = { workspace = true, features = ["time"] }
 yi-tools = { workspace = true }
 
 [features]
