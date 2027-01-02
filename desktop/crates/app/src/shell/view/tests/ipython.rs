@@ -64,10 +64,11 @@ fn pane(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
         .iter()
         .filter(|e| !e.exiting)
         .filter_map(|e| e.key.clone());
-    let mut found =
-        found.filter(|key| key.starts_with("ipython-") && key.ends_with(".pane-header"));
-    let found = found.next().ok_or("no IPython pane")?;
-    Ok(found.trim_end_matches(".pane-header").to_owned())
+    let of = |key: String| {
+        let pane = key.strip_suffix(".cells").or(key.strip_suffix(".state"))?;
+        pane.starts_with("ipython-").then(|| pane.to_owned())
+    };
+    Ok(found.filter_map(of).next().ok_or("no IPython pane")?)
 }
 
 /// Scrolls the cells until `key` is in view, as a reader would before pressing it.
@@ -85,11 +86,6 @@ fn words(runtime: &Runtime<Win>, key: &str) -> Result<String, Box<dyn Error>> {
 #[test]
 fn each_recorded_cell_shows_its_code_and_its_outputs_by_kind() -> Check {
     let (runtime, key) = notebook(TURN, usize::MAX)?;
-    let head = words(&runtime, &format!("{key}.pane-header"))?;
-    assert!(
-        head.ends_with("6 cells"),
-        "the header counts the cells: {head:?}"
-    );
     let cell = |call: &str, part: &str| format!("{key}.cell.{call}.{part}");
     let input = words(&runtime, &cell("k1", "input"))?;
     assert!(input.starts_with("In import sys"), "{input:?}");
@@ -149,9 +145,11 @@ fn a_long_output_is_cut_with_a_notice_that_copies_the_rest() -> Check {
     let cut = format!("{key}.cell.k5.stdout.cut");
     let said = words(&runtime, &cut)?;
     assert!(
-        said.starts_with(&format!("[…] 20000 of {total} characters")),
+        said.starts_with("20,000 of ") && said.ends_with(" · Copy"),
         "{said:?}"
     );
+    let all: String = said.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(all, format!("20000{total}"));
     let clipboard = rune::clipboard::memory();
     runtime.use_clipboard(&clipboard);
     tap(&mut runtime, &cut)?;
@@ -261,8 +259,10 @@ fn a_cell_that_draws_a_picture_puts_a_button_in_the_chat_and_opens_nothing() -> 
     assert_eq!(words(&runtime, &made)?, "IPython 1");
     tap(&mut runtime, &made)?;
     let key = pane(&runtime)?;
-    let head = words(&runtime, &format!("{key}.pane-header"))?;
-    assert!(head.ends_with("cells"), "the thread's notebook: {head:?}");
+    assert!(
+        live(&runtime, &format!("{key}.cell.k4.picture.1")),
+        "the chat's notebook"
+    );
     assert_eq!(button(&runtime), None, "its pane is open");
     Ok(())
 }

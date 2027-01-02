@@ -175,7 +175,7 @@ fn a_handle_drag_changes_the_size_the_page_reports_and_the_size_row() -> Check {
 
     answered(&mut runtime, &asks, alert)?;
     let header = words(&runtime, &format!("{design}.design-header"))?;
-    assert_eq!(header, "div.alert src/pages/Upload.tsx:41 Pick another");
+    assert_eq!(header, "div.alert src/pages/Upload.tsx:41");
     let size = words(&runtime, &format!("{design}.row.size"))?;
     assert_eq!(size, "Size 602 × 30");
     assert!(!live(&runtime, &format!("{design}.changes")));
@@ -256,7 +256,7 @@ fn a_phones_page_is_as_wide_as_the_phone_and_a_tap_picks_from_it() -> Check {
     rest(&mut runtime);
     assert!(live(&runtime, &caret), "a page's text field raises it");
 
-    tap(&mut runtime, &format!("{web}.pick"))?;
+    tap(&mut runtime, &format!("{web}.to-design"))?;
     assert!(!live(&runtime, &caret), "picking types nothing");
     let (x, y) = centre(&runtime, &format!("{web}.page"))?;
     let page = runtime.elements();

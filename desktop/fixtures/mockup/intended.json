@@ -140,11 +140,6 @@
   "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (only the shipped keys are listed)"
  },
  {
-  "pane": "settings-text",
-  "contains": "9 settings differ",
-  "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows"
- },
- {
   "pane": "context-menu",
   "string": "yi://atlas-api/rate-limit-uploads/diff/src/middleware/rate_limit.rs#L18",
   "reason": "plan default 15: addresses are built from record ids"
@@ -693,5 +688,245 @@
   "pane": "lsp",
   "string": "This thread",
   "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: every problem is of the thread in front, and there is no other scope to choose"
+ },
+ {
+  "pane": "files",
+  "string": "Changed in this thread · 3",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "files",
+  "string": "src/middleware",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "files",
+  "string": "src/routes",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "files",
+  "string": "Everything",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "files",
+  "string": "touched stays bright",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "files",
+  "string": "Find a file, or a name inside one",
+  "reason": "the owner asked for fewer words (#3336): the field says Find, and Esc shuts it"
+ },
+ {
+  "pane": "files",
+  "string": "esc",
+  "reason": "the owner asked for fewer words (#3336): the field says Find, and Esc shuts it"
+ },
+ {
+  "pane": "files",
+  "string": "writing now",
+  "reason": "the owner asked for fewer words (#3336): a sign says what the agent did to a file"
+ },
+ {
+  "pane": "files",
+  "string": "read",
+  "reason": "the owner asked for fewer words (#3336): a sign says what the agent did to a file"
+ },
+ {
+  "pane": "files",
+  "string": "read twice",
+  "reason": "the owner asked for fewer words (#3336): a sign says what the agent did to a file"
+ },
+ {
+  "pane": "references",
+  "string": "Find references",
+  "reason": "the owner asked for fewer words (#3336): the open panel says what was found, so the file keeps its own path over the text"
+ },
+ {
+  "pane": "references",
+  "string": "Attach all",
+  "reason": "the owner asked for fewer words (#3336): the button is Attach"
+ },
+ {
+  "pane": "references",
+  "size": "pane-header",
+  "reason": "the owner asked for fewer words (#3336): the open panel says what was found, so the file keeps its own path over the text"
+ },
+ {
+  "pane": "terminal",
+  "string": "agent: cargo test · waiting",
+  "reason": "the owner asked for fewer words (#3336): a tab names its command; the sign at its left and the end of its output say the rest"
+ },
+ {
+  "pane": "design",
+  "string": "live in the preview only",
+  "reason": "the owner asked for fewer words (#3336): the button says what it sends and how many"
+ },
+ {
+  "pane": "design",
+  "string": "Hand to agent",
+  "reason": "the owner asked for fewer words (#3336): the button says what it sends and how many"
+ },
+ {
+  "pane": "design",
+  "string": "The agent writes them into the code.",
+  "reason": "the owner asked for fewer words (#3336): the button says what it sends and how many"
+ },
+ {
+  "pane": "debugger",
+  "string": "Type",
+  "reason": "the owner asked for fewer words (#3336): the row itself shows the type, the value and the one before"
+ },
+ {
+  "pane": "debugger",
+  "string": "Now",
+  "reason": "the owner asked for fewer words (#3336): the row itself shows the type, the value and the one before"
+ },
+ {
+  "pane": "debugger",
+  "string": "Was",
+  "reason": "the owner asked for fewer words (#3336): the row itself shows the type, the value and the one before"
+ },
+ {
+  "pane": "debugger",
+  "string": "1, one stop ago",
+  "reason": "the owner asked for fewer words (#3336): the row itself shows the type, the value and the one before"
+ },
+ {
+  "pane": "debugger",
+  "string": "The agent can read this state. It cannot step.",
+  "reason": "the owner asked for fewer words (#3336): a rule no press can change is not stated"
+ },
+ {
+  "pane": "debugger",
+  "size": "footer",
+  "reason": "the owner asked for fewer words (#3336): the rule in the foot is gone, and the foot with it"
+ },
+ {
+  "pane": "settings",
+  "string": "User",
+  "reason": "the owner asked for fewer words (#3336): there is one scope, so it is not named"
+ },
+ {
+  "pane": "settings",
+  "string": "Reset these",
+  "reason": "the owner asked for fewer words (#3336): the button is Reset"
+ },
+ {
+  "pane": "settings",
+  "string": "appearance.theme",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "appearance.density",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "you · changed",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "appearance.text_font",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "appearance.code_font",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "appearance.glass",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "layout.chat_side",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "layout.sidebar_folded",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "appearance.needs_you",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "motion.springs",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "string": "motion.moving_light",
+  "reason": "the owner asked for fewer words (#3336): the key of a setting, and where its value is from, are in its hover help"
+ },
+ {
+  "pane": "settings",
+  "size": "row.height",
+  "reason": "the owner asked for fewer words (#3336): a row is its name and its control"
+ },
+ {
+  "pane": "settings-groups",
+  "string": "Show only changed",
+  "reason": "the owner asked for fewer words (#3336): Changed is a row of the list, with the count"
+ },
+ {
+  "pane": "settings-groups",
+  "size": "footer",
+  "reason": "the owner asked for fewer words (#3336): Changed is a row of the list, with the count"
+ },
+ {
+  "pane": "changes",
+  "string": "new file",
+  "reason": "the owner asked for fewer words (#3336): a file with only added lines shows that in its count"
+ },
+ {
+  "pane": "frame 1",
+  "string": "vs main · a1b9f3e",
+  "reason": "the owner asked for fewer words (#3336): the status bar names the branch and its commit"
+ },
+ {
+  "pane": "frame 1",
+  "string": "Yi",
+  "reason": "the Mac's own menu bar draws the menu titles; no view of the app does"
+ },
+ {
+  "pane": "frame 1",
+  "string": "View",
+  "reason": "the Mac's own menu bar draws the menu titles; no view of the app does"
+ },
+ {
+  "pane": "frame 1",
+  "string": "Window",
+  "reason": "the Mac's own menu bar draws the menu titles; no view of the app does"
+ },
+ {
+  "pane": "frame 1",
+  "string": "Find a file, or a name inside one",
+  "reason": "the owner asked for fewer words (#3336): the field says Find, and Esc shuts it"
+ },
+ {
+  "pane": "frame 1",
+  "string": "Everything",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "frame 1",
+  "string": "touched stays bright",
+  "reason": "the owner asked for fewer words (#3336): one tree, where a changed file carries its counts and its signs, in place of a list of them over it"
+ },
+ {
+  "pane": "frame 1",
+  "string": "new file",
+  "reason": "the owner asked for fewer words (#3336): a file with only added lines shows that in its count"
  }
 ]

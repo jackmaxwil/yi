@@ -215,7 +215,7 @@ pub fn a_list_setting_is_edited_in_place(app: &App, least: f32) -> Check {
     assert!(ending(&runtime, &format!("{row}.remove.0")).is_err());
     // An empty entry is not sent, and the pane says why nothing happened.
     tap(&mut runtime, &format!("{row}.go"))?;
-    assert!(says(&runtime, "Type an entry first, then Add"));
+    assert!(says(&runtime, "Type one first"));
     assert!(asked(&sent, "_yi/set_default").is_err());
     tap(&mut runtime, &format!("{row}.done"))?;
     assert!(ending(&runtime, &format!("{row}.add")).is_err(), "it shuts");
@@ -286,13 +286,9 @@ pub fn plugins_and_servers_open_from_the_box(app: &App, least: f32) -> Check {
         .collect();
     assert!(small.is_empty(), "too small to press: {small:?}");
     tap(&mut runtime, ".docs.Login")?;
-    assert!(asked(&sent, "_yi/ext_act").is_err(), "not on one press");
-    assert!(says(&runtime, "in the browser of Büro-Mac"));
-    tap(&mut runtime, ".docs.Login")?;
     let act = asked(&sent, "_yi/ext_act")?;
     assert_eq!(act["params"]["id"], "docs");
     assert_eq!(act["params"]["action"], "login");
-    assert!(!says(&runtime, "in the browser of Büro-Mac"));
     let why = json!({"code": -32602, "message": "docs: no such server"});
     answer(&mut runtime, &act, "error", &why)?;
     assert!(says(&runtime, "docs: no such server"));
@@ -305,7 +301,7 @@ pub fn plugins_and_servers_open_from_the_box(app: &App, least: f32) -> Check {
         assert!(!says(&runtime, "MCP servers") && !says(&runtime, "Yi plugins"));
         tap(&mut runtime, ".way.3")?;
     } else {
-        tap(&mut runtime, ".tab-3.pane-tab")?;
+        tap(&mut runtime, ".way.3")?;
     }
     assert!(says(&runtime, "ripwire"));
     let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
@@ -1100,31 +1096,32 @@ pub fn a_finished_turn_chimes_for_words_sent_here(app: &App) -> Check {
 
     // A phone is not running once it is put away, and its setting says so.
     settings(app, &mut runtime, "console.sound")?;
-    let short = says(&runtime, "only while Yi is open on the screen");
+    let short = says(&runtime, "Only while Yi is open");
     assert_eq!(short, app.touch, "beside Chime");
     Ok(())
 }
 
-/// `/update` opens Update, which names the Yi and the machine it is on, and sends nothing until
-/// the second press. Its lines and its answer show there, however long it takes.
-pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
+/// `/update` opens Update, which names the Yi and the machine it is on, and one press starts it.
+/// Its lines and its answer show there, however long it takes.
+pub fn yi_is_updated_on_one_press(app: &App, least: f32) -> Check {
     let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
     runtime.state.hub.try_borrow_mut()?.model.wire.far = Some("B\u{fc}ro-Mac".to_owned());
     say(&mut runtime, "/update")?;
     follow(&mut runtime)?;
-    assert!(says(&runtime, " on B\u{fc}ro-Mac"));
+    assert!(says(&runtime, " · B\u{fc}ro-Mac"));
+    assert!(
+        asked(&sent, "_yi/slash").is_err(),
+        "opening it asks nothing"
+    );
     let tall = heights(&runtime, ".update.go");
     assert!(
         tall.len() == 1 && tall.iter().all(|(_, high)| *high >= least),
         "{tall:?}"
     );
     tap(&mut runtime, ".update.go")?;
-    assert!(says(&runtime, "in place of Yi on B\u{fc}ro-Mac"));
-    assert!(asked(&sent, "_yi/slash").is_err(), "not on one press");
-    tap(&mut runtime, ".update.go")?;
     let update = asked(&sent, "_yi/slash")?;
     assert_eq!(update["params"], json!({"sessionId": "", "line": "update"}));
-    assert!(says(&runtime, "Updating Yi on"));
+    assert!(says(&runtime, "Updating…"));
     assert!(ending(&runtime, ".update.go").is_err(), "it runs once");
     let line = json!({"sessionUpdate": "_yi/notice", "text": "installed yi 0.1.0 \u{2192} 0.2.0"});
     let params = json!({"sessionId": "", "update": line});
@@ -1142,12 +1139,11 @@ pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
         assert!(!threads.contains_key(&ThreadId::new("")), "no such chat");
     }
     settle(&mut runtime);
-    assert!(says(&runtime, "installed yi 0.1.0") && says(&runtime, "Updating Yi on"));
+    assert!(says(&runtime, "installed yi 0.1.0") && says(&runtime, "Updating…"));
     let done = json!({"text": "the server now serves yi 0.2.0"});
     answer(&mut runtime, &update, "result", &done)?;
-    assert!(says(&runtime, "now serves yi 0.2.0") && !says(&runtime, "Updating Yi"));
+    assert!(says(&runtime, "now serves yi 0.2.0") && !says(&runtime, "Updating…"));
 
-    tap(&mut runtime, ".update.go")?;
     tap(&mut runtime, ".update.go")?;
     let again = asked(&sent, "_yi/slash")?;
     assert!(!says(&runtime, "0.2.0"), "the last one's lines are gone");
@@ -1155,7 +1151,6 @@ pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
     answer(&mut runtime, &again, "error", &why)?;
     assert!(says(&runtime, "unknown method"));
     // Yi restarts on the new release with the line's answer still owed.
-    tap(&mut runtime, ".update.go")?;
     tap(&mut runtime, ".update.go")?;
     let link = |runtime: &mut Runtime<Win>, event: WireEvent| -> Check {
         step(
@@ -1182,10 +1177,10 @@ pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
         latency,
     };
     link(&mut runtime, up)?;
-    assert!(says(&runtime, "Yi 0.2.0 on B\u{fc}ro-Mac"));
+    assert!(says(&runtime, "Yi 0.2.0 · B\u{fc}ro-Mac"));
     ending(&runtime, ".update.go")?;
     link(&mut runtime, WireEvent::Down { at, why })?;
-    assert!(says(&runtime, "Not joined to Yi on B\u{fc}ro-Mac"));
+    assert!(says(&runtime, "Yi · B\u{fc}ro-Mac"));
     assert!(ending(&runtime, ".update.go").is_err());
     Ok(())
 }

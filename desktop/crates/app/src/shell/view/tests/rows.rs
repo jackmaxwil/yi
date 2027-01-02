@@ -94,8 +94,8 @@ fn the_menus_rows_fit_the_hand_on_a_mac() -> Check {
 }
 
 #[test]
-fn lines_are_put_back_only_after_a_question_on_a_mac() -> Check {
-    does::lines_are_put_back_only_after_a_question(&APP)
+fn lines_are_put_back_at_once_on_a_mac() -> Check {
+    does::lines_are_put_back_at_once(&APP)
 }
 
 #[test]
@@ -174,13 +174,13 @@ fn a_finished_turn_chimes_for_words_sent_here_on_a_mac() -> Check {
 }
 
 #[test]
-fn yi_is_updated_after_one_question_on_a_mac() -> Check {
-    gaps::yi_is_updated_after_one_question(&APP, 0.0)
+fn yi_is_updated_on_one_press_on_a_mac() -> Check {
+    gaps::yi_is_updated_on_one_press(&APP, 0.0)
 }
 
 #[test]
-fn a_question_never_moves_to_another_change() -> Check {
-    does::a_question_never_moves_to_another_change(&APP)
+fn a_revert_never_moves_to_another_change() -> Check {
+    does::a_revert_never_moves_to_another_change(&APP)
 }
 
 #[test]

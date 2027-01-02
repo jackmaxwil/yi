@@ -114,8 +114,8 @@ fn the_menus_rows_fit_the_hand_on_a_phone() -> Check {
 }
 
 #[test]
-fn lines_are_put_back_only_after_a_question_on_a_phone() -> Check {
-    does::lines_are_put_back_only_after_a_question(&APP)
+fn lines_are_put_back_at_once_on_a_phone() -> Check {
+    does::lines_are_put_back_at_once(&APP)
 }
 
 #[test]
@@ -194,13 +194,13 @@ fn a_finished_turn_chimes_for_words_sent_here_on_a_phone() -> Check {
 }
 
 #[test]
-fn yi_is_updated_after_one_question_on_a_phone() -> Check {
-    gaps::yi_is_updated_after_one_question(&APP, 43.9)
+fn yi_is_updated_on_one_press_on_a_phone() -> Check {
+    gaps::yi_is_updated_on_one_press(&APP, 43.9)
 }
 
 #[test]
-fn a_question_never_moves_to_another_change() -> Check {
-    does::a_question_never_moves_to_another_change(&APP)
+fn a_revert_never_moves_to_another_change() -> Check {
+    does::a_revert_never_moves_to_another_change(&APP)
 }
 
 #[test]
@@ -378,12 +378,12 @@ fn an_answer_given_elsewhere_keeps_the_words_typed_here_on_a_phone() -> Check {
     kept::an_answer_given_elsewhere_keeps_the_words_typed_here(&APP)
 }
 
-/// A phone's search finds the pages the Mac has as tabs, by what is done on them too.
+/// A phone's search finds the pages that are no group of settings, by what is done on them too.
 #[test]
 fn a_search_finds_the_pages() -> Check {
     let (mut runtime, _) = does::playing(&APP, gaps::LISTS, gaps::SETTINGS)?;
     gaps::settings(&APP, &mut runtime, "Release")?;
-    assert!(!does::says(&runtime, "No setting matches"));
+    assert!(!does::says(&runtime, "None"));
     does::tap(&mut runtime, ".way.6")?;
     does::ending(&runtime, ".update.go")?;
     Ok(())

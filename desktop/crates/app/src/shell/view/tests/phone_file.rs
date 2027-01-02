@@ -358,6 +358,7 @@ fn all_files_asks_search_for_the_same_words_and_back_returns() -> Check {
     let regex = regex.ok_or("no Search")?.to_owned();
     let search = regex.trim_end_matches(".switch..*");
     tap(&mut runtime, &regex)?;
+    tap(&mut runtime, &format!("{search}.more"))?;
     for (name, words) in [("in", "é/*.md"), ("skip", "*.rs")] {
         tap(&mut runtime, &format!("{search}.{name}"))?;
         strike(&mut runtime, Key::Text(words.to_owned()), Mods::default());
