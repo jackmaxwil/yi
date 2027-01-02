@@ -1,4 +1,4 @@
-//! Which change a line belongs to, and putting it back once a person said yes.
+//! Which change a line belongs to, and putting it back.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,6 +12,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::commits::{CommitAct, Uncommitted};
 use yd_ui::pane::PaneCx;
+use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::foot::act;
@@ -52,26 +53,6 @@ pub(super) fn row_at(key: &str) -> Option<Pressed<'_>> {
     Some(Pressed { path, past, line })
 }
 
-/// A hunk a question is about: its file, its place among the file's hunks, and its lines.
-/// Incident: with its place alone, a question moved to the next change as one before it left.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Asked {
-    pub path: String,
-    pub hunk: usize,
-    pub lines: String,
-}
-
-impl Asked {
-    /// The question about a hunk of `path` as the pane lists it now; none when there is none.
-    pub(super) fn of(hub: &Hub, path: &str, hunk: usize) -> Option<Self> {
-        let files = files(hub.model.tables.get(FEED));
-        let file = files.iter().find(|file| file.path == path)?;
-        let lines = written(file.diff.as_ref()?.hunks.get(hunk)?);
-        let path = path.to_owned();
-        Some(Self { path, hunk, lines })
-    }
-}
-
 /// A hunk's lines as its diff writes them.
 pub(super) fn written(hunk: &Hunk) -> String {
     let lines = hunk.lines.iter().map(|line| {
@@ -85,59 +66,70 @@ pub(super) fn written(hunk: &Hunk) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-impl Draw {
-    /// The question a pressed Revert waits on, on a row of its own so it wraps.
-    pub(super) fn asked(&self, key: String, file: usize, hunk: usize) -> El {
-        let tokens = &self.tokens;
-        let (pane, path) = (self.pane, self.path(file).to_owned());
-        let lines = self.shown(file, hunk).unwrap_or_default();
-        let piece = self.ticked.get(file);
-        let whole = piece.and_then(|t| t.whole.clone());
-        let words = match &whole {
-            Some(_) => "Put this file back as it was?",
-            None => "Put these lines back as they were?",
-        };
-        let piece = whole.or_else(|| piece?.ids.get(hunk).cloned());
-        let asked = Asked { path, hunk, lines };
-        let button = control;
-        let quiet = |s: &mut State| (s.confirm, s.put_back) = (None, None);
-        let yes = button("Put back", tokens.bad).on_press(move |win: &mut Win, tx: &mut Tx| {
-            change(win, pane, quiet);
-            if let Some(id) = &piece {
-                let put = CommitAct::PutBack(asked.path.clone(), id.clone());
-                return act(win, pane, put, tx);
-            }
-            // The list may have changed since this was drawn.
-            let hub = win.hub.try_borrow().ok();
-            let now = hub.and_then(|hub| Asked::of(&hub, &asked.path, asked.hunk));
-            if now.as_ref() == Some(&asked) {
-                let (file, hunk) = (PathBuf::from(&asked.path), asked.lines.clone());
-                dispatch(win, Msg::Source(FEED, SourceCmd::Revert { file, hunk }));
-            }
-        });
-        let no = button("Keep", tokens.dim).on_press(move |win: &mut Win| change(win, pane, quiet));
-        let question = faint(tokens, words);
-        row()
-            .key(key)
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .pl(39.0)
-            .pr(8.0)
-            .py(2.0)
-            .gaps(2.0, 8.0)
-            .child(question.wrap().shrink().min_w(0.0))
-            .child(yes)
-            .child(no)
+/// What is put back of the file at `path`.
+#[derive(Debug, Clone)]
+pub(crate) struct Back {
+    pub(super) path: String,
+    pub(super) part: Part,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Part {
+    /// A hunk of the folder's own diff, by its lines: one that changed since is refused.
+    Lines(String),
+    /// The host's id of an uncommitted piece.
+    Piece(String),
+    /// The host's id of a file ticked only whole.
+    Whole(String),
+}
+
+/// Puts `back` back at once.
+pub(super) fn put_back(win: &mut Win, tx: &mut Tx, pane: PaneId, back: &Back) {
+    let path = &back.path;
+    match &back.part {
+        Part::Lines(hunk) => {
+            let (file, hunk) = (PathBuf::from(path), hunk.clone());
+            dispatch(win, Msg::Source(FEED, SourceCmd::Revert { file, hunk }));
+        }
+        Part::Piece(id) | Part::Whole(id) => {
+            let put = CommitAct::PutBack(path.clone(), id.clone());
+            act(win, pane, put, tx);
+        }
     }
 }
 
-/// What a line's "Put these lines back" is about.
-pub(crate) struct Back {
-    path: String,
-    hunk: usize,
-    /// The host's id of the piece, for one it told is uncommitted.
-    piece: Option<String>,
+impl Draw {
+    /// The question a whole file's Revert waits on: its work is lost for good.
+    pub(super) fn asked(&self, key: String, file: usize) -> El {
+        let tokens = &self.tokens;
+        let pane = self.pane;
+        let whole = self.ticked.get(file).and_then(|t| t.whole.clone());
+        let back = whole.map(|id| Back {
+            path: self.path(file).to_owned(),
+            part: Part::Whole(id),
+        });
+        let quiet = |s: &mut State| s.put_back = None;
+        let yes = control("Revert", tokens.bad).on_press(move |win: &mut Win, tx: &mut Tx| {
+            change(win, pane, quiet);
+            if let Some(back) = &back {
+                put_back(win, tx, pane, back);
+            }
+        });
+        let no =
+            control("Cancel", tokens.dim).on_press(move |win: &mut Win| change(win, pane, quiet));
+        row()
+            .key(key)
+            .w_full()
+            .min_h(HIT.of(tokens))
+            .pl(39.0)
+            .pr(8.0)
+            .py(2.0)
+            .gap(8.0)
+            .center_y()
+            .child(faint(tokens, "Revert?"))
+            .child(yes)
+            .child(no)
+    }
 }
 
 /// The Changes pane a menu was opened in, and the row it was opened on.
@@ -177,11 +169,10 @@ pub(crate) fn hunk_at(hub: &Hub, window: WindowId, at: &Address) -> Result<Back,
         _ => {
             let files = files(hub.model.tables.get(FEED));
             let (file, hunk) = found(&files, row.as_ref(), place)?;
-            let path = file.path.clone();
+            let lines = file.diff.as_ref().and_then(|diff| diff.hunks.get(hunk));
             Ok(Back {
-                path,
-                hunk,
-                piece: None,
+                path: file.path.clone(),
+                part: Part::Lines(written(lines.ok_or(NOTHING)?)),
             })
         }
     }
@@ -196,10 +187,14 @@ fn piece(
     let (file, hunk) = found(&files, row, place)?;
     let at = files.iter().position(|on| on.path == file.path);
     let of = at.and_then(|at| ticked.get(at));
-    let id = of.and_then(|of| of.ids.get(hunk).or(of.whole.as_ref()));
-    let piece = Some(id.ok_or("It cannot be put back just now")?.clone());
-    let path = file.path.clone();
-    Ok(Back { path, hunk, piece })
+    let part = of.and_then(|of| {
+        let piece = of.ids.get(hunk).cloned().map(Part::Piece);
+        piece.or(of.whole.clone().map(Part::Whole))
+    });
+    Ok(Back {
+        path: file.path.clone(),
+        part: part.ok_or("It cannot be reverted just now")?,
+    })
 }
 
 /// The file and the place of its hunk that changed `line`. The pressed `row` names its hunk.
@@ -243,32 +238,21 @@ fn turn(win: &mut Win, pane: PaneId, scope: Scope) {
     change(win, pane, |state| state.scope = of.map(|of| (of, scope)));
 }
 
-/// Asks in the pane in front whether to put `back` back, as its own button does.
+/// Puts `back` back from a menu, in the pane in front; a whole file only once it is asked there.
 pub(crate) fn offer(win: &mut Win, tx: &mut Tx, back: Back) {
     let pane = crate::acts::front(win);
-    let Back { path, hunk, piece } = back;
-    let key = format!("{}-{}.ask.{path}:{hunk}", PaneKind::Changes.slug(), pane.0);
-    let hub = win.hub.try_borrow().ok();
-    let asked = hub.and_then(|hub| Asked::of(&hub, &path, hunk));
-    turn(
-        win,
-        pane,
-        match piece {
-            Some(_) => Scope::Uncommitted,
-            None => Scope::Branch,
-        },
-    );
-    change(win, pane, |state| {
-        if piece.is_some() {
-            // What Yi is still writing shows no line for the question to stand under.
-            state.open.insert((path, hunk));
-            state.put_back = piece;
-        } else {
-            state.file = Some(path);
-            state.confirm = asked;
-        }
-    });
-    tx.scroll_key_to(key, 60.0);
+    let scope = match back.part {
+        Part::Lines(_) => Scope::Branch,
+        Part::Piece(_) | Part::Whole(_) => Scope::Uncommitted,
+    };
+    turn(win, pane, scope);
+    if let Part::Whole(id) = back.part {
+        let key = format!("{}-{}.ask.{}", PaneKind::Changes.slug(), pane.0, back.path);
+        change(win, pane, |state| state.put_back = Some(id));
+        tx.scroll_key_to(key, 60.0);
+    } else {
+        put_back(win, tx, pane, &back);
+    }
 }
 
 /// Brings the changes of the file at `path` to the top of the pane in front: the chat's own edit

@@ -274,9 +274,7 @@ fn a_draft_never_goes_over_typed_words() -> Check {
     app.answer(&ask, json!({"text": "Another"}))?;
     assert_eq!(app.commit()?.message, "Mine");
     assert_eq!(app.act(CommitAct::Draft)?, []);
-    let kept = "The message is yours: clear it, and Yi drafts one.";
     let commit = app.commit()?;
-    assert_eq!(commit.said, Some((false, kept.to_owned())));
     assert_eq!(
         (commit.message.as_str(), commit.drafting()),
         ("Mine", false)

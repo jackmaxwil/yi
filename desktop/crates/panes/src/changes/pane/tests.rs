@@ -6,7 +6,7 @@ use rune::{Cx, El, Env, Runtime, col};
 use yd_core::feed::{FILES, SourceCmd};
 use yd_core::ids::WindowId;
 use yd_core::msg::Effect;
-use yd_core::wire::request::{MergePlan, MergeResult};
+use yd_core::wire::request::MergeResult;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
@@ -103,15 +103,17 @@ fn a_comment_sits_under_the_line_it_is_about() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Presses the sign keyed `part` of the sample's first hunk with a version to go back to.
+fn press_sign(rt: &mut Runtime<Win>, part: &str) -> Result<(), Box<dyn Error>> {
+    let key = format!("changes-0.acts.src/routes/upload.rs:0.{part}");
+    tap(rt, &key, |rt| _ = rt.frame(0.0))
+}
+
+/// Dies with a second press asked for lines whose text the file's timeline keeps.
 #[test]
-fn a_hunk_is_put_back_only_after_the_question_is_answered() -> Result<(), Box<dyn Error>> {
+fn one_press_reverts_a_hunk() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = window()?;
-    press_text(&mut rt, "Revert")?;
-    assert!(
-        sent.borrow().is_empty(),
-        "a revert went out before it was asked"
-    );
-    press_text(&mut rt, "Put back")?;
+    press_sign(&mut rt, "back")?;
     let sent = sent.borrow();
     let Some(Effect::Source(FEED, SourceCmd::Revert { file, hunk })) = sent.first() else {
         return Err(format!("no revert sent: {sent:?}").into());
@@ -185,19 +187,6 @@ fn checkout(rt: &mut Runtime<Win>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn plan(branch: &str, home: &str) -> MergeResult {
-    MergeResult {
-        plan: Some(MergePlan {
-            branch: branch.to_owned(),
-            base: "main".to_owned(),
-            home: home.to_owned(),
-            commits: 2,
-            files: 3,
-        }),
-        ..MergeResult::default()
-    }
-}
-
 /// The host's answer to the last ask of the merge.
 fn made(rt: &mut Runtime<Win>, stands: MergeResult) -> Result<(), Box<dyn Error>> {
     let mut hub = rt.state.hub.try_borrow_mut()?;
@@ -225,7 +214,7 @@ fn said(said: &str) -> MergeResult {
     }
 }
 
-/// Merge pressed, and the host's word that it can be made.
+/// Merge pressed, and what the host says of it.
 fn offered(rt: &mut Runtime<Win>, stands: MergeResult) -> Result<(), Box<dyn Error>> {
     click(rt, "Merge into main")?;
     made(rt, stands)
@@ -256,10 +245,9 @@ fn line_of(rt: &Runtime<Win>) -> String {
     words.join(" ")
 }
 
-/// Dies with a merge made before it is asked about, one of the app's own guess and not the
-/// host's plan, or one that cannot be stopped as it runs.
+/// Dies with a merge that waits for a second press, or one that cannot be stopped as it runs.
 #[test]
-fn merge_into_main_asks_first_naming_what_it_takes_then_merges() -> Result<(), Box<dyn Error>> {
+fn one_press_merges_into_main() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = window()?;
     checkout(&mut rt)?;
     let asks = |sent: &Sent| {
@@ -271,21 +259,12 @@ fn merge_into_main_asks_first_naming_what_it_takes_then_merges() -> Result<(), B
         asks.collect::<Vec<_>>().join(" ")
     };
     click(&mut rt, "Merge into main")?;
-    assert_eq!(line_of(&rt), "Looking…");
-    let ask = asks(&sent);
-    assert!(
-        ask.contains(r#""dry":true"#) && !ask.contains("false"),
-        "{ask}"
-    );
-    made(&mut rt, plan("yi/0f3e", "/w/tally"))?;
-    assert_eq!(
-        line_of(&rt),
-        "Merge yi/0f3e into main in /w/tally? 2 commits, 3 files. A local merge: nothing is pushed. Merge Cancel"
-    );
-    press_text(&mut rt, "Merge")?;
     let ask = asks(&sent);
     assert!(ask.contains(r#""dry":false"#), "{ask}");
-    rt.frame(0.016);
+    // The line grows to its words over some frames.
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
     assert_eq!(line_of(&rt), "Merging… Stop");
     press_text(&mut rt, "Stop")?;
     let ask = asks(&sent);
@@ -353,8 +332,11 @@ fn typing(rt: &mut Runtime<Win>, key: rune::Key) {
 #[test]
 fn comment_on_a_hunk_puts_its_lines_and_a_note_in_the_tray() -> Result<(), Box<dyn Error>> {
     let (mut rt, _) = window()?;
-    press_text(&mut rt, "Comment")?;
-    rt.frame(0.016);
+    tap(
+        &mut rt,
+        "changes-0.acts.src/middleware/rate_limit.rs:0.say",
+        |rt| _ = rt.frame(0.016),
+    )?;
     typing(&mut rt, rune::Key::Text("Why 20?".into()));
     typing(&mut rt, rune::Key::Enter);
     let hub = rt.state.hub.try_borrow()?;
@@ -404,7 +386,6 @@ fn code_texts(rt: &Runtime<Win>) -> Vec<(String, [f32; 4])> {
     });
     lines
         .filter_map(|e| Some((e.text.clone()?, e.rect)))
-        .filter(|(text, _)| !["Revert", "Comment", "Put back", "Keep"].contains(&text.as_str()))
         .collect()
 }
 
@@ -426,50 +407,26 @@ fn a_narrow_changes_pane_wraps_its_lines_and_cuts_no_control() -> Result<(), Box
         // Dogfood: beside Comment and Revert a hunk's first line wrapped a letter a line.
         assert!(whole || rect[2] >= 60.0, "{text:?} is squeezed: {rect:?}");
     }
-    for words in ["Revert", "Comment"] {
-        let control = rect_of(&rt, words)?;
-        assert!(control[0] + control[2] <= NARROW + 0.5, "{words} is cut");
+    let all = keys(&rt);
+    for part in ["back", "say"] {
+        let key = format!("changes-0.acts.src/routes/upload.rs:0.{part}");
+        let control = all.iter().find(|(at, _)| *at == key);
+        let control = control.ok_or(format!("no {key}"))?.1;
+        assert!(control[0] + control[2] <= NARROW + 0.5, "{part} is cut");
         for (text, rect) in code_texts(&rt) {
-            assert!(apart(control, rect), "{words} lies over {text:?}");
+            assert!(apart(control, rect), "{part} lies over {text:?}");
         }
     }
-    press_text(&mut rt, "Revert")?;
-    for _ in 0..3 {
-        rt.frame(0.016);
-    }
-    let asked = rect_of(&rt, "Put these lines back as they were?")?;
-    for words in ["Put back", "Keep"] {
-        let control = rect_of(&rt, words)?;
-        assert!(control[0] + control[2] <= NARROW + 0.5, "{words} is cut");
-        assert!(apart(control, asked), "{words} lies over the question");
-    }
     // The dogfood round's names: a session id for a branch and a deep project folder.
-    let long = plan(
-        "yi/01a1e3bf-507f-7a00-88ba-665daf1488d2",
-        "/Users/you/Development/dogfood/inst/r2a/projects/tally",
-    );
+    let home = "/Users/you/Development/dogfood/inst/r2a/projects/tally";
+    let long = format!("Merged yi/01a1e3bf-507f-7a00-88ba-665daf1488d2 into main in {home}.");
     checkout(&mut rt)?;
-    offered(&mut rt, long)?;
-    let all = rt.elements();
-    let asked = all.iter().find(|e| {
-        !e.exiting
-            && e.text
-                .as_deref()
-                .is_some_and(|t| t.starts_with("Merge yi/01a1"))
-    });
-    let asked = asked.ok_or("no merge question")?.rect;
-    assert!(
-        asked[0] + asked[2] <= NARROW + 0.5,
-        "the question runs out: {asked:?}"
-    );
-    for words in ["Merge", "Cancel"] {
-        let control = rect_of(&rt, words)?;
-        assert!(control[0] + control[2] <= NARROW + 0.5, "{words} is cut");
-        assert!(
-            apart(control, asked),
-            "{words} lies over the question: {asked:?}"
-        );
+    offered(&mut rt, said(&long))?;
+    let (told, ok) = (rect_of(&rt, &long)?, rect_of(&rt, "OK")?);
+    for rect in [told, ok] {
+        assert!(rect[0] + rect[2] <= NARROW + 0.5, "it runs out: {rect:?}");
     }
+    assert!(apart(ok, told), "OK lies over what it is about: {told:?}");
     Ok(())
 }
 
@@ -521,21 +478,15 @@ fn a_long_project_path_in_the_merge_line_stays_inside_its_box() -> Result<(), Bo
     rt.set_viewport((NARROW, 3000.0), 1.0);
     let home = "~/Development/yi-desktop-wt/dogfood/inst/r3/projects/invoices";
     checkout(&mut rt)?;
-    offered(&mut rt, plan("yi/0f3e", home))?;
-    for step in 0..2 {
-        if step == 1 {
-            let done = format!("Merged yi/0f3e into main in {home}: 2 files.");
-            made(&mut rt, said(&done))?;
-        }
-        let (words, [_, _, w, h]) = merge_words(&rt)?;
-        let options = rune::text::RichLayoutOptions::new().wrap_anywhere();
-        let need =
-            rune::text::measure_with(&words, &[], yd_ui::theme::look::META, Some(w), options);
-        assert!(
-            h + 0.5 >= need.1,
-            "{words:?} needs {need:?} and has {w} by {h}"
-        );
-    }
+    let done = format!("Merged yi/0f3e into main in {home}: 2 files.");
+    offered(&mut rt, said(&done))?;
+    let (words, [_, _, w, h]) = merge_words(&rt)?;
+    let options = rune::text::RichLayoutOptions::new().wrap_anywhere();
+    let need = rune::text::measure_with(&words, &[], yd_ui::theme::look::META, Some(w), options);
+    assert!(
+        h + 0.5 >= need.1,
+        "{words:?} needs {need:?} and has {w} by {h}"
+    );
     Ok(())
 }
 
@@ -545,7 +496,7 @@ fn a_comment_and_its_draft_wrap_inside_a_narrow_pane() -> Result<(), Box<dyn Err
     let (mut rt, _) = window()?;
     rt.set_viewport((NARROW, 3000.0), 1.0);
     let said = "Please also add a test for 0 percent discount";
-    press_text(&mut rt, "Comment")?;
+    press_sign(&mut rt, "say")?;
     rt.frame(0.016);
     typing(&mut rt, rune::Key::Text(said.into()));
     let mut seen = 0;
@@ -601,9 +552,9 @@ fn uncommitted_work_offers_to_ask_the_agent_to_commit() -> Result<(), Box<dyn Er
         ..MergeResult::default()
     };
     offered(&mut rt, uncommitted)?;
-    assert_eq!(line_of(&rt), [why, " Ask it to commit OK"].concat());
+    assert_eq!(line_of(&rt), [why, " Ask Yi to commit OK"].concat());
     sent.borrow_mut().clear();
-    click(&mut rt, "Ask it to commit")?;
+    click(&mut rt, "Ask Yi to commit")?;
     let sent = sent.borrow();
     let asked = sent.iter().any(|effect| {
         matches!(effect, Effect::Wire(request)
@@ -782,13 +733,11 @@ fn edited_with(rows: Vec<yd_core::row::Row>) -> Result<(Runtime<Win>, Sent, u64)
     Ok((rt, sent, born))
 }
 
-/// A commit row as the source sends it, `at` seconds after the chat began.
 /// A commit `at` seconds after the chat began; one after it is the chat's checkout's own.
 fn commit_row(sha: &str, subject: &str, at: i64) -> yd_core::row::Row {
     yd_core::row::Row::new(format!("commit:{sha}"))
         .text("subject", subject)
         .text("at", at.to_string())
-        .text("files", "1")
         .cell("ahead", yd_core::row::Value::Flag(at > 0))
 }
 
@@ -801,11 +750,10 @@ fn heading(rt: &Runtime<Win>, nth: u8) -> Option<String> {
         .find_map(|e| e.text)
 }
 
-/// Dies with "Commits in this chat" over main's own merges. The real chat 01a2712f made no
-/// commit: its checkout sat at its base e12f00404, and git listed what main had merged before.
+/// Dies with no commit listed for a chat that made none. The real chat 01a2712f's checkout sat at
+/// its base e12f00404, and git listed what main had merged before.
 #[test]
-fn a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such() -> Result<(), Box<dyn Error>>
-{
+fn a_chat_that_made_no_commit_lists_the_folders_recent_ones() -> Result<(), Box<dyn Error>> {
     // The lane's own `git log -3`, at its seconds after the chat's id was minted; none is ahead.
     let real = [
         ("e12f00404", "Record the change files main landed", 71_219),
@@ -823,19 +771,8 @@ fn a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such() -> Result<
         })
         .collect();
     rows.push(commits_row(true));
-    let (mut rt, _, _) = edited_with(rows)?;
-    {
-        let mut hub = rt.state.hub.try_borrow_mut()?;
-        let thread = hub.model.wire.threads.values_mut().next();
-        // Seen in the app: the whole path of a deep checkout ran past the pane's edge.
-        thread.ok_or("no thread")?.cwd = "/work/yi/.yi/trees/019fb48d/atlas é".to_owned();
-    }
-    rt.invalidate();
-    rt.frame(1.0 / 60.0);
-    assert_eq!(
-        heading(&rt, 1).as_deref(),
-        Some("Recent commits in atlas é")
-    );
+    let (rt, _, _) = edited_with(rows)?;
+    assert_eq!(heading(&rt, 1).as_deref(), Some("Commits"));
     let shown = sections(&rt);
     assert!(
         shown.iter().any(|key| key == "commit.e12f00404"),
@@ -854,11 +791,8 @@ fn what_a_checkout_changed_since_its_base_is_not_called_uncommitted() -> Result<
         .text("base", "main")
         .text("commit", "1bb1bb1");
     let words = [
-        (checkout.clone(), "All changes since main"),
-        (
-            checkout.text("branch", "main"),
-            "Uncommitted in the working folder",
-        ),
+        (checkout.clone(), "All"),
+        (checkout.text("branch", "main"), "Uncommitted"),
     ];
     for (repo, words) in words {
         let change = yd_core::row::Row::new("change:todo é.txt")

@@ -44,6 +44,13 @@ pub fn answer(model: &mut Model, asked: &[Effect], member: &str, body: &str) -> 
     next
 }
 
+/// Has the host tell the uncommitted work of `thread`: `work` is its answer as JSON text.
+pub fn looked(model: &mut Model, thread: &ThreadId, work: &str) {
+    let look = CommitAct::Look(model.now);
+    let asked = step(model, Msg::Commit(thread.clone(), look));
+    answer(model, &asked, "result", work);
+}
+
 /// Puts the mockup's work in `thread`, one piece of two unticked and the message drafted.
 pub fn mockup(model: &mut Model, thread: &ThreadId) {
     if let Some(thread) = model.wire.threads.get_mut(thread) {
@@ -55,10 +62,8 @@ pub fn mockup(model: &mut Model, thread: &ThreadId) {
         latency: None,
     };
     step(model, Msg::Wire(up));
+    looked(model, thread, MOCKUP);
     let act = |model: &mut Model, act| step(model, Msg::Commit(thread.clone(), act));
-    let now = model.now;
-    let asked = act(model, CommitAct::Look(now));
-    answer(model, &asked, "result", MOCKUP);
     let piece = CommitAct::Tick("src/routes/upload.rs".to_owned(), Some("h2".to_owned()));
     act(model, piece);
     let asked = act(model, CommitAct::Draft);

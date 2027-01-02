@@ -22,7 +22,6 @@ pub struct Commit {
     pub sha: String,
     pub subject: String,
     pub at: u64,
-    pub files: usize,
     pub patch: Option<String>,
     /// On the chat's branch and not on its base: a commit the chat's checkout made.
     pub ahead: bool,

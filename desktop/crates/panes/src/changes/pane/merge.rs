@@ -1,5 +1,5 @@
-//! Bringing a Yi checkout's work into the project: the bar's button, the question it asks
-//! first, and what the merge said. The host's own git checks again and merges.
+//! Bringing a Yi checkout's work into the project: the bar's button, and what the merge said.
+//! The host's own git checks and merges.
 
 use rune::{Cursor, El, col, row, text};
 use yd_core::address::attach::AttachMsg;
@@ -15,14 +15,8 @@ use yd_ui::win::{Win, dispatch};
 
 use super::change;
 
-/// What "Ask it to commit" sends the agent.
+/// What "Ask Yi to commit" sends the agent.
 const ASK_COMMIT: &str = "Please commit your changes with a short message, so I can merge them.";
-
-/// `n` and the noun, which takes an `s` past one.
-fn some(n: u64, noun: &str) -> String {
-    let s = if n == 1 { "" } else { "s" };
-    format!("{n} {noun}{s}")
-}
 
 /// "Merge into main", for a thread that works in a Yi checkout.
 pub fn button_of(tokens: &Tokens, key: &str, pane: PaneId, base: &str) -> El {
@@ -30,7 +24,7 @@ pub fn button_of(tokens: &Tokens, key: &str, pane: PaneId, base: &str) -> El {
     button(tokens, Button::Plain, &words, None)
         .key(format!("{key}.merge"))
         .label(words)
-        .on_press(move |win: &mut Win| tell(win, pane, MergeAsk::Look))
+        .on_press(move |win: &mut Win| tell(win, pane, MergeAsk::Go))
 }
 
 /// The host is asked, and what it says shows for the thread the pane shows.
@@ -69,7 +63,7 @@ fn commit(win: &mut Win, pane: PaneId) {
     change(win, pane, |s| s.merge = None);
 }
 
-/// Under the bar: the question, why no merge can be made, or what the merge said.
+/// Under the bar: that it runs, why no merge can be made, or what the merge said.
 pub fn line(tokens: &Tokens, key: &str, pane: PaneId, merge: &Merge) -> El {
     let stands = merge.stands.as_ref();
     let plan = stands.and_then(|stands| stands.plan.as_ref());
@@ -78,18 +72,12 @@ pub fn line(tokens: &Tokens, key: &str, pane: PaneId, merge: &Merge) -> El {
         (None, Some(MergeAsk::Look), _) => "Looking…".to_owned(),
         (None, Some(MergeAsk::Go), _) => "Merging…".to_owned(),
         (None, Some(MergeAsk::Stop), _) => "Stopping…".to_owned(),
-        (None, None, Some(plan)) => format!(
-            "Merge {} into {} in {}? {}, {}. A local merge: nothing is pushed.",
-            plan.branch,
-            plan.base,
-            plan.home,
-            some(plan.commits, "commit"),
-            some(plan.files, "file")
-        ),
-        (None, None, None) => "The merge may still have been made.".to_owned(),
+        // Only after a lost answer: the host was asked what came of it, and can still merge.
+        (None, None, Some(_)) => "Not merged.".to_owned(),
+        (None, None, None) => "It may have merged.".to_owned(),
     };
     let words = match merge.lost {
-        true => format!("The connection was lost as it merged. {words}"),
+        true => format!("Connection lost. {words}"),
         false => words,
     };
     let ask = format!("{key}.merge-ask");
@@ -116,7 +104,7 @@ pub fn line(tokens: &Tokens, key: &str, pane: PaneId, merge: &Merge) -> El {
             let running = stands.is_some_and(|stands| stands.running).then(stop);
             let uncommitted = stands.is_some_and(|stands| stands.uncommitted);
             let commit =
-                uncommitted.then(|| press("commit", "Ask it to commit", tokens.accent, commit));
+                uncommitted.then(|| press("commit", "Ask Yi to commit", tokens.accent, commit));
             let ok = press("no", "OK", tokens.dim, close);
             running.into_iter().chain(commit).chain([ok]).collect()
         }

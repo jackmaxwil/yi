@@ -7,28 +7,25 @@ mod tests;
 use std::time::Duration;
 
 use rune::{
-    Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, auto_grow, col, el, row,
-    spacer, text, text_input,
+    Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, auto_grow, col, el, row, spacer, text,
+    text_input,
 };
 use yd_core::ids::{Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::commits::{CommitAct, Doing, Tick, Uncommitted};
+use yd_core::reduce::commits::{CommitAct, Doing, Uncommitted};
+use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::grid_view::view::narrow;
-use yd_ui::kit::button::{Button, button};
-use yd_ui::kit::icons::glyph;
+use yd_ui::kit::button::{Button, button, off};
+use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
-use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, META, TITLE, colour, white};
-use yd_ui::theme::scale::{
-    HANDLE, HIT, NOTE, POPOVER, RADIUS_COMPOSER, SEMIBOLD, SHADOW_NEAR, WELL,
-};
+use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, TITLE, colour, white};
+use yd_ui::theme::scale::{HANDLE, NOTE, POPOVER, RADIUS_COMPOSER, SHADOW_NEAR, WELL};
 use yd_ui::win::{Field, Hub, Win, dispatch, field};
 
-use super::pieces::{short, sums};
 use super::{Scope, State, change, faint};
-use crate::chat_doc::steps::FILE;
 
 /// The sheet over everything a narrow window draws, as the bell's panel is.
 const OVER: i16 = 60;
@@ -182,7 +179,7 @@ impl Foot<'_> {
             .key(format!("{}.message", self.key))
             .w_full()
             .label("Commit message")
-            .placeholder("What this changes, and why", colour(tokens.faint))
+            .placeholder("Message", colour(tokens.faint))
             .color(colour(tokens.fg))
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .spellcheck(true)
@@ -199,25 +196,23 @@ impl Foot<'_> {
                 true
             });
         let field = auto_grow(field, 1, 8);
-        let touch = HIT.of(tokens) > 0.0;
-        let whose = match (self.commit.drafting(), self.commit.drafted()) {
-            (true, _) => Some("Yi is drafting…"),
-            (_, true) if touch => Some("Drafted by Yi · tap to edit"),
-            (_, true) => Some("Drafted by Yi · edit freely"),
-            _ => None,
-        };
-        let whose = whose.map(|words| text(words).font(META).color(colour(tokens.model)));
-        col()
+        let drafts = self.commit.drafting().then(|| {
+            let turning = thread_dot(tokens, Dot::Work, 9.0, false);
+            turning
+                .key(format!("{}.drafting", self.key))
+                .label("Yi is drafting")
+        });
+        row()
             .key(format!("{}.box", self.key))
             .w_full()
             .px(10.0)
             .py(8.0)
-            .gap(4.0)
+            .gap(8.0)
             .radius(yd_ui::theme::scale::RADIUS_MESSAGE.of(tokens))
             .fill(colour(NOTE.of(tokens)))
             .border(1.0, colour(tokens.control_line))
-            .child(field)
-            .children(whose)
+            .child(field.grow(1.0).min_w(0.0))
+            .children(drafts)
     }
 
     /// The commit or push running with its hook's words and Stop, or how the last one ended.
@@ -277,51 +272,60 @@ impl Foot<'_> {
         self.commit.files().is_empty()
     }
 
-    /// "2 of 4 pieces" or, with all of it committed, what waits to be pushed.
-    fn counted(&self) -> (String, El) {
-        let tokens = self.tokens();
+    /// "2 of 4" or, with all of it committed, the commits that wait to be pushed.
+    fn counted(&self) -> Option<String> {
         if self.clean() {
             let ahead = self.commit.to().map_or(0, |to| to.ahead);
-            let noun = if ahead == 1 { "commit" } else { "commits" };
-            let words = match ahead {
-                0 => "Nothing to commit".to_owned(),
-                _ => format!("{ahead} {noun} to push"),
-            };
-            return (words, row());
+            return (ahead > 0).then(|| format!("↑{ahead}"));
         }
         let tally = self.commit.tally();
-        let rest = row()
-            .gap(5.0)
-            .center_y()
-            .child(faint(tokens, &tally.files_line()))
-            .child(sums(
-                tokens,
-                &tally.added.to_string(),
-                &tally.removed.to_string(),
-            ));
-        (tally.pieces_line(), rest)
+        Some(format!("{} of {}", tally.picked, tally.pieces))
     }
 
-    /// The branch, where a push of it goes and what waits to be pushed; and what else holds of the
-    /// whole list.
-    fn goes(&self) -> Option<El> {
-        let shown = self.commit.shown.as_ref()?;
-        let place = shown.branch.is_some() || shown.refused.is_none();
-        let place = place.then(|| shown.place());
-        let words: Vec<String> = place.into_iter().chain(shown.note.clone()).collect();
-        let words = faint(self.tokens(), &words.join(". "));
-        let words = words.wrap_anywhere().min_w(0.0).shrink();
-        Some(words.key(format!("{}.goes", self.key)))
+    /// Where a push goes, when that is not the branch's own name on `origin`.
+    fn elsewhere(&self) -> Option<String> {
+        let (shown, to) = (self.commit.shown.as_ref()?, self.commit.to()?);
+        let own = shown.branch.as_ref() == Some(&to.branch) && to.remote == "origin";
+        (!own).then(|| to.name())
+    }
+
+    /// What the host says of the whole list.
+    fn note(&self) -> Option<El> {
+        let note = self.commit.shown.as_ref()?.note.as_deref()?;
+        let words = faint(self.tokens(), note).wrap_anywhere();
+        let words = words.min_w(0.0).shrink();
+        Some(words.key(format!("{}.note", self.key)))
+    }
+
+    /// The branch a commit lands on.
+    fn branch(&self) -> Option<El> {
+        let branch = self.commit.shown.as_ref()?.branch.as_deref()?;
+        let words = match self.elsewhere() {
+            Some(to) => format!("{branch} → {to}"),
+            None => branch.to_owned(),
+        };
+        let words = faint(self.tokens(), &words).wrap_anywhere();
+        let words = words.min_w(0.0).shrink();
+        Some(words.key(format!("{}.branch", self.key)))
+    }
+
+    /// The push of what is committed, with what is ticked when something is.
+    fn push(&self, part: &str) -> El {
+        let act = CommitAct::Commit { push: true };
+        let push = self.press(part, Button::Plain, "Push", act);
+        match self.commit.to() {
+            Some(to) => push.help(to.name()),
+            None => push,
+        }
     }
 
     /// Asks for a message, or stops the one on its way. Words the person wrote are not Yi's to
     /// replace, so over them there is no such button.
     fn draft(&self) -> Option<El> {
-        let free = self.commit.drafting() || self.commit.draftable();
-        let (words, act) = match (self.commit.drafting(), self.commit.message.is_empty()) {
-            (true, _) => ("Stop drafting", CommitAct::Stop),
-            (_, true) => ("Draft message", CommitAct::Draft),
-            _ => ("Draft again", CommitAct::Draft),
+        let free = self.commit.drafting() || (self.commit.draftable() && !self.none());
+        let (words, act) = match self.commit.drafting() {
+            true => ("Stop", CommitAct::Stop),
+            false => ("Draft", CommitAct::Draft),
         };
         free.then(|| self.press("draft", Button::Ghost, words, act))
     }
@@ -330,14 +334,7 @@ impl Foot<'_> {
     fn push_only(&self) -> Option<El> {
         let ahead = self.commit.to().is_some_and(|to| to.ahead > 0);
         let free = self.commit.run.is_none();
-        (self.none() && ahead && free).then(|| {
-            self.press(
-                "push",
-                Button::Plain,
-                "Push",
-                CommitAct::Commit { push: true },
-            )
-        })
+        (self.none() && ahead && free).then(|| self.push("push"))
     }
 
     /// Whether a commit can be asked for now.
@@ -347,130 +344,96 @@ impl Foot<'_> {
         self.commit.run.is_none() && !refused && !self.clean()
     }
 
-    /// The Mac's: the message, and a row that counts and commits.
-    pub fn wide(&self) -> El {
-        let tokens = self.tokens();
-        let (count, rest) = self.counted();
-        let strong = TextStyle {
-            weight: SEMIBOLD,
-            ..LABEL
-        };
-        let count = text(count).font(strong).color(colour(tokens.fg));
-        let buttons = self.free().then(|| {
-            let push = (self.commit.to().is_some() && !self.none()).then(|| {
-                let push = CommitAct::Commit { push: true };
-                self.press("commit-push", Button::Plain, "Commit and push", push)
-            });
-            let pane = self.pane.pane;
-            let commit = button(tokens, Button::Primary, "Commit", Some("⌘↵"))
-                .key(format!("{}.commit", self.key))
-                .label("Commit")
-                .on_press(move |win: &mut Win, tx: &mut Tx| {
-                    act(win, pane, CommitAct::Commit { push: false }, tx)
-                });
-            vec![self.draft(), push, Some(commit)]
-        });
-        let buttons = buttons.into_iter().flatten().flatten();
-        let line = row()
-            .w_full()
-            .flex_wrap()
-            .gaps(6.0, 8.0)
-            .center_y()
-            .child(count)
-            .children((!self.clean()).then(|| faint(tokens, "·")))
-            .child(rest)
-            .child(spacer())
-            .children(buttons)
-            .children(self.push_only());
-        self.held()
-            .children(self.standing())
-            .children((!self.clean()).then(|| self.message()))
-            .child(line)
-            .children(self.goes())
+    /// The button named Commit, which nothing ticked leaves off.
+    fn commits(&self, part: &str) -> El {
+        let commit = button(self.tokens(), Button::Primary, "Commit", None);
+        let commit = commit.key(format!("{}.{part}", self.key)).label("Commit");
+        match self.none() {
+            true => off(commit, "Commit", "nothing is ticked"),
+            false => commit,
+        }
     }
 
-    fn held(&self) -> El {
+    /// Commits what is ticked, and with a place to push to pushes it too.
+    fn presses(&self) -> Vec<El> {
+        if !self.free() {
+            return Vec::new();
+        }
+        let pane = self.pane.pane;
+        let commit = self
+            .commits("commit")
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
+                act(win, pane, CommitAct::Commit { push: false }, tx)
+            });
+        let push = (self.commit.to().is_some() && !self.none()).then(|| self.push("commit-push"));
+        [self.draft(), push, Some(commit)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The Mac's: the message and the presses, or nothing once all is committed and pushed.
+    pub fn wide(&self) -> Option<El> {
+        let presses = self.presses().into_iter().chain(self.push_only());
+        let presses: Vec<El> = presses.collect();
+        let line = (!presses.is_empty()).then(|| {
+            let line = row().w_full().flex_wrap().gaps(6.0, 8.0).justify_end();
+            line.children(presses)
+        });
+        let message = (!self.clean()).then(|| self.message());
+        let parts = self.standing().into_iter().chain(message);
+        self.held(parts.chain(line).chain(self.note()).collect())
+    }
+
+    fn held(&self, parts: Vec<El>) -> Option<El> {
+        if parts.is_empty() {
+            return None;
+        }
         let tokens = self.tokens();
-        col()
+        let held = col()
             .key(self.key.to_owned())
             .w_full()
             .px(10.0)
             .py(8.0)
             .gap(8.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], colour(white(tokens.lines)))
+            .border_sides([1.0, 0.0, 0.0, 0.0], colour(white(tokens.lines)));
+        Some(held.children(parts))
     }
 
     /// The phone's bar: what is ticked, and the button that opens the sheet.
-    pub fn bar(&self) -> El {
+    pub fn bar(&self) -> Option<El> {
         let (tokens, pane) = (self.tokens(), self.pane.pane);
-        let (count, rest) = self.counted();
-        let count = text(count).font(TITLE).color(colour(tokens.fg));
+        let count = self.counted().map(|count| {
+            let count = text(count).key(format!("{}.count", self.key));
+            count.font(TITLE).color(colour(tokens.fg))
+        });
         let thread = self.pane.thread().map(|thread| thread.id.clone());
         let of = thread.map(|id| (id, self.commit.said.clone()));
         let opens = self.free().then(|| {
-            button(tokens, Button::Primary, "Commit…", None)
-                .key(format!("{}.open", self.key))
-                .label("Commit…")
-                .on_press(move |win: &mut Win| {
-                    let of = of.clone();
-                    change(win, pane, |state| state.sheet = of);
-                })
+            self.commits("open").on_press(move |win: &mut Win| {
+                let of = of.clone();
+                change(win, pane, |state| state.sheet = of);
+            })
         });
-        let line = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(col().gap(1.0).child(count).child(rest))
-            .child(spacer())
-            .children(opens)
-            .children(self.push_only());
-        self.held()
-            .children(self.standing())
-            .child(line)
-            .children(self.goes())
+        let presses: Vec<El> = opens.into_iter().chain(self.push_only()).collect();
+        let line = (count.is_some() || !presses.is_empty()).then(|| {
+            let line = row().w_full().gap(8.0).center_y();
+            line.children(count).child(spacer()).children(presses)
+        });
+        let parts = self.standing().into_iter().chain(line);
+        self.held(parts.chain(self.note()).collect())
     }
 
-    /// The phone's sheet: the message, the files the commit takes, and the presses.
+    /// The phone's sheet: where the commit goes, the message and the presses.
     fn sheet(&self, under: f32, room: f32) -> El {
-        let (tokens, commit) = (self.tokens(), self.commit);
-        let head = text("Commit").font(TITLE).color(colour(tokens.fg));
-        let head = head.key(format!("{}.title", self.key));
-        let files = commit.files().iter().filter_map(|file| {
-            let tick = commit.picks.file(file);
-            let on = file.hunks.iter().filter(|id| commit.picks.has(file, id));
-            let said = match tick {
-                Tick::Off => return None,
-                Tick::Part => format!("{} of {} pieces", on.count(), file.pieces()),
-                Tick::On => file.label().to_owned(),
-            };
-            let name = text(short(&file.path)).font(CODE_LINE);
-            Some(
-                row()
-                    .key(format!("{}.takes.{}", self.key, file.path))
-                    .w_full()
-                    .gap(7.0)
-                    .center_y()
-                    .child(glyph(&FILE, 12.0, tokens.faint))
-                    .child(name.color(colour(tokens.fg)).truncate().shrink().min_w(0.0))
-                    .child(spacer())
-                    .child(faint(tokens, &said)),
-            )
-        });
-        let files = col().w_full().gap(9.0).children(files);
-        let tall = |part: El| part.w_full();
-        let presses = self.free().then(|| {
-            let commits = CommitAct::Commit { push: false };
-            let both = CommitAct::Commit { push: true };
-            let push = || self.press("commit-push", Button::Plain, "Commit and push", both);
-            let presses = [
-                Some(self.press("commit", Button::Primary, "Commit", commits)),
-                (commit.to().is_some() && !self.none()).then(push),
-                self.draft(),
-            ];
-            col()
+        let tokens = self.tokens();
+        let presses = self.presses();
+        let presses = (!presses.is_empty()).then(|| {
+            let even = |part: El| part.grow(1.0).justify_center();
+            row()
                 .w_full()
                 .gap(8.0)
-                .children(presses.into_iter().flatten().map(tall))
+                .children(presses.into_iter().map(even))
         });
         let corner = RADIUS_COMPOSER.of(tokens);
         // Less than a finger tall: the shade over the rest of the window closes it too.
@@ -486,15 +449,14 @@ impl Foot<'_> {
         let grab = grab.child(el().w(32.0).h(4.0).radius(2.0).fill(handle));
         let pane = self.pane.pane;
         // What is under the handle but the presses scrolls, so they never leave the window.
-        let fixed = 60.0 + if presses.is_some() { 190.0 } else { 30.0 };
+        let fixed = 60.0 + if presses.is_some() { 60.0 } else { 0.0 };
         let body = col()
             .w_full()
             .gap(10.0)
-            .child(head)
-            .children(self.goes())
+            .children(self.branch())
+            .children(self.note())
             .children(self.standing())
-            .child(self.message())
-            .child(files);
+            .child(self.message());
         let body = col()
             .key(format!("{}.body", self.key))
             .w_full()

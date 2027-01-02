@@ -19,8 +19,9 @@ use yd_ui::theme::scale::{FILE_HEAD, HIT, LINE_PICKED, ON_ACCENT, RADIUS_HINT};
 use yd_ui::win::Win;
 
 use super::foot::act;
-use super::lines::{Draw, Item, control, hunk_items};
+use super::lines::{Draw, Item, REVERT, hunk_items};
 use super::{File, Files, State, change, faint, parsed};
+use crate::code_view::head::sign;
 
 /// How strongly what no commit will take is drawn.
 pub const OFF: f32 = 0.45;
@@ -28,7 +29,7 @@ pub const OFF: f32 = 0.45;
 /// The lines a piece shows until its rest is pressed, on a Mac and in a narrow window.
 const SHOWN: [usize; 2] = [9, 5];
 
-static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7"/>"#);
+pub(super) static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7"/>"#);
 static PART: Icon = line_icon!("part", r#"<path d="M6 12h12"/>"#);
 
 /// How one uncommitted file stands: its box, its pieces and what is said about it.
@@ -39,6 +40,7 @@ pub struct Ticked {
     pub ids: Vec<String>,
     /// Whether each piece of `ids` is ticked.
     pub on: Vec<bool>,
+    /// What its box and lines do not show of it.
     pub label: String,
     pub note: String,
     /// The id a file ticked only whole is put back by.
@@ -54,18 +56,14 @@ impl Ticked {
             .map(|id| commit.picks.has(file, id))
             .collect();
         let tick = commit.picks.file(file);
-        let label = match (&file.state, &file.from) {
-            _ if file.editing => "Yi is still editing".to_owned(),
-            _ if tick == Tick::Part => {
-                let ticked = on.iter().filter(|on| **on).count();
-                format!("{ticked} of {} pieces", on.len())
-            }
-            (FileState::Renamed, Some(from)) => format!("renamed from {from}"),
-            _ => file.label().to_owned(),
+        let was = match (&file.state, &file.from) {
+            (FileState::Renamed, Some(from)) => Some(format!("← {from}")),
+            (FileState::New, _) => None,
+            _ => Some(file.label().to_owned()).filter(|label| !label.is_empty()),
         };
-        let unsaved = "Has unsaved words. A commit takes the file as it was last saved.";
-        let unsaved = file.unsaved.then_some(unsaved);
-        let notes: Vec<&str> = file.note.as_deref().into_iter().chain(unsaved).collect();
+        let editing = file.editing.then(|| "Editing".to_owned());
+        let unsaved = file.unsaved.then(|| "Unsaved".to_owned());
+        let label: Vec<String> = [was, editing, unsaved].into_iter().flatten().collect();
         // Putting a new file back would delete it, and git keeps no copy.
         let kept = file.hunks.is_empty() && file.state != FileState::New;
         let whole = kept && !file.fixed && !file.editing;
@@ -73,8 +71,8 @@ impl Ticked {
             tick,
             ids: file.hunks.clone(),
             on,
-            label,
-            note: notes.join(" "),
+            label: label.join(" · "),
+            note: file.note.clone().unwrap_or_default(),
             whole: whole.then(|| file.id.clone()),
             fixed: file.fixed,
             editing: file.editing,
@@ -122,14 +120,13 @@ pub fn items(
             items.push(Item::Note(f));
         }
         if of.whole.is_some() && of.whole == state.put_back {
-            items.push(Item::Asked { file: f, hunk: 0 });
+            items.push(Item::Asked(f));
         }
         let hunks = file.diff.as_ref().map_or(&[][..], |diff| &diff.hunks);
         for (h, hunk) in hunks.iter().enumerate() {
             if of.ids.len() > 1 {
                 items.push(Item::Piece { file: f, hunk: h });
             }
-            let id = of.ids.get(h);
             let open = state.open.contains(&(file.path.clone(), h));
             let most = match open {
                 true => usize::MAX,
@@ -137,8 +134,7 @@ pub fn items(
                 false if of.editing => 0,
                 false => most,
             };
-            let asks = id.is_some() && state.put_back.as_ref() == id;
-            hunk_items(&mut items, file, (f, h), most, Some((state, asks)));
+            hunk_items(&mut items, file, (f, h), most, Some(state));
             let left = hunk.lines.len().saturating_sub(most);
             if left > 0 {
                 items.push(Item::Rest {
@@ -253,13 +249,13 @@ impl Draw {
         let label = (!of.label.is_empty())
             .then(|| faint(tokens, &of.label).pl(if touch { 6.0 } else { 0.0 }));
         let back = of.whole.clone().map(|id| {
-            let words = format!("Put {path} back");
-            let back = control("Put back", tokens.faint).label(words);
-            back.on_press(move |win: &mut Win| {
+            let back = sign(tokens, format!("{key}.back"), "Revert", &REVERT);
+            self.reveals(back.on_press(move |win: &mut Win| {
                 change(win, pane, |s| s.put_back = Some(id.clone()));
-            })
+            }))
         });
         row()
+            .hover_group()
             .key(key)
             .w_full()
             .min_h(HIT.of(tokens).max(22.0))
@@ -284,10 +280,9 @@ impl Draw {
             return row();
         };
         let on = of.and_then(|of| of.on.get(hunk)) == Some(&true);
-        let number = hunk.saturating_add(1);
         let line = self.starts(file, hunk).unwrap_or(0);
         let (pane, path) = (self.pane, self.path(file).to_owned());
-        let name = format!("piece {number} of {path}");
+        let name = format!("line {line} of {path}");
         let tick = if on { Tick::On } else { Tick::Off };
         let square = tick_box(
             tokens,
@@ -296,9 +291,9 @@ impl Draw {
             &name,
         );
         let ink = if on { tokens.dim } else { tokens.faint };
-        let words = text(format!("Piece {number} · line {line}"));
+        let words = text(line.to_string());
         let touch = HIT.of(tokens) > 0.0;
-        row()
+        let held = row()
             .key(key)
             .w_full()
             .min_h(HIT.of(tokens).max(20.0))
@@ -311,7 +306,8 @@ impl Draw {
             }))
             .child(words.font(LABEL).color(colour(ink)))
             .child(spacer())
-            .child(self.controls(file, hunk))
+            .child(self.controls(file, hunk));
+        self.of_piece(held, file, hunk)
     }
 
     /// The first changed line of a hunk, by the file as it is now.
