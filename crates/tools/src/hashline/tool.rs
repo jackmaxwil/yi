@@ -42,7 +42,7 @@ pub(crate) fn lock_state(state: &SharedHashline) -> std::sync::MutexGuard<'_, Ha
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-const READ_DESCRIPTION: &str = "Read a file (tagged [path#TAG] header, LINE:TEXT rows that anchor edits), a directory (listing plus skeletons), or a glob (every match). find=\"text\" shows the block around the first match; when that line defines a name, the references to it in files of the same type follow. A capped read ends with the file's skeleton. offset/limit or ranges ([[10,40],[90,120]]) pick windows. Do not re-read a file you just edited: the edit result carries the new anchors, and a failed edit says so. Prefer one read of a large range to many small ones.";
+const READ_DESCRIPTION: &str = "Read a file (tagged [path#TAG] header, LINE:TEXT rows that anchor edits), a directory (listing plus skeletons), or a glob (every match). find=\"text\" shows the block around the first match and, when that line defines a name, the references to it in files of the same type. A capped read ends with the file's skeleton. offset/limit or ranges ([[10,40],[90,120]]) pick windows; prefer one large read to many small ones.";
 
 /// How one text is shown. `on_disk`: the text is the file itself, so clipping guards its anchors
 /// and code refs apply; a document's copy is neither, and gets a shorter `first_look`.

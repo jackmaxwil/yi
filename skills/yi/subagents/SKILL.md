@@ -41,6 +41,17 @@ A child sees its brief and nothing else of this conversation. Four lines make a 
 
 `description="Port the panes"` is the child in three to six words. It is the row you and the person read while it runs, and its name when you give no `name`. The description, the role, the brief and the schema are the whole request: write all four for any child you may want to continue.
 
+## Running several
+
+- A reader runs in your tree with no worktree and cannot write. Ask for findings shaped
+  `{path, line, claim, evidence}`, `evidence` being the quoted line: one without a citation is
+  dropped at the schema, not argued with.
+- Children that differ only in what they read are one brief: put what varies in `partition`.
+- A todo lifted into the plan is started, finished and accepted or refused by the engine; its notice
+  quotes the checks that passed.
+- `await rlm.wait(120)` returns `counts` and the `states` that moved.
+- A child sits one level deep unless the config raises it; a supervisor gets one level under it.
+
 ## When a child ends badly
 
 The notice, `result()` and `status()` all end in the same `next:` line. Make that call. It is chosen from how the run ended:

@@ -566,7 +566,12 @@ fn a_v1_snapshot_from_a_recorded_session_restores() -> TestResult {
         Some(yi_runtime::doctrine_fragment())
     );
     let ripwire = yi_runtime::ext::Slot::new(yi_runtime::ext::Rank::Tool, "ripwire");
-    assert_eq!(state.slot_text(&ripwire), text_of("ripwire").as_deref());
+    // A machine that has ripwire installed rebuilds its card; one without it keeps the recorded text.
+    let card = yi_tools::plugin::Plugin::named("ripwire")
+        .filter(|plugin| plugin.found(&dir).is_some())
+        .map(|plugin| plugin.card.to_owned())
+        .or_else(|| text_of("ripwire"));
+    assert_eq!(state.slot_text(&ripwire), card.as_deref());
     assert!(
         resumed.system_prompt().contains("trust=\"granted\""),
         "the recorded granted AGENTS.md rides the yard"

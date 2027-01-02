@@ -104,3 +104,77 @@ near_miss: |
 10. Fuzzing: `just tui-see monkey --runs 20 --seed 7 [--surface solo|console]` plays seeded random key
    runs through the headless loops and reports only a crash, a hang or a control character in a
    cell; the seed's script is `target/see/monkey/<seed>/<surface>.drive`, replayed by `tui_see.py run`.
+
+# The terminal UI rules
+
+Verification (the phase-7 lessons, paid for once):
+
+- Any TUI behavior change runs the headless drive mode before it is claimed
+  done: `yi tui --headless --keys <script> --frames <dir>` drives the real
+  loop over an in-memory screen with scripted keys and dumps text frames.
+  Visual changes include a frame dump in the report.
+- A change a person has to look at ships a proof artifact, made by `just tui-see run <scene>`
+  (below): its snaps are the stills and `--video` keeps the whole run as motion. Frame dumps
+  prove the contract held; they cannot show whether the result looks right, which is the half a
+  model judges worst. Render with a terminal emulator (agg, or Ghostty on `--host term`), never
+  a text-screenshot tool: `freeze` re-renders in its own font and chrome, so its output is not
+  the grid Yi painted. Pace typing with `type-ms <n>`.
+- Look before claiming a TUI change: `just tui-see run <scene>` before the edit with
+  `--label base`, again after, then `just tui-see diff <base run> <head run>`. Read the cell diff
+  first, then the region crops it names. A scene is a drive script whose `#!` line carries its
+  setup (`#! solo --size 80x24`, `#! console --size 120x34`) and whose `snap <name>` steps mark
+  the frames worth seeing. A scene with a `tick <ms>` step runs on a frozen clock: `hold
+  <event type> [n]` keeps a turn on screen mid-stream until `release`, `tick` moves time a frame
+  at a time, and `snap-strip <name> <n> <ms>` keeps a filmstrip, so a spinner or a reveal lands on
+  the same frame every run. Agg stills have no kitty images and headless draws the 16-colour tier:
+  for the orb, avatars and true colour add `--host term`, which plays the scene in real Ghostty in
+  the yi-term image (`just yi-term` builds it) and uses its grabs, frozen scenes included: the
+  proxy types the keys and sends `tick`, `hold`, `release` and `wait-idle` over the binary's
+  `--control <socket>`, where the interactive binary plays them on the drive's own engine and
+  answers each once done, and any snap whose words part from the headless one is named; `--video`
+  there also keeps the run as `run.webp`. `just tui-see watch <scene>` reruns and rediffs a scene on every save under
+  the TUI crates, and `just tui-see gallery` puts every scene and label on one page for the owner
+  to look at and comment on. A pull request that touches crates/tui, crates/console or crates/orb
+  gets the same on the forge: the `tui` workflow plays every scene under scripts/proof/tui_see on
+  the base and the head binary and posts one comment with each changed snap's cell diff and
+  crops; a scene added there is a scene every TUI pull request is shown. The review bot reads
+  that cell diff before anyone looks, when it was made for the head it reads. No picture gates a build.
+- vt100 tests for viewport code must include a nonzero-offset case: an
+  inline viewport at row 0 hides every coordinate-origin bug (the blank-frame
+  draw-offset bug shipped exactly this way).
+- Terminal protocol features (kitty graphics, OSC titles, DEC modes) require
+  reading the protocol's lifecycle semantics first, and the load-bearing fact
+  goes into an incident comment (kitty placements scroll with the text under
+  them; inline-viewport init blocks on a CPR reply stdin must answer).
+- The true-terminal path (raw mode, CPR, kitty flags) is verified with
+  `scripts/tui_pty.py` — a PTY harness that answers cursor-position queries
+  and sets a real winsize; plain `script(1)` cannot, no emulator answers.
+- A capability path is only exercised when the capability is actually
+  advertised: the PTY harness pins the child's `TERM`, so every graphics-path
+  run before `--term xterm-kitty` existed silently took the fallback and
+  proved nothing. Check that the path under test ran — count the emitted
+  escapes — rather than inferring it from a clean exit.
+- The faux provider answers instantly, so no draw ever observes a turn in
+  flight; anything scoped to a running turn (spinners, morphs, live regions)
+  cannot be verified end-to-end with it. Test the state transition and the
+  per-frame math directly instead of asserting on a run that never animated.
+- Frame-paced animation reads its own elapsed clock, and a surface that stops
+  repainting when it settles hands the next frame an unbounded gap. Clamp a
+  step to one frame; the unclamped version consumed a whole animation in its
+  first frame and looked like an instant snap.
+
+Visual approach gate: rendering-medium and aesthetic decisions — a new
+renderer, a layout paradigm, an animation system — get a one-screen proposal
+or a static mock and user sign-off before implementation. A medium that
+cannot carry the design's depth language (braille: binary dots, one color
+per cell, vs radius + ink) is rejected on paper, not after two tuning
+rounds.
+
+Streaming renders commit by byte cursor over standalone slices, never by
+line counts derived from re-rendering a growing prefix — renderers trim
+trailing blanks and the counts drift (the duplicated-list bug).
+
+- A frame assertion reads the row: `row_text` on the VT100 backend in-process, a whole-row
+  needle in `wait-frame` in a drive script. A substring over the screen proved "python" was
+  somewhere while the row it sat on said something else. The window title is an OSC sequence
+  and never reaches a frame (capture.rs), so it is asserted on `App::pending_title`.

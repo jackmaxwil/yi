@@ -46,6 +46,15 @@ held for a missing spec.
    `ok 1 - R1 <what was verified>` or `not ok 1 - R1 <what is wrong>`. The id
    comes first in the description, one id per requirement. A metric prints
    `# metric name=value`.
+
+       # check.py
+       import json, os
+       def ok(n, r, cond, msg=""): print(("ok" if cond else "not ok"), n, "-", r, msg)
+       p = "output.json"
+       ok(1, "R1", os.path.exists(p), "output written")
+       d = json.load(open(p)) if os.path.exists(p) else None
+       ok(2, "R2", isinstance(d, dict) and "legs" in d, "has legs")
+
 3. `freeze` with the requirements, the artifact paths the request names, and
    the command (`python3 check.py`). Freeze runs the check on the untouched
    tree and refuses a requirement that cannot move: an `f2p` already green

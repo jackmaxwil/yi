@@ -25,6 +25,9 @@ that. A decompile is a reading aid: `likely` marks a guess, `__unknown(...)` mar
 understand, and about one MSVC C++ function in ten still had a wrong statement in upstream's own
 reviews. Check a claim that matters against `fast-decomp disasm`.
 
+x86-64 PE and ELF only: an arm64 file answers `info` and nothing else. The output is pseudocode, not
+source that recompiles.
+
 ## From a crash address to code
 
 `decompile FILE --address VA` takes any address inside a function, not only its start, and prints
@@ -56,7 +59,7 @@ examples from this binary.
   in `~/.yi`, so the config's command, binary and `--project` must be absolute paths. `yi mcp`
   is one-shot: every `tools-call` analyses the whole program again. Measured: 9 functions in
   milliseconds, a 16 MB ELF with 9,201 functions about 1 s per call.
-- Large program: `export` once to a folder, then `grep` and `read` the per-function files and
+- Large program: `fast-decomp export prog.exe --out /tmp/prog-decomp` once, then `grep` and `read` the per-function files and
   `strings.tsv`, `index.tsv`, `classes.tsv`. Upstream states 23 s for the Godot editor's 137,813
   functions on 6 cores. Not measured here.
 - Names and types you learn go back with `annotate`; every later read of that function and its
