@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use yd_core::tokens::Tokens;
 use yi_orb::OrbState;
 
-use super::{FRAME, Lit};
+use super::{FRAME, Lit, SIDE};
 
 const THINKING: Option<OrbState> = Some(OrbState::Thinking);
 
@@ -172,5 +172,27 @@ fn the_poll_asks_for_frames_only_while_the_orb_moves() -> Result<(), Box<dyn Err
         moving.wake_deadline().is_some(),
         "a running orb asked for no frame"
     );
+    Ok(())
+}
+
+/// Dies when the orb's dots are rounded to whole pixels, which draws them as squares and slabs.
+#[test]
+fn the_orbs_dots_are_drawn_round() -> Result<(), Box<dyn Error>> {
+    use crate::chat::pane::{scenes, tests::draw};
+    for (name, scene) in [
+        ("moving", scenes::planning as fn(&mut _)),
+        ("resting", scenes::tools),
+    ] {
+        let rt = draw(scene, (390.0, 844.0))?;
+        let all = rt.elements();
+        let row = all.iter().find(|e| e.key.as_deref() == Some("chat-0.orb"));
+        let [x, y, _, h] = row.ok_or("no orb")?.rect;
+        let within = |r: &[f32; 4]| r[0] >= x && r[0] < x + SIDE && r[1] >= y && r[1] < y + h;
+        let drawn = rt.instances().iter().map(|each| each.rect);
+        let dots: Vec<[f32; 4]> = drawn.filter(|r| r[2] < 4.0 && within(r)).collect();
+        assert!(dots.len() > 100, "{name}: {} dots drawn", dots.len());
+        let odd = dots.iter().filter(|r| (r[2] - r[3]).abs() > 0.01).count();
+        assert_eq!(odd, 0, "{name}: {odd} of {} dots are not round", dots.len());
+    }
     Ok(())
 }
