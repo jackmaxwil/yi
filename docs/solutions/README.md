@@ -962,5 +962,7 @@ edited by hand.
 - [D989](adr/d989.md) - a run ends at its answer
 - [D990](adr/d990.md) - a run that cannot write expects no spec
 - [D991](adr/d991.md) - Off the forge, `just check` runs what the branch's changes can turn red, and...
+- [D992](adr/d992.md) - a chapter of `.ruler` that serves one job keeps its always-true rules in...
+- [D993](adr/d993.md) - `bash` and `ipython` keep their contract in the tool description and name `yi
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.

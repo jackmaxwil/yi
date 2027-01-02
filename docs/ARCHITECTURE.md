@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1668.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1669.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -400,6 +400,8 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D993 | `bash` and `ipython` keep their contract in the tool description and name `yi://skills/bash` and `yi://skills/ipython` for approvals and recovery; `spec` names its skill for the worked check (amends D382) | each fact was paid for on every request while the covering skill taught it or now does | restore the three descriptions from this change's parent |
+| D992 | a chapter of `.ruler` that serves one job keeps its always-true rules in `AGENTS.md` and holds the rest, word for word, in that job's skill under `.ruler/skills`; `check_agents_md.py` fails when `AGENTS.md` is larger than the instruction budget in `budget.rs` (amends D289) | `AGENTS.md` reached 50,839 bytes of a 49,152-byte budget, so since 2026-12-29 no Yi session in this repository was sent the `# Never` chapter, and only a cut row at the end said so | move the chapters back from the five skills, run `ruler apply`, raise the budget and delete the size check |
 | D991 | Off the forge, `just check` runs what the branch's changes can turn red, and the forge runs everything: done is a green local check, then a green forge | One check was two CPU-hours from cold, most of it work the change could not reach and the forge does again; four at once put this Mac at load 300 | `GATE_ALL=1 just check`, or return True from `local_scope.everything` |
 | D990 | a run that cannot write expects no spec: in ask mode with nobody to ask and no allow rule given ahead, a request that lists items gets no spec prelude and its stop is not refused for a missing spec (narrows D546) | of the review bot's recorded runs, 797 of 1,909 readers and 1,216 of 4,572 refuters had their answer held for a `check.py` they may not write and a freeze Yi refuses them; held readers took a median of 14 turns against 7 | drop the `can_write` test at the top of `spec_prelude` |
 | D989 | a run ends at its answer: Yi no longer reads the changes against every written rule or runs the repository's check itself before the end, and the rule reader, the asks and the `ask_user` timer that came with it go too (revokes D984, D985, D986, D987, D988) | the check ran for minutes after the answer with nothing on screen but the last tool's "Planning…", one new document set it off, and a stopped check was owed again by the next turn, which had changed nothing | revert this change |

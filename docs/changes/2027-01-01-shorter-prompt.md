@@ -1,4 +1,6 @@
 ---
+version: 0.1669.0
+decisions: D992, D993
 issue: Refs #1573
 decision: a chapter of `.ruler` that serves one job keeps its always-true rules in `AGENTS.md` and holds the rest, word for word, in that job's skill under `.ruler/skills`; `check_agents_md.py` fails when `AGENTS.md` is larger than the instruction budget in `budget.rs` (amends D289) | `AGENTS.md` reached 50,839 bytes of a 49,152-byte budget, so since 2026-12-29 no Yi session in this repository was sent the `# Never` chapter, and only a cut row at the end said so | move the chapters back from the five skills, run `ruler apply`, raise the budget and delete the size check
 decision: `bash` and `ipython` keep their contract in the tool description and name `yi://skills/bash` and `yi://skills/ipython` for approvals and recovery; `spec` names its skill for the worked check (amends D382) | each fact was paid for on every request while the covering skill taught it or now does | restore the three descriptions from this change's parent
