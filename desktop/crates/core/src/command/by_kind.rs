@@ -201,7 +201,7 @@ pub const SELECTION: &[Item] = &[
 
 /// What language help adds to a line's own rows, where a server helps with its file.
 pub const HELP: &[Item] = &[
-    plain(lsp::EXPLAIN, "Show what it is", Icon::Eye),
+    plain(lsp::EXPLAIN, "Info", Icon::Eye),
     plain(lsp::DEFINITION, "Go to definition", Icon::File),
     plain(lsp::RENAME, "Rename…", Icon::Edit),
     plain(lsp::QUICK_FIX, "Quick fix…", Icon::Check),
@@ -271,7 +271,6 @@ pub fn short(command: CommandId) -> Option<&'static str> {
         FINDING => "Make a finding",
         COPY_ADDRESS => "Copy address",
         WHICH_TURN => "Its turn",
-        PUT_BACK => "Put back",
         BREAK_HERE => "Break here",
         THREAD_FORK | MESSAGE_FORK => "Fork",
         THREAD_STOP | AGENT_STOP => "Stop",
@@ -319,7 +318,7 @@ pub fn items(kind: Kind) -> &'static [Item] {
                         Icon::Branch,
                         Hint::Turn,
                     ),
-                    plain(PUT_BACK, "Put these lines back as they were", Icon::Reload),
+                    plain(PUT_BACK, "Revert", Icon::Reload),
                     plain(BREAK_HERE, "Stop here in the debugger", Icon::Target),
                 ]
             }
@@ -577,7 +576,7 @@ pub const COMMANDS: &[Command] = &[
     },
     aimed(REFERENCES, "Find References", &[Kind::Lines]),
     aimed(WHICH_TURN, "Which Turn Wrote This", &[Kind::Lines]),
-    aimed(PUT_BACK, "Put These Lines Back", &[Kind::Lines]),
+    aimed(PUT_BACK, "Revert", &[Kind::Lines]),
     aimed(BREAK_HERE, "Stop Here in the Debugger", &[Kind::Lines]),
     aimed(TIMELINE, "File History", &[Kind::File]),
     aimed(REVEAL, "Show in the File Tree", &[Kind::File]),
@@ -765,6 +764,12 @@ mod tests {
             .chain(ends)
             .map(|item| item.label)
             .collect();
+        // One word an act: a file's own row says Revert too.
+        let drawn_as = |said| match said {
+            "Put these lines back as they were" => "Revert",
+            said => said,
+        };
+        let said: Vec<&str> = said.into_iter().map(drawn_as).collect();
         assert_eq!(ours, said);
         let chips = drawn
             .get("chips")

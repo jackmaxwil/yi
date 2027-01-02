@@ -90,12 +90,12 @@ fn a_full_box_says_so_in_the_rows_that_fill_it_on_a_mac() -> Check {
 
 #[test]
 fn the_menus_rows_fit_the_hand_on_a_mac() -> Check {
-    does::the_menus_rows_fit_the_hand(&APP, 0.0, 34.0, "Put these lines back as they were")
+    does::the_menus_rows_fit_the_hand(&APP, 0.0, 34.0)
 }
 
 #[test]
-fn lines_are_put_back_at_once_on_a_mac() -> Check {
-    does::lines_are_put_back_at_once(&APP)
+fn lines_are_asked_about_before_they_go_back_on_a_mac() -> Check {
+    does::lines_are_put_back(&APP, true)
 }
 
 #[test]

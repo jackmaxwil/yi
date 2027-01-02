@@ -110,12 +110,12 @@ fn a_full_box_says_so_in_the_rows_that_fill_it_on_a_phone() -> Check {
 
 #[test]
 fn the_menus_rows_fit_the_hand_on_a_phone() -> Check {
-    does::the_menus_rows_fit_the_hand(&APP, 43.9, 60.0, "Put back")
+    does::the_menus_rows_fit_the_hand(&APP, 43.9, 60.0)
 }
 
 #[test]
 fn lines_are_put_back_at_once_on_a_phone() -> Check {
-    does::lines_are_put_back_at_once(&APP)
+    does::lines_are_put_back(&APP, false)
 }
 
 #[test]

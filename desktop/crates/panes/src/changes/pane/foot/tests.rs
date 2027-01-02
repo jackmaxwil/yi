@@ -479,6 +479,12 @@ fn nothing_ticked_leaves_commit_off() -> Check {
         }
         desk.tap(if phone { "foot.open" } else { "foot.commit" })?;
         assert!(desk.asked("_yi/commit").is_err() && !desk.has("foot.sheet"));
+        if !phone {
+            desk.tap("foot.message")?;
+            press(&mut desk.rt, Key::Enter, true);
+            desk.pass();
+            assert!(desk.words().contains("Nothing ticked"), "{}", desk.words());
+        }
     }
     Ok(())
 }

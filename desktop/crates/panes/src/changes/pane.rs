@@ -36,7 +36,7 @@ use yd_ui::theme::look::{CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{code_line, line_hit};
 use yd_ui::win::{Hub, Win, dispatch};
 
-use back::row_at;
+use back::{Back, row_at};
 pub(crate) use back::{hunk_at, of_file, offer};
 use lines::Draw;
 use yd_ui::states::status::{Status, body as state_body};
@@ -112,8 +112,8 @@ pub struct State {
     pub scope: Option<(ThreadId, Scope)>,
     /// The uncommitted pieces drawn whole, by file and number.
     pub open: BTreeSet<(String, usize)>,
-    /// The uncommitted file whose revert waits for a yes, by its id.
-    pub put_back: Option<String>,
+    /// The revert that waits for a yes.
+    pub put_back: Option<Back>,
     /// The thread whose commit sheet is up over a narrow window, and how its last commit was then
     /// said to have gone.
     pub sheet: Option<(ThreadId, Option<(bool, String)>)>,
@@ -681,6 +681,7 @@ fn listing(pane: &PaneCx<'_>, key: &str, items: Vec<lines::Item>, shown: Shown<'
         items,
         comments: state.comments.clone(),
         draft: state.draft.clone(),
+        put_back: state.put_back.clone(),
         fixed: shown.fixed,
         ours: shown.ours,
         open,
@@ -745,6 +746,7 @@ pub(crate) fn patch_rows(tokens: &Tokens, key: &str, pane: PaneId, patch: &str) 
         items,
         comments: Vec::new(),
         draft: None,
+        put_back: None,
         commits: Vec::new(),
         rest: "",
         open: String::new(),

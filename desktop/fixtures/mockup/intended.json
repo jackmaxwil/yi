@@ -581,6 +581,11 @@
  },
  {
   "pane": "context-menu",
+  "string": "Put these lines back as they were",
+  "reason": "the owner asked for fewer words (#3336): Revert, as the button on the lines says"
+ },
+ {
+  "pane": "context-menu",
   "string": "Open in a new pane",
   "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: Ask Yi can say each"
  },
@@ -887,7 +892,7 @@
  {
   "pane": "changes",
   "string": "new file",
-  "reason": "the owner asked for fewer words (#3336): a file with only added lines shows that in its count"
+  "reason": "the owner asked for fewer words (#3336): the mark of a new file is gone; its count shows added lines alone, as any file with none removed"
  },
  {
   "pane": "frame 1",
@@ -927,6 +932,6 @@
  {
   "pane": "frame 1",
   "string": "new file",
-  "reason": "the owner asked for fewer words (#3336): a file with only added lines shows that in its count"
+  "reason": "the owner asked for fewer words (#3336): the mark of a new file is gone; its count shows added lines alone, as any file with none removed"
  }
 ]

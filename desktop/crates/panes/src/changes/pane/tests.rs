@@ -109,11 +109,15 @@ fn press_sign(rt: &mut Runtime<Win>, part: &str) -> Result<(), Box<dyn Error>> {
     tap(rt, &key, |rt| _ = rt.frame(0.0))
 }
 
-/// Dies with a second press asked for lines whose text the file's timeline keeps.
+/// Dies when a change of the folder's own diff, which nothing keeps, goes back on one press.
 #[test]
-fn one_press_reverts_a_hunk() -> Result<(), Box<dyn Error>> {
+fn a_hunk_goes_back_once_the_question_is_answered() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = window()?;
     press_sign(&mut rt, "back")?;
+    assert!(sent.borrow().is_empty(), "sent on one press");
+    tap(&mut rt, "changes-0.ask.src/routes/upload.rs.yes", |rt| {
+        _ = rt.frame(0.0)
+    })?;
     let sent = sent.borrow();
     let Some(Effect::Source(FEED, SourceCmd::Revert { file, hunk })) = sent.first() else {
         return Err(format!("no revert sent: {sent:?}").into());

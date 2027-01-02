@@ -12,7 +12,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::commits::{CommitAct, Uncommitted};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::scale::HIT;
+use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::foot::act;
@@ -67,13 +67,13 @@ pub(super) fn written(hunk: &Hunk) -> String {
 }
 
 /// What is put back of the file at `path`.
-#[derive(Debug, Clone)]
-pub(crate) struct Back {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Back {
     pub(super) path: String,
     pub(super) part: Part,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Part {
     /// A hunk of the folder's own diff, by its lines: one that changed since is refused.
     Lines(String),
@@ -83,8 +83,31 @@ pub(super) enum Part {
     Whole(String),
 }
 
-/// Puts `back` back at once.
-pub(super) fn put_back(win: &mut Win, tx: &mut Tx, pane: PaneId, back: &Back) {
+impl Back {
+    pub(super) fn of_file(path: &str, id: String) -> Self {
+        let path = path.to_owned();
+        let part = Part::Whole(id);
+        Self { path, part }
+    }
+}
+
+/// Puts `back` back at once, or asks first for what would be lost for good: a whole file, and on a
+/// Mac a change of the folder's own diff, which git undoes here and no host keeps.
+pub(super) fn press(win: &mut Win, tx: &mut Tx, pane: PaneId, back: &Back) {
+    let hub = win.hub.try_borrow();
+    let mac = hub.is_ok_and(|hub| !touch(&hub.model.tokens));
+    let asks = match back.part {
+        Part::Lines(_) => mac,
+        Part::Piece(_) => false,
+        Part::Whole(_) => true,
+    };
+    match asks {
+        true => change(win, pane, |s| s.put_back = Some(back.clone())),
+        false => put_back(win, tx, pane, back),
+    }
+}
+
+fn put_back(win: &mut Win, tx: &mut Tx, pane: PaneId, back: &Back) {
     let path = &back.path;
     match &back.part {
         Part::Lines(hunk) => {
@@ -99,17 +122,13 @@ pub(super) fn put_back(win: &mut Win, tx: &mut Tx, pane: PaneId, back: &Back) {
 }
 
 impl Draw {
-    /// The question a whole file's Revert waits on: its work is lost for good.
-    pub(super) fn asked(&self, key: String, file: usize) -> El {
+    /// The question a Revert waits on: its work is lost for good.
+    pub(super) fn asked(&self, key: String) -> El {
         let tokens = &self.tokens;
-        let pane = self.pane;
-        let whole = self.ticked.get(file).and_then(|t| t.whole.clone());
-        let back = whole.map(|id| Back {
-            path: self.path(file).to_owned(),
-            part: Part::Whole(id),
-        });
+        let (pane, back) = (self.pane, self.put_back.clone());
         let quiet = |s: &mut State| s.put_back = None;
-        let yes = control("Revert", tokens.bad).on_press(move |win: &mut Win, tx: &mut Tx| {
+        let yes = control("Revert", tokens.bad).key(format!("{key}.yes"));
+        let yes = yes.on_press(move |win: &mut Win, tx: &mut Tx| {
             change(win, pane, quiet);
             if let Some(back) = &back {
                 put_back(win, tx, pane, back);
@@ -238,7 +257,7 @@ fn turn(win: &mut Win, pane: PaneId, scope: Scope) {
     change(win, pane, |state| state.scope = of.map(|of| (of, scope)));
 }
 
-/// Puts `back` back from a menu, in the pane in front; a whole file only once it is asked there.
+/// Puts `back` back from a menu, in the pane in front, or asks there.
 pub(crate) fn offer(win: &mut Win, tx: &mut Tx, back: Back) {
     let pane = crate::acts::front(win);
     let scope = match back.part {
@@ -246,13 +265,9 @@ pub(crate) fn offer(win: &mut Win, tx: &mut Tx, back: Back) {
         Part::Piece(_) | Part::Whole(_) => Scope::Uncommitted,
     };
     turn(win, pane, scope);
-    if let Part::Whole(id) = back.part {
-        let key = format!("{}-{}.ask.{}", PaneKind::Changes.slug(), pane.0, back.path);
-        change(win, pane, |state| state.put_back = Some(id));
-        tx.scroll_key_to(key, 60.0);
-    } else {
-        put_back(win, tx, pane, &back);
-    }
+    press(win, tx, pane, &back);
+    let key = format!("{}-{}.ask.{}", PaneKind::Changes.slug(), pane.0, back.path);
+    tx.scroll_key_to(key, 60.0);
 }
 
 /// Brings the changes of the file at `path` to the top of the pane in front: the chat's own edit

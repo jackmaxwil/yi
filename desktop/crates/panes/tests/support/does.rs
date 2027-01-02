@@ -375,14 +375,24 @@ pub fn the_rows_that_name_a_turn_open_it(app: &App) -> Check {
     Ok(())
 }
 
-/// Revert of some lines, from their menu, reverts them at once: no question stands in the way.
-pub fn lines_are_put_back_at_once(app: &App) -> Check {
+/// Answers the question about a change of the folder's diff, where one stands.
+fn agree(runtime: &mut Runtime<Win>) -> Check {
+    settle(runtime);
+    match ending(runtime, ".yes") {
+        Ok(_) => tap(runtime, ".yes"),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Revert of some lines, from their menu: with `asks` only once the question is answered, as no
+/// copy of them is kept there; else on that one press.
+pub fn lines_are_put_back(app: &App, asks: bool) -> Check {
     let win = (app.init)();
     let scene = yd_panes::registry::scenes().find(|scene| scene.name == "changes/mockup");
     (scene.ok_or("no scene")?.setup)(&mut *win.hub.try_borrow_mut()?);
     let (mut runtime, _) = begun(app, win)?;
-    let asks = Rc::new(RefCell::new(0));
-    let heard = Rc::clone(&asks);
+    let sent = Rc::new(RefCell::new(0));
+    let heard = Rc::clone(&sent);
     let hub = Rc::clone(&runtime.state.hub);
     hub.try_borrow_mut()?.set_sink(move |effect| {
         if matches!(effect, Effect::Source(_, SourceCmd::Revert { .. })) {
@@ -396,8 +406,14 @@ pub fn lines_are_put_back_at_once(app: &App) -> Check {
         menu(&mut runtime, &line);
         if !ending(&runtime, &row)?.disabled {
             tap(&mut runtime, &row)?;
-            assert_eq!(*asks.borrow(), 1, "one press reverts them");
-            assert!(!says(&runtime, "Revert?"));
+            assert_eq!(says(&runtime, "Revert?"), asks);
+            assert_eq!(
+                *sent.borrow(),
+                usize::from(!asks),
+                "sent by the first press"
+            );
+            agree(&mut runtime)?;
+            assert_eq!(*sent.borrow(), 1);
             return Ok(());
         }
     }
@@ -460,6 +476,7 @@ pub fn a_revert_never_moves_to_another_change(app: &App) -> Check {
             feed_change(&mut runtime, &patch_of(left));
             press_at(&mut runtime, at);
             context::close(&mut runtime.state);
+            agree(&mut runtime)?;
             let went = std::mem::take(&mut *sent.borrow_mut());
             let other = went.iter().find(|hunk| *hunk != " 11\n+Mitte ✓\n 12");
             assert_eq!(other, None, "{left:?} left, by menu {by_menu}");
@@ -495,6 +512,7 @@ pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
             None => menu(&mut runtime, &at(20)?),
         }
         tap(&mut runtime, &put)?;
+        agree(&mut runtime)?;
         let text = asked.borrow_mut().pop().ok_or("nothing was put back")?;
         assert_eq!(text.contains("+neu ✓"), hunk == 1, "{pressed:?}: {text}");
     }
@@ -505,7 +523,7 @@ pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
     runtime.update(move |win, tx| {
         command_box::run(win, tx, Run::new(PUT_BACK).on(Target::Thing(line.clone())));
     });
-    settle(&mut runtime);
+    agree(&mut runtime)?;
     let text = asked.borrow_mut().pop().ok_or("nothing was put back")?;
     assert!(text.contains("+neu ✓"), "{text}");
     for (pressed, why) in [
@@ -566,8 +584,8 @@ pub fn a_step_and_a_finding_open_their_agent(app: &App) -> Check {
 }
 
 /// Every row and question of the menu is between `least` and `most` points tall on the glass: a finger's height on a
-/// phone, a pointer's on a Mac. The row that puts lines back reads `put_back`.
-pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32, put_back: &str) -> Check {
+/// phone, a pointer's on a Mac.
+pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32) -> Check {
     let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
     let lines = Address::new(Kind::Lines, "src/größe/Maß.rs")?.part("L3");
     menu(&mut runtime, &lines);
@@ -592,7 +610,7 @@ pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32, put_back: &
         off.collect::<Vec<_>>(),
         Vec::<&(&Option<String>, f32)>::new()
     );
-    assert!(says(&runtime, put_back), "{put_back}");
+    assert!(says(&runtime, "Revert"));
     Ok(())
 }
 

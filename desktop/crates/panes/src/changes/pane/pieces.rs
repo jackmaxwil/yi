@@ -18,6 +18,7 @@ use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour};
 use yd_ui::theme::scale::{FILE_HEAD, HIT, LINE_PICKED, ON_ACCENT, RADIUS_HINT};
 use yd_ui::win::Win;
 
+use super::back::{Back, press};
 use super::foot::act;
 use super::lines::{Draw, Item, REVERT, hunk_items};
 use super::{File, Files, State, change, faint, parsed};
@@ -119,7 +120,8 @@ pub fn items(
         if !of.note.is_empty() {
             items.push(Item::Note(f));
         }
-        if of.whole.is_some() && of.whole == state.put_back {
+        let whole = of.whole.clone().map(|id| Back::of_file(&file.path, id));
+        if whole.is_some() && whole == state.put_back {
             items.push(Item::Asked(f));
         }
         let hunks = file.diff.as_ref().map_or(&[][..], |diff| &diff.hunks);
@@ -250,8 +252,9 @@ impl Draw {
             .then(|| faint(tokens, &of.label).pl(if touch { 6.0 } else { 0.0 }));
         let back = of.whole.clone().map(|id| {
             let back = sign(tokens, format!("{key}.back"), "Revert", &REVERT);
-            self.reveals(back.on_press(move |win: &mut Win| {
-                change(win, pane, |s| s.put_back = Some(id.clone()));
+            let whole = Back::of_file(&path, id);
+            self.reveals(back.on_press(move |win: &mut Win, tx: &mut Tx| {
+                press(win, tx, pane, &whole);
             }))
         });
         row()

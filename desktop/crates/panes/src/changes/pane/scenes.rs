@@ -16,6 +16,7 @@ use yd_ui::win::{Hub, Win};
 use crate::files::pane::frame::framed;
 use crate::files::pane::scenes::feed;
 
+use super::back::Back;
 use super::{FEED, State, meta};
 
 pub const SCENES: &[Scene] = &[
@@ -41,7 +42,7 @@ pub const SCENES: &[Scene] = &[
             let id = shown(hub);
             stand_in::looked(&mut hub.model, &id, GONE);
             if let Some(state) = hub.panes.get_mut::<State>(Some(SCENE_PANE)) {
-                state.put_back = Some("g".to_owned());
+                state.put_back = Some(Back::of_file("src/limit_old.rs", "g".to_owned()));
             }
         },
     },

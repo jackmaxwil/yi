@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use rune::{Cursor, El, Icon, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
-use rune_kit::diff::LineKind;
+use rune_kit::diff::{Hunk, LineKind};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::SourceCmd;
@@ -17,7 +17,7 @@ use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD, code_line};
 use yd_ui::win::{Win, dispatch};
 
-use super::back::{Back, Part, put_back, written};
+use super::back::{Back, Part, press, written};
 use super::pieces::{OFF, Ticked, coloured};
 use super::{Commit, Draft, FEED, File, State, change, faint};
 use crate::chat_doc::view::ago;
@@ -49,7 +49,7 @@ pub enum Item {
         hunk: usize,
         line: usize,
     },
-    /// The revert question of a file, under its header.
+    /// The revert question: of a file under its header, of a hunk under its first line.
     Asked(usize),
     /// A comment, by its place in the pane's comments.
     Comment(usize),
@@ -184,6 +184,10 @@ pub fn hunk_items(
         let Some(state) = talk else {
             continue;
         };
+        // Two hunks alike in one file are one question: the first is the one that goes back.
+        if l == 0 && asks(state, file, hunk) && !items.contains(&Item::Asked(f)) {
+            items.push(Item::Asked(f));
+        }
         let Some(at) = number(line.kind, line.old, line.new) else {
             continue;
         };
@@ -201,6 +205,15 @@ pub fn hunk_items(
     }
 }
 
+/// Whether the question stands about `hunk` of `file`.
+fn asks(state: &State, file: &File, hunk: Option<&Hunk>) -> bool {
+    let back = state.put_back.as_ref().filter(|b| b.path == file.path);
+    match (back.map(|back| &back.part), hunk) {
+        (Some(Part::Lines(lines)), Some(hunk)) => *lines == written(hunk),
+        _ => false,
+    }
+}
+
 /// The one number a line shows: a removed line its old number, any other its new one.
 pub(super) fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
     if kind == LineKind::Removed { old } else { new }
@@ -215,6 +228,8 @@ pub struct Draw {
     pub items: Vec<Item>,
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
+    /// What the revert question is about.
+    pub put_back: Option<Back>,
     /// How many of [`Draw::files`] lead as history, the chat's edits and an open commit's:
     /// no comment or revert reaches them.
     pub fixed: usize,
@@ -294,7 +309,7 @@ impl Draw {
             Some(Item::Note(f)) => self.said_of(key, *f),
             Some(Item::Cut) => self.said(key, &self.cut),
             Some(Item::Line { file, hunk, line }) => self.code(key, *file, *hunk, *line),
-            Some(Item::Asked(f)) => self.asked(key, *f),
+            Some(Item::Asked(_)) => self.asked(key),
             Some(Item::Comment(c)) => self.comment(key, *c),
             Some(Item::Draft) | None => self.drafting(key),
         }
@@ -466,7 +481,12 @@ impl Draw {
         };
         // A long line wraps: the pane never hides code past its edge, and a hunk's actions go
         // under its first line before that line is squeezed under 60 points.
-        let held = row()
+        let acts = at == 0 && acts;
+        let held = match acts && touch(tokens) {
+            true => row().center_y(),
+            false => row(),
+        };
+        let held = held
             .key(key)
             .w_full()
             .min_w(0.0)
@@ -484,8 +504,11 @@ impl Draw {
                     .grow(1.0)
                     .min_w(60.0_f32.min(rune::text::advance(&line.text, face))),
             )
-            // The signs are taller than a line of code: they do not push the next one down.
-            .children((at == 0 && acts).then(|| self.controls(file, hunk).h(face.line_px())))
+            // The signs are taller than a line of code: only a finger's push the next one down.
+            .children(acts.then(|| match touch(tokens) {
+                true => self.controls(file, hunk),
+                false => self.controls(file, hunk).h(face.line_px()),
+            }))
             .opacity(if self.off(file, hunk) { OFF } else { 1.0 });
         self.of_piece(held, file, hunk)
     }
@@ -548,7 +571,7 @@ impl Draw {
             let back = Back { path, part };
             sign(tokens, format!("{key}.back"), "Revert", &REVERT).on_press(
                 move |win: &mut Win, tx: &mut Tx| {
-                    put_back(win, tx, pane, &back);
+                    press(win, tx, pane, &back);
                 },
             )
         });

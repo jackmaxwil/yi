@@ -153,7 +153,7 @@ impl Uncommitted {
         self.shown.as_ref()?.branch.as_ref()
     }
 
-    /// What is ticked; none when nothing is, where no button asks for it.
+    /// What is ticked; none when nothing is.
     fn pieces(&self) -> Option<Value> {
         let pieces = self.picks.pieces(self.files());
         (!pieces.is_empty()).then(|| json!(pieces))
@@ -178,7 +178,10 @@ impl Uncommitted {
                 return Some((PUSH_METHOD, self.push()));
             }
         }
-        let pieces = self.pieces()?;
+        let Some(pieces) = self.pieces() else {
+            self.fail("Nothing ticked");
+            return None;
+        };
         if self.message.trim().is_empty() {
             self.fail("No message");
             return None;
