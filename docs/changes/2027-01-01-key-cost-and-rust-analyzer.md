@@ -1,4 +1,5 @@
 ---
+version: 0.1664.0
 issue: Refs #2507
 raise: tests +14
 cut: crates/cli/tests/console_editor.rs | assert!(*least < Duration::from_millis(16), "{before:?}: {spent:?}"); | a limit on the clock fails on a busy machine; the key is now held to 8 times a short file's
