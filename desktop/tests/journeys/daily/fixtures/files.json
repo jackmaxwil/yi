@@ -67,14 +67,12 @@
         ],
         "texts": [
           "one.txt",
-          "new file",
           "one",
           "(no output)",
           "turn done"
         ],
         "contains": [
           "2 files \u00b7 1 changed",
-          "Changed in this thread \u00b7 1",
           "1 file \u00b7 +1 \u22120"
         ]
       }

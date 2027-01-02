@@ -1701,6 +1701,7 @@ fn a_word_found_from_the_phone_is_replaced_but_for_a_line_and_put_back() -> Chec
         win.edits.keys().any(|(_, name)| *name == "find")
     })?;
     phone.typed(".find", "limit")?;
+    phone.press(".more")?;
     phone.typed(".replace", "cap")?;
     phone.until("the lines are found", |_, model| found(model) == (3, 3))?;
     phone.press(".hit.limit.rs:1.tick")?;

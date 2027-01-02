@@ -433,9 +433,8 @@ fn patch_of(left: &[usize]) -> String {
     format!("--- a/notes.txt\n+++ b/notes.txt\n{hunks}")
 }
 
-/// Dies with a press that reverts a change's neighbour: the list moves between the drawing and the
-/// press, as a change of the same file is reverted elsewhere. By the row of the menu, and by the
-/// change's own Revert.
+/// Dies with a press, in the menu or on the change, that reverts a change's neighbour once the list
+/// moved between the drawing and the press, as a change of the same file is reverted elsewhere.
 pub fn a_revert_never_moves_to_another_change(app: &App) -> Check {
     let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
     let sent = Rc::new(RefCell::new(Vec::new()));

@@ -1,5 +1,5 @@
 //! What a person designing an element would notice if it broke: the pane's rows and card, a
-//! typed value, the handles over the page, Reset and Hand to agent. Drawn in process.
+//! typed value, the handles over the page, Reset and Send. Drawn in process.
 
 use std::cell::RefCell;
 use std::error::Error;

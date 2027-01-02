@@ -74,6 +74,7 @@ cut: none desktop/crates/panes/tests/support/does.rs
 cut: none desktop/crates/panes/tests/support/gaps.rs
 cut: none desktop/crates/panes/tests/support/kept.rs
 cut: none desktop/crates/phone/src/root/tests/rows.rs
+cut: none desktop/docs/architecture.md
 cut: none desktop/docs/parity.md
 cut: none desktop/tools/parity/seen.json
 ---
