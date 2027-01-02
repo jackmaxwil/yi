@@ -1,6 +1,7 @@
 ---
 issue: 3332
 cut: none crates/types/src/config.rs
+shares: #3284 this branch adds one module line to crates/types/src/lib.rs
 raise: crate types +57, crate ai +6, tests +65
 ledger~: lyber provider | on first use and in every model list | on first use and in every model list, taking each model's output cap, image input, efforts and prices from Lyber's nested details
 ---
