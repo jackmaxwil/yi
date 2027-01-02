@@ -22,6 +22,11 @@ pub(crate) fn popup_in(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+const HOLDS: &str = " commands, chats, text in files";
+/// What the rows share the popup with: its border, the words typed and the blank under them, and
+/// a heading each for the actions, the sessions and the files.
+const NOT_ROWS: u16 = 7;
+
 pub(crate) const DISMISS: &str = " esc ✕ ";
 
 pub(crate) fn dismiss_mark(popup: Rect) -> Rect {
@@ -70,11 +75,12 @@ pub(crate) fn render_navigator(
             Span::styled(" › ", amber),
             Span::styled(typed, Style::default().fg(theme.text)),
             Span::styled("▌", amber),
+            Span::styled(if query.is_empty() { HOLDS } else { "" }, theme.dim_style()),
         ]),
         Line::default(),
     ];
     let entries = app.palette_entries(query);
-    let visible = usize::from(height.saturating_sub(5));
+    let visible = usize::from(height.saturating_sub(NOT_ROWS).max(1));
     let picked_index = (*selected).min(entries.len().saturating_sub(1));
     let first = picked_index.saturating_sub(visible.saturating_sub(1));
     let mut section: Option<&str> = None;
@@ -113,6 +119,35 @@ pub(crate) fn render_navigator(
                     Span::styled(place.label.clone(), row_style),
                 ],
             ),
+            crate::app::PaletteEntry::Search => {
+                let found = app.palette_search.as_deref();
+                let found = found.map(crate::search_view::aside).unwrap_or_default();
+                let what = format!("search files for {}", query.trim());
+                let room = inner.saturating_sub(found.chars().count().saturating_add(4));
+                let what = yi_tui::wrap::fit(Line::styled(what, row_style), room);
+                let pad = " ".repeat(room.saturating_sub(what.width()));
+                let mut spans = vec![Span::styled(marker, row_style)];
+                spans.extend(what.spans);
+                spans.push(Span::styled(format!("{pad}{found}"), theme.muted_style()));
+                ("files", spans)
+            }
+            crate::app::PaletteEntry::Line(file, hit) => {
+                let files = app.palette_search.as_deref();
+                let file = files.and_then(|search| search.finder.files().get(*file));
+                let Some((file, hit)) = file.and_then(|file| Some((file, file.hits.get(*hit)?)))
+                else {
+                    continue;
+                };
+                let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+                let at = format!("{name}:{}  ", hit.line);
+                let room = inner.saturating_sub(at.chars().count());
+                let mut spans = vec![
+                    Span::styled(marker, row_style),
+                    Span::styled(at, theme.muted_style()),
+                ];
+                spans.extend(crate::search_view::hit_spans(hit, true, room, theme));
+                ("files", yi_tui::wrap::fit(Line::from(spans), inner).spans)
+            }
             crate::app::PaletteEntry::Session(id) => {
                 let row_status = app
                     .state
@@ -160,6 +195,7 @@ pub(crate) fn render_navigator(
         }
         let mut line = Line::from(spans);
         if picked {
+            line = line.patch_style(Style::default().bg(theme.selection_bg()));
             let rest = usize::from(width.saturating_sub(2)).saturating_sub(line.width());
             line.push_span(Span::styled(" ".repeat(rest), row_style));
         }

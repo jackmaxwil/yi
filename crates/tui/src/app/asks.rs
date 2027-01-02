@@ -73,7 +73,10 @@ impl App {
         let mut rows = rows.enumerate();
         let (at, row) =
             rows.find(|(_, row)| row.id.as_ref().is_some_and(|id| id.as_str() == first))?;
-        Some((at.saturating_add(1), row.label.as_str().to_owned()))
+        Some((
+            at.saturating_add(1),
+            crate::planrow::title_of(row.label.as_str()),
+        ))
     }
 
     /// The children the table lists: every child the session still holds, ended or not, so a

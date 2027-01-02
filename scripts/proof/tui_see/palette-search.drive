@@ -1,0 +1,13 @@
+#! console --size 120x40
+# The command palette is the search too: commands, chats and the lines of the folder's files in one box.
+wait-frame 15000 no sessions
+key alt-n
+wait-frame 10000 ask below
+key alt-/
+wait-frame 3000 Command Palette
+snap empty
+type session
+wait-frame 10000 search files for session
+wait-frame 10000 match
+snap found
+quit

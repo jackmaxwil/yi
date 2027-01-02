@@ -14,7 +14,7 @@ use yi_types::search::{BUSY, RESTARTING, SEARCH_ADD, SEARCH_METHOD, refusal};
 use super::editor::Show;
 use super::{App, Outbound, RequestKind};
 use crate::layout::PaneId;
-use crate::model::{PaneContent, SessionId};
+use crate::model::{Mode, PaneContent, SessionId};
 use crate::search_view::{Ask, SearchPane, Spot};
 
 /// How long a daemon that is swapping workers is left before it is asked again.
@@ -33,13 +33,25 @@ fn unread(error: serde_json::Error) -> String {
     format!("Yi's answer could not be read: {error}")
 }
 
+/// The shortest words worth a search of every file, and the palette's own commands, which are none.
+const WORDS_MIN: usize = 2;
+const COMMANDS: [&str; 8] = ["in", "attach", "e", "t", "md", "diff", "debug", "nb"];
+
+pub(super) fn palette_words(typed: &str) -> Option<&str> {
+    let words = typed.trim();
+    let first = typed.split(' ').next().unwrap_or_default();
+    let command = typed.starts_with('/') || (typed.contains(' ') && COMMANDS.contains(&first));
+    (!command && words.chars().count() >= WORDS_MIN).then_some(words)
+}
+
 impl App {
     pub(super) fn searches(&mut self) -> impl Iterator<Item = &mut SearchPane> {
         let open = self.state.panes.values_mut();
-        open.filter_map(|pane| match &mut pane.content {
+        let open = open.filter_map(|pane| match &mut pane.content {
             PaneContent::Search(pane) => Some(pane.as_mut()),
             _ => None,
-        })
+        });
+        open.chain(self.palette_search.as_deref_mut())
     }
 
     fn search_of(&mut self, pane: PaneId) -> Option<&mut SearchPane> {
@@ -49,7 +61,7 @@ impl App {
         }
     }
 
-    fn focused_search(&mut self) -> Option<&mut SearchPane> {
+    pub(super) fn focused_search(&mut self) -> Option<&mut SearchPane> {
         let pane = self.state.focused_pane_id()?;
         self.search_of(pane)
     }
@@ -77,13 +89,35 @@ impl App {
     }
 
     /// The session whose folder a search from the focused pane covers.
-    fn searched_session(&self) -> Option<SessionId> {
+    pub(super) fn searched_session(&self) -> Option<SessionId> {
         let beside = || {
             let panes = self.state.tab()?.layout.pane_ids();
             let mut panes = panes.iter().filter_map(|id| self.state.panes.get(id));
             panes.find_map(|pane| pane.session().cloned())
         };
         self.session_here().or_else(beside)
+    }
+
+    fn next_search(&mut self) -> u64 {
+        (self.searches().map(|pane| pane.id).max()).map_or(1, |id| id.saturating_add(1))
+    }
+
+    fn search_palette(&mut self, now: Instant) {
+        let words = match &self.state.mode {
+            Mode::Navigator { query, .. } => palette_words(query).unwrap_or_default().to_owned(),
+            _ => String::new(),
+        };
+        if !words.is_empty()
+            && let Some(session) = self.searched_session()
+            && (self.palette_search.as_ref()).is_none_or(|search| search.session != session)
+        {
+            let root = self.folder_of(&session).unwrap_or_default();
+            let search = SearchPane::new(self.next_search(), session, root.display().to_string());
+            self.palette_search = Some(Box::new(search));
+        }
+        if let Some(search) = &mut self.palette_search {
+            search.find(&words, now);
+        }
     }
 
     /// The tab's search pane takes the keys, one opening beside the focused pane if there is none.
@@ -104,7 +138,7 @@ impl App {
             return self.note("start a chat in a folder to search it");
         };
         let root = self.folder_of(&session).unwrap_or_default();
-        let id = (self.searches().map(|pane| pane.id).max()).map_or(1, |id| id.saturating_add(1));
+        let id = self.next_search();
         let home = self.state.focused_pane_id();
         self.split_share(Direction::Horizontal, 0.5);
         let opened = self.state.focused_pane_id().filter(|id| Some(*id) != home);
@@ -182,9 +216,6 @@ impl App {
     }
 
     fn open_found(&mut self) {
-        if let Some(why) = self.files_off() {
-            return self.note(&why);
-        }
         let Some(search) = self.focused_search() else {
             return;
         };
@@ -192,7 +223,15 @@ impl App {
         let Some((file, hit)) = search.picked() else {
             return;
         };
-        let (path, line) = (Path::new(&root).join(&file.path), hit.line);
+        let (path, line) = (file.path.clone(), hit.line);
+        self.open_line(root, &path, line);
+    }
+
+    pub(super) fn open_line(&mut self, root: String, path: &str, line: usize) {
+        if let Some(why) = self.files_off() {
+            return self.note(&why);
+        }
+        let path = Path::new(&root).join(path);
         if let Err(why) = self.show_file(
             &path.display().to_string(),
             root,
@@ -235,6 +274,7 @@ impl App {
         if !self.connected() {
             return;
         }
+        self.search_palette(now);
         let mut due = Vec::new();
         for pane in self.searches() {
             let session = pane.session.0.clone();

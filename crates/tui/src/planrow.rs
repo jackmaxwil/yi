@@ -5,7 +5,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
-use yi_types::plan::doc::TodoStateName;
+use yi_types::plan::doc::{TODO_LABEL_MAX, TodoStateName};
 use yi_types::plan_row::{Change, PlanCall, Standing};
 
 use crate::cell::{ToolCell, ToolStatus, TranscriptMode, elapsed_label};
@@ -21,6 +21,20 @@ const SHOWN_STEPS: usize = 12;
 /// Details keys the terminal UI writes beside the runtime's record, so a redraw needs no app.
 pub(crate) const TOOK: &str = "planTook";
 pub(crate) const TRIES: &str = "planTries";
+
+/// A label cut to [`TODO_LABEL_MAX`] ends in a digest that keeps two rows apart; a person reads `…`.
+pub fn title_of(label: &str) -> String {
+    let bare = label.trim_end_matches('…');
+    let digest = |tail: &str| tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_hexdigit());
+    let full = bare.chars().count() >= TODO_LABEL_MAX.saturating_sub(1);
+    match bare
+        .rsplit_once(' ')
+        .filter(|(_, tail)| full && digest(tail))
+    {
+        Some((head, _)) => format!("{head}…"),
+        None => label.to_owned(),
+    }
+}
 
 pub(crate) fn width_of(spans: &[Span<'_>]) -> usize {
     let widths = spans.iter().map(|span| span.content.as_ref().width());
@@ -233,7 +247,7 @@ fn steps(call: &PlanCall, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         place(
             &mut row,
             TITLE,
-            [Span::styled(step.label.as_str().to_owned(), tone)],
+            [Span::styled(title_of(step.label.as_str()), tone)],
         );
         let mut rows = fit(row, width, hang(width));
         if let ([only], false) = (rows.as_mut_slice(), step.after.is_empty()) {
@@ -282,7 +296,7 @@ fn change_rows(
     place(
         &mut row,
         TITLE,
-        [Span::styled(change.label.as_str().to_owned(), title)],
+        [Span::styled(title_of(change.label.as_str()), title)],
     );
     let tries = details.get(TRIES);
     let count = tries.and_then(|t| t.get("count")).and_then(Value::as_u64);

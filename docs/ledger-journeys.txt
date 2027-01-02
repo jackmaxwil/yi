@@ -1150,3 +1150,5 @@ kernel + ipython + rlm() subagents | `child_continue::a_child_whose_connection_d
 context P1–P19; prefix-aligned P7 | `compaction_answer::an_answer_past_the_limit_is_followed_by_a_compaction` (T1)
 context P1–P19; prefix-aligned P7 | `compaction_kept::an_edit_right_after_a_compaction_needs_no_read` (T1)
 spec (harness-run requirements check) | `ask_drive::a_run_that_cannot_write_is_not_held_for_a_spec`
+project search and replace | `search_wire::the_palette_finds_a_line_opens_it_and_hands_its_words_to_the_search_pane` (T2)
+console editor and viewers | `chrome::an_empty_screen_shows_each_action_once`

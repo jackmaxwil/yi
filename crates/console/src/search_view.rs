@@ -175,6 +175,14 @@ impl SearchPane {
         self.typed(now);
     }
 
+    pub(crate) fn find(&mut self, text: &str, now: Instant) {
+        if field(&self.find) != text {
+            self.find = TextArea::from([text]);
+            self.find.move_cursor(tui_textarea::CursorMove::End);
+            self.typed(now);
+        }
+    }
+
     pub(crate) fn paste(&mut self, text: &str, now: Instant) {
         let line: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(field) = self.text() {
@@ -718,7 +726,12 @@ pub(crate) fn hit_line(
 }
 
 /// The line with each match struck and what it would become beside it; a dropped line stays as it is.
-fn hit_spans(hit: &SearchHit, keeps: bool, room: usize, theme: &Theme) -> Vec<Span<'static>> {
+pub(crate) fn hit_spans(
+    hit: &SearchHit,
+    keeps: bool,
+    room: usize,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
     let gone = Style::default()
         .fg(theme.error)
         .add_modifier(Modifier::CROSSED_OUT);

@@ -60,6 +60,10 @@ fn a_review_scopes_edits_by_turn_and_names_the_todo_each_served() {
     assert!(text(&lines).iter().all(|line| !line.contains("src/a.rs")));
 }
 
+/// A step's name as it is stored once cut to the label cap: its head, then a digest.
+const CUT: &str =
+    "Write the parser for each review question, its cache prefix, header and 2c0b072c";
+
 /// Dies with every branch file bare of its todo: an edit's patch names its file absolutely and
 /// git's numstat from the repository root, so the lookup never matched; a relative read of an
 /// edited file was counted as read only too.
@@ -67,8 +71,7 @@ fn a_review_scopes_edits_by_turn_and_names_the_todo_each_served() {
 fn a_branch_review_names_the_todo_of_a_file_its_edit_named_absolutely() {
     let theme = Theme::new(ColorTier::TrueColor, true);
     let mut diff = SessionDiff::default();
-    diff.files
-        .push(edit("/repo/lane/src/a.rs", 0, Some("write the parser")));
+    diff.files.push(edit("/repo/lane/src/a.rs", 0, Some(CUT)));
     diff.reads.insert("src/a.rs".to_owned(), 2);
     diff.branch = Some(yi_types::lane::BranchDiff {
         base: "abc12345".to_owned(),
@@ -78,12 +81,14 @@ fn a_branch_review_names_the_todo_of_a_file_its_edit_named_absolutely() {
         ..Default::default()
     });
     let (_, lines) =
-        yi_console::render::review_view(Some(&diff), ReviewScope::Branch, "", 80, &theme);
+        yi_console::render::review_view(Some(&diff), ReviewScope::Branch, "", 140, &theme);
     let all = text(&lines);
     assert!(
         all.iter()
             .any(|line| line.starts_with("▸ M src/a.rs  +1 −0")
-                && line.ends_with("· write the parser")),
+                && line.ends_with(
+                    "· Write the parser for each review question, its cache prefix, header and…"
+                )),
         "{all:#?}"
     );
     assert!(

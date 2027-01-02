@@ -16,7 +16,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// A session, then the file of [`folder`] with its server up: `i32 é` is a problem on line 2.
 const OPEN: &str = "wait-frame 8000 no sessions for this root\n\
      key alt-n\n\
-     wait-frame 8000 ask below, or start with\n\
+     wait-frame 8000 ask below\n\
      key alt-/\n\
      type e src/lib.rs\n\
      key enter\n\

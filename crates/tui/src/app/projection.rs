@@ -18,6 +18,8 @@ pub(crate) fn custom_message(
         app.apply_projection(outcome, edited);
         return;
     }
+    // Incident: saved sessions hold these marked shown, and one repeats the whole held answer.
+    let display = display && !matches!(custom_type, "todo_intercept" | "ledger_prompt");
     let beat = custom_type == "heartbeat_prompt";
     if beat && crate::transcript::user_text(content).contains("<watcher") {
         app.answer.reconcile();

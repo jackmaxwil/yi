@@ -295,6 +295,7 @@ pub fn review_parts(
         ];
         spans.extend(change_bar(add, rem, theme));
         if let Some(label) = serving(path) {
+            let label = yi_tui::title_of(&label);
             spans.push(Span::styled(format!("  · {label}"), theme.muted_style()));
         }
         files.push((head.len(), index));

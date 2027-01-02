@@ -1207,7 +1207,7 @@ fn a_key_in_the_largest_file_costs_less_than_a_frame() -> TestResult {
 /// Under `repo`, in a folder that can go with it.
 const DEEP: &str = "repo/src/limit.rs";
 pub(crate) const NEW: &str = "wait-frame 8000 no sessions for this root\nkey alt-n\n\
-                   wait-frame 8000 ask below, or start with";
+                   wait-frame 8000 ask below";
 const AGAIN: &str = "wait-frame 8000 !connecting…\nwait-frame 8000 !no sessions";
 
 /// The built console in a process of its own, drawing into `<name>` under `dir`.

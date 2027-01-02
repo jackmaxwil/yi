@@ -61,7 +61,7 @@ fn console_creates_prompts_detaches_and_replays() -> TestResult {
             &root,
             "wait-frame 8000 no sessions for this root\n\
              key alt-n\n\
-             wait-frame 8000 ask below, or start with\n\
+             wait-frame 8000 ask below\n\
              type hello daemon\n\
              key enter\n\
              wait-frame 15000 faux:\n\
@@ -112,7 +112,7 @@ fn a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_w
     // "faux:" whole in one 50 ms step; two paused `type` steps replay the batch, then a slow frame.
     let script = "wait-frame 8000 no sessions for this root\n\
                   key alt-n\n\
-                  wait-frame 8000 ask below, or start with\n\
+                  wait-frame 8000 ask below\n\
                   type hello daemon\n\
                   key enter\n\
                   type-ms 1500\n\
@@ -599,7 +599,7 @@ fn a_traced_console_leaves_frame_key_and_click_spans() -> TestResult {
         &keys,
         "wait-frame 8000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 8000 ask below, or start with\n\
+         wait-frame 8000 ask below\n\
          mouse down 40 6\n\
          type hi\n\
          wait-frame 8000 hi\n\
@@ -682,7 +682,7 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
          snap places\n\
          type tide-w\n\
          key enter\n\
-         wait-frame 15000 ask below, or start with\n\
+         wait-frame 15000 ask below\n\
          type hello tide\n\
          key enter\n\
          wait-frame 15000 faux:\n\
@@ -696,7 +696,7 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
          key enter\n\
          wait-frame 8000 deep/\n\
          key enter\n\
-         wait-frame 15000 ask below, or start with\n\
+         wait-frame 15000 ask below\n\
          snap in-notes\n\
          quit\n",
         dir.display()
@@ -740,7 +740,7 @@ fn a_console_lists_a_turns_steps_and_reads_the_workers_log_from_the_daemon() -> 
     let _daemon = crate::reaped::Reaped(daemon);
     let script = "wait-frame 8000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 15000 ask below, or start with\n\
+         wait-frame 15000 ask below\n\
          type hello lists\n\
          key enter\n\
          wait-frame 15000 faux:\n\

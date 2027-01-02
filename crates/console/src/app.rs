@@ -117,6 +117,8 @@ pub struct App {
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
     places: elsewhere::Places,
+    /// The search under the palette's words; kept between openings, so its asks stay numbered.
+    pub(crate) palette_search: Option<Box<crate::search_view::SearchPane>>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -181,6 +183,7 @@ impl App {
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
             places: elsewhere::Places::default(),
+            palette_search: None,
         }
     }
 

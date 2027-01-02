@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::Outbound;
@@ -5,12 +7,18 @@ use crate::keys::CHORDS;
 use crate::model::{Mode, PaneContent, SessionId, Zone};
 
 use super::App;
+use super::search::palette_words;
 
 pub enum PaletteEntry {
     Action { index: usize },
     Session(SessionId),
     Place(super::elsewhere::Place),
+    Search,
+    Line(usize, usize),
 }
+
+/// Lines found that the palette lists; its `search files` row counts them all and opens the rest.
+const PALETTE_LINES: usize = 8;
 
 impl App {
     pub(super) fn open_navigator(&mut self, query: &str) {
@@ -69,6 +77,15 @@ impl App {
                 .into_iter()
                 .map(PaletteEntry::Session),
         );
+        if palette_words(query).is_some() && self.searched_session().is_some() {
+            entries.push(PaletteEntry::Search);
+            let files = self.palette_search.iter();
+            let files = files.flat_map(|search| search.finder.files().iter().enumerate());
+            let lines = files.flat_map(|(at, file)| {
+                (0..file.hits.len()).map(move |hit| PaletteEntry::Line(at, hit))
+            });
+            entries.extend(lines.take(PALETTE_LINES));
+        }
         entries
     }
 
@@ -148,6 +165,22 @@ impl App {
                         if let Some(pane_id) = self.state.focused_pane_id() {
                             self.resume_into(outbound, pane_id, &session);
                             self.state.focus_panes();
+                        }
+                    }
+                    Some(PaletteEntry::Search) => {
+                        self.open_search();
+                        if let Some(search) = self.focused_search() {
+                            search.find(query.trim(), Instant::now());
+                        }
+                    }
+                    Some(PaletteEntry::Line(file, hit)) => {
+                        let found = self.palette_search.as_ref().and_then(|search| {
+                            let file = search.finder.files().get(file)?;
+                            let line = file.hits.get(hit)?.line;
+                            Some((search.root.clone(), file.path.clone(), line))
+                        });
+                        if let Some((root, path, line)) = found {
+                            self.open_line(root, &path, line);
                         }
                     }
                     None => {}
