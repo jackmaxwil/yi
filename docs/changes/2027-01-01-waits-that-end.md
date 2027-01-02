@@ -1,4 +1,6 @@
 ---
+version: 0.1676.0
+decisions: D1008, D1009, D1010, D1011
 issue: #3347
 decision: a wait on a provider's socket runs in slices of one second under the model's own read limit, each slice asking whether the turn was cut or its reader is gone, and either closes the connection | the stop was read only between events, so a provider that said nothing was waited on, and billed, for up to 900 s after Esc; a stream that is only slow is never cut by this | the vendored ureq's `interrupt` hook and `request::watch`, whose removal restores the wait for the next event
 decision: a pooled provider socket takes the model's read limit again when it is reused, in the vendored client, and the helper threads go (amends D609) | ureq clears the limit when a socket returns to its pool, and the thread that stood in for it stayed parked on a dead socket, up to eight at once | restoring `send_on_pooled`

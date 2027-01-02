@@ -1,4 +1,6 @@
 ---
+version: 0.1677.0
+decisions: D1012, D1013, D1014, D1015, D1016
 issue: #3347
 decision: a draft goes only when its file says the same: 30 days idle and the two texts equal, and one whose file is gone is kept | drafts are unsaved work, and a missing file leaves the draft as the only copy | restore the old judge
 decision: an unlocked pool slot no session took for 14 days is removed when `main` has its work and git ignores nothing in it but build folders (amends D203) | idle slots are most of the disk Yi uses, and the next claim builds a new one | drop the "lane slots" row

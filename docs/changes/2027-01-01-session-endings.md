@@ -1,4 +1,6 @@
 ---
+version: 0.1674.0
+decisions: D1004, D1005, D1006, D1007
 issue: #3347
 decision: An idle session's boxes are stopped and kept, started again by its next use and removed by its close | Removing them at an unload would lose what is in them, and leaving them running would hold the machine for a chat nobody has open | call `place::forget` where `place::Parked::rest` is called
 decision: A kernel whose cells left a program running is not idle, and a shortage of memory picks such a kernel last (amends D878) | A kernel now ends the programs its cells started, so putting it to sleep after ten minutes would stop a server somebody is using | drop `Loses::Programs` in `crates/runtime/src/kernel/lifecycle.rs`

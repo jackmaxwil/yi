@@ -1,4 +1,6 @@
 ---
+version: 0.1671.0
+decisions: D994, D995
 issue: #3347
 decision: Shutdown ends jobs before it saves kernels: turns stop and new jobs and children are refused, then jobs end, then kernels, children and lanes side by side, all inside the 15 s the daemon gives a worker, which the worker counts itself | An orphan runs for ever; a lost save is told | Swap two steps in `crates/acp/src/shutdown.rs`
 decision: A thread is started only where its refusal is handled, and `std::thread::spawn` is refused in `clippy.toml` | The plain form panics when the system has no thread left, which took a worker down with every session in it | drop the row in `clippy.toml`

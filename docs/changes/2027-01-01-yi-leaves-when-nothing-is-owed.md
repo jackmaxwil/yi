@@ -1,4 +1,6 @@
 ---
+version: 0.1678.0
+decisions: D1017, D1018, D1019, D1020, D1021, D1022
 issue: #3347
 decision: a daemon ends by itself after 10 minutes with no client, no worker and nothing owed, unless a service runs it, a person started it in a terminal, a device is paired with it or it waits at a relay; with a paired device only its workers go (amends D602) | a console leaves its daemon running on purpose, and nothing ever ended it, so each test home, lane and old socket kept one for good | return false from `over` in `crates/acp/src/daemon/idle.rs`
 decision: a worker ends after the 10 minutes an idle kernel keeps (D878) when it owes nothing, and its sessions stay listed with their terminals; an idle kernel that cannot be saved keeps its worker and its daemon | a worker per folder stayed for as long as the daemon did, and a second setting for the same wait would only differ by mistake | drop `ask_idle` from the daemon's loop

@@ -1,4 +1,6 @@
 ---
+version: 0.1673.0
+decisions: D1001, D1002, D1003
 issue: #3347
 growth: +8441 for the nine stages of the lifecycle plan as one branch: everything Yi starts is noted and ended, every session, worker and server has one way to end, every wait can be stopped, and every store Yi writes has an age; weighed: the per-test-run book, the box sweep at a session's first box, the second list of what a session owes, the pool's helper threads and the old wait for a local model are deleted here; a fixed time limit on every program was refused, since it would end work somebody waits for, and so was leaving the ending to the system, which ends no process group
 raise: comments +666

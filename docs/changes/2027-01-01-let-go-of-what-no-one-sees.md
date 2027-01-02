@@ -1,4 +1,6 @@
 ---
+version: 0.1672.0
+decisions: D996, D997, D998, D999, D1000
 issue: #3347
 cut: none crates/acp/src/daemon/pty.rs
 cut: none desktop/crates/app/src/seen.rs
