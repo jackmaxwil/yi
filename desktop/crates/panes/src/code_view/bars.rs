@@ -73,18 +73,13 @@ pub(super) fn bar(tokens: &Tokens, key: String) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
 }
 
-/// Why the file only shows, once a press asked to type into it; or, for a while, that undo skips
-/// an edit.
+/// Why the file only shows, once a press asked to type into it.
 pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let editor = pane.state::<Editor>()?;
-    let said = if editor.skips.is_some() {
-        "Undo skips some edits".to_owned()
-    } else {
-        let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
-        let why = draft.read_only().or(draft.refused.as_deref())?;
-        format!("Read only: {why}")
-    };
+    let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
+    let why = draft.read_only().or(draft.refused.as_deref())?;
+    let said = format!("Read only: {why}");
     Some(saying(tokens, format!("{key}.why-not"), &said))
 }
 

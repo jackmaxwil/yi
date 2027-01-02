@@ -23,6 +23,7 @@ use crate::wire::request::{REVERT_HUNK, Request};
 pub const LOOK: Millis = Millis(3_000);
 /// JSON-RPC's "method not found", from a server that predates commits.
 const UNKNOWN: i64 = -32601;
+const NOTHING: &str = "Nothing ticked";
 
 /// What an ask on its way to the host was for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +180,7 @@ impl Uncommitted {
             }
         }
         let Some(pieces) = self.pieces() else {
-            self.fail("Nothing ticked");
+            self.fail(NOTHING);
             return None;
         };
         if self.message.trim().is_empty() {
@@ -259,6 +260,7 @@ impl Wire {
                     Some(id) => commit.picks.toggle_hunk(files, &path, &id),
                     None => commit.picks.toggle_file(files, &path),
                 }
+                commit.said.take_if(|(_, said)| said == NOTHING);
                 None
             }
             CommitAct::Write(text) => {

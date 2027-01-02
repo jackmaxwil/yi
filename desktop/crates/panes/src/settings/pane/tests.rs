@@ -467,6 +467,22 @@ fn every_press_on_an_extension_or_a_server_does_its_thing_at_once() -> Check {
         let mut told = all.iter().filter_map(|e| e.text.as_deref());
         let told = told.find(|text| text.starts_with("Opens on"));
         assert_eq!(told, host.map(|_| "Opens on studio"));
+        // Once the server's row says anything else, the login is over.
+        rt.update(|win, _| {
+            let Ok(mut hub) = win.hub.try_borrow_mut() else {
+                return;
+            };
+            for row in &mut hub.model.wire.manage {
+                if let Kept::Known(row) = row {
+                    row.summary = "signed in".to_owned();
+                }
+            }
+        });
+        settle(&mut rt, 2, 0.1);
+        let all = rt.elements();
+        let live = all.iter().filter(|e| !e.exiting);
+        let mut told = live.filter_map(|e| e.text.as_deref());
+        assert!(!told.any(|text| text.starts_with("Opens on")));
     }
     let mut rt = draw(scenes::SCENES[7].setup)?;
     let sent = sink(&rt)?;

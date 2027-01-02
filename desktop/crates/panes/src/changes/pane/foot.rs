@@ -104,7 +104,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             change(win, pane, |state| {
                 if fresh {
                     // Later work of Yi's moves no view a person is reading.
-                    state.scope = Some((id.clone(), Scope::Uncommitted));
+                    (state.scope, state.put_back) = (Some((id.clone(), Scope::Uncommitted)), None);
                 }
                 state.writes = Some(id.clone());
                 if shuts {

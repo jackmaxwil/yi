@@ -3,6 +3,7 @@
 use yd_core::ids::SettingKey;
 use yd_core::settings::schema::{Setting, SettingValue};
 use yd_core::settings::store::browse;
+use yd_core::wire::manage::ManageRow;
 use yd_core::wire::request::RequestId;
 
 /// What the list at the left puts in front: a group, every setting, the ones that differ, or a
@@ -53,8 +54,8 @@ pub struct State {
     pub search: String,
     /// Why the last change could not be kept, said under the rows.
     pub problem: Option<String>,
-    /// Where a login's page opened, when that is not this screen.
-    pub opens: Option<String>,
+    /// Where a login's page opened, when that is not this screen, while its row is as it was.
+    pub opens: Option<(String, ManageRow)>,
     /// The press that puts many defaults back waits for its second.
     pub sure: bool,
 }

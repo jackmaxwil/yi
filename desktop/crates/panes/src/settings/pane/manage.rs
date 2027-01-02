@@ -79,7 +79,7 @@ fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
     let opens = far.filter(|_| row.kind == ManageKind::Mcp && *action == Act::Login);
     act::with_state(win, pane, |state| {
         state.problem = None;
-        state.opens = opens.map(|host| format!("Opens on {host}"));
+        state.opens = opens.map(|host| (format!("Opens on {host}"), row.clone()));
     });
     if row.kind == ManageKind::Provider && *action == Act::Login && row.editable {
         let key = act::field(win, pane, Part::Add).text.clone();
@@ -128,7 +128,9 @@ fn submit(win: &mut Win, pane: PaneId) {
         tools: None,
         editable: true,
     };
-    act::with_state(win, pane, |state| state.problem = None);
+    act::with_state(win, pane, |state| {
+        (state.problem, state.opens) = (None, None)
+    });
     act::field(win, pane, Part::Add).clear();
     send(win, &seed, &Act::Add, Some(target.trim()));
 }

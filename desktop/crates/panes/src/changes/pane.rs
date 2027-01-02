@@ -372,7 +372,9 @@ fn scoped(
         let hub = win.hub.try_borrow().ok();
         let of = hub.and_then(|hub| Some(yd_ui::shown::of_pane(&hub, id)?.id.clone()));
         if let (Some(of), Some(scope)) = (of, SCOPES.get(at)) {
-            change(win, id, |state| state.scope = Some((of, *scope)));
+            change(win, id, |state| {
+                (state.scope, state.put_back) = (Some((of, *scope)), None)
+            });
             // Main may have moved since, which changes nothing that is uncommitted.
             if *scope == Scope::Branch {
                 dispatch(win, Msg::Source(FEED, SourceCmd::Refresh));

@@ -468,7 +468,8 @@ fn nothing_ticked_leaves_commit_off() -> Check {
                 .filter(|file| commit.picks.file(file) != Tick::Off);
             Ok(on.map(|file| file.path.clone()).collect::<Vec<_>>())
         };
-        for path in ticked(&desk)? {
+        let all = ticked(&desk)?;
+        for path in all.clone() {
             let whole = CommitAct::Tick(path, None);
             desk.model(|model| drop(step(model, Msg::Commit(id.clone(), whole))))?;
         }
@@ -484,6 +485,11 @@ fn nothing_ticked_leaves_commit_off() -> Check {
             press(&mut desk.rt, Key::Enter, true);
             desk.pass();
             assert!(desk.words().contains("Nothing ticked"), "{}", desk.words());
+            let path = all.first().cloned().ok_or("no file")?;
+            let tick = CommitAct::Tick(path, None);
+            desk.model(|model| drop(step(model, Msg::Commit(id.clone(), tick))))?;
+            desk.pass();
+            assert!(!desk.words().contains("Nothing ticked"), "{}", desk.words());
         }
     }
     Ok(())
@@ -580,6 +586,13 @@ fn a_file_without_pieces_is_put_back_whole() -> Check {
     desk.tap("row.gone.rs.back")?;
     assert!(desk.asked("_yi/revert_hunk").is_err(), "sent on one press");
     assert!(desk.words().contains("Revert?"));
+    desk.click("Branch")?;
+    desk.click("Uncommitted")?;
+    assert!(
+        !desk.words().contains("Revert?"),
+        "the question outlived its view"
+    );
+    desk.tap("row.gone.rs.back")?;
     desk.click("Revert")?;
     let (sent, _) = desk.asked("_yi/revert_hunk")?;
     assert!(

@@ -31,6 +31,7 @@ use yd_core::pane::{Opens, PaneKind};
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{MANAGE_READ, SETTINGS_READ};
 use yd_core::settings::store;
+use yd_core::wire::frame::Kept;
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::picker;
 use yd_ui::menu::command_box;
@@ -232,7 +233,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let problem = problem.or_else(|| model.wire.settings_refused.clone());
-    let problem = problem.or_else(|| state.opens.clone());
+    let opens = state.opens.as_ref().filter(|(_, was)| {
+        let rows = &model.wire.manage;
+        (rows.iter()).any(|row| matches!(row, Kept::Known(row) if row == was))
+    });
+    let problem = problem.or_else(|| opens.map(|(said, _)| said.clone()));
     let link = down(pane);
     let on_update = state.tab == Which::Update;
     let listed = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);

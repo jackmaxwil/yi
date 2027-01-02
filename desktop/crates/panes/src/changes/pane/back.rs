@@ -254,7 +254,9 @@ fn found<'a>(
 fn turn(win: &mut Win, pane: PaneId, scope: Scope) {
     let hub = win.hub.try_borrow().ok();
     let of = hub.and_then(|hub| Some(yd_ui::shown::of_pane(&hub, pane)?.id.clone()));
-    change(win, pane, |state| state.scope = of.map(|of| (of, scope)));
+    change(win, pane, |state| {
+        (state.scope, state.put_back) = (of.map(|of| (of, scope)), None);
+    });
 }
 
 /// Puts `back` back from a menu, in the pane in front, or asks there.

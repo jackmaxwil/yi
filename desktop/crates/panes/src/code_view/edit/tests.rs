@@ -352,7 +352,6 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     desk.tap("code-0.undo")?;
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), theirs.replacen("20;", "25;", 1));
-    assert!(!desk.says("Undo skips"));
     // Words put over others, then changed in the other app: what they stood over is not guessed.
     desk.pass(500)?;
     let at = desk.text().find("25").ok_or("no number")?;
@@ -362,11 +361,9 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     desk.pass(500)?;
     let changed = desk.host.text.replacen("= 7;", "= 1000;", 1);
     desk.other_types(&changed)?;
-    assert!(desk.says("Undo skips some edits"));
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), changed);
     desk.pass(9_000)?;
-    assert!(!desk.says("Undo skips"));
     assert_ne!(desk.host.text, disk);
     Ok(())
 }
@@ -453,7 +450,6 @@ fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> Check {
         desk.other_types(&theirs(&disk))?;
         desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
         assert_eq!(desk.text(), theirs(&mine), "Take the file's, {small}");
-        assert!(!desk.says("Undo skips"));
     }
     Ok(())
 }
@@ -556,13 +552,8 @@ fn undo_leaves_exactly_the_other_apps_text() {
                     } else {
                         text.insert_str(at, others[roll(others.len())]);
                     }
-                    let steps = edit.history_len();
-                    let lost = super::steps::take_in(&mut edit, &text);
+                    super::steps::take_in(&mut edit, &text);
                     assert_eq!(edit.text, text, "round {round}");
-                    // A step of two carets may lose one place and keep the other: said, not gone.
-                    let left = edit.history_len();
-                    let gone = steps.0 + steps.1 - left.0 - left.1;
-                    assert!(gone <= lost, "round {round}: {gone} gone, {lost} said");
                 }
             }
         }

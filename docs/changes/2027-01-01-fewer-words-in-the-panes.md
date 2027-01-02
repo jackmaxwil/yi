@@ -47,6 +47,7 @@ cut: desktop/crates/panes/src/settings/text.rs |         .label("Settings as tex
 cut: desktop/crates/panes/src/terminal/pane.rs |         let title = said.map(\|call\| format!("agent: {} · {}", first_line(call), state(call))); | the command is the name; only a failure is told
 cut: desktop/crates/panes/src/testing/pane.rs |         let words = if on { "Show all" } else { "Only failed" }; | the line that counts the failures filters by a press
 cut: desktop/crates/panes/src/testing/pane/rows.rs |         let words = "Tests in Rust, Python, JavaScript, TypeScript and Go files show here."; | an empty list needs no list of languages
+cut: desktop/crates/panes/src/code_view/edit/steps.rs |     let had = count(edit); | the count of steps that no longer take back was for a line over the file, which is gone
 cut: desktop/crates/sources/src/git/commits.rs |         &["log", "--no-color", format, "--name-only", &count], | a commit in the list is its words and its age; the number of its files is asked of git no more
 cut: desktop/crates/panes/src/web/bar.rs |         chip(tokens, Chip::Plain, &format!("{w} wide"), None, false).key(format!("{key}.width")) | the page is what it is wide
 cut: none desktop/crates/app/src/shell/view/tests/ipython.rs
