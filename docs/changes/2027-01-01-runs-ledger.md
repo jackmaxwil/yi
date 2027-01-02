@@ -88,6 +88,9 @@ cut: none desktop/crates/sources/src/pty.rs
 cut: none desktop/crates/ui/src/code/colour.rs
 cut: none desktop/crates/ui/src/code/paint.rs
 cut: none docs/YI_DESIGN.md
+shares: #3344 both change how a kernel, a secret command and a permission ask start and stop; a trial merge conflicts in seven files of crates/runtime, crates/tools and crates/types, and the one that lands second resolves them
+shares: #3342 that branch cuts words in panes whose lifetime this one changes; a trial merge is clean
+shares: #3284 both add lines to crates/runtime/src/lib.rs, the one conflict of a trial merge, and edit docs/YI_DESIGN.md in different sections
 ledger+: daemon (ACP-router supervisor + worker/root) | what a worker that was killed had running, its commands, jobs, checks, kernels, language servers, debug adapters, page engines, containers and boxes, is ended as it dies, at the daemon's next start and every hour; any other `yi` does it as it starts (`tests_wire::a_worker_that_is_killed_leaves_no_run_behind`, `tests_wire::the_next_yi_ends_what_a_killed_one_had`, `container_root::the_container_of_a_killed_yi_is_removed_once_docker_answers`, T2)
 ---
 # What a killed Yi had running is ended
