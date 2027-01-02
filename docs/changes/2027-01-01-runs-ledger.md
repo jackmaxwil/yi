@@ -4,7 +4,7 @@ growth: +8441 for the nine stages of the lifecycle plan as one branch: everythin
 raise: comments +666
 raise: crate acp +2079, crate ai +65, crate browser +45, crate cli +359, crate console +468, crate kernel +214, crate lsp +8
 raise: crate mcp-cli +98, crate oauth +66, crate runtime +3745, crate session +22, crate tools +1106, crate tui +131, crate types +32
-raise: tests +5855
+raise: tests +5857
 decision: every program, container and box a Yi starts for a session has a row under `~/.yi/runs` with its number, its group and when it began, which that Yi holds the lock of; any other Yi ends what the rows of a dead one name, and only a program that the number, the start and the group all match, or what is left of its group | a killed worker left its commands, kernels, language servers, debug adapters, page engines and containers running for good, and only a test run was noted; a lock is freed with its holder, while a process number is given out again | delete `yi_tools::runs` and `yi_runtime::runs`; the rows are files nothing else reads
 decision: what a `nohup` command leaves running belongs to its chat: it outlives the command, an unload, an upgrade and every Yi, and ends when a person closes or deletes that chat (amends the skill's "runs until you stop it") | nothing else ended it, and a chat that is gone has nobody who knows its number | drop the `left-` rows
 decision: a stop signals processes by system call and uses `sh` and `ps` only where they start | at the process limit neither starts, and the tree that filled the machine could not be ended | send through `sh` again

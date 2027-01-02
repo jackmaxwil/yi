@@ -499,11 +499,10 @@ fn a_worker_that_is_killed_leaves_no_run_behind() -> TestResult {
     let dir = Scratch::new("yi-tests-dead")?;
     let play = Play::new(&dir, &["go"])?;
     let pids = stuck(&play)?;
-    let others = play.root.with_file_name("others");
+    // Linux's sandbox lets a command make no new file in a folder that holds the home.
+    let others = dir.join("tmp/others");
     let feed = play.root.with_file_name("feed");
     play.stand_in(&feed, &two(&others))?;
-    let yolo = json!({"permissions": {"mode": "yolo"}});
-    write(&dir.join("home/.yi/config.json"), &yolo.to_string())?;
     let (_daemon, socket) = serve(&dir, &play)?;
     let mut mac = App::new(&socket, &play.root)?;
     let mut phone = App::beside(&mac, &socket, &play.root)?;

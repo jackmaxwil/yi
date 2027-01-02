@@ -48,10 +48,13 @@ fn a_helper_whose_yi_is_gone_ends_its_command() -> Result<(), Box<dyn std::error
     let stdout = helper.stdout.take().ok_or("no stdout")?;
     let _helper = crate::reaped::Reaped(helper);
     let command = "echo $$ > pid; exec sleep 300";
+    // Linux's sandbox lets a command make no new file in the home itself.
+    let work = home.join("work");
+    std::fs::create_dir(&work)?;
     let spawn =
-        serde_json::json!({"op": "spawn", "command": command, "cwd": home.as_os_str().to_str()});
+        serde_json::json!({"op": "spawn", "command": command, "cwd": work.as_os_str().to_str()});
     writeln!(stdin, "{spawn}")?;
-    let pid = pid_in(&home.join("pid"))?;
+    let pid = pid_in(&work.join("pid"))?;
     drop(stdin);
     gone(&pid)?;
     let said: Vec<_> = BufReader::new(stdout).lines().collect();
