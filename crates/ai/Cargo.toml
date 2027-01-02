@@ -38,5 +38,9 @@ name = "custom_lyber"
 path = "tests/custom_lyber.rs"
 
 [[test]]
+name = "lyber_request"
+path = "tests/lyber_request.rs"
+
+[[test]]
 name = "live_catalog"
 path = "tests/live_catalog.rs"
