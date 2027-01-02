@@ -10,7 +10,7 @@ use yd_core::address::attach::MAX_ATTACHED;
 use yd_core::ids::{Millis, ThreadId, WindowId};
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
-use yd_core::reduce::searches::{SearchAct, stand_in};
+use yd_core::reduce::searches::{Query, SearchAct, stand_in};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::grid_view::view::alone;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
@@ -263,7 +263,7 @@ fn ticked_lines_go_on_the_next_message_up_to_what_it_holds() -> Check {
     desk.typed("x")?;
     desk.tap("search-0.add")?;
     assert_eq!(attached(&desk)?.len(), MAX_ATTACHED);
-    assert!(desk.says("7 of 13 attached"));
+    assert!(desk.says("7 of 13 attached: a message holds 12 things"));
     Ok(())
 }
 
@@ -384,6 +384,25 @@ fn a_phone_shows_the_other_fields_once_asked_or_filled() -> Check {
         small(hub);
     })?;
     assert!(rows.iter().all(|key| filled.rect(key).is_some()));
+    // The one field filled is emptied: it goes from under no finger.
+    let mut desk = Desk::sized((393.0, 700.0), |hub| {
+        listed(hub);
+        small(hub);
+        let include = "s".to_owned();
+        told(
+            hub,
+            SearchAct::Want(Query {
+                include,
+                ..Query::default()
+            }),
+        );
+    })?;
+    desk.tap("search-0.in")?;
+    press(&mut desk.rt, Key::End, false);
+    press(&mut desk.rt, Key::Backspace, false);
+    desk.pass(300)?;
+    assert_eq!(desk.field(IN), "");
+    assert!(rows.iter().all(|key| desk.rect(key).is_some()));
     Ok(())
 }
 

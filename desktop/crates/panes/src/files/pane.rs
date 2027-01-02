@@ -144,14 +144,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     let filters = [
         (Filter::All, "All".to_owned()),
-        (
-            Filter::Touched,
-            format!("Touched · {}", data.count(Filter::Touched)),
-        ),
-        (
-            Filter::Edited,
-            format!("Edited · {}", data.count(Filter::Edited)),
-        ),
+        (Filter::Touched, format!("Touched · {}", data.counts.0)),
+        (Filter::Edited, format!("Edited · {}", data.counts.1)),
     ];
     let open = state.search.is_some();
     let cut = data.cut.clone().map(|why| {

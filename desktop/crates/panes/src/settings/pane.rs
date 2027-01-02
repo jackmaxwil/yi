@@ -232,6 +232,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let problem = problem.or_else(|| model.wire.settings_refused.clone());
+    let problem = problem.or_else(|| state.opens.clone());
     let link = down(pane);
     let on_update = state.tab == Which::Update;
     let listed = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rune_kit::{TreeModel, natural_cmp};
 use yd_core::feed::Table;
+use yd_core::ids::RowId;
 use yd_core::row::{Row, Rows};
 
 use super::marks::Mark;
@@ -41,6 +42,8 @@ pub struct Data {
     /// In the order the feed sent them.
     pub changes: Vec<(String, Change)>,
     pub files: usize,
+    /// How many of them were touched, and how many edited.
+    pub counts: (usize, usize),
     /// Why the tree stops short, when the source's walk was cut.
     pub cut: Option<String>,
 }
@@ -95,17 +98,16 @@ impl Data {
         filter == Filter::All || paths.any(|path| inside(path) && self.bright(path, filter))
     }
 
-    pub fn count(&self, filter: Filter) -> usize {
+    /// How many files of the tree are bright under `filter`.
+    fn count(&self, files: Option<&Table>, filter: Filter) -> usize {
         let paths = self
             .changes
             .iter()
             .map(|(p, _)| p)
             .chain(self.marks.keys().filter(|p| !self.changed(p)));
-        let keep = |path: &&String| match filter {
-            Filter::All | Filter::Touched => self.touched(path),
-            Filter::Edited => self.edited(path),
-        };
-        paths.filter(keep).count()
+        let node = |path: &str| files?.find(&RowId::new(path))?.words("kind");
+        let shown = |path: &&String| node(path) == Some("file") && self.bright(path, filter);
+        paths.filter(shown).count()
     }
 }
 
@@ -147,6 +149,10 @@ pub fn data(
         .iter()
         .filter(|row| row.words("kind") == Some("file"))
         .count();
+    data.counts = (
+        data.count(files, Filter::Touched),
+        data.count(files, Filter::Edited),
+    );
     let query = state.query().map(str::to_lowercase);
     if let Some(query) = query.filter(|q| !q.is_empty()) {
         let hit = |row: &&&Row| {

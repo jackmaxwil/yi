@@ -289,9 +289,11 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         _ => tokens.fg,
     };
     // The tests that wait for a first run are the list below.
-    let stands = bench.run().is_some() || bench.total() == 0;
+    let only = bench.failed_only();
+    let stands = bench.run().is_some() || bench.total() == 0 || only;
     let line = stands.then(|| {
-        let head = text(bench.headline()).font(WORDS).color(colour(ink));
+        let said = bench.headline();
+        let head = text(said.clone()).font(WORDS).color(colour(ink));
         let line = row()
             .key(format!("{key}.headline"))
             .role("status")
@@ -303,11 +305,11 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
             Some(command) => line.help(command.to_owned()),
             None => line,
         };
-        let only = bench.failed_only();
+        let does = if only { "Show all" } else { "Show failed only" };
         match bench.any_failed() || only {
             true => line
                 .role("button")
-                .label(if only { "Show all" } else { "Show failed only" })
+                .label(format!("{said}. {does}"))
                 .cursor(Cursor::Pointer)
                 .radius(RADIUS_BUTTON.of(tokens))
                 .fill(colour(if only { SOFT.of(tokens) } else { NONE }))
@@ -348,7 +350,9 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         (None, None) => {
             let log = bench.run().map(|run| run.log.as_str());
             let log = log.filter(|log| !log.is_empty())?;
-            ("Output", [Some(log), None], true)
+            // A finger has no hover to read the run's command by.
+            let command = bench.command().filter(|_| touch(tokens));
+            (command.unwrap_or("Output"), [Some(log), None], true)
         }
     };
     let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());

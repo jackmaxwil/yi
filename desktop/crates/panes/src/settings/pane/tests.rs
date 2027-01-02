@@ -9,6 +9,7 @@ use yd_core::ids::WindowId;
 use yd_core::msg::Effect;
 use yd_core::row::{Value, rows_from_json};
 use yd_core::settings::schema::SettingValue;
+use yd_core::wire::frame::Kept;
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
@@ -148,16 +149,29 @@ fn what_a_setting_does_is_told_on_hover() -> Check {
 #[test]
 fn a_setting_for_the_file_alone_is_on_no_page() -> Check {
     let rt = draw(scenes::SCENES[2].setup)?;
-    let hub = rt.state.hub.try_borrow()?;
+    let mut hub = rt.state.hub.try_borrow_mut()?;
+    let mut known = hub.model.wire.settings.iter().filter_map(|row| match row {
+        Kept::Known(row) => Some(row.clone()),
+        Kept::Raw(_) => None,
+    });
+    let row = known.next().ok_or("no row")?;
+    let keys = super::FILE_ONLY.into_iter().chain(["thinking"]);
+    hub.model.wire.settings = keys
+        .map(|key| {
+            let mut row = row.clone();
+            row.id = key.to_owned();
+            Kept::Known(row)
+        })
+        .collect();
     let has = |rows: &[yd_core::settings::schema::Setting], key: &str| {
         rows.iter().any(|row| row.key.as_str() == key)
     };
     let held = yd_core::settings::store::all(&hub.model);
     let listed = super::listed(&hub.model);
-    for key in ["classifier.approve", "classifier.askAt"] {
+    for key in super::FILE_ONLY {
         assert!(has(&held, key) && !has(&listed, key), "{key}");
     }
-    assert!(has(&listed, "classifier.effort") || has(&listed, "thinking"));
+    assert!(has(&listed, "thinking"));
     Ok(())
 }
 
@@ -444,6 +458,16 @@ fn every_press_on_an_extension_or_a_server_does_its_thing_at_once() -> Check {
     sends(scenes::manage, "ripwire.Install", "install")?;
     sends(scenes::manage, "agent-desktop.Remove", "remove")?;
     sends(scenes::servers, "linear.Login", "login")?;
+    // The page opens where Yi runs, which a phone is told, and this Mac sees.
+    for host in [None, Some("studio")] {
+        let mut rt = draw(scenes::servers)?;
+        rt.state.hub.try_borrow_mut()?.model.wire.host = host.map(str::to_owned);
+        tap(&mut rt, &format!("{PANE}.linear.Login"))?;
+        let all = rt.elements();
+        let mut told = all.iter().filter_map(|e| e.text.as_deref());
+        let told = told.find(|text| text.starts_with("Opens on"));
+        assert_eq!(told, host.map(|_| "Opens on studio"));
+    }
     let mut rt = draw(scenes::SCENES[7].setup)?;
     let sent = sink(&rt)?;
     tap(&mut rt, &format!("{PANE}.update.go"))?;

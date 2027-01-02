@@ -180,7 +180,10 @@ fn add(win: &mut Win, pane: PaneId) {
     };
     // What was added shows under the prompt, so only lines left out are told.
     let all = new.len().saturating_add(left);
-    let note = (left > 0).then(|| format!("{} of {all} attached", new.len()));
+    let note = (left > 0).then(|| {
+        let n = new.len();
+        format!("{n} of {all} attached: a message holds {MAX_ATTACHED} things")
+    });
     for thing in new {
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     }
@@ -512,7 +515,13 @@ fn words_field(
         .color(colour(tokens.fg))
         .caret(colour(tokens.accent), a11y::selection(tokens))
         .on_edit(move |win: &mut Win| win.edits.entry(at).or_default())
-        .on_input_change(move |win: &mut Win, _: &mut Tx| want(win, id, |_| {}))
+        .on_input_change(move |win: &mut Win, _: &mut Tx| {
+            // One typed in stays as its last letter goes.
+            if name != FIND {
+                with(win, id, |state| state.more = true);
+            }
+            want(win, id, |_| {});
+        })
         .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
             match event.key {
                 Key::Enter if event.mods.cmd => act(win, id, SearchAct::Replace),

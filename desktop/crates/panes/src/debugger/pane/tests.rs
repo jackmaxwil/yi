@@ -546,6 +546,7 @@ fn a_line_typed_with_nothing_running_starts_it_and_a_bad_one_says_why() -> Check
     assert_eq!(asked(&sent), [], "a line with an open quote ran");
     let said = stacked(&rt, &format!("{PANE}.source.state"))?;
     assert!(said.contains("quote"), "{said}");
+    assert!(said.contains("attach PID"), "names no form: {said}");
 
     rt.update(|win, _| {
         let start = win

@@ -30,7 +30,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::DEF;
 use super::rows::test_key;
-use super::scenes::{CALC, LIMIT, done, edited, failed, folder, moved, opened, run, told};
+use super::scenes::{CALC, LIMIT, broken, done, edited, failed, folder, moved, opened, run, told};
 use crate::code_view;
 use crate::code_view::edit::scenes::signed;
 use crate::test_support::tap;
@@ -190,6 +190,36 @@ fn the_command_of_a_run_is_told_on_hover() -> Check {
     let head = (all.iter()).find(|e| e.key.as_deref() == Some("tests-0.headline"));
     let help = head.and_then(|head| head.help.as_deref());
     assert!(help.is_some_and(|help| help.contains(command)), "{help:?}");
+    // A finger has no hover: there the run's output is headed by it.
+    let hand = Desk::open(|hub| {
+        let host = broken(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+        host
+    })?;
+    assert!(hand.says(command));
+    Ok(())
+}
+
+/// Dies with the failed tests picked out and no way back to them all, as after Yi started again
+/// and forgot the run, or with a press that hides from a reader how the run went.
+#[test]
+fn the_failed_alone_can_always_be_left() -> Check {
+    let mut desk = Desk::open(|hub| {
+        let mut host = opened(hub, folder());
+        told(hub, &mut host, TestsAct::OnlyFailed(true));
+        host
+    })?;
+    assert!(desk.rect(&at(LIMIT, "tests::refills")).is_none());
+    desk.tap("tests-0.headline")?;
+    assert!(desk.rect(&at(LIMIT, "tests::refills")).is_some());
+    let desk = Desk::open(failed)?;
+    let all = desk.rt.elements();
+    let head = (all.iter()).find(|e| e.key.as_deref() == Some("tests-0.headline"));
+    let label = head.and_then(|head| head.label.as_deref());
+    assert!(
+        label.is_some_and(|label| label.starts_with("2 failed · 3 passed")),
+        "{label:?}"
+    );
     Ok(())
 }
 

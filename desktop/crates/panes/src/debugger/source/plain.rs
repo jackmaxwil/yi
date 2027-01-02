@@ -12,6 +12,9 @@ use yd_ui::win::Win;
 
 use crate::debugger::fields::{self, START, Typing, input};
 
+/// Every form the line to run is read in.
+const FORM: &str = "cd DIR && NAME=value program arguments, or attach PID";
+
 /// What the source area says when there is no stop to show: a heading and a line under it.
 pub fn words(state: &DebugState) -> (String, String) {
     let program = state.program.as_str();
@@ -81,7 +84,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
         .center_y()
         .child(
             row()
-                .help("cd DIR && NAME=value program arguments, or attach PID")
+                .help(FORM)
                 .grow(1.0)
                 .min_w(0.0)
                 .px(8.0)
@@ -96,6 +99,8 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
     let said = pane
         .state::<Typing>()
         .and_then(|typing| typing.said.clone());
+    // A finger has no hover to read the form by.
+    let said = said.map(|said| format!("{said}: {FORM}"));
     let said = said.map(|said| text(said).font(LABEL).color(colour(tokens.bad)).wrap());
     block.child(typed).children(said)
 }

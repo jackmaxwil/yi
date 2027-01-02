@@ -199,6 +199,24 @@ fn a_handle_drag_changes_the_size_the_page_reports_and_the_size_row() -> Check {
     Ok(())
 }
 
+/// Dies with a press of Design in the browser's bar that takes the keys to the Design pane.
+#[test]
+fn design_pressed_over_the_page_leaves_the_keys_where_they_were() -> Check {
+    let mut runtime = unframed("shell/everything")?;
+    rest(&mut runtime);
+    let web = opened(&mut runtime)?;
+    let front = |runtime: &Runtime<Win>| -> Result<_, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        Ok(yd_ui::grid_view::view::focused(&hub, root::MAIN))
+    };
+    let was = front(&runtime)?;
+    tap(&mut runtime, &format!("{web}.to-design"))?;
+    assert_eq!(front(&runtime)?, was);
+    let hub = runtime.state.hub.try_borrow()?;
+    assert!(yd_panes::design::pane::mode(&hub).is_some_and(|mode| mode.on));
+    Ok(())
+}
+
 #[test]
 fn pressing_where_the_page_has_no_element_says_so_and_what_to_do() -> Check {
     let mut runtime = unframed("shell/everything")?;

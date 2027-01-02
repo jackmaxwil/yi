@@ -53,6 +53,8 @@ pub struct State {
     pub search: String,
     /// Why the last change could not be kept, said under the rows.
     pub problem: Option<String>,
+    /// Where a login's page opened, when that is not this screen.
+    pub opens: Option<String>,
     /// The press that puts many defaults back waits for its second.
     pub sure: bool,
 }

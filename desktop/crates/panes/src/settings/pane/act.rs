@@ -101,7 +101,7 @@ fn leave(win: &mut Win, pane: PaneId, to: impl FnOnce(&mut State)) {
     clear_search(win, pane);
     field(win, pane, Part::Add).clear();
     with_state(win, pane, |state| {
-        (state.sure, state.problem) = (false, None);
+        (state.sure, state.problem, state.opens) = (false, None, None);
         to(state);
     });
     let refused = win.hub.try_borrow().ok();

@@ -19,6 +19,7 @@ use yd_ui::win::{Win, dispatch};
 
 use super::act;
 use super::state::{Part, Tab};
+use crate::far::elsewhere;
 
 fn known(rows: &[Kept<ManageRow>], kind: &ManageKind) -> Vec<ManageRow> {
     rows.iter()
@@ -73,7 +74,13 @@ fn send(win: &mut Win, row: &ManageRow, action: &Act, target: Option<&str>) {
 }
 
 fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
-    act::with_state(win, pane, |state| state.problem = None);
+    let far = win.hub.try_borrow().ok();
+    let far = far.and_then(|hub| elsewhere(&hub.model).map(str::to_owned));
+    let opens = far.filter(|_| row.kind == ManageKind::Mcp && *action == Act::Login);
+    act::with_state(win, pane, |state| {
+        state.problem = None;
+        state.opens = opens.map(|host| format!("Opens on {host}"));
+    });
     if row.kind == ManageKind::Provider && *action == Act::Login && row.editable {
         let key = act::field(win, pane, Part::Add).text.clone();
         if key.trim().is_empty() {

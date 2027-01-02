@@ -2,7 +2,6 @@
 
 use rune::{Cursor, El, Icon, TextEdit, Tx, row, text, text_input};
 use yd_core::command::table::{Run, Target};
-use yd_core::command::tools::design::{START, STOP};
 use yd_core::command::tools::web;
 use yd_core::ids::{CommandId, PaneId};
 use yd_core::pane::PaneKind;
@@ -172,7 +171,6 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, small: bool) -> El 
             },
         )
     });
-    let asked = if designing { STOP } else { START };
     let design = held(
         tokens,
         format!("{key}.to-design"),
@@ -180,9 +178,12 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, small: bool) -> El 
         &SLIDERS,
         designing,
     )
-    .on_press(move |win: &mut Win, tx: &mut Tx| {
+    .on_press(move |win: &mut Win| {
         pick::pick(win, false);
-        command_box::run(win, tx, Run::new(asked).on(Target::Pane(id)));
+        match designing {
+            true => design::set(win, |mode| *mode = design::Mode::default()),
+            false => design::start(win),
+        }
     });
     row()
         .key(format!("{key}.browser-bar"))

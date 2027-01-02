@@ -27,7 +27,6 @@
    ],
    "expect": {
     "texts": [
-     "2 tests in 1 file",
      "Run",
      "日本 > is off by one"
     ]

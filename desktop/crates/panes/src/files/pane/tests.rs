@@ -146,7 +146,13 @@ fn the_search_box_is_shut_until_its_button_is_pressed() -> Result<(), Box<dyn Er
 /// told by nothing.
 #[test]
 fn untouched_files_fade_and_touched_ones_carry_their_marks() -> Result<(), Box<dyn Error>> {
-    let rt = window(None)?;
+    let mut rt = window(None)?;
+    // One deleted is in no tree, so no count says it is there to be seen.
+    let gone = Row::new("change:src/gone.rs").text("status", "D");
+    let gone = Msg::Feed(CHANGES, FeedEvent::Upsert(gone));
+    step(&mut rt.state.hub.try_borrow_mut()?.model, gone);
+    rt.update(|_, _| {});
+    rt.frame(0.0);
     let opacity = |key: &str| {
         rt.elements()
             .into_iter()
