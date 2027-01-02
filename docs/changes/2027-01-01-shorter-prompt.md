@@ -15,6 +15,7 @@ cut: none .ruler/085-tui.md
 cut: none .ruler/095-tracking.md
 cut: none .ruler/097-landing.md
 cut: none AGENTS.md
+cut: skills/yi/bash/SKILL.md | destructive command and git fetch/pull/push ask. A command needing the | since D902 no call asks in auto mode, so the line sent the model to wait for a question that never comes
 raise: tests +5
 ---
 

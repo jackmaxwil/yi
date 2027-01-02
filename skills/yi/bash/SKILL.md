@@ -37,14 +37,17 @@ query) with no `>` redirect (`2>/dev/null` excepted), backtick or `$(`.
 Reads run beside the other reads in the same message; an exec runs alone,
 in transcript order.
 
-The permission check decides whether it runs, and how. In auto mode, where
-a sandbox exists, every command runs contained, a proven-safe one too. A
-destructive command and git fetch/pull/push ask. A command needing the
-network, an install or a credential store runs outside the sandbox without
-asking, and its result says so; a compound mixing that with other work, or
-one Yi cannot parse, asks. In ask mode every bash call asks. A session with
+The permission check decides whether it runs, and how. In auto mode no call
+asks: where a sandbox exists a command runs contained, with any public host
+in reach. One that must leave whole (git's network, a global install, a
+credential store) runs outside it and its result says so; a compound mixing
+that with other work is refused, so split it. In ask mode every command asks,
+and so does an unlisted host. A session with
 a wall or a write scope runs every command inside the sandbox, whatever a
 rule or an approval says; one needing a credential store is refused.
+
+In ask mode, "always" on a refusal that names no path passes that exact command outside for the session. A
+container child's commands have its image's network.
 
 So keep inspection pure and separate from work:
 
@@ -66,6 +69,9 @@ whole suite gets `timeout_secs` near 600 and a `wait` of 30-60, so it turns
 into a job and the turn is yours for reads in the meantime. Every timeout
 spends its whole limit and returns the output captured so far, so read it
 before rerunning anything.
+
+A job's result reaches you on its own only if it exits while your turn is still running. Before you
+end the turn, collect it: `job=N` and `wait` with no command returns when it exits or `wait` passes.
 
 Past 600 s, or for anything meant to keep running (a dev server, a multi-hour
 job), detach it and arm a durable watcher (the `watch` skill) or read its log in later calls:
@@ -117,8 +123,8 @@ reply instead.
 | `[timed out after Ns; pass timeout_secs …]` | raise it once and pass `wait`, or narrow the command |
 | `[N of the last 4 bash calls hit their time limit; …]` | stop raising limits: shrink the input, sample, or `nohup` it |
 | `[refused: … walks …]` | search from the cwd or name the directory; it never ran |
-| `next: the sandbox refused writing …` | the code is not at fault; issue the call again when the write is needed, it asks and approval widens that run |
-| `next: the sandbox refused this (…)`, naming a program that now needs permission | same: the next call using that program asks; do not rewrite it to dodge the network |
+| `next: the sandbox refused writing …` | the code is not at fault; auto mode: write under the working tree or tmp, then retry once. Ask mode: a call that names that path asks, and approval widens that run |
+| `next: the sandbox refused this (…)`, naming a program that now needs permission | ask mode: the next call using that program asks. Auto mode: follow the remedy in the result. Never rewrite it to dodge the network |
 | `… nobody to answer refuses it` (no one at the keyboard) | report what needed the write or the network; do not retry |
 | `[this output shows the sandbox refusing the network … though the command exited 0 …]` | exit 0 is not success here; nothing will ask, so tell the user what needs the network |
 | `The user denied this call.` | take another approach; never reissue it |

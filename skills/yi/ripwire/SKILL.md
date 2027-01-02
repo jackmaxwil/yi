@@ -42,6 +42,8 @@ symbol layers. Its own skills teach the verbs for one moment each. Read the one 
 | Briefing someone else on a subsystem | `ripwire-handoff` |
 | Clang optimization remarks while editing ripwire's own C++ (contributors only) | `ripwire-opt-remarks` |
 
+Pass `--json` to a verb that takes it: the XML answers open with a long legend.
+
 ## Has this project seen it?
 
 An error you do not recognise, or why something is the way it is, is often written down where
