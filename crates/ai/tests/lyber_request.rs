@@ -81,6 +81,17 @@ fn a_turned_off_effort_sends_the_mapped_off_level() {
 }
 
 #[test]
+fn a_turned_off_effort_on_another_provider_sends_nothing() {
+    let mut thinker = model("openai");
+    thinker.id = "plain-model".to_owned();
+    thinker.base_url = "https://api.openai.com/v1".to_owned();
+    thinker.reasoning = true;
+    thinker.thinking_level_map = Some(json!({"off": "none"}));
+    let params = build_params(&thinker, &context(), &OpenAiOptions::default());
+    assert!(params.get("reasoning_effort").is_none());
+}
+
+#[test]
 fn lyber_key_variable_is_pinned() {
     assert!(yi_types::PROVIDER_KEY_VARS.contains(&("lyber", "LYBER_API_KEY")));
 }
