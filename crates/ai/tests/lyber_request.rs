@@ -70,6 +70,27 @@ fn custom_lyber_endpoint_keeps_response_format() {
     assert!(params.get("response_format").is_some());
 }
 
+/// Lyber thinks at its own default when the field is absent, so `off` has to say `none`.
+#[test]
+fn a_turned_off_effort_sends_the_mapped_off_level() {
+    let mut thinker = model("lyber");
+    thinker.reasoning = true;
+    thinker.thinking_level_map = Some(json!({"off": "none"}));
+    let params = build_params(&thinker, &context(), &OpenAiOptions::default());
+    assert_eq!(params.get("reasoning_effort"), Some(&json!("none")));
+}
+
+#[test]
+fn a_turned_off_effort_on_another_provider_sends_nothing() {
+    let mut thinker = model("openai");
+    thinker.id = "plain-model".to_owned();
+    thinker.base_url = "https://api.openai.com/v1".to_owned();
+    thinker.reasoning = true;
+    thinker.thinking_level_map = Some(json!({"off": "none"}));
+    let params = build_params(&thinker, &context(), &OpenAiOptions::default());
+    assert!(params.get("reasoning_effort").is_none());
+}
+
 #[test]
 fn lyber_key_variable_is_pinned() {
     assert!(yi_types::PROVIDER_KEY_VARS.contains(&("lyber", "LYBER_API_KEY")));
