@@ -9,7 +9,7 @@ use yd_core::settings::schema::{Control, Setting};
 use yd_core::settings::store::value::listed;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::chrome::tabs::X;
+use yd_ui::chrome::tabs::{PLUS, X};
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::icons::{RAISE, glyph};
 use yd_ui::theme::look::{CODE, LABEL, colour};
@@ -26,16 +26,12 @@ fn ordered(key: &SettingKey) -> bool {
     matches!(key, "routing.order" | "lanes.land" | "console.projectOrder") || key.ends_with(".args")
 }
 
-/// What an entry of `key` is, as the field that adds one says it.
+/// What the field that adds to `key` shows while empty: how an allowed call is written is told
+/// nowhere else on a phone.
 fn asks(key: &SettingKey) -> &'static str {
     match key.as_str() {
-        "routing.order" | "routing.only" => "Add a provider, such as DeepInfra",
-        "permissions.allow" => "Add a call, such as bash cargo test*",
-        "permissions.allowWrite" | "console.projectOrder" => "Add a folder",
-        "sandbox.egress" => "Add a host, such as example.com",
-        "skills.global" => "Add a skill",
-        "lanes.land" => "Add the program, then each argument",
-        _ => "Add an entry",
+        "permissions.allow" => "bash cargo test*",
+        _ => "Add",
     }
 }
 
@@ -96,9 +92,13 @@ fn entry(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, at: Entry)
 /// What is under the row while its list is open. `key` is the row's control's.
 pub fn editor(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, edit: &TextEdit) -> El {
     let list = setting.control == Control::List;
-    let (hint, go) = match list {
-        true => (asks(&setting.key), "Add"),
-        false => ("Its JSON", "Save"),
+    let (name, hint) = match list {
+        true => ("Add", asks(&setting.key)),
+        false => ("JSON", "JSON"),
+    };
+    let go = match list {
+        true => button(tokens, format!("{key}.go"), name.to_owned(), &PLUS),
+        false => word(tokens, format!("{key}.go"), "Save"),
     };
     let entries = listed(setting).filter(|_| list).unwrap_or_default();
     let entries = entries.into_iter().enumerate();
@@ -106,7 +106,7 @@ pub fn editor(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, edit:
     let shut = setting.key.clone();
     let field = text_input(edit, LABEL.family(CODE))
         .key(format!("{key}.add"))
-        .label(hint)
+        .label(name)
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)
         .min_w(0.0)
@@ -133,10 +133,7 @@ pub fn editor(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, edit:
         .w_full()
         .gap(6.0)
         .child(field)
-        .child(
-            word(tokens, format!("{key}.go"), go)
-                .on_press(move |win: &mut Win| act::commit(win, pane, &pressed)),
-        )
+        .child(go.on_press(move |win: &mut Win| act::commit(win, pane, &pressed)))
         .child(
             word(tokens, format!("{key}.done"), "Done")
                 .on_press(move |win: &mut Win| act::done(win, pane, &shut)),
