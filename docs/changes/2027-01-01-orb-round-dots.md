@@ -1,4 +1,5 @@
 ---
+version: 0.1665.0
 issue: Closes #3333
 ---
 **The orb is drawn smooth on the Mac and the phone.** Its dots are a few pixels wide, and the drawing
