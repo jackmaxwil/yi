@@ -33,7 +33,7 @@ fn the_threads_reads_and_edits_mark_the_files_they_named() -> Result<(), Box<dyn
     assert_eq!(
         mark("tests/upload.rs"),
         Mark {
-            reads: 2,
+            read: true,
             edited: false,
             writing: false
         }
@@ -41,7 +41,7 @@ fn the_threads_reads_and_edits_mark_the_files_they_named() -> Result<(), Box<dyn
     assert_eq!(
         mark("src/routes/upload.rs"),
         Mark {
-            reads: 1,
+            read: true,
             edited: true,
             writing: false
         }
@@ -49,16 +49,11 @@ fn the_threads_reads_and_edits_mark_the_files_they_named() -> Result<(), Box<dyn
     assert_eq!(
         mark("src/middleware/rate_limit.rs"),
         Mark {
-            reads: 0,
+            read: false,
             edited: true,
             writing: true
         }
     );
-    assert_eq!(
-        mark("tests/upload.rs").word().as_deref(),
-        Some("read twice")
-    );
-    assert_eq!(mark("src/routes/upload.rs").word(), None);
     Ok(())
 }
 
@@ -125,11 +120,17 @@ fn the_search_box_is_shut_until_its_button_is_pressed() -> Result<(), Box<dyn Er
     });
     rt.frame(0.0);
     let shown = texts(&rt);
-    assert!(shown.iter().any(|t| t == "1 match"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "rate_limit.rs"), "{shown:?}");
     assert!(
         !shown.iter().any(|t| t == "auth.rs"),
         "the tree still shows while typing"
     );
+    rt.key(KeyEvent {
+        key: Key::Text("日".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(texts(&rt).iter().any(|t| t == "No match"));
     rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),
@@ -141,6 +142,8 @@ fn the_search_box_is_shut_until_its_button_is_pressed() -> Result<(), Box<dyn Er
     Ok(())
 }
 
+/// Dies with a file drawn twice, in a list of its own over the tree, or with a write that runs
+/// told by nothing.
 #[test]
 fn untouched_files_fade_and_touched_ones_carry_their_marks() -> Result<(), Box<dyn Error>> {
     let rt = window(None)?;
@@ -154,18 +157,12 @@ fn untouched_files_fade_and_touched_ones_carry_their_marks() -> Result<(), Box<d
     assert_eq!(opacity("files-0.row.src/main.rs"), Some(1.0));
     assert_eq!(opacity("files-0.row..github"), Some(0.4));
     let shown = texts(&rt);
-    for words in [
-        "writing now",
-        "read twice",
-        "Touched · 5",
-        "Edited · 3",
-        "+48",
-    ] {
-        assert!(
-            shown.iter().any(|t| t == words),
-            "{words} missing from {shown:?}"
-        );
+    for words in ["Touched · 5", "Edited · 3", "+48", "rate_limit.rs"] {
+        let times = shown.iter().filter(|t| *t == words).count();
+        assert_eq!(times, 1, "{words} in {shown:?}");
     }
+    let said = rt.elements().into_iter().filter_map(|e| e.label);
+    assert_eq!(said.filter(|label| label == "Writing").count(), 1);
     Ok(())
 }
 
@@ -272,16 +269,12 @@ fn a_press_looks_at_a_file_and_a_double_press_keeps_it() -> Result<(), Box<dyn E
 }
 
 #[test]
-fn a_file_row_is_found_as_its_file_in_the_tree_and_under_changed() -> Result<(), Box<dyn Error>> {
+fn a_file_row_is_found_as_its_file() -> Result<(), Box<dyn Error>> {
     let hub = Hub::new(&[], Vec::new());
     let hub = hub.try_borrow()?;
     let find = |key: &str| super::thing_at(&hub, SCENE_PANE, key).map(|t| t.address.to_string());
     let want = Some("yi://file/src/routes/upload.rs");
     assert_eq!(find("files-2.row.src/routes/upload.rs").as_deref(), want);
-    assert_eq!(
-        find("files-2.row.change:src/routes/upload.rs").as_deref(),
-        want
-    );
     assert_eq!(find("files-2.search-box"), None);
     Ok(())
 }

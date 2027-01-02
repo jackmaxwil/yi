@@ -134,7 +134,6 @@ impl Desk {
 #[test]
 fn typed_words_are_found_left_out_replaced_and_put_back() -> Check {
     let mut desk = Desk::open(listed)?;
-    assert!(desk.says("Type what to find in this folder."));
     desk.tap("search-0.find")?;
     assert_eq!(desk.rt.core().focused_editable_autocorrect(), Some(false));
     desk.typed("LIMIT")?;
@@ -154,11 +153,11 @@ fn typed_words_are_found_left_out_replaced_and_put_back() -> Check {
     ] {
         assert!(last.contains(sent), "{sent} in {last}");
     }
-    assert!(desk.says("6 of 6") && desk.says("chosen · 4 files"));
+    assert!(desk.says("6 of 6"));
     assert!(desk.says("const LIMIT UPLOAD_LIMIT: u32 = 30;"));
 
     desk.tap("search-0.file.README.md.tick")?;
-    assert!(desk.says("5 of 6") && desk.says("chosen · 3 files"));
+    assert!(desk.says("5 of 6"));
     assert!(desk.says("LIMIT sets how many uploads a user gets."));
     assert!(desk.rect("search-0.add").is_some());
     let press = "search-0.replace.press";
@@ -181,6 +180,7 @@ fn typed_words_are_found_left_out_replaced_and_put_back() -> Check {
         desk.rect("search-0.replace.press").is_none(),
         "not a second time"
     );
+    assert!(desk.rect("search-0.foot").is_none(), "one bar, not two");
     desk.tap("search-0.undo")?;
     assert!(desk.says("Put back 5 in 3 files"));
     assert!(desk.rect("search-0.undo").is_none());
@@ -214,10 +214,10 @@ fn the_keyboard_goes_to_the_lines_drops_one_and_replaces() -> Check {
 #[test]
 fn a_file_changed_since_it_was_ticked_waits_to_be_ticked_again() -> Check {
     let mut desk = Desk::open(changed)?;
-    assert!(desk.says("changed · tick again"));
-    assert!(desk.says("3 of 6") && desk.says("chosen · 2 files"));
+    assert!(desk.says("changed"));
+    assert!(desk.says("3 of 6"));
     desk.tap("search-0.file.src/middleware/rate_limit.rs.tick")?;
-    assert!(!desk.says("changed · tick again"));
+    assert!(!desk.says("changed"));
     assert!(desk.says("5 of 6"));
     Ok(())
 }
@@ -244,10 +244,8 @@ fn ticked_lines_go_on_the_next_message_up_to_what_it_holds() -> Check {
     let first = attached(&desk)?;
     assert_eq!(first.len(), 5);
     assert_eq!(first[0], "yi://lines/src/middleware/rate_limit.rs#L3");
-    assert!(desk.says("Added 5 lines to the chat."));
     desk.tap("search-0.add")?;
     assert_eq!(attached(&desk)?, first, "pressed again it changes nothing");
-    assert!(desk.says("5 lines already in the chat."));
 
     let hit = |line: usize| {
         let at = line * 9;
@@ -265,7 +263,7 @@ fn ticked_lines_go_on_the_next_message_up_to_what_it_holds() -> Check {
     desk.typed("x")?;
     desk.tap("search-0.add")?;
     assert_eq!(attached(&desk)?.len(), MAX_ATTACHED);
-    assert!(desk.says("Added 7 lines. A message holds 12, so 6 were left out."));
+    assert!(desk.says("7 of 13 attached"));
     Ok(())
 }
 
@@ -352,7 +350,6 @@ fn a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger() -> C
     })?;
     assert!(desk.says("const LIMIT: u32 = 30;"));
     assert!(desk.says("const UPLOAD_LIMIT: u32 = 30;"));
-    assert!(desk.says("in 3 files"));
     let k = zoom(&desk.rt.state.hub.try_borrow()?.model.tokens.clone());
     for key in [
         "search-0.switch.Aa",
@@ -367,6 +364,26 @@ fn a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger() -> C
     }
     desk.tap("search-0.hit.src/routes/upload.rs:24.tick")?;
     assert!(desk.says("4 of 6"));
+    Ok(())
+}
+
+/// Dies with a phone's first line found under two rows nobody filled, or with no way to them.
+#[test]
+fn a_phone_shows_the_other_fields_once_asked_or_filled() -> Check {
+    let small = |hub: &mut Hub| hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    let mut desk = Desk::sized((393.0, 700.0), |hub| {
+        listed(hub);
+        small(hub);
+    })?;
+    let rows = ["search-0.replace", "search-0.in", "search-0.skip"];
+    assert!(rows.iter().all(|key| desk.rect(key).is_none()));
+    desk.tap("search-0.more")?;
+    assert!(rows.iter().all(|key| desk.rect(key).is_some()));
+    let filled = Desk::sized((393.0, 700.0), |hub| {
+        chosen(hub);
+        small(hub);
+    })?;
+    assert!(rows.iter().all(|key| filled.rect(key).is_some()));
     Ok(())
 }
 

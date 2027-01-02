@@ -237,11 +237,10 @@ pub(crate) fn file_line(tokens: &Tokens, finder: &Finder, file: &SearchFile, tic
         .font(META)
         .color(colour(tokens.faint));
     let changed = finder.changed_since(&file.path);
-    let state = match (changed, file.unsaved, short) {
-        (true, ..) => Some("changed · tick again"),
-        (false, true, true) => Some("unsaved text"),
-        (false, true, false) => Some("unsaved text included"),
-        (false, false, _) => None,
+    let state = match (changed, file.unsaved) {
+        (true, _) => Some("changed"),
+        (false, true) => Some("unsaved"),
+        (false, false) => None,
     };
     let ink = if changed { tokens.warn } else { tokens.faint };
     let state = state.map(|words| text(words).font(META).color(colour(ink)));

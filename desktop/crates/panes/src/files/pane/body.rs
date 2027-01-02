@@ -1,4 +1,4 @@
-//! The pane's rows as data: the changed list, the tree under it, or the matches of a search.
+//! The pane's rows as data: the tree, or the matches of a search.
 
 use std::collections::BTreeMap;
 
@@ -20,11 +20,9 @@ pub struct Change {
 /// One drawn row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Item {
-    Section {
-        words: String,
-        note: Option<&'static str>,
-    },
-    /// A file in the flat list on top, or a match of a search.
+    /// A search that found no file.
+    NoMatch,
+    /// A match of a search.
     Flat(String),
     Node {
         path: String,
@@ -59,11 +57,7 @@ impl Data {
     }
 
     pub fn touched(&self, path: &str) -> bool {
-        self.changed(path)
-            || self
-                .marks
-                .get(path)
-                .is_some_and(|m| m.reads > 0 || m.edited)
+        self.changed(path) || self.marks.get(path).is_some_and(|m| m.read || m.edited)
     }
 
     fn edited(&self, path: &str) -> bool {
@@ -158,33 +152,14 @@ pub fn data(
         let hit = |row: &&&Row| {
             row.words("kind") == Some("file") && name(row).to_lowercase().contains(&query)
         };
-        let hits: Vec<String> = nodes
-            .iter()
-            .filter(hit)
-            .map(|row| row.id.as_str().to_owned())
-            .collect();
-        let count = if hits.len() == 1 {
-            "1 match".to_owned()
-        } else {
-            format!("{} matches", hits.len())
-        };
-        data.items.push(section(count, None));
-        data.items.extend(hits.into_iter().map(Item::Flat));
+        let hits = nodes.iter().filter(hit);
+        data.items
+            .extend(hits.map(|row| Item::Flat(row.id.as_str().to_owned())));
+        if data.items.is_empty() {
+            data.items.push(Item::NoMatch);
+        }
         return data;
     }
-    data.items.push(section(
-        format!("Changed in this thread · {}", data.changes.len()),
-        None,
-    ));
-    data.items.extend(
-        data.changes
-            .iter()
-            .map(|(path, _)| Item::Flat(path.clone())),
-    );
-    data.items.push(section(
-        "Everything".to_owned(),
-        Some("touched stays bright"),
-    ));
     let tree = tree(&nodes, &data, state);
     for row in 0..tree.visible_len() {
         if let Some((node, at)) = tree.row(row) {
@@ -199,10 +174,6 @@ pub fn data(
         }
     }
     data
-}
-
-fn section(words: String, note: Option<&'static str>) -> Item {
-    Item::Section { words, note }
 }
 
 fn name(row: &Row) -> &str {

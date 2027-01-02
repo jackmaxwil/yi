@@ -5,24 +5,12 @@ use std::collections::BTreeMap;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::ToolState;
 
-/// One file's marks: how often it was read, whether it was edited, whether a write runs now.
+/// One file's marks: whether it was read, whether it was edited, whether a write runs now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Mark {
-    pub reads: u32,
+    pub read: bool,
     pub edited: bool,
     pub writing: bool,
-}
-
-impl Mark {
-    /// The word beside a file read but not edited: "read", "read twice", "read 3 times".
-    pub fn word(&self) -> Option<String> {
-        match (self.edited || self.writing, self.reads) {
-            (true, _) | (_, 0) => None,
-            (_, 1) => Some("read".to_owned()),
-            (_, 2) => Some("read twice".to_owned()),
-            (_, n) => Some(format!("read {n} times")),
-        }
-    }
 }
 
 /// Each path the thread's `read`, `edit` and `write` calls named, relative to `root`, the
@@ -47,7 +35,7 @@ pub fn marks(thread: &Thread, root: &str) -> BTreeMap<String, Mark> {
             .entry(path.trim_start_matches("./").to_owned())
             .or_default();
         if read {
-            mark.reads = mark.reads.saturating_add(1);
+            mark.read = true;
         } else {
             mark.edited = true;
             mark.writing |= matches!(call.state, ToolState::Running | ToolState::Asking);

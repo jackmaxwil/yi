@@ -60,7 +60,7 @@ pub fn sample(hub: &mut Hub, search: Option<&str>) {
         step(&mut hub.model, Msg::Wire(WireEvent::Line(line.to_owned())));
     }
     if let Some(state) = hub.panes.get_mut::<State>(Some(SCENE_PANE)) {
-        state.selected = Some("change:src/middleware/rate_limit.rs".to_owned());
+        state.selected = Some("src/middleware/rate_limit.rs".to_owned());
         state.search = search.map(str::to_owned);
     }
 }
