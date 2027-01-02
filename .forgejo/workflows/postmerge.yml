@@ -60,6 +60,9 @@ jobs:
             libudev1 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
             libxkbcommon0 libxrandr2 >/dev/null
           if ldd "$shell" | grep 'not found'; then exit 1; fi
+      # Incident: rustup puts a `rust-analyzer` on the path that only says it is not installed, so the
+      # two journeys that ask the real server failed on every merge instead of passing it by.
+      - run: rustup component add rust-analyzer
       # The image carries just and the uv the kernel journey boots, so the
       # install steps the GitHub file needs are both gone.
       - run: just postmerge
