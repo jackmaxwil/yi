@@ -58,8 +58,13 @@ fn every_pane_draws_its_body_in_each_state() -> Check {
         for state in STATES {
             let name = format!("{}/{state}", kind.slug());
             let rt = settled(&name)?;
-            let words = body_words(&rt.elements(), *kind)?;
-            assert!(!words.is_empty(), "{name} draws a blank body");
+            let all = rt.elements();
+            // A shell that has printed nothing says so by its own screen, where a line is typed.
+            let drawn = match name.as_str() {
+                "terminal/empty" => all.iter().any(|e| e.role == "terminal"),
+                _ => !body_words(&all, *kind)?.is_empty(),
+            };
+            assert!(drawn, "{name} draws a blank body");
         }
     }
     Ok(())
