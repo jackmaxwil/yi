@@ -1,4 +1,5 @@
 ---
+version: 0.1668.0
 issue: Closes #3336
 cut: desktop/crates/core/src/reduce/commits.rs |             self.fail("The commit needs a message. Write one, or have Yi draft it."); | a refusal is two words, where the press was
 cut: desktop/crates/core/src/reduce/drafts.rs |                 "Yi on {host} is older than this app: update it there to edit files" | an old Yi is told in one sentence everywhere: Update Yi on it
