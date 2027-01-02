@@ -108,8 +108,8 @@ fn why(refusal: &Refusal, older: String) -> String {
     match refusal {
         Refusal::Server { code: UNKNOWN, .. } => older,
         Refusal::Server { message, .. } => message.clone(),
-        Refusal::TimedOut => "Yi has not answered yet, and may still be at it.".into(),
-        Refusal::Lost | Refusal::Unsent => "The connection was lost.".into(),
+        Refusal::TimedOut => "No answer yet".into(),
+        Refusal::Lost | Refusal::Unsent => "Connection lost".into(),
     }
 }
 
@@ -154,9 +154,7 @@ impl Draft {
             SettleAct::StartOver => clashes.start_over(),
             SettleAct::Ask { full: true } => self.said = Some(CHAT_FULL.to_owned()),
             SettleAct::Ask { full: false } => {
-                let asked = screen?.question()?;
-                self.said = Some("The three texts are in the chat. Send them to ask Yi.".into());
-                return Some(asked);
+                return screen?.question();
             }
         }
         None
@@ -210,7 +208,7 @@ impl Wire {
         at: Millis,
         out: &mut Vec<Request>,
     ) {
-        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let older = self.older();
         let Some(draft) = self.drafts.files.get_mut(id) else {
             return;
         };
@@ -221,12 +219,10 @@ impl Wire {
             return clashes.lost();
         }
         let answer = answer
-            .map_err(|refusal| {
-                why(refusal, format!("Yi on {host} is older than this app and cannot settle changes one at a time: keep yours or take the file’s"))
-            })
+            .map_err(|refusal| why(refusal, older))
             .and_then(|result| {
                 serde_json::from_value::<SettleResult>(result)
-                    .map_err(|why| format!("the server's answer did not read: {why}"))
+                    .map_err(|why| format!("Bad answer: {why}"))
             });
         let whose = match draft.by_yi {
             true => Whose::Yi,
@@ -264,7 +260,7 @@ impl Wire {
         if merge.out.is_some() && !stops {
             return;
         }
-        let nothing = "Yi is not connected, so nothing was merged.";
+        let nothing = "No connection";
         merge.said = match (up, stops) {
             (false, _) => (!merge.lost).then(|| nothing.to_owned()),
             (true, true) => Some("Stopping…".to_owned()),
@@ -292,7 +288,7 @@ impl Wire {
         at: Millis,
         out: &mut Vec<Request>,
     ) {
-        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let older = self.older();
         let merge = self.merges.entry(thread.clone()).or_default();
         let mine = merge.out == Some(ask);
         self.changed |= ask != MergeAsk::Look;
@@ -305,20 +301,17 @@ impl Wire {
             };
             return self.merge_home(thread, MergeAsk::Look, at, out);
         }
-        let older = format!("Yi on {host} is older than this app: update it there to merge");
         let result = answer
-            .map_err(|refusal| why(refusal, older))
+            .map_err(|refusal| why(refusal, older.clone()))
             .and_then(|result| {
                 serde_json::from_value::<Option<MergeResult>>(result)
-                    .map_err(|why| format!("the server's answer did not read: {why}"))
+                    .map_err(|why| format!("Bad answer: {why}"))
             });
         if !mine {
             // The merge that a stop was for says itself what came of it.
-            let older = matches!(&result, Ok(Some(result)) if result.said.is_none());
-            if older && merge.out == Some(MergeAsk::Go) {
-                merge.said = Some(format!(
-                    "Yi on {host} is older than this app and cannot stop a merge. Still merging…"
-                ));
+            let unstopped = matches!(&result, Ok(Some(result)) if result.said.is_none());
+            if unstopped && merge.out == Some(MergeAsk::Go) {
+                merge.said = Some(format!("Still merging… {older} to stop one."));
             }
             return;
         }
@@ -333,7 +326,7 @@ impl Wire {
         };
         let asks = merge.stands.as_ref().is_some_and(|it| it.plan.is_some());
         if !asks && merge.said.is_none() {
-            merge.said = Some("The merge ended without a word.".to_owned());
+            merge.said = Some("No answer".to_owned());
         }
     }
 
@@ -366,20 +359,18 @@ impl Wire {
         at: Millis,
         out: &mut Vec<Request>,
     ) {
-        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let older = self.older();
         let bring = self.brings.entry(thread.clone()).or_default();
         // A look that is lost is not asked again, or a silent server would be asked for good.
         let was = bring.out.take().filter(|ask| *ask != BringAsk::Look);
         if let (Some(_), Err(Refusal::Lost | Refusal::TimedOut)) = (was, &answer) {
             bring.due.get_or_insert(BringAsk::Look);
         }
-        let older =
-            format!("Yi on {host} is older than this app: update it there to bring main in");
         let read = answer
             .map_err(|refusal| why(refusal, older))
             .and_then(|result| {
                 serde_json::from_value::<BringResult>(result)
-                    .map_err(|why| format!("the server's answer did not read: {why}"))
+                    .map_err(|why| format!("Bad answer: {why}"))
             });
         match read {
             Ok(stands) => {

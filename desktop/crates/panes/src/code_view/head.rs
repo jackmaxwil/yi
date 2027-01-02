@@ -142,7 +142,7 @@ fn path(pane: &PaneCx<'_>, key: &str, path: &str, wide: Option<f32>) -> El {
 }
 
 /// One press of the row, an icon named for what it does.
-fn sign(tokens: &Tokens, key: String, name: &'static str, icon: &'static Icon) -> El {
+pub(crate) fn sign(tokens: &Tokens, key: String, name: &str, icon: &'static Icon) -> El {
     let shown = row()
         .key(key)
         .role("button")
@@ -277,7 +277,7 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
                     return shown;
                 }
                 // Still pressed, to no end: a press on a disabled button takes the keyboard away.
-                let shown = off(shown, "Undo", "Nothing left to undo");
+                let shown = off(shown, "Undo", "no edits left");
                 let shown = shown.disabled(false).aria_disabled(true);
                 shown.aria_disabled_pressable(true)
             });

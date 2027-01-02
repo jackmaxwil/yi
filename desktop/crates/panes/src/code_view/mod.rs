@@ -4,7 +4,7 @@ mod bars;
 pub mod begin;
 pub mod edit;
 mod find;
-mod head;
+pub(crate) mod head;
 pub mod help;
 pub mod pane;
 pub mod past;

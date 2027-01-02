@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use yi_types::acp_method::AcpWhyResult;
+use yi_types::acp_method::{AcpWhyAnswer, AcpWhyResult};
 use yi_types::draft::AcpDraftChanged;
 use yi_types::history::{HISTORY_METHOD, HistoryAsk, HistoryParams, HistoryResult};
 pub use yi_types::history::{HistoryKind, HistoryRow};
@@ -127,11 +127,13 @@ impl Wire {
 
     fn ask_who(&mut self, id: &DraftId, at: usize, out: &mut Vec<Request>) {
         let draft = self.drafts.get(id).filter(|draft| draft.ready());
-        let clash = draft.is_some_and(|draft| draft.clash().is_some());
+        // The clash's own bar says what comes first.
+        if draft.is_some_and(|draft| draft.clash().is_some()) {
+            return;
+        }
         let line = draft.map_or(Some(at), |draft| line_before(draft.was(), &draft.text, at));
         let said = match line {
-            _ if clash => Some("The file changed on disk; settle that first"),
-            None => Some("Yours, not saved yet"),
+            None => Some("You"),
             Some(_) if !matches!(self.link, Link::Up { .. }) => Some("No connection"),
             Some(_) => None,
         };
@@ -150,11 +152,8 @@ impl Wire {
 
     /// The words for a refusal; none for an ask that is made again by itself.
     fn past_refused(&self, why: &Refusal) -> Option<String> {
-        let host = self.host.as_deref().unwrap_or("this computer");
         Some(match why {
-            Refusal::Server { code: UNKNOWN, .. } => format!(
-                "Yi on {host} is older than this app: update it there to see a file's timeline"
-            ),
+            Refusal::Server { code: UNKNOWN, .. } => self.older(),
             Refusal::Server { code: BUSY, .. }
             | Refusal::TimedOut
             | Refusal::Lost
@@ -168,12 +167,17 @@ impl Wire {
     pub(crate) fn who_told(&mut self, id: &DraftId, answer: Result<Value, &Refusal>) {
         let told = match answer {
             Ok(result) => serde_json::from_value::<AcpWhyResult>(result)
-                .map_err(|why| format!("the server's answer did not read: {why}")),
+                .map_err(|why| format!("Bad answer: {why}")),
             Err(why) => Err(self.past_refused(why).unwrap_or_else(|| why.to_string())),
         };
-        let (said, row) = match told.map(|told| told.answers.first().map(who_wrote)) {
+        // The chat's own change by who and the turn: its title is the line's file again.
+        let named = |answer: &AcpWhyAnswer| match answer {
+            AcpWhyAnswer::Uncommitted { by: Some(by), .. } => (by.under(), Some(by.id.clone())),
+            answer => who_wrote(answer),
+        };
+        let (said, row) = match told.map(|told| told.answers.first().map(named)) {
             Ok(Some(told)) => told,
-            Ok(None) => ("Yi has no answer for this line".to_owned(), None),
+            Ok(None) => ("Unknown".to_owned(), None),
             Err(why) => (why, None),
         };
         if let Some(wrote) = self.pasts.wrote.get_mut(id) {
@@ -190,7 +194,7 @@ impl Wire {
     ) {
         let answer = match answer {
             Ok(result) => serde_json::from_value::<HistoryResult>(result)
-                .map_err(|why| Some(format!("the server's answer did not read: {why}"))),
+                .map_err(|why| Some(format!("Bad answer: {why}"))),
             Err(why) => Err(self.past_refused(why)),
         };
         let Some(open) = self.pasts.open.get_mut(id) else {

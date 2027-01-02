@@ -26,6 +26,7 @@ use yd_ui::theme::scale::{FILE_HEAD, HIT, LINE_PICKED, touch};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::edit::{self, Editor, draft_of, id_of, with};
+use super::head::sign;
 use crate::changes::pane::patch_rows;
 use crate::chat_doc::view::ago;
 
@@ -36,15 +37,13 @@ static BACK: Icon = line_icon!("back", r#"<path d="m15 6-6 6 6 6"/>"#);
 /// The list and the change fit side by side from this width.
 const TWO_FROM: f32 = 620.0;
 const LIST: f32 = 268.0;
-/// How a person gets past the page the list stops at.
-const MORE: &str = "Show more lists the next";
-const SIDES: [&str; 2] = ["What it changed", "Against the file now"];
+const SIDES: [&str; 2] = ["Change", "Now"];
 
 /// Who wrote the line the caret is on: what a right-click says of any other line.
 pub const WHO: CommandId = CommandId("code.who-wrote");
 pub const WHO_COMMAND: Command = Command {
     id: WHO,
-    title: "Which Turn Wrote This Line",
+    title: "Who",
     key: Some("ctrl+cmd+w"),
     menu: Some("Edit"),
     kinds: &[],
@@ -148,9 +147,6 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 pub(super) fn wrote(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let wrote = pane.model().wire.pasts.wrote(&id_of(pane.hub, id)?)?;
-    let line = text(format!("Line {}", wrote.line))
-        .font(LABEL)
-        .color(colour(tokens.faint));
     let said = text(wrote.said.clone().unwrap_or_else(|| "Looking…".to_owned()))
         .key(format!("{key}.wrote.said"))
         .font(LABEL)
@@ -158,39 +154,28 @@ pub(super) fn wrote(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .wrap()
         .min_w(0.0)
         .shrink();
-    let see = wrote.row.is_some().then(|| {
-        button(tokens, Button::Plain, "See the change", None)
-            .key(format!("{key}.wrote.see"))
+    let said = row()
+        .key(format!("{key}.wrote.see"))
+        .min_h(HIT.of(tokens))
+        .min_w(0.0)
+        .grow(1.0)
+        .center_y()
+        .child(said);
+    let said = match wrote.row {
+        Some(_) => said
+            .role("button")
+            .label(format!("Line {}: see the change", wrote.line))
+            .cursor(Cursor::Pointer)
             .on_press(move |win: &mut Win| {
                 with(win, id, |editor| editor.look = true);
                 act(win, id, PastAct::Open);
-            })
-    });
-    let shut = row()
-        .key(format!("{key}.wrote.close"))
-        .role("button")
-        .label("Dismiss")
-        .h(18.0)
-        .px(4.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .child(glyph(&X, 10.0, tokens.dim))
+            }),
+        None => said,
+    };
+    let shut = sign(tokens, format!("{key}.wrote.close"), "Dismiss", &X)
         .on_press(move |win: &mut Win| act(win, id, PastAct::Forget));
-    let bar = super::bars::bar(tokens, format!("{key}.wrote"));
-    Some(
-        bar.child(line)
-            .child(said)
-            .child(spacer())
-            .children(see)
-            .child(finger(shut, tokens)),
-    )
-}
-
-/// The first letter a capital: a press says in sentence case what a terminal's key row does not.
-fn sentence(words: &str) -> String {
-    let mut rest = words.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    first.chain(rest).collect()
+    let line = row().w_full().gap(8.0).center_y().child(said).child(shut);
+    Some(super::bars::bar(tokens, format!("{key}.wrote")).child(line))
 }
 
 /// The timeline in the text's place. `wide` is the pane's width, once it is laid out.
@@ -202,17 +187,13 @@ pub(super) fn body(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option<El
     if let Some(instead) = open.past.instead() {
         let said = text(instead.to_owned()).font(WORDS);
         let said = said.color(colour(tokens.dim)).wrap();
-        let back = button(tokens, Button::Plain, "Back to the text", None)
-            .key(format!("{key}.back"))
-            .on_press(move |win: &mut Win| act(win, id, PastAct::Close));
         let said = col()
             .w_full()
             .px(tokens.gutter)
             .py(12.0)
             .gap(8.0)
             .child(said);
-        let notes = notes(tokens, &open.past.notes(MORE));
-        return Some(frame.child(said.children(notes).child(row().child(back))));
+        return Some(frame.child(said.children(told(tokens, open))));
     }
     let two = wide.is_some_and(|wide| wide >= TWO_FROM);
     let look = pane.state::<Editor>().is_some_and(|editor| editor.look);
@@ -241,6 +222,12 @@ fn notes(tokens: &Tokens, notes: &[String]) -> Vec<El> {
             .wrap()
     };
     notes.iter().map(note).collect()
+}
+
+/// What the host says of the list. The page it stops at is beside what reads the next one.
+fn told(tokens: &Tokens, open: &Timeline) -> Vec<El> {
+    let cut = usize::from(open.past.goes_on());
+    notes(tokens, open.past.notes("").get(cut..).unwrap_or_default())
 }
 
 fn counts(tokens: &Tokens, change: &HistoryRow) -> Vec<El> {
@@ -302,14 +289,15 @@ fn list(tokens: &Tokens, key: &str, pane: PaneId, open: &Timeline, now: Millis) 
     });
     let rows = rows.collect::<Vec<_>>();
     let more = open.past.goes_on().then(|| {
-        button(tokens, Button::Plain, "Show more", None)
+        let more = button(tokens, Button::Plain, "Show more", None)
             .key(format!("{key}.more"))
-            .on_press(move |win: &mut Win| act(win, pane, PastAct::More))
+            .on_press(move |win: &mut Win| act(win, pane, PastAct::More));
+        let of = format!("{} of {}", open.past.rows().len(), open.past.total());
+        let of = text(of).font(META).color(colour(tokens.faint));
+        row().gap(8.0).center_y().child(more).child(of)
     });
     let foot = col().w_full().px(tokens.gutter).py(8.0).gap(6.0);
-    let foot = foot
-        .children(notes(tokens, &open.past.notes(MORE)))
-        .children(more.map(|more| row().child(more)));
+    let foot = foot.children(told(tokens, open)).children(more);
     a11y::list(col(), "What changed this file")
         .key(format!("{key}.rows"))
         .h_full()
@@ -382,25 +370,19 @@ fn change(pane: &PaneCx<'_>, key: &str, open: &Timeline, two: bool) -> El {
                 tx.wake_after(std::time::Duration::ZERO);
             })
     };
-    let words = sentence(picked.back());
-    let restore = writable.then(|| press("restore", Button::Primary, &words, PastAct::Restore));
-    let before = (writable && past.has_before()).then(|| {
-        let words = "Restore the one before";
-        press("before", Button::Plain, words, PastAct::Before)
-    });
+    let restore = writable.then(|| press("restore", Button::Primary, "Restore", PastAct::Restore));
+    // The row under it is the version before; under the oldest there is none.
+    let oldest = past.picked().saturating_add(1) == past.rows().len() && !past.goes_on();
+    let before = (writable && oldest && past.has_before())
+        .then(|| press("before", Button::Plain, "Before", PastAct::Before));
     let presses = row().gap(8.0).center_y().flex_wrap();
     let presses = presses.children(before).children(restore);
     let (said, patch) = match past.patch() {
         None => (vec!["Reading…".to_owned()], None),
         Some(Err(why)) => (vec![why.to_owned()], None),
         Some(Ok(told)) => {
-            let mut said = told.notes.clone();
-            let same = told.patch.as_deref().is_some_and(str::is_empty);
-            said.extend(same.then(|| "The two are the same".to_owned()));
-            (
-                said,
-                told.patch.as_deref().filter(|patch| !patch.is_empty()),
-            )
+            let patch = told.patch.as_deref().filter(|patch| !patch.is_empty());
+            (told.notes.clone(), patch)
         }
     };
     let said: Vec<String> = picked.note.iter().cloned().chain(said).collect();

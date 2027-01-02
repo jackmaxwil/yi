@@ -2,9 +2,9 @@
 
 use std::{cell::RefCell, error::Error, rc::Rc};
 
-use rune::{Env, Mods, Runtime};
+use rune::{Cx, Env, Mods, Runtime};
 use yd_core::{feed::SourceCmd, ids::WindowId, msg::Effect};
-use yd_ui::{code::pointer::Token, pane::PaneDef};
+use yd_ui::{code::pointer::Token, grid_view::view::alone, pane::PaneDef};
 
 use super::*;
 use crate::test_support::settle;
@@ -114,7 +114,7 @@ fn row_key(n: u32) -> String {
 #[test]
 fn rows_that_arrive_fill_the_panel_grouped_by_file() -> Check {
     let (rt, _) = window(setup)?;
-    assert!(has(&rt, "6 references in 3 files") && has(&rt, "definition"));
+    assert!(has(&rt, "6") && has(&rt, "definition"));
     let files = [
         "src/middleware/rate_limit.rs",
         "src/routes/upload.rs",
@@ -211,7 +211,7 @@ fn attach_all_stops_at_twelve_and_says_so() -> Check {
     answer_with(&mut rt, many.collect());
     pressed(&mut rt, "code-0.refs.attach-all")?;
     assert_eq!(rt.state.hub.try_borrow()?.model.attached.things.len(), 12);
-    assert!(has(&rt, "Attached 12; 3 left out"));
+    assert!(has(&rt, "12 of 15 attached"));
     Ok(())
 }
 

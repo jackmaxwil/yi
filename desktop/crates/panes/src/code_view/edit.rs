@@ -70,20 +70,12 @@ const fn command(
 
 pub const SAVE_COMMAND: Command = command(SAVE, "Save", "cmd+s", "File");
 pub const FIND_COMMAND: Command = command(FIND, "Find in File…", "cmd+f", "Edit");
-/// Its title is where a person learns of the click.
-pub const CARET_COMMAND: Command = command(
-    CARET,
-    "Add a Caret Below, or ⌥-Click",
-    "alt+cmd+down",
-    "Edit",
-);
+pub const CARET_COMMAND: Command = command(CARET, "Add Caret", "alt+cmd+down", "Edit");
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
 /// The least width of a file that keeps a column for breakpoints when it has none.
 const ROOMY: f32 = 320.0;
-/// Seconds the pane says that undo skips an edit.
-const SKIPS: u8 = 8;
 
 pub(super) const fn text_of(pane: PaneId) -> Field {
     field(pane, "code")
@@ -129,10 +121,6 @@ pub struct Editor {
     /// How tall that viewport is, and how tall it was when a match was last brought into it.
     pub(super) tall: Rc<Cell<f32>>,
     pub(super) shown_in: f32,
-    /// How many seconds more the pane says that undo skips some of the person's edits.
-    pub(super) skips: u8,
-    /// The time as the last poll that counted those seconds had it.
-    now: Millis,
     changed: RefCell<Option<Changed>>,
     pub(super) signs: Signs,
     pub(super) owed: Owed,
@@ -308,7 +296,6 @@ pub fn start(
         }
     }
     if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
-        let mut lost = 0;
         if own {
             put(edit, &text);
         } else {
@@ -320,7 +307,7 @@ pub fn start(
                 &text,
                 first,
             );
-            lost = steps::take_in(edit, &text);
+            steps::take_in(edit, &text);
             if same && now != first {
                 let by = (now as f32 - first as f32) * row;
                 tx.scroll_by_f64(format!("{}.code", key_of(pane)), None, Some(f64::from(by)));
@@ -330,13 +317,8 @@ pub fn start(
             let byte = byte_at(&edit.text, line, col);
             edit.set_caret(byte);
         }
-        with(win, pane, |editor| {
-            // A text taken in leaves the revision the last search is known by as it was.
-            editor.found.take();
-            if lost > 0 {
-                editor.skips = SKIPS;
-            }
-        });
+        // A text taken in leaves the revision the last search is known by as it was.
+        with(win, pane, |editor| _ = editor.found.take());
     }
     true
 }
@@ -539,11 +521,9 @@ pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
 }
 
-/// Takes the server's words into the editors, sends what is due and counts the seconds a word
-/// stays. A window's `poll` calls it after its drain; the view runs again when it returns true.
+/// Takes the server's words into the editors and sends what is due. A window's `poll` calls it after its drain; the view runs again when it returns true.
 pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
-    let mut shows = false;
     begin::went(win, tx);
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
@@ -560,8 +540,6 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         let Ok(hub) = win.hub.try_borrow() else {
             return changed;
         };
-        let editor = hub.panes.get::<Editor>(Some(pane));
-        shows |= editor.is_some_and(|editor| editor.skips > 0);
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
@@ -600,18 +578,6 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         }
         Some(wait) => tx.wake_after(Duration::from_millis(wait.0)),
         None => {}
-    }
-    if shows {
-        for pane in panes(win) {
-            let moved = with(win, pane, |editor| {
-                let moved = editor.now.0 / 1000 != now.0 / 1000;
-                editor.now = now;
-                editor.skips = editor.skips.saturating_sub(u8::from(moved));
-                moved
-            });
-            changed |= moved == Some(true);
-        }
-        tx.wake_after(Duration::from_secs(1));
     }
     changed
 }

@@ -94,8 +94,8 @@ fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     Ok(())
 }
 
-/// Dies with a commit that renamed the file listed without the name it took it from, or with an
-/// empty change that says nothing, on a Mac or a phone.
+/// Dies with a commit that renamed the file listed without the name it took it from, on a Mac or
+/// a phone.
 #[test]
 fn a_change_that_renamed_the_file_names_what_it_was() -> Check {
     for small in [false, true] {
@@ -117,7 +117,6 @@ fn a_change_that_renamed_the_file_names_what_it_was() -> Check {
         let newest = row(&desk, "Name it")?;
         desk.tap(&newest)?;
         assert!(desk.says("Ada · renamed from src/limit rate.rs"), "picked");
-        assert!(desk.says("The two are the same"));
     }
     Ok(())
 }
@@ -158,8 +157,7 @@ fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
     desk.rt
         .update(move |win, tx| _ = carry(win, tx, WHICH_TURN, &on, |_, _, _| {}));
     desk.pass(100)?;
-    assert!(desk.says("Line 2"));
-    assert!(desk.says("write src/limit.rs"), "the step that wrote it");
+    assert!(desk.says("Yi · Take the limit as a number"));
     desk.tap("code-0.wrote.see")?;
     assert!(desk.rect("code-0.past.title").is_some());
     let on = desk.rt.elements();
@@ -178,10 +176,11 @@ fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
     desk.rt
         .update(|win, tx| _ = past(win, tx, WHO, &Target::App));
     desk.pass(100)?;
-    assert!(desk.says("Yours, not saved yet"));
+    let wrote = "code-0.wrote";
+    assert!(desk.says("You") && desk.rect(wrote).is_some());
     desk.typed("y");
     desk.pass(100)?;
-    assert!(!desk.says("Yours, not saved yet"), "typing on puts it away");
+    assert!(desk.rect(wrote).is_none(), "typing on puts it away");
     Ok(())
 }
 

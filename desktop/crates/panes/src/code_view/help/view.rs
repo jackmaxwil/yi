@@ -2,20 +2,18 @@
 //! parts), and the bars above the text (the folder's question, a name to fill in, what was found).
 
 use std::ops::Range;
-use std::rc::Rc;
 
 use rune::{
     Align, Cursor, Cx, El, KeyEvent, PointerButton, PointerEvent, ScrollSpec, Side, Span, TextEdit,
     Tx, col, rich, row, spacer, text,
 };
-use yd_core::command::tools::lsp;
 use yd_core::ids::PaneId;
 use yd_core::reduce::langs::{Ask, Found, Help, Item, Offer, tone};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
+use yd_ui::chrome::tabs::X;
 use yd_ui::code::edit::mark as mark_key;
-use yd_ui::code::hover::{Card, FADE, Link, Press, card, sheet};
-use yd_ui::kit::button::{Button, button, off};
+use yd_ui::code::hover::{Card, FADE, card, sheet};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
@@ -23,9 +21,8 @@ use yd_ui::win::{Hub, Win};
 
 use super::super::bars::{bar, words_field};
 use super::super::edit::{editing, id_of, text_of, typing};
-use super::{
-    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, with,
-};
+use super::super::head::sign;
+use super::{Fill, Shows, close, fill, filled, help_of, hold, list_keys, take, take_row, with};
 use crate::lsp::marks::{origin_of, wavy};
 
 /// Rows of a list that are drawn; the row under them says when there are more.
@@ -204,12 +201,10 @@ fn offered(tokens: &Tokens, id: PaneId, key: &str, offer: &Offer) -> El {
             .scroll_edge_fade(FADE)
             .child(docs)
     });
-    let hint = match chosen {
-        Some(_) => "Return or Tab puts it in",
-        None => "↓ chooses, then Return",
-    };
-    let hint = offer.cut(MOST).unwrap_or_else(|| hint.to_owned());
-    let hint = text(hint).font(META).color(colour(tokens.faint)).wrap();
+    let cut = offer.cut(MOST).map(|cut| {
+        let cut = text(cut).font(META).color(colour(tokens.faint)).wrap();
+        row().w_full().px(6.0).py(1.0).child(cut)
+    });
     sheet(tokens)
         .key(own)
         .w(OFFER_WIDE)
@@ -217,7 +212,7 @@ fn offered(tokens: &Tokens, id: PaneId, key: &str, offer: &Offer) -> El {
         .py(3.0)
         .child(list)
         .children(docs)
-        .child(row().w_full().px(6.0).py(1.0).child(hint))
+        .children(cut)
 }
 
 /// The card of the word at `at`: its problem first, then the server's words.
@@ -230,25 +225,6 @@ fn carded(
 ) -> El {
     let id = pane.pane;
     let (origin, markdown) = origin_of(said.unwrap_or_default());
-    let does = |id_of, label: &str, command| {
-        let press: Press = Rc::new(move |win: &mut Win, tx: &mut Tx| {
-            _ = ask(win, id, command, at..at, tx);
-        });
-        Link {
-            id: id_of,
-            label: label.to_owned(),
-            press: Some(press),
-        }
-    };
-    let fix = problem.map(|_| does("fix", "Quick fix", lsp::QUICK_FIX));
-    let known = said.map(|_| {
-        [
-            does("definition", "Go to definition", lsp::DEFINITION),
-            does("references", "References", lsp::REFERENCES),
-            does("rename", "Rename", lsp::RENAME),
-        ]
-    });
-    let fixed = fix.is_some();
     let problem = problem.map(|item| {
         let words = item.kind.as_deref().unwrap_or("problem");
         (words, tone(item.kind.as_deref()), item.text.as_str())
@@ -256,11 +232,10 @@ fn carded(
     let shown = Card {
         problem,
         markdown: &markdown,
-        links: fix.into_iter().chain(known.into_iter().flatten()).collect(),
-        // The fix link takes the room the origin had.
-        origin: origin.as_deref().filter(|_| !fixed),
+        links: Vec::new(),
+        origin: origin.as_deref().filter(|_| problem.is_none()),
     };
-    // The card stays while the pointer is on it, so its links can be reached.
+    // The card stays while the pointer is on it, so its words can be scrolled.
     let stays = move |win: &mut Win, over: bool, tx: &mut Tx| {
         hold(win, id, over.then_some(at), tx);
     };
@@ -339,7 +314,7 @@ fn fill_bar(pane: &PaneCx<'_>, key: &str, what: Fill) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let hint = match what {
         Fill::Rename(_) => "New name",
-        Fill::Symbols => "Name of a symbol in the project",
+        Fill::Symbols => "Symbol",
     };
     let field = words_field(pane, field_key(key), filled(id), hint);
     let field = field.on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
@@ -357,22 +332,14 @@ fn fill_bar(pane: &PaneCx<'_>, key: &str, what: Fill) -> El {
         Fill::Rename(_) => field,
         Fill::Symbols => field.on_input_change(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx)),
     };
-    let rename = matches!(what, Fill::Rename(_)).then(|| {
-        let shown = button(tokens, Button::Primary, "Rename", Some("↵"));
-        let shown = shown.key(format!("{key}.help.rename"));
-        let named = pane.edits.and_then(|edits| edits.get(&filled(id)));
-        match named.is_some_and(|edit| !edit.text.trim().is_empty()) {
-            true => shown.on_press(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx)),
-            false => off(shown, "Rename", "Type a new name first"),
-        }
+    // A phone's keyboard has Return and no Esc.
+    let shut = touch(tokens).then(|| {
+        sign(tokens, format!("{key}.help.close"), "Close", &X)
+            .on_press(move |win: &mut Win, tx: &mut Tx| _ = close(win, id, tx))
     });
-    let shut = button(tokens, Button::Ghost, "Close", None)
-        .key(format!("{key}.help.close"))
-        .on_press(move |win: &mut Win, tx: &mut Tx| _ = close(win, id, tx));
     bar(tokens, format!("{key}.help"))
         .child(field)
-        .children(rename)
-        .child(shut)
+        .children(shut)
 }
 
 fn has_list(win: &Win, id: PaneId) -> bool {
@@ -380,7 +347,7 @@ fn has_list(win: &Win, id: PaneId) -> bool {
     hub.is_some_and(|hub| help_of(&hub, id).is_some_and(|help| help.finding().is_some()))
 }
 
-/// The head over what was found, and each row's words and where it is.
+/// What the list is called, and whether a row names its file.
 fn told(found: &Found) -> (&'static str, bool) {
     match found.ask {
         Ask::Definition => ("Definitions", true),
@@ -388,7 +355,7 @@ fn told(found: &Found) -> (&'static str, bool) {
         Ask::Symbols(_) => ("Symbols", true),
         Ask::Outline => ("Outline", false),
         Ask::Problems => ("Problems", false),
-        Ask::Fixes => ("Quick fixes", false),
+        Ask::Fixes => ("Fixes", false),
         _ => ("Changes", true),
     }
 }
@@ -411,7 +378,7 @@ fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize, most: f32) -> 
         let kind = item
             .kind
             .as_deref()
-            .filter(|_| matches!(found.ask, Ask::Outline | Ask::Symbols(_) | Ask::Problems));
+            .filter(|_| matches!(found.ask, Ask::Symbols(_) | Ask::Problems));
         let kind = kind.map(|kind| text(kind).font(META).color(colour(tokens.faint)));
         let place = text(place)
             .font(META)
@@ -474,8 +441,7 @@ fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize, most: f32) -> 
         )
         .child(spacer())
         .child(
-            button(tokens, Button::Ghost, "Close", None)
-                .key(format!("{own}.close"))
+            sign(tokens, format!("{own}.close"), "Close", &X)
                 .on_press(move |win: &mut Win, tx: &mut Tx| _ = close(win, id, tx)),
         );
     col()

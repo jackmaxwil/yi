@@ -32,7 +32,7 @@ pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'s
     match clashes.map(Screen::left) {
         Some(0) => None,
         Some(_) => Some("Settle every clash first"),
-        None => (!draft.is_some_and(Draft::dirty)).then_some("Nothing here is unsaved"),
+        None => (!draft.is_some_and(Draft::dirty)).then_some("Saved"),
     }
 }
 

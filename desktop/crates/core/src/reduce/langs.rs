@@ -10,7 +10,7 @@ use yi_types::acp_method::{
 };
 use yi_types::edits::EDITS_METHOD;
 use yi_types::lang::UNDER_TIMELINE;
-pub use yi_types::lang::{Ask, Found, Help, LEAVES_OUT, OLDER, Offer, rows, word};
+pub use yi_types::lang::{Ask, Found, Help, OLDER, Offer, rows, word};
 
 use crate::address::thing::lines;
 use crate::command::table::{Run, Target};
