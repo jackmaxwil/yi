@@ -1,7 +1,7 @@
 ---
 issue: Closes #3340
 shares: #3284 both edit docs/YI_DESIGN.md: #3284 adds the start pack near lines 420 and 892, this branch adds the palette near line 1641, so git merges them unaided
-raise: tests +91, comments +7, crate console +88, crate tui +21
+raise: tests +91, comments +7, crate console +85, crate tui +21, crate types +4
 cut: crates/console/src/start.rs | fn keys_rows(app: &App, list: &[(Action, &str)], theme: &Theme) -> Vec<Row> { | the hint row and the header row already show these keys, so an empty pane listed each action twice
 cut: crates/console/src/header.rs | ("⌕", "Search", keys::Action::Search), | the palette searches files now, so the header needs no second way in
 cut: crates/console/src/header.rs | ("▷", "Tests", keys::Action::Tests), | the owner asked for little-used buttons to go; its key and its palette row stay

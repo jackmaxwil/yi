@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 use yi_types::plan::doc::{TODO_LABEL_MAX, TodoStateName};
+use yi_types::plan::ids::is_cut_digest;
 use yi_types::plan_row::{Change, PlanCall, Standing};
 
 use crate::cell::{ToolCell, ToolStatus, TranscriptMode, elapsed_label};
@@ -25,11 +26,10 @@ pub(crate) const TRIES: &str = "planTries";
 /// A label cut to [`TODO_LABEL_MAX`] ends in a digest that keeps two rows apart; a person reads `…`.
 pub fn title_of(label: &str) -> String {
     let bare = label.trim_end_matches('…');
-    let digest = |tail: &str| tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_hexdigit());
     let full = bare.chars().count() >= TODO_LABEL_MAX.saturating_sub(1);
     match bare
         .rsplit_once(' ')
-        .filter(|(_, tail)| full && digest(tail))
+        .filter(|(_, tail)| full && is_cut_digest(tail))
     {
         Some((head, _)) => format!("{head}…"),
         None => label.to_owned(),

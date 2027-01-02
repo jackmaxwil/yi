@@ -33,15 +33,12 @@ fn unread(error: serde_json::Error) -> String {
     format!("Yi's answer could not be read: {error}")
 }
 
-/// The shortest words worth a search of every file, and the palette's own commands, which are none.
+/// The shortest words worth a search of every file.
 const WORDS_MIN: usize = 2;
-const COMMANDS: [&str; 8] = ["in", "attach", "e", "t", "md", "diff", "debug", "nb"];
 
 pub(super) fn palette_words(typed: &str) -> Option<&str> {
     let words = typed.trim();
-    let first = typed.split(' ').next().unwrap_or_default();
-    let command = typed.starts_with('/') || (typed.contains(' ') && COMMANDS.contains(&first));
-    (!command && words.chars().count() >= WORDS_MIN).then_some(words)
+    (!typed.starts_with('/') && words.chars().count() >= WORDS_MIN).then_some(words)
 }
 
 impl App {

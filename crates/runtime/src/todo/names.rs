@@ -1,4 +1,5 @@
 use yi_types::plan::doc::{TODO_LABEL_MAX, Todo};
+use yi_types::plan::ids::is_cut_digest;
 use yi_types::todo::TodoList;
 
 use super::{PREFIX_MIN, TodoError};
@@ -106,11 +107,10 @@ pub(crate) fn locate(list: &TodoList, needle: &str) -> Result<usize, TodoError> 
         }
     }
     // A whole text whose digest named no row (retyped in another case) still names it by head.
-    let digest = |tail: &str| tail.len() == 8 && tail.bytes().all(|byte| byte.is_ascii_hexdigit());
     let long = bare.chars().count() > TODO_LABEL_MAX.saturating_sub(9);
     let tail = bare
         .rsplit_once(' ')
-        .filter(|(_, tail)| long && digest(tail));
+        .filter(|(_, tail)| long && is_cut_digest(tail));
     let bare = tail.map_or(bare, |(head, _)| head);
     let prefix = bare.to_lowercase();
     let hits: Vec<usize> = if bare.chars().count() >= PREFIX_MIN {
